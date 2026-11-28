@@ -322,9 +322,13 @@ def container_networks(c):
     return set(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys())
 
 
+# The gateways: apps/auth, and a second gateway in apps/auth-<name> (docs/07).
+GATEWAY_SERVICE = re.compile(r"^auth(-[a-z0-9][a-z0-9-]*)?$")
+
+
 def is_members_gateway(c, net):
-    """True for the gateway on an <app>_members network (render-caddy-routes.sh)."""
-    return compose_service(c) == "auth" and net.endswith("_members")
+    """True for a gateway on an <app>_members network (render-caddy-routes.sh)."""
+    return bool(GATEWAY_SERVICE.match(compose_service(c) or "")) and net.endswith("_members")
 
 
 def network_controls(inspected):

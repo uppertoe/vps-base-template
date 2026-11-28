@@ -34,6 +34,22 @@
 #                    members. Mounted read-only into the auth service at
 #                    /etc/vps-auth/member-readers.tsv (MEMBER_READERS_FILE).
 #
+# A server may run a second gateway for a domain that is managed apart from
+# the others: an app folder apps/auth-<name>/ whose snippet carries
+#
+#   # scaffold-gateway-domains: example.net
+#
+# Each site belongs to the gateway whose domain covers its host (the domain
+# itself or a subdomain, the longest domain winning), and every other site,
+# including one whose host is written with a placeholder such as {$DOMAIN},
+# belongs to apps/auth. The renderer adds "vars scaffold_gateway
+# <service>:8080" to every site block, and the guard snippets in
+# apps/auth/auth.caddy ask {vars.scaffold_gateway}, so a guard always asks the
+# gateway of its own site. A second gateway gets its own app-roles.tsv,
+# member-readers.tsv and route-access.tsv under .generated/caddy/<service>/,
+# holding only its own apps and sites, and its own members networks. The
+# top-level route-access.tsv still lists every site. See docs/07-auth.md.
+#
 # All of them are derived purely from committed sources, so they are committed
 # like lockfiles: run this after adding/changing apps and commit the result.
 # CI fails if they drift (scripts/check-generated-sync.sh).
@@ -58,17 +74,122 @@ members_file="$out_dir/member-readers.tsv"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 snippets="$(mktemp)"
 sites="$(mktemp)"
+site_gateways="$(mktemp)"
+all_roles="$(mktemp)"
 
 cleanup() {
-  rm -f "$snippets" "$sites"
+  rm -f "$snippets" "$sites" "$site_gateways" "$all_roles"
 }
 trap cleanup EXIT
 
 mkdir -p "$out_dir"
 : > "$snippets"
 : > "$sites"
+: > "$site_gateways"
 
-for f in "$routes_file" "$networks_file" "$access_file" "$roles_file" "$members_file"; do
+# --- gateways: apps/auth, and any apps/auth-<name> that names its domains ------
+# gateways holds the service names, apps/auth first. gateway_map holds
+# "domain=service" pairs separated by ";", which the awk passes below read.
+gateways=(auth)
+gateway_map=""
+gateway_bad=0
+if [[ -d "$repo_root/apps" ]]; then
+  while IFS= read -r snippet; do
+    app_dir="$(basename "$(dirname "$snippet")")"
+    lineno=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      lineno=$((lineno + 1))
+      [[ "$line" =~ ^[[:space:]]*#[[:space:]]*scaffold-gateway-domains: ]] || continue
+      if [[ ! "$app_dir" =~ ^auth-[a-z0-9][a-z0-9-]*$ ]]; then
+        echo "ERROR: $snippet:$lineno: only a second gateway, an app folder named auth-<name>, may carry a scaffold-gateway-domains marker; apps/auth serves every domain no other gateway names" >&2
+        gateway_bad=1
+        continue
+      fi
+      domains="${line#*scaffold-gateway-domains:}"
+      read -r -a domain_list <<<"${domains//,/ }"
+      if [[ ${#domain_list[@]} -eq 0 ]]; then
+        echo "ERROR: $snippet:$lineno: the scaffold-gateway-domains marker names no domain" >&2
+        gateway_bad=1
+        continue
+      fi
+      for d in "${domain_list[@]}"; do
+        if [[ ! "$d" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+          echo "ERROR: $snippet:$lineno: \"$d\" is not a domain (lower case, written out in full, with no placeholder)" >&2
+          gateway_bad=1
+        elif [[ ";$gateway_map" == *";$d="* ]]; then
+          echo "ERROR: $snippet:$lineno: the domain $d is already claimed by another gateway" >&2
+          gateway_bad=1
+        else
+          gateway_map+="$d=$app_dir;"
+        fi
+      done
+      known=0
+      for g in "${gateways[@]}"; do [[ "$g" == "$app_dir" ]] && known=1; done
+      [[ $known -eq 1 ]] || gateways+=("$app_dir")
+    done < "$snippet"
+  done < <(find "$repo_root/apps" -mindepth 2 -maxdepth 2 -type f -name '*.caddy' | sort)
+fi
+if [[ $gateway_bad -ne 0 ]]; then
+  exit 1
+fi
+
+# gateway_dir <service>: where that gateway's manifests are written.
+gateway_dir() {
+  if [[ "$1" == auth ]]; then printf '%s' "$out_dir"; else printf '%s/%s' "$out_dir" "$1"; fi
+}
+
+# The awk functions that place a site with its gateway. gw_site returns the
+# service for a site address (one or more addresses separated by commas or
+# spaces), or "" when its addresses belong to two gateways.
+gateway_awk='
+function gw_host(a,    h, best, bl, n, i, kv, d) {
+  h = tolower(a)
+  sub(/^[a-z][a-z0-9+.-]*:\/\//, "", h)
+  sub(/\/.*$/, "", h)
+  sub(/:[0-9]+$/, "", h)
+  sub(/^\*\./, "", h)
+  sub(/\.$/, "", h)
+  if (h == "" || h ~ /[{}]/) { return gw_default }
+  best = gw_default; bl = 0
+  n = split(gw_map, gw_pairs, ";")
+  for (i = 1; i <= n; i++) {
+    if (gw_pairs[i] == "") { continue }
+    split(gw_pairs[i], kv, "=")
+    d = kv[1]
+    if ((h == d || (length(h) > length(d) && substr(h, length(h) - length(d)) == "." d)) && length(d) > bl) {
+      best = kv[2]; bl = length(d)
+    }
+  }
+  return best
+}
+function gw_site(addr,    n, i, g, first) {
+  n = split(addr, gw_addrs, /[[:space:],]+/)
+  first = ""
+  for (i = 1; i <= n; i++) {
+    if (gw_addrs[i] == "") { continue }
+    g = gw_host(gw_addrs[i])
+    if (first == "") { first = g } else if (g != first) { return "" }
+  }
+  return (first == "") ? gw_default : first
+}
+# gw_upstream: whether a reverse_proxy line goes to a gateway, which is the
+# one upstream that must see the session cookie.
+function gw_upstream(line,    n, i) {
+  if (line ~ /\{(http\.)?vars\.scaffold_gateway\}/) { return 1 }
+  n = split(gw_services, gw_svc, " ")
+  for (i = 1; i <= n; i++) {
+    if (index(line, " " gw_svc[i] ":8080") > 0) { return 1 }
+  }
+  return 0
+}
+'
+
+gateway_files=()
+for g in "${gateways[@]}"; do
+  [[ "$g" == auth ]] && continue
+  gateway_files+=("$(gateway_dir "$g")/app-roles.tsv" "$(gateway_dir "$g")/member-readers.tsv" "$(gateway_dir "$g")/route-access.tsv")
+done
+for f in "$routes_file" "$networks_file" "$access_file" "$roles_file" "$members_file" ${gateway_files[@]+"${gateway_files[@]}"}; do
   if [[ -d "$f" ]]; then
     echo "ERROR: $f is a directory (docker compose was started before the bundle" >&2
     echo "was rendered, so Docker created the bind-mount source as a directory)." >&2
@@ -80,7 +201,8 @@ done
 # --- apps.caddy: concatenate route snippets, definitions before site blocks ---
 if [[ -d "$repo_root/apps" ]]; then
   while IFS= read -r snippet; do
-    awk -v snip="$snippets" -v site="$sites" '
+    awk -v snip="$snippets" -v site="$sites" -v gw_map="$gateway_map" -v gw_default=auth \
+        -v gw_services="${gateways[*]}" -v gw_out="$site_gateways" -v app_dir="$(basename "$(dirname "$snippet")")" "$gateway_awk"'
       {
         line = $0
         trimmed = line
@@ -93,6 +215,18 @@ if [[ -d "$repo_root/apps" ]]; then
         if (substr(trimmed, 1, 1) == "#" && line ~ /[{}]/) {
           printf "ERROR: %s:%d: brace inside a comment (the renderer counts braces)\n", FILENAME, FNR > "/dev/stderr"
           bad = 1
+        }
+
+        # The renderer alone sets the gateway a site asks. A snippet may read
+        # {vars.scaffold_gateway}, but a line that sets it would send the
+        # guards of its site to another gateway.
+        if (substr(trimmed, 1, 1) != "#") {
+          gw_probe = trimmed
+          gsub(/\{(http\.)?vars\.scaffold_gateway\}/, "", gw_probe)
+          if (gw_probe ~ /scaffold_gateway/) {
+            printf "ERROR: %s:%d: a snippet may not set scaffold_gateway; the renderer sets it on every site from the gateways and their domains\n", FILENAME, FNR > "/dev/stderr"
+            bad = 1
+          }
         }
 
         if (depth == 0 && target == "") {
@@ -132,6 +266,12 @@ if [[ -d "$repo_root/apps" ]]; then
         if (depth == 0 && target == site && line ~ /\{[[:space:]]*$/ && substr(trimmed, 1, 1) != "(") {
           in_site = 1; site_line = FNR; site_addr = trimmed; sub(/[[:space:]]*\{[[:space:]]*$/, "", site_addr)
           site_declared = pending_public; site_guarded = 0; pending_public = 0
+          site_gw = gw_site(site_addr)
+          if (site_gw == "") {
+            printf "ERROR: %s:%d: site %s names hosts of two gateways; give each gateway its own site block\n", FILENAME, FNR, site_addr > "/dev/stderr"
+            bad = 1; site_gw = gw_default
+          }
+          printf "site\t%s\t%s\t%s:%d\t%s\n", site_gw, app_dir, FILENAME, FNR, site_addr >> gw_out
         } else if (in_site && depth > 0) {
           if (trimmed ~ /^import (role(_gate|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { site_guarded = 1 }
           if (substr(trimmed, 1, 1) == "#" && trimmed ~ /scaffold-lint: public/) { site_declared = 1 }
@@ -212,7 +352,7 @@ if [[ -d "$repo_root/apps" ]]; then
         # service itself (auth:8080) is the one upstream that must see it. A
         # deliberate exception is declared on the preceding line with
         #   # scaffold-lint: allow-session-cookie
-        if (target == site && depth > 0 && trimmed ~ /^reverse_proxy([[:space:]]|$)/ && trimmed !~ /auth:8080/) {
+        if (target == site && depth > 0 && trimmed ~ /^reverse_proxy([[:space:]]|$)/ && trimmed !~ /auth:8080/ && !gw_upstream(trimmed)) {
           if (prev_trimmed ~ /scaffold-lint: allow-session-cookie/) {
             # explicit opt-out
           } else if (line ~ /\{[[:space:]]*$/) {
@@ -229,6 +369,9 @@ if [[ -d "$repo_root/apps" ]]; then
 
         if (depth == 0 && target == site && line ~ /\{[[:space:]]*$/ && substr(trimmed, 1, 1) != "(") {
           print "    encode zstd gzip" >> target
+          # The gateway this site asks: the guard snippets in
+          # apps/auth/auth.caddy send their check to {vars.scaffold_gateway}.
+          print "    vars scaffold_gateway " site_gw ":8080" >> target
           # Bearer tokens in URLs stay out of the access log. A magic link, an
           # unsubscribe link, a guest pass: any run of 16+ URL-safe base64
           # characters standing as a whole path segment or a query value is
@@ -340,6 +483,7 @@ if [[ -d "$repo_root/apps" ]]; then
             bad = 1
           }
           if (site_guarded) {
+            printf "guarded\t%s\t%s\t%s:%d\t%s\n", site_gw, app_dir, FILENAME, site_line, site_addr >> gw_out
             for (k = 1; k <= nopen; k++) {
               printf "ERROR: %s:%d: site %s has a gate, but this block serves without one: import a gateway guard, or declare the open path with a comment \"# scaffold-lint: open-path -- <paths>: <reason>\" so route-access.tsv lists it\n", FILENAME, open_line[k], site_addr > "/dev/stderr"
               bad = 1
@@ -396,6 +540,58 @@ for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
   fi
 done
 
+# --- the gateways the guards need ---------------------------------------------
+is_enabled() {
+  local a
+  for a in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do [[ "$a" == "$1" ]] && return 0; done
+  return 1
+}
+# app_gateway <app folder>: the gateway of the app's sites, or "" when its
+# sites belong to two gateways. An app with no site belongs to apps/auth.
+app_gateway() {
+  local found
+  found="$(awk -F'\t' -v a="$1" '$1 == "site" && $3 == a { print $2 }' "$site_gateways" | sort -u)"
+  case "$(printf '%s' "$found" | grep -c .)" in
+    0) printf 'auth' ;;
+    1) printf '%s' "$found" ;;
+    *) printf '' ;;
+  esac
+}
+second_gateway_enabled=0
+for g in "${gateways[@]}"; do
+  [[ "$g" == auth ]] && continue
+  if is_enabled "$g"; then second_gateway_enabled=1; fi
+done
+# A guarded site whose second gateway is not running would refuse everyone;
+# say so at render time instead. (A guarded site of apps/auth renders without
+# apps/auth enabled, as it always has.)
+missing="$(awk -F'\t' '$1 == "guarded" && $2 != "auth" { print $2 "\t" $4 "\t" $5 }' "$site_gateways")"
+if [[ -n "$missing" ]]; then
+  while IFS=$'\t' read -r g where addr; do
+    if ! is_enabled "$g"; then
+      echo "ERROR: $where: site $addr is guarded and belongs to the gateway apps/$g, which is not enabled in docker-compose.yml" >&2
+      gateway_bad=1
+    fi
+  done <<<"$missing"
+fi
+# With a second gateway running, a guard that still names auth:8080 would ask
+# apps/auth about the other gateway's sites. The catalogue must ask the
+# gateway of the site.
+if [[ $second_gateway_enabled -eq 1 ]]; then
+  catalogue="$repo_root/apps/auth/auth.caddy"
+  if [[ ! -f "$catalogue" ]] || ! awk '
+      /^\(auth_gate_role\)[[:space:]]*\{/ { f = 1 }
+      f && /reverse_proxy[[:space:]]+\{vars\.scaffold_gateway\}/ { ok = 1 }
+      f && /^\}/ { f = 0 }
+      END { exit ok ? 0 : 1 }' "$catalogue"; then
+    echo "ERROR: apps/auth/auth.caddy: a second gateway is enabled, so the (auth_gate_role) snippet must send its check to {vars.scaffold_gateway}, not to auth:8080 (see scaffold/UPGRADING.md)" >&2
+    gateway_bad=1
+  fi
+fi
+if [[ $gateway_bad -ne 0 ]]; then
+  exit 1
+fi
+
 # --- apps that read group members from the gateway ----------------------------
 # Such an app carries one or more
 #   # scaffold-members: <groups> -- <why>
@@ -451,19 +647,60 @@ done
 if [[ $members_bad -ne 0 ]]; then
   exit 1
 fi
-if [[ ${#members_apps[@]} -gt 0 ]]; then
-  auth_enabled=0
-  for app in "${enabled_apps[@]}"; do [[ "$app" == auth ]] && auth_enabled=1; done
-  if [[ $auth_enabled -eq 0 ]]; then
-    echo "ERROR: ${members_apps[*]} read group members from the gateway (scaffold-members), but apps/auth is not enabled" >&2
+# Each members app reads from the gateway of its own sites, which must run.
+members_gateways=()
+for app in "${members_apps[@]+"${members_apps[@]}"}"; do
+  g="$(app_gateway "$app")"
+  if [[ -z "$g" ]]; then
+    echo "ERROR: apps/$app reads group members from the gateway (scaffold-members), but its sites belong to two gateways" >&2
     exit 1
   fi
-fi
+  if ! is_enabled "$g"; then
+    echo "ERROR: $app read group members from the gateway (scaffold-members), but apps/$g is not enabled" >&2
+    exit 1
+  fi
+  members_gateways+=("$g")
+done
+# member_gateway_of <app>: the gateway a members app reads from.
+member_gateway_of() {
+  local i
+  for i in "${!members_apps[@]}"; do
+    [[ "${members_apps[$i]}" == "$1" ]] && { printf '%s' "${members_gateways[$i]}"; return 0; }
+  done
+  return 1
+}
 
 # --- app-roles.tsv: the manifest of every site guarded by app roles ---------
 # Rendered before anything else is written, so a refusal there leaves the
 # bundle as it was, as a refusal by the lint and the members check above does.
-bash "$script_dir/render-app-roles.sh" "$repo_root" "$roles_file"
+# Every app is rendered into one manifest first, so that every check spans
+# the whole server; each gateway then receives the rows of its own apps, an
+# app belonging to the gateway of the hosts its role rows name.
+bash "$script_dir/render-app-roles.sh" "$repo_root" "$all_roles"
+for g in "${gateways[@]}"; do
+  mkdir -p "$(gateway_dir "$g")"
+  awk -F'\t' -v gw_map="$gateway_map" -v gw_default=auth -v want="$g" "$gateway_awk"'
+    FNR == NR {
+      if ($0 !~ /^#/ && $0 != "" && substr($1, 1, 1) != "@" && NF >= 4) { owner[$1] = gw_site($4) }
+      next
+    }
+    /^#/ && !body { print; next }
+    $0 == "" { gap = 1; next }
+    {
+      app = (substr($1, 1, 1) == "@") ? $2 : $1
+      if (owner[app] == want) {
+        # One blank line after the header and between apps, as
+        # render-app-roles.sh writes them.
+        if (!body || gap) { print "" }
+        body = 1; gap = 0
+        print
+      } else {
+        gap = 0
+      }
+    }
+  ' "$all_roles" "$all_roles" > "$(gateway_dir "$g")/app-roles.tsv.tmp"
+  mv "$(gateway_dir "$g")/app-roles.tsv.tmp" "$(gateway_dir "$g")/app-roles.tsv"
+done
 
 {
   printf '# Generated by scaffold/docker/render-caddy-routes.sh; do not edit.\n\n'
@@ -474,13 +711,22 @@ mv "$routes_file.tmp" "$routes_file"
 # --- member-readers.tsv: the groups each app may read from the gateway ---------
 # Written even when no app reads members, so the auth service's bind mount
 # always names a file (Docker would otherwise create a directory there).
-{
-  printf '# Generated by scaffold/docker/render-caddy-routes.sh; do not edit.\n'
-  printf '# Groups each app may read from the gateway members endpoint, one\n'
-  printf '# "app<TAB>group" per line, from each app'\''s scaffold-members markers.\n'
-  printf '%s' "$member_rows" | sort -u
-} > "$members_file.tmp"
-mv "$members_file.tmp" "$members_file"
+# Each gateway's file holds the rows of the apps that read from it.
+for g in "${gateways[@]}"; do
+  gw_rows=""
+  while IFS=$'\t' read -r app group; do
+    [[ -n "$app" ]] || continue
+    [[ "$(member_gateway_of "$app")" == "$g" ]] && gw_rows+="$app"$'\t'"$group"$'\n'
+  done <<<"$member_rows"
+  readers="$(gateway_dir "$g")/member-readers.tsv"
+  {
+    printf '# Generated by scaffold/docker/render-caddy-routes.sh; do not edit.\n'
+    printf '# Groups each app may read from the gateway members endpoint, one\n'
+    printf '# "app<TAB>group" per line, from each app'\''s scaffold-members markers.\n'
+    printf '%s' "$gw_rows" | sort -u
+  } > "$readers.tmp"
+  mv "$readers.tmp" "$readers"
+done
 
 # --- networks.yml: one private proxy network per enabled app ------------------
 is_members_app() {
@@ -509,12 +755,17 @@ is_members_app() {
     for app in "${enabled_apps[@]}"; do
       printf '  %s:\n' "$app"
       printf '    networks:\n'
-      if [[ "$app" == auth && ${#members_apps[@]} -gt 0 ]]; then
+      gw_members=()
+      for m in "${members_apps[@]+"${members_apps[@]}"}"; do
+        [[ "$(member_gateway_of "$m")" == "$app" ]] && gw_members+=("$m")
+      done
+      if [[ ${#gw_members[@]} -gt 0 ]]; then
         # On each members network the gateway answers to auth-members: it
         # binds its members listener (:8081) only to the addresses that name
-        # resolves to, and its public :8080 refuses connections on them.
-        printf '      auth_proxy: {}\n'
-        for m in "${members_apps[@]}"; do
+        # resolves to, and its public :8080 refuses connections on them. A
+        # gateway joins only the members networks of its own apps.
+        printf '      %s_proxy: {}\n' "$app"
+        for m in "${gw_members[@]}"; do
           printf '      %s_members:\n        aliases:\n          - auth-members\n' "$m"
         done
         continue
@@ -600,9 +851,23 @@ rm -f "$out_dir/route-groups.tsv"
   fi
 } > "$access_file.tmp"
 mv "$access_file.tmp" "$access_file"
+# A second gateway's admin pages show only its own sites: it gets a copy of
+# the table holding them alone. The table above stays whole, for apps/auth
+# and for the deploy probes, which check every site.
+for g in "${gateways[@]}"; do
+  [[ "$g" == auth ]] && continue
+  awk -F'\t' -v gw_map="$gateway_map" -v gw_default=auth -v want="$g" "$gateway_awk"'
+    /^#/ { print; next }
+    gw_site($1) == want { print }
+  ' "$access_file" > "$(gateway_dir "$g")/route-access.tsv.tmp"
+  mv "$(gateway_dir "$g")/route-access.tsv.tmp" "$(gateway_dir "$g")/route-access.tsv"
+done
 
 echo "Rendered $routes_file"
 echo "Rendered $networks_file"
 echo "Rendered $access_file"
-echo "Rendered $roles_file"
-echo "Rendered $members_file"
+for g in "${gateways[@]}"; do
+  echo "Rendered $(gateway_dir "$g")/app-roles.tsv"
+  echo "Rendered $(gateway_dir "$g")/member-readers.tsv"
+  [[ "$g" == auth ]] || echo "Rendered $(gateway_dir "$g")/route-access.tsv"
+done

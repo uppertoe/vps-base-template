@@ -55,8 +55,9 @@ jobs:
             detect --source=/repo --config=/repo/.gitleaks.toml --redact -v
 
       # The gateway suite tests apps/auth/auth.caddy at gateway_ref, so it
-      # needs to run only when one of those, the CI caller or the scaffold
-      # changes. Anything this step cannot work out runs the suite.
+      # needs to run only when one of those, a second gateway's folder
+      # (apps/auth-<name>), the CI caller or the scaffold changes. Anything
+      # this step cannot work out runs the suite.
       - name: Decide whether the gateway suite needs to run
         id: changes
         env:
@@ -73,7 +74,7 @@ jobs:
           if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] \
              && git cat-file -e "$base^{commit}" 2>/dev/null \
              && files="$(git diff --name-only "$range")"; then
-            if printf '%s\n' "$files" | grep -qE '^(apps/auth/|\.scaffold-server\.yml$|\.github/workflows/ci\.yml$|scaffold$)'; then
+            if printf '%s\n' "$files" | grep -qE '^(apps/auth(-[^/]+)?/|\.scaffold-server\.yml$|\.github/workflows/ci\.yml$|scaffold$)'; then
               changed=true
             else
               changed=false

@@ -254,16 +254,22 @@ header "Auth"
 # printed. sudo docker works in both access modes (docs/05): the deploy
 # account holds full sudo in the default mode and the admin account in
 # restricted mode.
-if remote "grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose\\.ya?ml[[:space:]]*\$' /opt/deploy/docker-compose.yml" >/dev/null 2>&1; then
-  pass "Sign-in gateway (apps/auth) is included in docker-compose.yml"
-  auth_container="$(remote "sudo docker ps --filter label=com.docker.compose.service=auth --filter status=running -q | head -n1" 2>/dev/null || true)"
-  if [[ "$auth_container" =~ ^[0-9a-f]{12,64}$ ]]; then
-    pass "Gateway container is running"
-    check_remote "Administrators take a second step at the admin door (TOTP_ENABLED=true in the running gateway)" \
-      "sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $auth_container | grep -qiE '^TOTP_ENABLED=(true|t|1)\$'"
-  else
-    fail "Gateway container is running (no running container carries the compose service label auth)"
-  fi
+# A server may run a second gateway, apps/auth-<name> (docs/07); each one
+# included is checked the same way.
+gateways="$(remote "grep -oE '^[[:space:]]*-[[:space:]]*apps/auth(-[a-z0-9][a-z0-9-]*)?/docker-compose\\.ya?ml[[:space:]]*\$' /opt/deploy/docker-compose.yml | sed -E 's|.*apps/([^/]+)/.*|\\1|'" 2>/dev/null || true)"
+if [[ -n "$gateways" ]]; then
+  while IFS= read -r gw; do
+    [[ "$gw" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]] || continue
+    pass "Sign-in gateway (apps/$gw) is included in docker-compose.yml"
+    auth_container="$(remote "sudo docker ps --filter label=com.docker.compose.service=$gw --filter status=running -q | head -n1" 2>/dev/null || true)"
+    if [[ "$auth_container" =~ ^[0-9a-f]{12,64}$ ]]; then
+      pass "Gateway container $gw is running"
+      check_remote "Administrators take a second step at the admin door (TOTP_ENABLED=true in the running gateway $gw)" \
+        "sudo docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' $auth_container | grep -qiE '^TOTP_ENABLED=(true|t|1)\$'"
+    else
+      fail "Gateway container $gw is running (no running container carries the compose service label $gw)"
+    fi
+  done <<<"$gateways"
 else
   warn "Sign-in gateway (apps/auth) is not included in docker-compose.yml; the admin second-step check does not apply"
 fi

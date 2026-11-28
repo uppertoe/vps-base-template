@@ -318,6 +318,25 @@ def main():
         print("[FAIL] static members network: the gateway counted as a peer app")
     else:
         print("[OK] static members network: the gateway is not a peer app")
+    # A second gateway (apps/auth-<name>) is not a peer app on its own apps'
+    # members networks either; an ordinary app there still is.
+    second = cch.inspected_from_compose(compose_cfg(
+        app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),
+        **{"auth-markbot": dict(HARDENED, networks={"auth-markbot_proxy": None, "app_members": {"aliases": ["auth-members"]}})},
+    ), "ci")
+    second["ci-caddy-1"]["NetworkSettings"]["Networks"]["auth-markbot_proxy"] = {}
+    peer = cch.inspected_from_compose(compose_cfg(
+        app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),
+        other=dict(HARDENED, networks={"other_proxy": None, "app_members": None}),
+    ), "ci")
+    if cch.network_controls(second)["ci-app-1"]["internal_network_isolated"] is not True:
+        fails += 1
+        print("[FAIL] static members network: a second gateway counted as a peer app")
+    elif cch.network_controls(peer)["ci-app-1"]["internal_network_isolated"] is True:
+        fails += 1
+        print("[FAIL] static members network: an ordinary app on the members network was not counted")
+    else:
+        print("[OK] static members network: a second gateway is not a peer app; an ordinary app is")
 
     for name, container, key, want in CASES:
         got = cch.evaluate(container)[key]
@@ -327,7 +346,7 @@ def main():
         else:
             print(f"[OK] {name}: {key}={got}")
 
-    total = len(CASES) + 2
+    total = len(CASES) + 3
     for name, _, key, _ in STATIC_CASES:
         total += len(cch.CONTROLS + cch.TIER_CONTROLS + cch.WEB_CONTROLS) if key is None else 1
     for name, container, want in WEB_CASES:

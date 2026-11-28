@@ -5,7 +5,8 @@
 #   bash scaffold/docker/check-routes.sh [options] DOMAIN [MANIFEST]
 #
 #   DOMAIN     the value of {$DOMAIN} in the manifest's hosts (example.org)
-#   MANIFEST   the rendered manifest (default .generated/caddy/app-roles.tsv)
+#   MANIFEST   the rendered manifest (default .generated/caddy/app-roles.tsv,
+#              or the --gateway's own)
 #
 #   --connect HOST[:PORT]  send every request to this address instead of the
 #                          one DNS gives, keeping the host name for TLS and
@@ -16,6 +17,8 @@
 #   --auth-host HOST       the gateway's sign-in host (default auth.DOMAIN,
 #                          the scaffold's auth.{$DOMAIN}); only a redirect to
 #                          /login on this host counts as sent to sign in
+#   --gateway SERVICE      check a second gateway's apps (apps/auth-<name>,
+#                          docs/07): reads .generated/caddy/SERVICE/app-roles.tsv
 #
 # For every app in the manifest, on every host it names, the script asks for
 # one path per pattern: the path itself for an exact pattern, a path below a
@@ -49,15 +52,16 @@
 # as served without sign-in.
 set -euo pipefail
 
-usage() { sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '4,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
-connect=""; insecure=0; scheme=https; auth_host=""
+connect=""; insecure=0; scheme=https; auth_host=""; gateway=auth
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --connect) connect="${2:?--connect needs HOST[:PORT]}"; shift 2 ;;
     --insecure) insecure=1; shift ;;
     --scheme) scheme="${2:?--scheme needs http or https}"; shift 2 ;;
     --auth-host) auth_host="${2:?--auth-host needs HOST}"; shift 2 ;;
+    --gateway) gateway="${2:?--gateway needs SERVICE}"; shift 2 ;;
     -h|--help) usage ;;
     -*) echo "check-routes: unknown option $1" >&2; usage ;;
     *) break ;;
@@ -66,7 +70,12 @@ done
 [[ $# -ge 1 && $# -le 2 ]] || usage
 domain="$1"
 auth_host="$(printf '%s' "${auth_host:-auth.$domain}" | tr '[:upper:]' '[:lower:]')"
-manifest="${2:-.generated/caddy/app-roles.tsv}"
+[[ "$gateway" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]] || { echo "check-routes: --gateway takes auth or auth-<name>" >&2; exit 2; }
+if [[ "$gateway" == auth ]]; then
+  manifest="${2:-.generated/caddy/app-roles.tsv}"
+else
+  manifest="${2:-.generated/caddy/$gateway/app-roles.tsv}"
+fi
 [[ "$scheme" == http || "$scheme" == https ]] || usage
 [[ -f "$manifest" ]] || { echo "check-routes: no manifest at $manifest" >&2; exit 2; }
 command -v curl >/dev/null 2>&1 || { echo "check-routes: curl is not installed" >&2; exit 2; }

@@ -369,8 +369,15 @@ other site with `apps/auth`. It writes `vars scaffold_gateway <service>:8080`
 into every site block, and the guard snippets send their check to
 `{vars.scaffold_gateway}`, so a guard always asks the gateway of its own site.
 A site that names no gateway admits nobody. A host written with a
-placeholder, such as `{$DOMAIN}`, always belongs to `apps/auth`, so the sites
-of a second gateway are written out in full.
+placeholder, such as `{$DOMAIN}`, always belongs to `apps/auth`, because the
+renderer reads the snippet and not the server's `.env`. The sites of a second
+gateway are therefore written out in full. This matters most where `DOMAIN` is
+itself one of a second gateway's domains, as on a server whose `.env` sets
+`DOMAIN=mark-bot.org` beside an `auth-markbot` gateway for mark-bot.org: a
+guarded `x.{$DOMAIN}` site there would ask `apps/auth`, the other domain's
+gateway, which knows none of its people and refuses them all. Write such a
+site as `x.mark-bot.org`, and check `.generated/caddy/auth-markbot/app-roles.tsv`
+to see that the gateway lists it.
 
 Each gateway receives the manifest, member readers and access table of its
 own apps alone. `apps/auth` keeps the files in `.generated/caddy/`, and a

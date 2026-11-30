@@ -604,10 +604,43 @@
       ExecStartPost=/usr/local/bin/aide-fail-on-change
       MemoryHigh={{ baseline_aide_memory_high }}
       CPUQuota={{ baseline_aide_cpu_quota }}
+      # CPUQuota caps the scan but does not rank it below the apps, so a
+      # request still waited behind AIDE for its share of the vCPU. The idle
+      # policies let any other runnable process go first.
+      Nice=19
+      CPUSchedulingPolicy=idle
+      IOSchedulingClass=idle
   notify: Reload systemd daemon
   when:
     - baseline_enable_aide | bool
     - baseline_cis_l2_audit_rules | bool
+
+# Move the packaged timer out of the working day (see
+# baseline_aide_check_schedule). The empty OnCalendar= clears the package's
+# 01:50 entry so the drop-in replaces it rather than adding a second run.
+- name: Ensure dailyaidecheck.timer drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/dailyaidecheck.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: baseline_enable_aide | bool
+
+- name: Schedule the daily AIDE check out of hours
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.timer.d/schedule.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ baseline_aide_check_schedule }}
+      RandomizedDelaySec={{ baseline_aide_check_random_delay }}
+  notify: Reload systemd daemon
+  when: baseline_enable_aide | bool
 
 # CIS L2: AIDE must monitor the audit tooling itself (aide_check_audit_tools).
 - name: Ensure AIDE monitors the audit tools
@@ -795,7 +828,8 @@
         [Service]
         Type=oneshot
         ExecStart=/usr/local/bin/aide-rebaseline
-        Nice=15
+        Nice=19
+        CPUSchedulingPolicy=idle
         IOSchedulingClass=idle
         # A whole-host scan peaked at 330-690 MB on a 2 GB box. MemoryHigh
         # makes it reclaim its own page cache rather than push others into

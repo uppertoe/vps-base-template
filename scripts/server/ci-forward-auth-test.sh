@@ -19,6 +19,9 @@
 #      spoofed identity header does not bypass that.
 #   4. A session cookie the auth service renews reaches the browser.
 #   5. Path scoping works: a public path is not gated.
+#   6. Where the guard asks {vars.scaffold_gateway} (docs/07, a second
+#      gateway), each site's guard asks the gateway the renderer names on that
+#      site, and a site that names none admits nobody.
 #
 # Caddy is the image pinned in scaffold/docker/caddy.base.yml, so the test
 # runs the Caddy the servers run; the header-echo backend is pinned by digest
@@ -38,7 +41,7 @@ GW_PORT=18091
 WORK=""
 
 cleanup() {
-  docker rm -f fa-ci-gw fa-ci-auth fa-ci-whoami >/dev/null 2>&1 || true
+  docker rm -f fa-ci-gw fa-ci-auth fa-ci-auth2 fa-ci-whoami >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   [ -n "$WORK" ] && rm -rf "$WORK"
   return 0
@@ -112,7 +115,22 @@ cat > "$WORK/auth.Caddyfile" <<'EOF'
 }
 EOF
 
-# Gateway imports the REAL (role) snippet and uses it to guard /admin/*.
+# A second mock gateway, which admits everyone as a person of its own, for
+# the per-site gateway check (6).
+cat > "$WORK/auth2.Caddyfile" <<'EOF'
+{
+	admin off
+	auto_https off
+}
+:8080 {
+	header Remote-User second@example.net
+	respond 200
+}
+EOF
+
+# Gateway imports the REAL (role) snippet and uses it to guard /admin/*. Each
+# site names its gateway as the renderer does (render-caddy-routes.sh), which
+# a snippet that still names auth:8080 ignores.
 cat > "$WORK/gw.Caddyfile" <<'EOF'
 {
 	admin off
@@ -120,11 +138,23 @@ cat > "$WORK/gw.Caddyfile" <<'EOF'
 }
 import /srv/auth.caddy
 http://fa.test {
+	vars scaffold_gateway auth:8080
 	handle /admin/* {
 		import role "app" "user" whoami:80
 	}
 	handle {
 		reverse_proxy whoami:80
+	}
+}
+http://fb.test {
+	vars scaffold_gateway auth2:8080
+	handle /admin/* {
+		import role "app" "user" whoami:80
+	}
+}
+http://fc.test {
+	handle /admin/* {
+		import role "app" "user" whoami:80
 	}
 }
 EOF
@@ -133,6 +163,8 @@ docker network create "$NET" >/dev/null
 docker run -d --name fa-ci-whoami --network "$NET" --network-alias whoami "$WHOAMI_IMAGE" >/dev/null
 docker run -d --name fa-ci-auth --network "$NET" --network-alias auth \
   -v "$WORK/auth.Caddyfile:/etc/caddy/Caddyfile:ro" "$CADDY_IMAGE" >/dev/null
+docker run -d --name fa-ci-auth2 --network "$NET" --network-alias auth2 \
+  -v "$WORK/auth2.Caddyfile:/etc/caddy/Caddyfile:ro" "$CADDY_IMAGE" >/dev/null
 docker run -d --name fa-ci-gw --network "$NET" -p "$GW_PORT:80" -e DOMAIN=example.com \
   -v "$WORK/gw.Caddyfile:/etc/caddy/Caddyfile:ro" \
   -v "$AUTH_CADDY:/srv/auth.caddy:ro" "$CADDY_IMAGE" >/dev/null
@@ -189,6 +221,20 @@ check "renewed Set-Cookie is forwarded"  "grep -qi '^set-cookie: vps_auth_sessio
 echo "5. public path is not gated"
 code="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: fa.test" "$base/")"
 check "public path returns 200"          "[ '$code' = 200 ]"
+
+if grep -q '{vars.scaffold_gateway}' "$AUTH_CADDY"; then
+  echo "6. each site's guard asks the gateway its site names"
+  # shellcheck disable=SC2034  # read by the checks, inside eval
+  body="$(curl -s -H "Host: fb.test" -H "Cookie: test_session=full" "$base/admin/x")"
+  check "fb.test asks its own gateway"     "grep -qi 'Remote-User: second@example.net' <<<\"\$body\""
+  # shellcheck disable=SC2034  # read by the checks, inside eval
+  body="$(curl -s -H "Host: fa.test" -H "Cookie: test_session=full" "$base/admin/x")"
+  check "fa.test still asks auth"          "grep -qi 'Remote-User: realuser@example.com' <<<\"\$body\""
+  code="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: fc.test" -H "Cookie: test_session=full" "$base/admin/x")"
+  check "a site naming no gateway admits nobody" "[ '$code' -ge 500 ]"
+else
+  echo "6. skipped: apps/auth/auth.caddy still names auth:8080 (one gateway)"
+fi
 
 if [ "$fail" = 0 ]; then
   echo "role guard security checks passed."

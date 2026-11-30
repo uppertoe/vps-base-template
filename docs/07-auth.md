@@ -14,7 +14,7 @@ with no credentials.
 
 ```
 browser ─▶ Caddy (app.example.com)
-              │  import role "app" "user" ─▶ GET auth:8080/verify, naming the app and role
+              │  import role "app" "user" ─▶ GET {vars.scaffold_gateway}/verify (auth:8080), naming the app and role
               │                        ├─ holds the role → 200 + Remote-User/Email/Roles → app
               │                        ├─ signed in, no role → the gateway's "no access" page
               │                        └─ no session    → 302 → auth.example.com/login
@@ -335,6 +335,84 @@ with `--auth-host`, for example `--auth-host auth.example.net`. Run the check fr
 gateway admits by itself, because a network assignment can grant a role
 without sign-in. The check does not yet sign in with each role, since that
 needs a test session the script cannot create.
+
+## A second gateway for another domain
+
+A server that hosts two unrelated websites, each managed by its own people,
+runs a gateway for each. Each gateway keeps its own sign-ins, admin pages,
+roles, settings, sender and access log, and neither can see the other's. A
+second gateway costs about 8 MB of memory and needs no change to the
+gateway's code.
+
+The second gateway is an app folder named `apps/auth-<name>/`, with the
+service named after the folder as for any app. Its snippet names the domains
+it serves and its own sign-in site:
+
+```caddy
+# apps/auth-markbot/auth-markbot.caddy
+# scaffold-gateway-domains: mark-bot.org
+# scaffold-lint: public -- the sign-in pages for mark-bot.org
+auth.mark-bot.org {
+	reverse_proxy auth-markbot:8080 {
+		header_up X-Forwarded-Proto https
+	}
+}
+```
+
+The snippet does not repeat the guard snippets: every site uses the one
+catalogue in `apps/auth/auth.caddy`, and app guards are written as usual,
+`import role "markbot" "teacher" markbot:8000`.
+
+The renderer places each site with the gateway whose domain covers its host
+(the domain itself or a subdomain, the longest domain winning), and every
+other site with `apps/auth`. It writes `vars scaffold_gateway <service>:8080`
+into every site block, and the guard snippets send their check to
+`{vars.scaffold_gateway}`, so a guard always asks the gateway of its own site.
+A site that names no gateway admits nobody. A host written with a
+placeholder, such as `{$DOMAIN}`, always belongs to `apps/auth`, so the sites
+of a second gateway are written out in full.
+
+Each gateway receives the manifest, member readers and access table of its
+own apps alone. `apps/auth` keeps the files in `.generated/caddy/`, and a
+second gateway's are written to `.generated/caddy/<service>/`, which its
+compose file mounts as `apps/auth` mounts its own:
+
+```yaml
+    volumes:
+      - ../../.generated/caddy/auth-markbot/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ../../.generated/caddy/auth-markbot/member-readers.tsv:/etc/vps-auth/member-readers.tsv:ro
+      - ../../.generated/caddy/auth-markbot/route-access.tsv:/etc/vps-auth/route-access.tsv:ro
+```
+
+The top-level `route-access.tsv` still lists every site on the server,
+because the deploy probes check each one, so the admin pages of `apps/auth`
+show the second gateway's sites as well. The server's operator runs
+`apps/auth`, so that table is theirs to see.
+
+Copy `apps/auth/docker-compose.yml` and `.env.example` into the new folder,
+rename the service, give it its own data volume and backup entry, and set its
+own `DOMAIN`, `AUTH_PUBLIC_URL`, `COOKIE_DOMAIN`, `SESSION_SECRET` and
+`ADMIN_EMAILS`. A gateway's cookie is scoped to its own domain, so the browser
+never sends one gateway's session to the other's sites.
+
+The renderer refuses:
+
+- a site whose hosts belong to two gateways;
+- a domain that two gateways claim, or a domain written with a placeholder;
+- the marker anywhere but in an `apps/auth-<name>/` folder;
+- a snippet that sets `scaffold_gateway` itself (reading
+  `{vars.scaffold_gateway}`, as a hand-written verify does, is allowed);
+- a guarded site, or an app that reads members, whose gateway is not
+  enabled; and
+- an enabled second gateway while `apps/auth/auth.caddy` still sends the
+  check to `auth:8080`.
+
+To check a second gateway's routes, pass its name and sign-in host:
+
+```bash
+bash scaffold/docker/check-routes.sh --gateway auth-markbot \
+  --auth-host auth.mark-bot.org --connect 127.0.0.1 mark-bot.org
+```
 
 ## Admin two-factor (default on)
 

@@ -69,6 +69,18 @@ if (( gateway_required )); then
   grep -qE '^  (# )?- apps/auth/docker-compose.yml$' docker-compose.yml \
     || fail "docker-compose.yml must list apps/auth/docker-compose.yml (live or commented)"
 fi
+# A second gateway (apps/auth-<name> naming its domains, docs/07) needs the
+# same scaffolding as any app, and the guard catalogue must then ask the
+# gateway of each site.
+for gw_snippet in apps/auth-*/*.caddy; do
+  [[ -f "$gw_snippet" ]] || continue
+  grep -qE '^[[:space:]]*#[[:space:]]*scaffold-gateway-domains:' "$gw_snippet" || continue
+  gw_dir="$(dirname "$gw_snippet")"
+  require_file "$gw_dir/docker-compose.yml"
+  require_file "$gw_dir/.env.example"
+  grep -q 'reverse_proxy {vars.scaffold_gateway}' apps/auth/auth.caddy 2>/dev/null \
+    || fail "$gw_dir is a second gateway, so apps/auth/auth.caddy must send the guards' check to {vars.scaffold_gateway} (scaffold/UPGRADING.md)"
+done
 require_contains ".env.example" "DOMAIN=myserver.example.com"
 require_contains "Caddyfile.local" "    local_certs"
 require_contains "docker-compose.override.yml.example" "      - ./Caddyfile.local:/etc/caddy/Caddyfile:ro"

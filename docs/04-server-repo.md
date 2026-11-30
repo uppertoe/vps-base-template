@@ -237,8 +237,9 @@ renderer refuses any other name, a marker that names no group, and the base
 roles `admin`, `user` and `guest` in any case.
 
 The renderer then gives the app an internal network, `<app>_members`, which
-only the gateway and that app join, so the app reaches `http://auth:8081`
-and no other app can. Never put an app on `auth_proxy`, and never publish
+only the gateway and that app join. On that network the gateway answers as
+`auth-members`, so the app reaches `http://auth-members:8081` and no other
+app can. Never put an app on `auth_proxy`, and never publish
 port 8081. The compose audit accepts the gateway on each `*_members` network
 and fails a second app on one.
 
@@ -254,13 +255,19 @@ of readers once `apps/auth/docker-compose.yml` mounts it:
       - ../../.generated/caddy/member-readers.tsv:/etc/vps-auth/member-readers.tsv:ro
 ```
 
+An app whose sites belong to a second gateway (docs/07, "A second gateway
+for another domain") reads from that gateway instead: its row is written to
+`.generated/caddy/<gateway>/member-readers.tsv`, its members network joins
+that gateway, which answers there as `auth-members` too, and its token goes
+in that gateway's `.env`.
+
 The only secret for each app is its token. Put it in `apps/auth/.env`:
 
     MEMBER_READER_TOKEN_<APP>=<openssl rand -hex 32>   # the app's name upper-cased, - as _
 
 and the same value in `apps/<app>/.env`:
 
-    GATEWAY_MEMBERS_URL=http://auth:8081
+    GATEWAY_MEMBERS_URL=http://auth-members:8081
     GATEWAY_MEMBERS_TOKEN=<the same token>
 
 The gateway still accepts `MEMBER_READERS=<app>=<group>,<group>` in

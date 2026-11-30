@@ -112,6 +112,17 @@ baseline_aide_memory_high: 384M
 baseline_audit_backlog_limit: 16384
 baseline_aide_cpu_quota: 60%
 
+# When the daily AIDE check starts (systemd OnCalendar, UTC), plus a random
+# delay of up to baseline_aide_check_random_delay. Ubuntu's packaged timer
+# starts at 01:50 UTC plus up to two hours, which is 12:50-14:50 AEDT, so on
+# a single vCPU the 40-60 minute scan slowed every app during the Melbourne
+# working day (seen on prod-rch-vps 2026-11-30: 14 s page loads). 14:30 UTC
+# is 01:30 AEDT / 00:30 AEST, and even a slow scan, after the up-to-30-minute
+# wait for a pending re-baseline, finishes before the 17:00 UTC reboot
+# window. Override per instance if the service serves a different region.
+baseline_aide_check_schedule: "*-*-* 14:30:00"
+baseline_aide_check_random_delay: 30min
+
 baseline_aide_exclude_paths:
   - /run
   - /tmp

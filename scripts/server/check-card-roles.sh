@@ -12,9 +12,10 @@
 #
 #   - a path that a card role decides now, which at the base was decided by
 #     an ordinary role other than user (or lies under or over such a path),
-#     is refused: those pages would open to every ordinary role. This covers
-#     flipping a role, renaming one, and moving a section under an existing
-#     card role. A section that user decided may move to a card role, since
+#     is refused: those pages would open to every ordinary role. Private
+#     paths are matched by app and by host, so this covers flipping a role,
+#     renaming one, moving a section under an existing card role, renaming
+#     the app, and another app on the same host taking the paths. A section that user decided may move to a card role, since
 #     every ordinary role still reaches it;
 #   - a card role new in this change is reported, with its paths, for a
 #     reviewer;
@@ -31,10 +32,19 @@ ROOT_DIR="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}
 cd "$ROOT_DIR"
 base="${1:?usage: check-card-roles.sh <base-commit>}"
 
+if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+  echo "::error title=Card role check::The base commit ${base} is not in this checkout, so card roles cannot be compared with it. Check out with full history (fetch-depth: 0)."
+  exit 1
+fi
+# A server adopting the gateway has no manifest at the base: nothing was
+# private, so every card role is new and only warns.
 manifests_at_base() {
-  git ls-tree -r --name-only "$base" -- .generated/caddy 2>/dev/null \
-    | grep -E '^\.generated/caddy/([^/]+/)?app-roles\.tsv$' \
-    | while IFS= read -r f; do git show "$base:$f"; echo; done
+  local files f
+  files="$(git ls-tree -r --name-only "$base" -- .generated/caddy | grep -E '^\.generated/caddy/([^/]+/)?app-roles\.tsv$' || true)"
+  while IFS= read -r f; do
+    [[ -n "$f" ]] || continue
+    git show "$base:$f"; echo
+  done <<<"$files"
 }
 manifests_now() {
   shopt -s nullglob
@@ -49,8 +59,8 @@ BASE_TEXT="$base_text" HEAD_TEXT="$head_text" python3 -I - <<'PY'
 import os, sys
 
 def parse(text):
-    """Per app: ordinary roles declared, card roles, and (pattern, role) decisions."""
-    declared, cards, paths = {}, {}, {}
+    """Per app: roles declared, card roles, (pattern, role) decisions, and hosts."""
+    declared, cards, paths, hosts = {}, {}, {}, {}
     for line in text.splitlines():
         if not line or line.startswith("#"):
             continue
@@ -63,7 +73,9 @@ def parse(text):
                     paths.setdefault(f[1], []).append((p, f[3]))
         elif not f[0].startswith("@") and len(f) >= 2:
             declared.setdefault(f[0], set()).add(f[1])
-    return declared, cards, paths
+            if len(f) >= 4:
+                hosts.setdefault(f[0], set()).update(h.strip().lower() for h in f[3].split(",") if h.strip())
+    return declared, cards, paths, hosts
 
 def overlap(a, b):
     """Whether two manifest patterns can match a common path (as the renderer
@@ -82,20 +94,32 @@ def overlap(a, b):
         return b.startswith(pa)
     return pa.startswith(pb) or pb.startswith(pa)
 
-_, base_cards, base_paths = parse(os.environ["BASE_TEXT"])
-_, head_cards, head_paths = parse(os.environ["HEAD_TEXT"])
+_, base_cards, base_paths, base_hosts = parse(os.environ["BASE_TEXT"])
+_, head_cards, head_paths, head_hosts = parse(os.environ["HEAD_TEXT"])
+
+# Every pattern private at the base: decided by a role other than user that
+# was not a card role. Kept with its app and that app's hosts, so a renamed
+# app or another app on the same host cannot take it over.
+private_at_base = [
+    (app, base_hosts.get(app, set()), p, r)
+    for app, decided in base_paths.items()
+    for (p, r) in decided
+    if r != "user" and r not in base_cards.get(app, set())
+]
 
 refused = False
 for app, decided in sorted(head_paths.items()):
     cards = head_cards.get(app, set())
     if not cards:
         continue
-    private = [(p, r) for (p, r) in base_paths.get(app, [])
-               if r != "user" and r not in base_cards.get(app, set())]
+    mine = head_hosts.get(app, set())
+    private = [(bapp, p, r) for (bapp, bhosts, p, r) in private_at_base
+               if bapp == app or (mine & bhosts)]
     for pattern, role in decided:
         if role not in cards:
             continue
-        hits = sorted({f"{p} ({r})" for (p, r) in private if overlap(pattern, p)})
+        hits = sorted({f"{p} ({r}" + ("" if bapp == app else f" of app {bapp} on the same host") + ")"
+                       for (bapp, p, r) in private if overlap(pattern, p)})
         if hits:
             refused = True
             print(f"::error title=Private pages opened to every role::app {app}: path {pattern} "

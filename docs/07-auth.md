@@ -133,8 +133,9 @@ lines just above the site address or inside the site block.
   together. A path that a card role decides now, but that an ordinary role
   other than `user` decided at the base (or that lies under or over such a
   path), fails, however the change is made: flipping a role, renaming one,
-  moving a section under an existing card role, or moving the app to
-  another gateway. A section that `user` decided may move to a card role,
+  moving a section under an existing card role, moving the app to another
+  gateway, renaming the app, or another app on the same host taking the
+  paths. Private paths are matched by app and by host. A section that `user` decided may move to a card role,
   since every ordinary role still reaches it. A new card role is flagged
   with its paths for the reviewer, and a removed one passes. The check runs
   on pull requests, so a server repo should take every change through one.

@@ -66,5 +66,32 @@ expect_warn "a new card role on new paths warns with its paths" 'gains the card 
 sed -i.bak "/^@card-role${T}app${T}emergency\$/d" "$main"; rm -f "$main.bak"
 expect_pass "removing a card role passes"
 
+sed -i.bak "s|^app${T}|newapp${T}|; s|^@path${T}app${T}|@path${T}newapp${T}|; s|^@card-role${T}app${T}|@card-role${T}newapp${T}|" "$main"; rm -f "$main.bak"
+printf '@card-role\tnewapp\tadmin\n' >> "$main"
+expect_refused "renaming the app while flipping admin is refused" 'path /admin/\* is now decided by card role admin'
+
+printf 'other\tuser\tUser\th\nother\tcards\tCards\th\n@path\tother\t/admin/*\tcards\n@card-role\tother\tcards\n' >> "$main"
+expect_refused "another app on the same host taking /admin/* is refused" 'admin of app app on the same host'
+
+printf 'other\tuser\tUser\telsewhere\nother\tcards\tCards\telsewhere\n@path\tother\t/admin/*\tcards\n@card-role\tother\tcards\n' >> "$main"
+expect_warn "another app's card role on a different host only warns" 'gains the card role cards'
+
+# A server adopting the gateway: no manifest at the base.
+empty="$(mktemp -d)"; git init -q "$empty"
+git -C "$empty" -c user.email=t@example.org -c user.name=t commit -q --allow-empty -m empty
+ebase="$(git -C "$empty" rev-parse HEAD)"
+mkdir -p "$empty/.generated/caddy"; cp "$main" "$empty/.generated/caddy/app-roles.tsv"
+if SERVER_ROOT="$empty" bash "$checker" "$ebase" > "$work/out" 2>&1 && grep -q 'gains the card role emergency' "$work/out"; then
+  pass "an empty base passes, with warnings"
+else
+  fail "an empty base"; cat "$work/out" >&2
+fi
+if ! SERVER_ROOT="$empty" bash "$checker" 0123456789abcdef0123456789abcdef01234567 > "$work/out" 2>&1 && grep -q 'is not in this checkout' "$work/out"; then
+  pass "an unknown base fails with a message"
+else
+  fail "an unknown base"; cat "$work/out" >&2
+fi
+rm -rf "$empty"
+
 if (( failures )); then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "all check-card-roles checks passed"

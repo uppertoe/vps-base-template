@@ -35,6 +35,7 @@
 #   @path  app  patterns  role        paths that need role
 #   @open  app  patterns  reason      paths open by design, and why
 #   @card-page  app  path  label      a page a break-glass card may open
+#   @card-role  app  role             a role only break-glass cards hold
 #
 # The snippet declares what the app is with markers on comment lines just
 # above the site address or inside the site block:
@@ -43,6 +44,17 @@
 #   # scaffold-app-label: "Fellowship enquiries"
 #   # scaffold-roles: admin "Administrator" editor "Editor"
 #   # scaffold-card-pages: /enquiry "Your enquiry" /status "Status"
+#   # scaffold-card-roles: emergency
+#
+# A card role is one of the app's declared roles that only a break-glass card
+# can hold; the gateway never gives it to a person, list, group, network or
+# guest. A path guarded by a card role admits the card and anyone holding one
+# of the app's ordinary roles; a path guarded by the user role admits a User
+# card too, and a path guarded by any other role admits that role only. A card
+# role may guard pages or whole sections; the overlap rule keeps its paths
+# apart from every other role's, and CI refuses a role that was ordinary in
+# the base becoming a card role (scripts/server/check-card-roles.sh), which
+# would open its pages to every ordinary role.
 #
 # The app marker is optional, and when present must name the guards' app.
 #
@@ -71,7 +83,9 @@
 # a role gate at the top level is the one exception, and decides "*"); an
 # open-path marker at the top level of the site; an open-path
 # marker on a catch-all handle that lists anything but the whole site (see
-# below); a card page that a user-guarded path does not decide;
+# below); a card page that neither a user-guarded nor a card-role-guarded
+# path decides; a card role that is not declared, or is "user"; a path with
+# an empty, "." or ".." segment;
 # an app with role guards but none for the user role; a path the manifest
 # cannot express; a path declared twice; two handles whose paths overlap
 # (ignoring case) but that decide differently, because Caddy does not always
@@ -119,6 +133,9 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
     function valid_pattern(s,    t) {
       if (s == "*") { return 1 }
       t = s; sub(/\*$/, "", t)
+      # Normal paths only: no empty, "." or ".." segment, which Caddy never
+      # matches as written, so such a pattern would say nothing true.
+      if (t ~ /\/\// || t ~ /\/\.\.?(\/|$)/) { return 0 }
       return substr(s, 1, 1) == "/" && t !~ /\*/ && s !~ /[[:cntrl:][:space:]]/
     }
     # Pairs of <token> "<label>", as in the roles and card-pages markers.
@@ -158,6 +175,18 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         if (cnt <= 0) { err(FILENAME, n, "the marker must read: # scaffold-card-pages: <path> \"<Label>\" ..."); return }
         for (k = 1; k <= cnt; k++) { ncards++; card_path[ncards] = nm[k]; card_label[ncards] = lb[k]; card_line[ncards] = n }
         has_marker = 1; if (!marker_line) { marker_line = n }
+      } else if (trimmed ~ /scaffold-card-roles:/) {
+        text = trimmed; sub(/.*scaffold-card-roles:/, "", text)
+        sub(/^[[:space:]]+/, "", text); sub(/[[:space:]]+$/, "", text)
+        cnt = split(text, nm, /[[:space:]]+/)
+        if (text == "" || cnt <= 0) { err(FILENAME, n, "the marker must read: # scaffold-card-roles: <role> ..."); return }
+        for (k = 1; k <= cnt; k++) {
+          if (!valid_name(nm[k])) { err(FILENAME, n, "card role \"" nm[k] "\" must be lower-case letters, digits, - or _"); continue }
+          if (nm[k] == "user") { err(FILENAME, n, "the user role cannot be a card role: a card may hold the user role, but people hold it too"); continue }
+          if (nm[k] in card_role) { err(FILENAME, n, "card role \"" nm[k] "\" is named twice"); continue }
+          card_role[nm[k]] = n; ncardroles++; card_role_order[ncardroles] = nm[k]
+        }
+        has_marker = 1; if (!marker_line) { marker_line = n }
       } else if (trimmed ~ /scaffold-app:/) {
         text = trimmed; sub(/.*scaffold-app:[[:space:]]*/, "", text); sub(/[[:space:]]+$/, "", text)
         if (!valid_name(text)) { err(FILENAME, n, "the marker must read: # scaffold-app: <app>, with the app name in lower-case letters, digits, - or _"); return }
@@ -172,10 +201,11 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         has_marker = 1; if (!marker_line) { marker_line = n }
       }
     }
-    function is_app_marker(t) { return t ~ /scaffold-(app|roles|card-pages|app-label):/ }
+    function is_app_marker(t) { return t ~ /scaffold-(app|roles|card-pages|card-roles|app-label):/ }
     function reset_site(    k) {
       split("", role_label); split("", role_order); nroles = 0
       split("", card_path); split("", card_label); split("", card_line); ncards = 0
+      split("", card_role); split("", card_role_order); ncardroles = 0
       split("", mkind); split("", mpats)
       split("", h_line); split("", h_spec); split("", h_open); split("", h_reason); split("", h_mpaths); split("", h_nested)
       split("", h_app); split("", h_role); split("", h_guard_line); nh = 0
@@ -420,14 +450,23 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         }
         for (i = 1; i < k; i++) { if (card_path[i] == card_path[k]) { err(FILENAME, card_line[k], "card page " card_path[k] " is declared twice") } }
         d = decide(card_path[k])
-        if (d == 0 || l_kind[d] != "@path" || l_value[d] != "user") {
-          err(FILENAME, card_line[k], "card page " card_path[k] " is not under a path guarded by import role \"" app "\" \"user\"; a break-glass card holds only the user role" (d == 0 ? "" : (l_kind[d] == "@open" ? " (an open path decides it)" : " (the " l_value[d] " role decides it)")))
+        if (d == 0 || l_kind[d] != "@path" || (l_value[d] != "user" && !(l_value[d] in card_role))) {
+          err(FILENAME, card_line[k], "card page " card_path[k] " is not under a path guarded by import role \"" app "\" \"user\" or by a card role; a break-glass card holds only the user role or a card role" (d == 0 ? "" : (l_kind[d] == "@open" ? " (an open path decides it)" : " (the " l_value[d] " role decides it)")))
         }
+      }
+      # Card roles must be declared roles. Their paths stay apart from every
+      # other role by the overlap rule above; a role that was ordinary and
+      # becomes a card role is refused from history, by the CI step
+      # check-card-roles.sh, since one snippet cannot show it.
+      for (k = 1; k <= ncardroles; k++) {
+        q = card_role_order[k]
+        if (!(q in role_label)) { err(FILENAME, card_role[q], "card role \"" q "\" is not declared for app \"" app "\": declare it in # scaffold-roles: " q " \"<Label>\"") }
       }
       # The records.
       buf = records(app)
       for (i = 1; i <= nl; i++) { buf = buf l_kind[i] "\t" app "\t" l_pats[i] "\t" l_value[i] "\n" }
       for (k = 1; k <= ncards; k++) { buf = buf "@card-page\t" app "\t" card_path[k] "\t" card_label[k] "\n" }
+      for (k = 1; k <= ncardroles; k++) { buf = buf "@card-role\t" app "\t" card_role_order[k] "\n" }
       napps++; out[napps] = buf
     }
     # The role lines, @label and @source of the app this site declares.

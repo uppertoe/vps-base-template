@@ -94,6 +94,16 @@ jobs:
       - name: Check the shared files match the scaffold
         run: bash scaffold/scripts/server/check-server-files.sh
 
+      # A card role opens its paths to every ordinary role. One snippet cannot
+      # show whether a role was ordinary a moment ago, so this compares every
+      # gateway's manifest with the base: an ordinary role turned card role
+      # fails, and a new card role is flagged for the reviewer.
+      - name: Check break-glass card roles against the base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scaffold/scripts/server/check-card-roles.sh "$BASE"
+
       - name: Read this server's choices (.scaffold-server.yml)
         id: cfg
         run: |

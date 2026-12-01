@@ -113,7 +113,32 @@ lines just above the site address or inside the site block.
   capitals and `-` or `_` read as a space.
 - `# scaffold-card-pages: <path> "<Label>" ...` lists the pages a break-glass
   card for the app may open. Each must be an exact path that a `user` guard
-  decides, because a card holds only the user role.
+  or a card-role guard decides, because a card holds only the user role or
+  one of the app's card roles.
+- `# scaffold-card-roles: <role> ...` names roles that only break-glass cards
+  hold. Each must be declared in `scaffold-roles` and must not be `user`. A
+  card role guards the pages, or whole sections, that a card should read,
+  without the card holding the app's whole User role. Its paths may not
+  overlap any other role's.
+
+  | A path guarded by | admits |
+  |---|---|
+  | `user` | any ordinary role, and a User card; never a card role |
+  | a card role | that card role, and any ordinary role |
+  | any other role | that role only |
+
+  A card role opens its pages to every ordinary role, so server CI compares
+  each pull request with its base (`scripts/server/check-card-roles.sh`),
+  looking at who decides each path in every gateway's manifest taken
+  together. A path that a card role decides now, but that an ordinary role
+  other than `user` decided at the base (or that lies under or over such a
+  path), fails, however the change is made: flipping a role, renaming one,
+  moving a section under an existing card role, moving the app to another
+  gateway, renaming the app, or another app on the same host taking the
+  paths. Private paths are matched by app and by host. A section that `user` decided may move to a card role,
+  since every ordinary role still reaches it. A new card role is flagged
+  with its paths for the reviewer, and a removed one passes. The check runs
+  on pull requests, so a server repo should take every change through one.
 - `# scaffold-app: <app>` names the app. The marker is optional, and when
   present it must name the app that the site's guards name.
 

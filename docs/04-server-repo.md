@@ -217,26 +217,30 @@ and without the marker fails the render with the file and line of the block.
 
 ### Push to deploy for a first-party app
 
-Once an app is on the server, each push to its `main` can reach the server
-without anyone merging by hand. Three things make that happen:
+Once an app is on a server, each push to the app's `main` reaches the server
+in about fifteen minutes, with no one merging by hand:
 
-- **The server repo's `renovate.json5`** lists the app's image namespace in
-  the first-party group, which Renovate merges once CI passes.
-- **Every server repo and every app repo** that takes part holds the
-  repository secret `RENOVATE_DISPATCH_TOKEN`. The token is a fine-grained
-  token with Actions read/write on the fleet's Renovate runner and nothing
-  else; the runner's README describes it.
-- **The app's CI names its servers.** An app made from `vps-app-template`
-  sets `servers` in its `.github/workflows/ci.yml` (for example
-  `servers: anaes-data-lab/rch-server-image`) and passes the token to the
-  kit's workflow.
+1. The app's CI publishes the image and starts a Renovate "servers pass" on
+   the fleet's Renovate runner.
+2. Renovate runs on every repository with the GitHub topic `vps-server` and
+   updates the first-party digest pull request wherever the image is used.
+3. When CI passes on that pull request, Renovate Automerge
+   (`.github/workflows/renovate-automerge.yml`) merges it with this
+   repository's own token and starts Deploy Ping, and the server deploys.
 
-A push then runs as follows. The app's CI publishes the image and starts a
-Renovate run on each named server repo, and Renovate updates the server's
-first-party digest pull request. When the server's CI passes on that pull
-request, Renovate Merge Ping (`.github/workflows/renovate-merge-ping.yml`)
-starts another run, which merges it. Deploy Ping then deploys it. Without
-the token, each step waits for Renovate's daily run instead.
+Renovate Automerge also merges the third-party digest and scaffold bumps
+minutes after their checks pass, instead of at the next daily run. It merges
+only what Renovate marked for automerge, so `renovate.json5` still decides.
+
+Two things set this up, both once:
+
+- **A server** carries the GitHub topic `vps-server` on its repository, and
+  its `renovate.json5` lists the app's image namespace in the first-party
+  group.
+- **An app** holds the repository secret `RENOVATE_DISPATCH_TOKEN`, a
+  fine-grained token with Actions read/write on the Renovate runner and
+  nothing else (the runner's README describes it). Without it, new images
+  wait for Renovate's daily run.
 
 A static site built by the orchestrator does not use Renovate: its webhook
 rebuilds the site on every push, as `docs/DEPLOYING.md` in

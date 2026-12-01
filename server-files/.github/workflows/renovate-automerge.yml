@@ -1,0 +1,95 @@
+name: Renovate Automerge
+
+# Merge a Renovate pull request as soon as its checks pass, then deploy.
+#
+# Renovate merges only during one of its own runs, and GitHub's own
+# merge-when-green needs branch protection, which private repositories on the
+# free plan do not have. So this repository merges its own Renovate pull
+# requests: when CI or Container Security finishes on a Renovate branch, this
+# workflow merges the pull request if all of these hold:
+#   - Renovate opened it, from a branch of this repository;
+#   - Renovate marked it for automerge ("Automerge: Enabled" in its
+#     description), so the rules in renovate.json5 still decide what merges;
+#   - every check run and commit status on its head commit has finished and
+#     passed, and the head has not moved since;
+#   - main has not changed, since the pull request's base, any file the pull
+#     request also changes (otherwise the daily Renovate run deals with it).
+# A merge made with this repository's own token starts no other workflow, so
+# the workflow then starts Deploy Ping itself. Renovate's daily run remains
+# the backstop for anything this misses.
+#
+# Nothing from the pull request is checked out or run. The only values taken
+# from the triggering run are the branch name and head commit, which reach
+# the shell through env.
+
+on:
+  workflow_run:
+    workflows: ["CI", "Container Security"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: renovate-automerge-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    name: Merge when green
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'renovate/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # merge the pull request
+      pull-requests: write  # merge the pull request
+      checks: read          # read the head commit's check runs
+      statuses: read        # read the head commit's commit statuses
+      actions: write        # start Deploy Ping
+    steps:
+      - name: Merge if every condition holds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BOT: uppertoe-fleet-bot[bot]
+        shell: bash
+        run: |
+          set -euo pipefail
+          skip() { echo "Not merged: $*"; exit 0; }
+
+          pr="$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '.[0] // empty')"
+          [ -n "$pr" ] || skip "no open pull request for this branch"
+          number="$(jq -r .number <<<"$pr")"
+          [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] || skip "#$number was not opened by Renovate"
+          [ "$(jq -r .head.sha <<<"$pr")" = "$SHA" ] || skip "#$number has moved on since these checks ran"
+          jq -r '.body // ""' <<<"$pr" | grep -qF '**Automerge**: Enabled' || skip "#$number is not marked for automerge"
+
+          # Every check run on the head commit has finished and passed. This
+          # workflow's own run belongs to the base branch, so it is not among
+          # them.
+          runs="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs" --jq '.check_runs[] | [.status, (.conclusion // "")] | @tsv')"
+          [ -n "$runs" ] || skip "#$number has no check runs"
+          if ! awk -F'\t' '!($1 == "completed" && ($2 == "success" || $2 == "skipped" || $2 == "neutral")) { bad = 1 } END { exit bad }' <<<"$runs"; then
+            skip "#$number has a check that is still running or did not pass"
+          fi
+          # Commit statuses (such as Renovate's stability window), if any.
+          status="$(gh api "repos/$REPO/commits/$SHA/status" --jq 'if .total_count == 0 then "none" else .state end')"
+          case "$status" in none|success) ;; *) skip "#$number has a commit status of $status" ;; esac
+
+          # main must not have changed any file this pull request changes.
+          base="$(jq -r .base.sha <<<"$pr")"
+          moved="$(gh api "repos/$REPO/compare/$base...main" --jq '[.files[]?.filename] | .[]' | sort -u)"
+          mine="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[].filename' | sort -u)"
+          overlap="$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' "$mine") | grep -v '^$' || true)"
+          [ -z "$overlap" ] || skip "#$number changes files that main has changed since: $(tr '\n' ' ' <<<"$overlap")"
+
+          # The sha guard makes GitHub refuse the merge if the head moved.
+          gh api --method PUT "repos/$REPO/pulls/$number/merge" \
+            -f merge_method=squash -f sha="$SHA" >/dev/null
+          echo "Merged #$number."
+          gh workflow run deploy-ping.yml -R "$REPO" --ref main
+          echo "Started Deploy Ping."

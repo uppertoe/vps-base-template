@@ -33,6 +33,22 @@ of the actions, once.
 
 ---
 
+## 2026-12-01 — Renovate merges its pull requests once their checks pass
+
+Renovate merges a pull request only during one of its own runs, and only when
+the checks have already passed. When a run updates a digest PR, the checks
+start again, and the next run is a day later; by then the PR usually needs
+another update, so first-party image updates stopped merging from 10
+November. The new managed workflow
+`.github/workflows/renovate-merge-ping.yml` asks the fleet's Renovate runner
+for a run on this repository whenever CI or Container Security passes on a
+Renovate branch, and that run merges the PR. Deploy Ping then deploys it.
+
+**Operator actions:** add the repository secret `RENOVATE_DISPATCH_TOKEN`,
+the fine-grained token with Actions read/write on `uppertoe/renovate-runner`
+only (that repository's README describes it). Until the secret is set, the
+workflow does nothing and the daily run still merges.
+
 ## 2026-11-30 — The daily AIDE check runs overnight and gives way to the apps
 
 Ubuntu's packaged timer started the daily AIDE check between 12:50 and 14:50

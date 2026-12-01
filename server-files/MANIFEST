@@ -11,6 +11,7 @@ ref      .github/workflows/ci.yml
 ref      .github/workflows/container-security.yml
 ref      .github/workflows/secret-scan.yml
 exact    .github/workflows/deploy-ping.yml
+exact    .github/workflows/renovate-merge-ping.yml
 exact    .github/workflows/digest-freshness.yml
 exact    .github/workflows/maintenance-day.yml
 optional .github/workflows/codeql.yml

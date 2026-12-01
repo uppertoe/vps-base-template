@@ -1125,7 +1125,7 @@ render_case roles-card-role pass <<'EOF'
 # scaffold-card-roles: emergency
 # scaffold-card-pages: /handover "Handover"
 app.{$DOMAIN} {
-	handle /handover /handover/* {
+	handle /handover {
 		import role "app" "emergency" app:8080
 	}
 	handle {
@@ -1138,7 +1138,7 @@ app	emergency	Emergency card	app.{$DOMAIN}
 app	user	User	app.{$DOMAIN}
 @label	app	App
 @source	app	apps/app/app.caddy
-@path	app	/handover /handover/*	emergency
+@path	app	/handover	emergency
 @path	app	*	user
 @card-page	app	/handover	Handover
 @card-role	app	emergency
@@ -1166,13 +1166,52 @@ app.{$DOMAIN} {
 EOF
 # Marking the admin role as a card role would open the admin pages to every
 # ordinary role; the admin paths are not card pages, so it is refused.
-render_case roles-card-role-flips-admin fail 'is guarded by card role "admin", but it is not a card page or below one' <<'EOF'
+render_case roles-card-role-flips-admin fail 'is guarded by card role "admin", but it is not one of the card pages' <<'EOF'
 # scaffold-roles: admin "Administrator"
 # scaffold-card-roles: admin
 # scaffold-card-pages: /admin/status "Status"
 app.{$DOMAIN} {
 	handle /admin/* {
 		import role "app" "admin" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+# The review's bypasses: a card page at the root of the admin section must
+# not let the card role guard the section below it.
+render_case roles-card-role-admin-root fail 'path /admin/\* is guarded by card role "admin", but it is not one of the card pages' <<'EOF'
+# scaffold-roles: admin "Administrator"
+# scaffold-card-roles: admin
+# scaffold-card-pages: /admin "Admin"
+app.{$DOMAIN} {
+	handle /admin /admin/* {
+		import role "app" "admin" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+render_case roles-card-role-admin-slash fail 'path /admin/\* is guarded by card role "admin", but it is not one of the card pages' <<'EOF'
+# scaffold-roles: admin "Administrator"
+# scaffold-card-roles: admin
+# scaffold-card-pages: /admin/ "Admin"
+app.{$DOMAIN} {
+	handle /admin/* {
+		import role "app" "admin" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+# A path with a ".." segment never matches as written, so it is refused.
+render_case roles-non-normal-path fail 'cannot be written in the app-roles manifest' <<'EOF'
+app.{$DOMAIN} {
+	handle /e/../admin {
+		import role "app" "user" app:8080
 	}
 	handle {
 		import role "app" "user" app:8080

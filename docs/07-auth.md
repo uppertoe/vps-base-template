@@ -117,7 +117,7 @@ lines just above the site address or inside the site block.
   one of the app's card roles.
 - `# scaffold-card-roles: <role> ...` names roles that only break-glass cards
   hold. Each must be declared in `scaffold-roles` and must not be `user`. A
-  card role may guard only card pages and the paths below them, so that a
+  card role may guard only the exact card pages, never a subtree, so that a
   card can reach those pages without the app's whole User role.
 
   | A path guarded by | admits |
@@ -128,7 +128,8 @@ lines just above the site address or inside the site block.
 
   Marking an existing role as a card role would open its pages to every
   ordinary role, so the renderer refuses a card role that guards anything
-  but card pages, and CI flags every pull request that adds one for review.
+  but the exact card pages, and CI flags every pull request that adds one,
+  for any gateway, for review.
 - `# scaffold-app: <app>` names the app. The marker is optional, and when
   present it must name the app that the site's guards name.
 

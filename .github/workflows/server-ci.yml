@@ -102,7 +102,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          added="$(git diff "$BASE"...HEAD -- .generated/caddy/app-roles.tsv | grep '^+@card-role' || true)"
+          # Every gateway's manifest: a second gateway's is
+          # .generated/caddy/<gateway>/app-roles.tsv.
+          added="$(git diff "$BASE"...HEAD -- '.generated/caddy/app-roles.tsv' '.generated/caddy/*/app-roles.tsv' | grep '^+@card-role' || true)"
           if [ -n "$added" ]; then
             while IFS=$'\t' read -r _ app role; do
               echo "::warning title=Card role added::App ${app} gains the card role ${role}. Paths it guards open to every ordinary role of the app; check that each is a page a break-glass card should reach."

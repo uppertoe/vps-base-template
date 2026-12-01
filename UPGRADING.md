@@ -40,7 +40,8 @@ A snippet may now name roles that only break-glass cards hold, with
 should reach with them, instead of giving a card the app's whole User role
 (docs/07). The renderer writes `@card-role` lines to the app-roles manifest
 and refuses a card role that is undeclared, is `user`, or guards anything but
-card pages. CI warns on every pull request that adds a card role.
+the exact card pages. It also refuses any path with an empty, "." or ".."
+segment. CI warns on every pull request that adds a card role.
 
 **Operator actions:** none until a snippet uses the marker. A snippet that
 uses it needs a gateway release that reads `@card-role` (vps-scaffold-auth

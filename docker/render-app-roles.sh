@@ -52,7 +52,7 @@
 # of the app's ordinary roles; a path guarded by the user role admits a User
 # card too, and a path guarded by any other role admits that role only. So
 # that an author cannot open an administrator's pages by marking their role,
-# a card role may guard only card pages (each page, and the paths below it).
+# a card role may guard only the exact card pages, never a subtree.
 #
 # The app marker is optional, and when present must name the guards' app.
 #
@@ -83,7 +83,8 @@
 # marker on a catch-all handle that lists anything but the whole site (see
 # below); a card page that neither a user-guarded nor a card-role-guarded
 # path decides; a card role that is not declared, or is "user"; a card role
-# guarding a path that is not a card page or below one;
+# guarding anything but the exact card pages; a path with an empty, "." or
+# ".." segment;
 # an app with role guards but none for the user role; a path the manifest
 # cannot express; a path declared twice; two handles whose paths overlap
 # (ignoring case) but that decide differently, because Caddy does not always
@@ -131,6 +132,9 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
     function valid_pattern(s,    t) {
       if (s == "*") { return 1 }
       t = s; sub(/\*$/, "", t)
+      # Normal paths only: no empty, "." or ".." segment, which Caddy never
+      # matches as written, so such a pattern would say nothing true.
+      if (t ~ /\/\// || t ~ /\/\.\.?(\/|$)/) { return 0 }
       return substr(s, 1, 1) == "/" && t !~ /\*/ && s !~ /[[:cntrl:][:space:]]/
     }
     # Pairs of <token> "<label>", as in the roles and card-pages markers.
@@ -316,12 +320,12 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
       }
       return 0
     }
-    # Whether pattern p is a card page C, or C/*, C* (C ending in /) below one.
-    function card_scope(p,    k, c) {
-      for (k = 1; k <= ncards; k++) {
-        c = card_path[k]
-        if (p == c || p == c "/*" || (c ~ /\/$/ && p == c "*")) { return 1 }
-      }
+    # Whether pattern p is exactly one of the card pages. A card role guards
+    # exact card pages only, never a subtree: a subtree would let a card page
+    # at the root of, say, /admin open every admin page to every ordinary
+    # role (2026-12-01 review).
+    function card_scope(p,    k) {
+      for (k = 1; k <= ncards; k++) { if (p == card_path[k]) { return 1 } }
       return 0
     }
     function decision(i) { return l_kind[i] == "@open" ? "open" : "the " l_value[i] " role" }
@@ -469,7 +473,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         n = split(l_pats[i], t, " ")
         for (m = 1; m <= n; m++) {
           if (!card_scope(t[m])) {
-            err(FILENAME, l_line[i], "path " t[m] " is guarded by card role \"" l_value[i] "\", but it is not a card page or below one; a card role opens its paths to every ordinary role, so it may guard only the pages in # scaffold-card-pages and the paths below them")
+            err(FILENAME, l_line[i], "path " t[m] " is guarded by card role \"" l_value[i] "\", but it is not one of the card pages; a card role opens its paths to every ordinary role, so it may guard only the exact pages in # scaffold-card-pages, never a subtree")
           }
         }
       }

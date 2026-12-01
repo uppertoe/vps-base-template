@@ -45,6 +45,10 @@ jobs:
             echo "RENOVATE_DISPATCH_TOKEN unset; skipping (the daily Renovate run still merges)."
             exit 0
           fi
-          gh workflow run renovate.yml -R uppertoe/renovate-runner \
-            -f owner="$OWNER" -f repository="$REPO"
+          # The REST call with an explicit ref needs only Actions write;
+          # `gh workflow run` also reads the default branch, which the token
+          # is not allowed to.
+          gh api --method POST \
+            repos/uppertoe/renovate-runner/actions/workflows/renovate.yml/dispatches \
+            -f ref=main -f "inputs[owner]=$OWNER" -f "inputs[repository]=$REPO"
           echo "Asked Renovate for a run on $REPO."

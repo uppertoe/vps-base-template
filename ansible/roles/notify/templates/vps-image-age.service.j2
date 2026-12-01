@@ -1,0 +1,17 @@
+# vps-image-age.service — alert when a newer build of one of our own app images
+# has not reached this server. Triggered by vps-image-age.timer. Installed by
+# the notify role.
+
+[Unit]
+Description=First-party image age check (alerts via ntfy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="IMAGE_AGE_NAMESPACES={{ notify_image_age_namespaces | join(' ') }}"
+Environment="IMAGE_AGE_EXCLUDE={{ notify_image_age_exclude | join(' ') }}"
+Environment="IMAGE_AGE_HOURS={{ notify_image_age_hours }}"
+ExecStart=/usr/local/bin/vps-image-age
+Nice=10
+TimeoutStartSec=10min

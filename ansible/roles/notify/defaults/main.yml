@@ -53,6 +53,21 @@ notify_disk_watch_crit_pct: 90
 notify_sqlite_watch_enabled: true
 notify_sqlite_watch_schedule: "*-*-* 18:37:00"
 
+# First-party image age: alerts when a newer build of one of our own app
+# images (by registry namespace) has waited more than notify_image_age_hours
+# without reaching this server. Push to deploy brings one in about fifteen
+# minutes and Renovate's daily run catches the rest, so a late image means
+# the pipeline has stalled. Images pinned by hand on purpose are excluded.
+notify_image_age_enabled: true
+notify_image_age_schedule: "*-*-* 00,06,12,18:20:00"
+notify_image_age_hours: 6
+notify_image_age_namespaces:
+  - ghcr.io/uppertoe/
+  - ghcr.io/anaes-data-lab/
+  - ghcr.io/mch-anaesthesia/
+notify_image_age_exclude:
+  - ghcr.io/uppertoe/vps-scaffold-auth
+
 # Container health: unhealthy / restart-looping containers between deploys
 # (deploy's --wait only proves health at deploy time). Grace before the first
 # alert; cooldown before repeating it.

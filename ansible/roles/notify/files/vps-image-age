@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# vps-image-age — alert when one of our own app images has been published but
+# has not reached this server.
+#
+# Push to deploy should bring a new first-party image to the server within
+# about fifteen minutes, and Renovate's daily run catches anything the fast
+# path misses. If neither works, nothing else says so: from 10 November 2026
+# RCH ran images three weeks old while every check stayed green. This compares
+# each first-party image pinned in the deployed tree with the image its tag
+# points to now, and alerts once a newer image has been waiting longer than
+# IMAGE_AGE_HOURS.
+#
+#   vps-image-age            check, and alert through vps-notify
+#   vps-image-age --dry-run  check and print, without alerting
+#
+# Settings (from the service unit): IMAGE_AGE_NAMESPACES, the first-party
+# registry prefixes; IMAGE_AGE_EXCLUDE, images that are pinned by hand on
+# purpose (the sign-in gateway); IMAGE_AGE_HOURS, the grace period.
+set -euo pipefail
+
+DRY=0
+if [[ "${1:-}" == --dry-run ]]; then DRY=1; fi
+TREE="${IMAGE_AGE_TREE:-/opt/deploy}"
+NAMESPACES="${IMAGE_AGE_NAMESPACES:-ghcr.io/uppertoe/ ghcr.io/anaes-data-lab/ ghcr.io/mch-anaesthesia/}"
+EXCLUDE="${IMAGE_AGE_EXCLUDE:-ghcr.io/uppertoe/vps-scaffold-auth}"
+HOURS="${IMAGE_AGE_HOURS:-6}"
+STATE=/var/lib/vps-notify/image-age.last
+
+# GHCR credentials: the ones docker uses to pull, held by root.
+ghcr_basic=""
+if [[ -r /root/.docker/config.json ]]; then
+  ghcr_basic="$(python3 -c 'import json,sys
+c=json.load(open("/root/.docker/config.json"))
+print(c.get("auths",{}).get("ghcr.io",{}).get("auth",""))' 2>/dev/null || true)"
+fi
+
+# Prints "<current digest> <created>" for ref:tag, or nothing if unknown.
+current() {
+  REF="$1" TAG="$2" BASIC="$ghcr_basic" python3 - <<'PY'
+import base64, json, os, urllib.request
+ref, tag, basic = os.environ["REF"], os.environ["TAG"], os.environ["BASIC"]
+repo = ref.removeprefix("ghcr.io/")
+def get(url, headers=None, method="GET"):
+    req = urllib.request.Request(url, headers=headers or {}, method=method)
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return r.headers, r.read()
+try:
+    h = {"Authorization": "Basic " + basic} if basic else {}
+    _, body = get(f"https://ghcr.io/token?scope=repository:{repo}:pull", h)
+    auth = {"Authorization": "Bearer " + json.loads(body)["token"]}
+    accept = ("application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
+              "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+    hd, body = get(f"https://ghcr.io/v2/{repo}/manifests/{tag}", {**auth, "Accept": accept})
+    digest = hd["Docker-Content-Digest"]
+    m = json.loads(body)
+    if "manifests" in m:  # an index: take the linux/amd64 image
+        pick = next(x for x in m["manifests"] if x.get("platform", {}).get("architecture") == "amd64"
+                    and x.get("platform", {}).get("os") == "linux")
+        _, body = get(f"https://ghcr.io/v2/{repo}/manifests/{pick['digest']}", {**auth, "Accept": accept})
+        m = json.loads(body)
+    _, body = get(f"https://ghcr.io/v2/{repo}/blobs/{m['config']['digest']}", auth)
+    cfg = json.loads(body)
+    labels = (cfg.get("config") or {}).get("Labels") or {}
+    created = labels.get("org.opencontainers.image.created") or cfg.get("created") or ""
+    print(digest, created)
+except Exception:
+    pass
+PY
+}
+
+now="$(date -u +%s)"
+late=()
+seen=()
+checked=0
+shopt -s nullglob
+for f in "$TREE"/apps/*/docker-compose.yml; do
+  while IFS= read -r image; do
+    [[ "$image" == *@sha256:* ]] || continue
+    ref_tag="${image%@*}"; pinned="${image#*@}"
+    # A pin with no tag (name@sha256:...) has nothing newer to follow.
+    if [[ "${ref_tag##*/}" != *:* ]]; then continue; fi
+    ref="${ref_tag%:*}"; tag="${ref_tag##*:}"
+    # The same image in several services is checked once.
+    if [[ " ${seen[*]} " == *" $ref_tag@$pinned "* ]]; then continue; fi
+    seen+=("$ref_tag@$pinned")
+    first=0
+    for ns in $NAMESPACES; do
+      if [[ "$ref" == "$ns"* ]]; then first=1; fi
+    done
+    (( first )) || continue
+    for x in $EXCLUDE; do
+      if [[ "$ref" == "$x" ]]; then continue 2; fi
+    done
+    checked=$((checked + 1))
+    read -r live created < <(current "$ref" "$tag"; echo) || true
+    if [[ -z "${live:-}" ]]; then
+      echo "WARN  $ref:$tag: could not read the registry"
+      continue
+    fi
+    if [[ "$live" == "$pinned" ]]; then
+      echo "OK    $ref:$tag"
+      continue
+    fi
+    published="$(date -u -d "${created:-}" +%s 2>/dev/null || echo "")"
+    if [[ -z "$published" ]]; then
+      echo "NEWER $ref:$tag: a newer image exists; its build time is unknown"
+      continue
+    fi
+    age=$(( (now - published) / 3600 ))
+    if (( age >= HOURS )); then
+      echo "LATE  $ref:$tag: a newer image was published ${age} h ago"
+      late+=("${ref##*/}:$tag, published ${age} h ago")
+    else
+      echo "NEWER $ref:$tag: a newer image was published ${age} h ago (within ${HOURS} h)"
+    fi
+  done < <(grep -hE '^\s*image:' "$f" | sed -E 's/.*image:[[:space:]]*//; s/[[:space:]]*(#.*)?$//')
+done
+echo "checked ${checked} first-party image(s)"
+
+if (( ${#late[@]} == 0 )); then
+  if (( ! DRY )); then rm -f "$STATE"; fi
+  exit 0
+fi
+summary="$(printf '%s\n' "${late[@]}")"
+if (( DRY )); then exit 0; fi
+
+# One alert per new set of late images, repeated daily while it lasts.
+if [[ -f "$STATE" ]] && [[ "$(cat "$STATE")" == "$summary" ]] \
+   && (( now - $(stat -c %Y "$STATE") < 86400 )); then
+  exit 0
+fi
+/usr/local/bin/vps-notify "App updates have not reached this server" \
+"These images have newer builds that the server is not running:
+${summary}
+Push to deploy or Renovate's daily run should have brought them. Check the server repo's open Renovate pull requests." \
+  high warning || true
+printf '%s' "$summary" > "$STATE"

@@ -7,6 +7,7 @@
 #                       block; the server may add lines around it
 #   optional <path>     if present, byte-for-byte the canonical copy
 #   seed  <path>        copied once by --fix if absent, never compared
+#   retired <path>      shipped once, no longer: must be absent; --fix deletes it
 ref      .github/workflows/ci.yml
 ref      .github/workflows/container-security.yml
 ref      .github/workflows/secret-scan.yml
@@ -40,3 +41,4 @@ exact    Caddyfile.local
 block    .gitignore
 seed     .scaffold-server.yml
 optional .github/codeql/codeql-config.yml
+retired  .github/workflows/renovate-merge-ping.yml

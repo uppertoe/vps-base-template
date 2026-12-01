@@ -14,4 +14,18 @@ Environment="IMAGE_AGE_EXCLUDE={{ notify_image_age_exclude | join(' ') }}"
 Environment="IMAGE_AGE_HOURS={{ notify_image_age_hours }}"
 ExecStart=/usr/local/bin/vps-image-age
 Nice=10
+# Reads the deployed tree and root's GHCR credential, writes only its state
+# file, and talks to GHCR and the local ntfy relay.
+NoNewPrivileges=true
+ProtectSystem=strict
+# vps-notify spools an alert it could not send, for vps-notify-retry.
+ReadWritePaths=/var/lib/vps-notify /var/spool/vps-notify
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 TimeoutStartSec=10min

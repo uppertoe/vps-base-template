@@ -222,8 +222,9 @@ in about fifteen minutes, with no one merging by hand:
 
 1. The app's CI publishes the image and starts a Renovate "servers pass" on
    the fleet's Renovate runner.
-2. Renovate runs on every repository with the GitHub topic `vps-server` and
-   updates the first-party digest pull request wherever the image is used.
+2. Renovate runs on the fleet's server repositories, which the runner's
+   workflow lists, and updates the first-party digest pull request wherever
+   the image is used.
 3. When CI passes on that pull request, Renovate Automerge
    (`.github/workflows/renovate-automerge.yml`) merges it with this
    repository's own token and starts Deploy Ping, and the server deploys.
@@ -234,9 +235,11 @@ only what Renovate marked for automerge, so `renovate.json5` still decides.
 
 Two things set this up, both once:
 
-- **A server** carries the GitHub topic `vps-server` on its repository, and
-  its `renovate.json5` lists the app's image namespace in the first-party
-  group.
+- **A server** is listed in the servers job's matrix in
+  `uppertoe/renovate-runner`'s `renovate.yml` (one line), and its
+  `renovate.json5` lists the app's image namespace in the first-party group.
+  The list is the boundary: only those repositories get the servers job's
+  token and its scaffold-bump command.
 - **An app** holds the repository secret `RENOVATE_DISPATCH_TOKEN`, a
   fine-grained token with Actions read/write on the Renovate runner and
   nothing else (the runner's README describes it). Without it, new images

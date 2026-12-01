@@ -44,13 +44,13 @@ then starts Deploy Ping. It uses the repository's own token; no secret is
 needed.
 
 For push to deploy (docs/04, "Push to deploy for a first-party app"), the
-server repository also carries the GitHub topic `vps-server`, which the
-fleet's Renovate runner uses to find the servers.
+server repository is listed in the servers job of the fleet's Renovate
+runner (`uppertoe/renovate-runner`, `renovate.yml`).
 
-**Operator actions:** add the topic `vps-server` to the server repository
-(`gh repo edit <owner>/<repo> --add-topic vps-server`). If the repository
+**Operator actions:** make sure the server repository is in that list. If it
 holds the secret `RENOVATE_DISPATCH_TOKEN`, delete it; only app repositories
-need it.
+need it. A `vps-server` topic, if one was added, does nothing and can be
+removed.
 
 ## 2026-12-01 — An alert when our own app images stop reaching the server
 

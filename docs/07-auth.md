@@ -127,18 +127,17 @@ lines just above the site address or inside the site block.
   | a card role | that card role, and any ordinary role |
   | any other role | that role only |
 
-  Marking an existing role as a card role would open its pages to every
-  ordinary role, and one snippet cannot show that a role was ordinary a
-  moment ago. So server CI compares every gateway's manifest with the pull
-  request's base (`scripts/server/check-card-roles.sh`): a role that was
-  ordinary and is now a card role fails, with a request to name a new card
-  role instead, and a new card role is flagged for the reviewer.
-
-  The check cannot refuse a section moved to a newly named card role, for
-  example `/admin/*` from `admin` to a new `staffcards`: the name is new, so
-  only the warning shows, and the section becomes readable by everyone with
-  any ordinary role in the app. A reviewer should treat every new card role
-  as making its paths readable by all of the app's users.
+  A card role opens its pages to every ordinary role, so server CI compares
+  each pull request with its base (`scripts/server/check-card-roles.sh`),
+  looking at who decides each path in every gateway's manifest taken
+  together. A path that a card role decides now, but that an ordinary role
+  other than `user` decided at the base (or that lies under or over such a
+  path), fails, however the change is made: flipping a role, renaming one,
+  moving a section under an existing card role, or moving the app to
+  another gateway. A section that `user` decided may move to a card role,
+  since every ordinary role still reaches it. A new card role is flagged
+  with its paths for the reviewer, and a removed one passes. The check runs
+  on pull requests, so a server repo should take every change through one.
 - `# scaffold-app: <app>` names the app. The marker is optional, and when
   present it must name the app that the site's guards name.
 

@@ -48,6 +48,11 @@ jobs:
       - name: Route check tests
         run: bash docker/tests/test-check-routes.sh
 
+      # Break-glass card roles against a base commit: an ordinary role must
+      # not become a card role.
+      - name: Card role history tests
+        run: bash docker/tests/test-check-card-roles.sh
+
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: sops is the pinned,
       # checksum-verified release the deploy-user role installs (version and

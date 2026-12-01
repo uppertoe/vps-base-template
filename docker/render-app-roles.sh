@@ -50,9 +50,11 @@
 # can hold; the gateway never gives it to a person, list, group, network or
 # guest. A path guarded by a card role admits the card and anyone holding one
 # of the app's ordinary roles; a path guarded by the user role admits a User
-# card too, and a path guarded by any other role admits that role only. So
-# that an author cannot open an administrator's pages by marking their role,
-# a card role may guard only the exact card pages, never a subtree.
+# card too, and a path guarded by any other role admits that role only. A card
+# role may guard pages or whole sections; the overlap rule keeps its paths
+# apart from every other role's, and CI refuses a role that was ordinary in
+# the base becoming a card role (scripts/server/check-card-roles.sh), which
+# would open its pages to every ordinary role.
 #
 # The app marker is optional, and when present must name the guards' app.
 #
@@ -82,9 +84,8 @@
 # open-path marker at the top level of the site; an open-path
 # marker on a catch-all handle that lists anything but the whole site (see
 # below); a card page that neither a user-guarded nor a card-role-guarded
-# path decides; a card role that is not declared, or is "user"; a card role
-# guarding anything but the exact card pages; a path with an empty, "." or
-# ".." segment;
+# path decides; a card role that is not declared, or is "user"; a path with
+# an empty, "." or ".." segment;
 # an app with role guards but none for the user role; a path the manifest
 # cannot express; a path declared twice; two handles whose paths overlap
 # (ignoring case) but that decide differently, because Caddy does not always
@@ -320,14 +321,6 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
       }
       return 0
     }
-    # Whether pattern p is exactly one of the card pages. A card role guards
-    # exact card pages only, never a subtree: a subtree would let a card page
-    # at the root of, say, /admin open every admin page to every ordinary
-    # role (2026-12-01 review).
-    function card_scope(p,    k) {
-      for (k = 1; k <= ncards; k++) { if (p == card_path[k]) { return 1 } }
-      return 0
-    }
     function decision(i) { return l_kind[i] == "@open" ? "open" : "the " l_value[i] " role" }
     function finish_site(    i, j, m, q, u, app, guarded, has_user, pats, buf, k, n, t, d, open_rest) {
       app = ""; guarded = 0; has_user = 0
@@ -461,21 +454,13 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
           err(FILENAME, card_line[k], "card page " card_path[k] " is not under a path guarded by import role \"" app "\" \"user\" or by a card role; a break-glass card holds only the user role or a card role" (d == 0 ? "" : (l_kind[d] == "@open" ? " (an open path decides it)" : " (the " l_value[d] " role decides it)")))
         }
       }
-      # Card roles: declared, and guarding only card pages and the paths
-      # below them, so that marking an ordinary role (the admin role,
-      # say) cannot open its pages to every ordinary role.
+      # Card roles must be declared roles. Their paths stay apart from every
+      # other role by the overlap rule above; a role that was ordinary and
+      # becomes a card role is refused from history, by the CI step
+      # check-card-roles.sh, since one snippet cannot show it.
       for (k = 1; k <= ncardroles; k++) {
         q = card_role_order[k]
         if (!(q in role_label)) { err(FILENAME, card_role[q], "card role \"" q "\" is not declared for app \"" app "\": declare it in # scaffold-roles: " q " \"<Label>\"") }
-      }
-      for (i = 1; i <= nl; i++) {
-        if (l_kind[i] != "@path" || !(l_value[i] in card_role)) { continue }
-        n = split(l_pats[i], t, " ")
-        for (m = 1; m <= n; m++) {
-          if (!card_scope(t[m])) {
-            err(FILENAME, l_line[i], "path " t[m] " is guarded by card role \"" l_value[i] "\", but it is not one of the card pages; a card role opens its paths to every ordinary role, so it may guard only the exact pages in # scaffold-card-pages, never a subtree")
-          }
-        }
       }
       # The records.
       buf = records(app)

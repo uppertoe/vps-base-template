@@ -1164,41 +1164,31 @@ app.{$DOMAIN} {
 	}
 }
 EOF
-# Marking the admin role as a card role would open the admin pages to every
-# ordinary role; the admin paths are not card pages, so it is refused.
-render_case roles-card-role-flips-admin fail 'is guarded by card role "admin", but it is not one of the card pages' <<'EOF'
-# scaffold-roles: admin "Administrator"
-# scaffold-card-roles: admin
-# scaffold-card-pages: /admin/status "Status"
+# A card role may guard a whole section: the pages a card should read.
+render_case roles-card-role-section pass <<'EOF'
+# scaffold-roles: emergency "Emergency card"
+# scaffold-card-roles: emergency
+# scaffold-card-pages: /c/airway "Airway"
 app.{$DOMAIN} {
-	handle /admin/* {
-		import role "app" "admin" app:8080
+	handle /c/* {
+		import role "app" "emergency" app:8080
 	}
 	handle {
 		import role "app" "user" app:8080
 	}
 }
 EOF
-# The review's bypasses: a card page at the root of the admin section must
-# not let the card role guard the section below it.
-render_case roles-card-role-admin-root fail 'path /admin/\* is guarded by card role "admin", but it is not one of the card pages' <<'EOF'
-# scaffold-roles: admin "Administrator"
-# scaffold-card-roles: admin
-# scaffold-card-pages: /admin "Admin"
+# A card role cannot sit inside an ordinary role's section: the overlap rule
+# keeps card areas and ordinary areas apart. (A role that was ordinary turning
+# into a card role is refused from history, by check-card-roles.sh.)
+render_case roles-card-role-inside-admin fail 'overlaps' <<'EOF'
+# scaffold-roles: admin "Administrator" emergency "Emergency card"
+# scaffold-card-roles: emergency
+# scaffold-card-pages: /admin/help "Help"
 app.{$DOMAIN} {
-	handle /admin /admin/* {
-		import role "app" "admin" app:8080
+	handle /admin/help {
+		import role "app" "emergency" app:8080
 	}
-	handle {
-		import role "app" "user" app:8080
-	}
-}
-EOF
-render_case roles-card-role-admin-slash fail 'path /admin/\* is guarded by card role "admin", but it is not one of the card pages' <<'EOF'
-# scaffold-roles: admin "Administrator"
-# scaffold-card-roles: admin
-# scaffold-card-pages: /admin/ "Admin"
-app.{$DOMAIN} {
 	handle /admin/* {
 		import role "app" "admin" app:8080
 	}

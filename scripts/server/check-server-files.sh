@@ -45,6 +45,15 @@ render_ref() { sed "s#uppertoe/vps-base-template/\(.*\)@SCAFFOLD_COMMIT#uppertoe
 while read -r kind path; do
   [[ -z "$kind" || "$kind" == \#* ]] && continue
   src="$CANON/$path"; dst="$ROOT_DIR/$path"
+  # A file the scaffold used to ship and no longer does: a pointer bump
+  # cannot delete it, so the check fails while it remains and --fix removes it.
+  if [[ "$kind" == retired ]]; then
+    if [[ -e "$dst" ]]; then
+      note "retired: $path (the scaffold no longer ships it)"; drift=1
+      (( fix )) && { rm -f "$dst"; note "  removed"; }
+    fi
+    continue
+  fi
   [[ -f "$src" ]] || { note "manifest names $path but the canonical copy is missing"; drift=1; continue; }
   case "$kind" in
     exact|optional)

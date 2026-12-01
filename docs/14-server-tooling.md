@@ -33,8 +33,9 @@ fails CI with the command that fixes it. The manifest kinds are `exact`
 (byte for byte), `ref` (byte for byte except that the workflow's
 `@<commit>` must be the submodule commit), `block` (the canonical text must
 appear verbatim; the server may add lines, as it does for `.gitignore`),
-`optional` (if present, exact) and `seed` (copied once, then the server's
-own).
+`optional` (if present, exact), `seed` (copied once, then the server's
+own) and `retired` (a file the scaffold used to ship: it must be absent, and
+`--fix` deletes it, since a pointer bump cannot).
 
 Three things the check holds that `--fix` cannot write, because they are the
 server's own text. The `.gitignore` must still ignore the secret paths the

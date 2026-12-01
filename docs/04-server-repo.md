@@ -215,6 +215,32 @@ as code, a `handle_errors` block is not a door, and a site without any guard
 is governed by the `public` marker alone. A block that serves without a guard
 and without the marker fails the render with the file and line of the block.
 
+### Push to deploy for a first-party app
+
+Once an app is on the server, each push to its `main` can reach the server
+without anyone merging by hand. Three things make that happen:
+
+- **The server repo's `renovate.json5`** lists the app's image namespace in
+  the first-party group, which Renovate merges once CI passes.
+- **Every server repo and every app repo** that takes part holds the
+  repository secret `RENOVATE_DISPATCH_TOKEN`. The token is a fine-grained
+  token with Actions read/write on the fleet's Renovate runner and nothing
+  else; the runner's README describes it.
+- **The app's CI names its servers.** An app made from `vps-app-template`
+  sets `servers` in its `.github/workflows/ci.yml` (for example
+  `servers: anaes-data-lab/rch-server-image`) and passes the token to the
+  kit's workflow.
+
+A push then runs as follows. The app's CI publishes the image and starts a
+Renovate run on each named server repo, and Renovate updates the server's
+first-party digest pull request. When the server's CI passes on that pull
+request, Renovate Merge Ping (`.github/workflows/renovate-merge-ping.yml`)
+starts another run, which merges it. Deploy Ping then deploys it. Without
+the token, each step waits for Renovate's daily run instead.
+
+A static site built by the orchestrator does not use Renovate: its webhook
+rebuilds the site on every push, as `apps/orchestrator/` describes.
+
 ### An app that reads group members
 
 Group membership is set in the gateway, and an app learns a signed-in

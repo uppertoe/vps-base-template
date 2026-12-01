@@ -45,9 +45,12 @@ The server repo (from `server-instance-template`) ships the wiring under
 `apps/auth/`. It is **opt-in** so an unconfigured server never crash-loops on
 deploy.
 
-1. Configure the gateway's settings (`SESSION_SECRET` from
-   `openssl rand -hex 32`, `ALLOWED_EMAIL_DOMAINS`, `ADMIN_EMAILS`, the
-   `EMAIL_*` values; `apps/auth/.env.example` lists them all). Where they are
+1. Configure the gateway's settings (`SESSION_SECRET` and
+   `DATA_ENCRYPTION_KEY`, each from `openssl rand -hex 32`; `ADMIN_EMAILS`;
+   `TOTP_SETUP_CODE` from `openssl rand -hex 16`, the one-time code with which
+   the first administrator sets up an authenticator; and the `EMAIL_*`
+   values; `apps/auth/.env.example` lists them all). Who may reach each app is
+   set by app roles on the admin pages, not by an email-domain setting. Where they are
    written depends on the server ([13-secrets.md](13-secrets.md)):
    - On a SOPS server, edit `secrets/apps/auth/.env.sops` with `sops` on your
      laptop, then commit signed and push. The deploy renders it to
@@ -469,7 +472,7 @@ EMAIL_BACKEND=log
 COOKIE_INSECURE=true
 EOF
 # set SESSION_SECRET in apps/auth/.env (openssl rand -hex 32), and
-# ALLOWED_EMAIL_DOMAINS / AUTH_PUBLIC_URL / COOKIE_DOMAIN for your local domain.
+# ADMIN_EMAILS / AUTH_PUBLIC_URL / COOKIE_DOMAIN for your local domain.
 
 # Uncomment the apps/auth include in docker-compose.yml, then:
 docker compose up -d --build

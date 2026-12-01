@@ -29,30 +29,44 @@ STATE=/var/lib/vps-notify/image-age.last
 # GHCR credentials: the ones docker uses to pull, held by root.
 ghcr_basic=""
 if [[ -r /root/.docker/config.json ]]; then
-  ghcr_basic="$(python3 -c 'import json,sys
+  ghcr_basic="$(python3 -I -c 'import json,sys
 c=json.load(open("/root/.docker/config.json"))
 print(c.get("auths",{}).get("ghcr.io",{}).get("auth",""))' 2>/dev/null || true)"
 fi
 
-# Prints "<current digest> <created>" for ref:tag, or nothing if unknown.
+# Prints "same" if the pin is the tag's current image (the index, or one of
+# the platform images inside it, which is what some servers pin), else
+# "<current digest> <created>", or nothing if the registry cannot be read.
 current() {
-  REF="$1" TAG="$2" BASIC="$ghcr_basic" python3 - <<'PY'
+  REF="$1" TAG="$2" PINNED="$3" BASIC="$ghcr_basic" python3 -I - <<'PY'
 import base64, json, os, urllib.request
 ref, tag, basic = os.environ["REF"], os.environ["TAG"], os.environ["BASIC"]
 repo = ref.removeprefix("ghcr.io/")
-def get(url, headers=None, method="GET"):
-    req = urllib.request.Request(url, headers=headers or {}, method=method)
-    with urllib.request.urlopen(req, timeout=20) as r:
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib copies Authorization onto a redirect; the GHCR credential must
+    # never follow one to another host. Blob downloads redirect to storage
+    # and carry only the short-lived bearer token, so they may follow.
+    def redirect_request(self, *a, **k):
+        return None
+plain = urllib.request.build_opener()
+strict = urllib.request.build_opener(NoRedirect)
+def get(url, headers=None, opener=plain):
+    req = urllib.request.Request(url, headers=headers or {})
+    with opener.open(req, timeout=20) as r:
         return r.headers, r.read()
 try:
     h = {"Authorization": "Basic " + basic} if basic else {}
-    _, body = get(f"https://ghcr.io/token?scope=repository:{repo}:pull", h)
+    _, body = get(f"https://ghcr.io/token?scope=repository:{repo}:pull", h, strict)
     auth = {"Authorization": "Bearer " + json.loads(body)["token"]}
     accept = ("application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
               "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
     hd, body = get(f"https://ghcr.io/v2/{repo}/manifests/{tag}", {**auth, "Accept": accept})
     digest = hd["Docker-Content-Digest"]
     m = json.loads(body)
+    inside = {x.get("digest") for x in m.get("manifests", [])}
+    if os.environ["PINNED"] == digest or os.environ["PINNED"] in inside:
+        print("same")
+        raise SystemExit(0)
     if "manifests" in m:  # an index: take the linux/amd64 image
         pick = next(x for x in m["manifests"] if x.get("platform", {}).get("architecture") == "amd64"
                     and x.get("platform", {}).get("os") == "linux")
@@ -72,6 +86,7 @@ now="$(date -u +%s)"
 late=()
 seen=()
 checked=0
+unread=0
 shopt -s nullglob
 for f in "$TREE"/apps/*/docker-compose.yml; do
   while IFS= read -r image; do
@@ -92,12 +107,13 @@ for f in "$TREE"/apps/*/docker-compose.yml; do
       if [[ "$ref" == "$x" ]]; then continue 2; fi
     done
     checked=$((checked + 1))
-    read -r live created < <(current "$ref" "$tag"; echo) || true
+    read -r live created < <(current "$ref" "$tag" "$pinned"; echo) || true
     if [[ -z "${live:-}" ]]; then
       echo "WARN  $ref:$tag: could not read the registry"
+      unread=$((unread + 1))
       continue
     fi
-    if [[ "$live" == "$pinned" ]]; then
+    if [[ "$live" == same ]]; then
       echo "OK    $ref:$tag"
       continue
     fi
@@ -115,7 +131,18 @@ for f in "$TREE"/apps/*/docker-compose.yml; do
     fi
   done < <(grep -hE '^\s*image:' "$f" | sed -E 's/.*image:[[:space:]]*//; s/[[:space:]]*(#.*)?$//')
 done
-echo "checked ${checked} first-party image(s)"
+echo "checked ${checked} first-party image(s), ${unread} unreadable"
+
+# Every image unreadable usually means the GHCR credential has expired or
+# been revoked, which would otherwise leave this check silently blind.
+if (( checked > 0 && unread == checked )); then
+  if (( ! DRY )); then
+    /usr/local/bin/vps-notify "The image age check cannot read the registry" \
+"None of the ${checked} first-party images could be read from GHCR. The pull credential in /root/.docker/config.json may have expired; the server will also fail to pull new images until it is renewed." \
+      high warning || true
+  fi
+  exit 0
+fi
 
 if (( ${#late[@]} == 0 )); then
   if (( ! DRY )); then rm -f "$STATE"; fi

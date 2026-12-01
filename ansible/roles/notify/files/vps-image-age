@@ -107,7 +107,7 @@ for f in "$TREE"/apps/*/docker-compose.yml; do
       if [[ "$ref" == "$x" ]]; then continue 2; fi
     done
     checked=$((checked + 1))
-    read -r live created < <(current "$ref" "$tag" "$pinned"; echo) || true
+    read -r live created < <(current "$ref" "$tag" "$pinned") || true
     if [[ -z "${live:-}" ]]; then
       echo "WARN  $ref:$tag: could not read the registry"
       unread=$((unread + 1))

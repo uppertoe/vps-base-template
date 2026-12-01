@@ -8,12 +8,17 @@ name: Renovate Automerge
 # requests: when CI or Container Security finishes on a Renovate branch, this
 # workflow merges the pull request if all of these hold:
 #   - Renovate opened it, from a branch of this repository;
-#   - Renovate marked it for automerge ("Automerge: Enabled" in its
-#     description), so the rules in renovate.json5 still decide what merges;
+#   - Renovate marked it for automerge (its exact "Automerge: Enabled" line
+#     in the Configuration section that ends its description, not anywhere
+#     in the release notes above), so renovate.json5 still decides;
 #   - every check run and commit status on its head commit has finished and
 #     passed, and the head has not moved since;
 #   - main has not changed, since the pull request's base, any file the pull
 #     request also changes (otherwise the daily Renovate run deals with it).
+#   - it does not touch the sign-in gateway: no file under apps/auth/ or
+#     apps/auth-*/, and no change mentioning vps-scaffold-auth. Gateway pins
+#     are made by hand after a security pass, so this holds even if a
+#     server's renovate.json5 loses its hold rule.
 # A merge made with this repository's own token starts no other workflow, so
 # the workflow then starts Deploy Ping itself. Renovate's daily run remains
 # the backstop for anything this misses.
@@ -66,7 +71,21 @@ jobs:
           number="$(jq -r .number <<<"$pr")"
           [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] || skip "#$number was not opened by Renovate"
           [ "$(jq -r .head.sha <<<"$pr")" = "$SHA" ] || skip "#$number has moved on since these checks ran"
-          jq -r '.body // ""' <<<"$pr" | grep -qF '**Automerge**: Enabled' || skip "#$number is not marked for automerge"
+          # Renovate's own Configuration section comes after any upstream
+          # release notes, so read only what follows the last
+          # "### Configuration" heading, and require Renovate's exact line:
+          # release notes quoting the marker must not count.
+          config="$(jq -r '.body // ""' <<<"$pr" | tr -d '\r' | awk '/^### Configuration$/ { buf = ""; on = 1; next } on { buf = buf $0 "\n" } END { printf "%s", buf }')"
+          grep -qxF '🚦 **Automerge**: Enabled.' <<<"$config" || skip "#$number is not marked for automerge"
+
+          # Never the sign-in gateway, whatever the description says.
+          files="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[] | [.filename, (.patch // "")] | @json')"
+          if jq -r '.[0]' <<<"$files" | grep -qE '^apps/auth(-[^/]+)?/'; then
+            skip "#$number changes the sign-in gateway's files"
+          fi
+          if jq -r '.[1]' <<<"$files" | grep -qF 'vps-scaffold-auth'; then
+            skip "#$number changes a reference to the sign-in gateway's image"
+          fi
 
           # Every check run on the head commit has finished and passed. This
           # workflow's own run belongs to the base branch, so it is not among

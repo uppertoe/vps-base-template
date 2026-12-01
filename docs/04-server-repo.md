@@ -239,7 +239,8 @@ starts another run, which merges it. Deploy Ping then deploys it. Without
 the token, each step waits for Renovate's daily run instead.
 
 A static site built by the orchestrator does not use Renovate: its webhook
-rebuilds the site on every push, as `apps/orchestrator/` describes.
+rebuilds the site on every push, as `docs/DEPLOYING.md` in
+vps-static-site-template describes.
 
 ### An app that reads group members
 

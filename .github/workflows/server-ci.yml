@@ -94,6 +94,23 @@ jobs:
       - name: Check the shared files match the scaffold
         run: bash scaffold/scripts/server/check-server-files.sh
 
+      # A card role opens its paths to every ordinary role, so a pull request
+      # that adds one gets a warning a reviewer cannot miss, even though the
+      # renderer already confines card roles to card pages.
+      - name: Flag new break-glass card roles for review
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          added="$(git diff "$BASE"...HEAD -- .generated/caddy/app-roles.tsv | grep '^+@card-role' || true)"
+          if [ -n "$added" ]; then
+            while IFS=$'\t' read -r _ app role; do
+              echo "::warning title=Card role added::App ${app} gains the card role ${role}. Paths it guards open to every ordinary role of the app; check that each is a page a break-glass card should reach."
+            done <<< "$added"
+          else
+            echo "No card role added."
+          fi
+
       - name: Read this server's choices (.scaffold-server.yml)
         id: cfg
         run: |

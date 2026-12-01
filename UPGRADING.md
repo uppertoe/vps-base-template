@@ -33,6 +33,19 @@ of the actions, once.
 
 ---
 
+## 2026-12-01 — Card roles for break-glass cards
+
+A snippet may now name roles that only break-glass cards hold, with
+`# scaffold-card-roles: <role> ...`, and guard exactly the pages a card
+should reach with them, instead of giving a card the app's whole User role
+(docs/07). The renderer writes `@card-role` lines to the app-roles manifest
+and refuses a card role that is undeclared, is `user`, or guards anything but
+card pages. CI warns on every pull request that adds a card role.
+
+**Operator actions:** none until a snippet uses the marker. A snippet that
+uses it needs a gateway release that reads `@card-role` (vps-scaffold-auth
+#118 and later).
+
 ## 2026-12-01 — Renovate pull requests merge as soon as their checks pass
 
 Renovate merges a pull request only during one of its own runs, and only when

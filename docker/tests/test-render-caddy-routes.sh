@@ -959,7 +959,7 @@ expect_row roles-open-site $'{$DOMAIN},www.{$DOMAIN}\troles\thome user'
 expect_row roles-open-site $'{$DOMAIN},www.{$DOMAIN}\tpublic\t/*: the homepage and service directory are public; the paths above are gated'
 # A card page that the open catch-all decides is refused; one under a
 # guarded section is accepted.
-render_case roles-open-site-card fail 'card page /contacts is not under a path guarded by import role "home" "user"; a break-glass card holds only the user role (an open path decides it)' <<'EOF'
+render_case roles-open-site-card fail 'card page /contacts is not under a path guarded by import role "home" "user" or by a card role; a break-glass card holds only the user role or a card role (an open path decides it)' <<'EOF'
 # scaffold-card-pages: /contacts "Contacts" /guidelines/airway "Airway"
 {$DOMAIN} {
 	@gated path /guidelines /guidelines/*
@@ -1109,6 +1109,79 @@ app.{$DOMAIN} {
 EOF
 render_case roles-card-on-admin-path fail 'the admin role decides it' <<'EOF'
 # scaffold-roles: admin "Administrator"
+# scaffold-card-pages: /admin/users "Users"
+app.{$DOMAIN} {
+	handle /admin/* {
+		import role "app" "admin" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+# Card roles: a role only break-glass cards hold, guarding only card pages.
+render_case roles-card-role pass <<'EOF'
+# scaffold-roles: emergency "Emergency card"
+# scaffold-card-roles: emergency
+# scaffold-card-pages: /handover "Handover"
+app.{$DOMAIN} {
+	handle /handover /handover/* {
+		import role "app" "emergency" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+cat > "$work/roles-card-role.golden" <<'EOF'
+app	emergency	Emergency card	app.{$DOMAIN}
+app	user	User	app.{$DOMAIN}
+@label	app	App
+@source	app	apps/app/app.caddy
+@path	app	/handover /handover/*	emergency
+@path	app	*	user
+@card-page	app	/handover	Handover
+@card-role	app	emergency
+EOF
+if diff -u <(sort "$work/roles-card-role.golden") <(grep -v '^#' "$work/roles-card-role-out/app-roles.tsv" | sed '/^$/d' | sort) >&2; then
+  pass "manifest: a card role and its card page are written"
+else
+  fail "manifest: the card-role manifest differs (diff above)"
+fi
+render_case roles-card-role-undeclared fail 'card role "emergency" is not declared' <<'EOF'
+# scaffold-card-roles: emergency
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+render_case roles-card-role-user fail 'the user role cannot be a card role' <<'EOF'
+# scaffold-card-roles: user
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+# Marking the admin role as a card role would open the admin pages to every
+# ordinary role; the admin paths are not card pages, so it is refused.
+render_case roles-card-role-flips-admin fail 'is guarded by card role "admin", but it is not a card page or below one' <<'EOF'
+# scaffold-roles: admin "Administrator"
+# scaffold-card-roles: admin
+# scaffold-card-pages: /admin/status "Status"
+app.{$DOMAIN} {
+	handle /admin/* {
+		import role "app" "admin" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+EOF
+render_case roles-card-page-under-other-role fail 'the admin role decides it' <<'EOF'
+# scaffold-roles: admin "Administrator" emergency "Emergency card"
+# scaffold-card-roles: emergency
 # scaffold-card-pages: /admin/users "Users"
 app.{$DOMAIN} {
 	handle /admin/* {

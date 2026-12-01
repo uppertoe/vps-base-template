@@ -113,7 +113,22 @@ lines just above the site address or inside the site block.
   capitals and `-` or `_` read as a space.
 - `# scaffold-card-pages: <path> "<Label>" ...` lists the pages a break-glass
   card for the app may open. Each must be an exact path that a `user` guard
-  decides, because a card holds only the user role.
+  or a card-role guard decides, because a card holds only the user role or
+  one of the app's card roles.
+- `# scaffold-card-roles: <role> ...` names roles that only break-glass cards
+  hold. Each must be declared in `scaffold-roles` and must not be `user`. A
+  card role may guard only card pages and the paths below them, so that a
+  card can reach those pages without the app's whole User role.
+
+  | A path guarded by | admits |
+  |---|---|
+  | `user` | any ordinary role, and a User card; never a card role |
+  | a card role | that card role, and any ordinary role |
+  | any other role | that role only |
+
+  Marking an existing role as a card role would open its pages to every
+  ordinary role, so the renderer refuses a card role that guards anything
+  but card pages, and CI flags every pull request that adds one for review.
 - `# scaffold-app: <app>` names the app. The marker is optional, and when
   present it must name the app that the site's guards name.
 

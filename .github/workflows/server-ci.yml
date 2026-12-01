@@ -113,6 +113,26 @@ jobs:
       - name: Run template consistency checks
         run: bash scaffold/scripts/server/check-template-consistency.sh
 
+      # Push to deploy finds servers by the GitHub topic vps-server (the
+      # Renovate runner's servers pass), and a repository made from the
+      # template does not inherit topics. Without it, new images for this
+      # server wait for Renovate's daily run, so the check fails until the
+      # topic is set. The template repository itself is not a server.
+      - name: Check this server carries the topic vps-server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          read -r template tagged < <(gh api "repos/$REPO" --jq '[.is_template, (.topics | index("vps-server") != null)] | @tsv')
+          if [ "$template" = true ]; then
+            echo "This is the template repository, not a server; no topic needed."
+          elif [ "$tagged" = true ]; then
+            echo "The topic vps-server is set."
+          else
+            echo "::error title=Push to deploy::This server repository lacks the GitHub topic vps-server, so push to deploy skips it. Run: gh repo edit $REPO --add-topic vps-server, then re-run this check."
+            exit 1
+          fi
+
       # Supply-chain gate: every compose image must be pinned by digest.
       - name: Verify all images are pinned by digest
         run: bash scaffold/scripts/server/check-image-pins.sh

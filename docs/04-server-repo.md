@@ -28,6 +28,18 @@ cp .env.example .env                   # set DOMAIN, ACME_EMAIL
 cp ansible/hosts.example ansible/hosts # set server IP
 ```
 
+Give the repository the topic that puts it in the push-to-deploy group, since
+a repository made from a template does not inherit topics. CI's static checks
+fail until it is set:
+
+```bash
+gh repo edit <owner>/<repo> --add-topic vps-server
+```
+
+In `renovate.json5`, list the registry namespaces of your own app images in
+the first-party group (the `EDIT THIS LIST` comment marks it), so that
+Renovate Automerge merges their updates as soon as CI passes.
+
 ## Structure
 
 ```

@@ -91,6 +91,11 @@ services:
     oom_score_adj: -800
     mem_limit: 256m
     pids_limit: 256
+    # Docker's init (tini) as PID 1, so that children started inside the
+    # container (a debugging session's wget, say) are reaped. Caddy as PID 1
+    # never reaps them: on 2026-12-01 a timing loop left ssl_client zombies
+    # until Caddy hit 253 of its 256 pids and went unhealthy.
+    init: true
     ports:
       - "80:80"
       - "443:443"

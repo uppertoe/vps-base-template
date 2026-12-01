@@ -1,0 +1,50 @@
+name: Renovate Merge Ping
+
+# When CI passes on a Renovate branch, ask the fleet's Renovate runner for a
+# targeted run on this repository, so Renovate merges the pull request while
+# its checks are green. Renovate merges only during one of its own runs, and
+# only when the checks have already passed. Without this ping, a digest PR
+# the daily run had updated waited a day for the next run, which usually
+# updated it again, and first-party image updates stopped merging for three
+# weeks (2026-11-10 to 12-01). Merging to main then fires Deploy Ping, which
+# deploys.
+#
+# The ping carries no authority: Renovate decides from the PR's own state
+# whether to merge, and automerge rules live in renovate.json5. Nothing from
+# the pull request is checked out or run here.
+#
+# Secret: RENOVATE_DISPATCH_TOKEN, a fine-grained token with Actions
+# read/write on uppertoe/renovate-runner only (see that repository's README).
+# Unset, this workflow is a no-op and the daily Renovate run still merges.
+
+on:
+  workflow_run:
+    workflows: ["CI", "Container Security"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  ping:
+    name: Ask Renovate to merge
+    # Only a run that passed, on a Renovate branch of this repository (a fork
+    # can name its branch renovate/... too).
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'renovate/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start a targeted Renovate run
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "RENOVATE_DISPATCH_TOKEN unset; skipping (the daily Renovate run still merges)."
+            exit 0
+          fi
+          gh workflow run renovate.yml -R uppertoe/renovate-runner \
+            -f owner="$OWNER" -f repository="$REPO"
+          echo "Asked Renovate for a run on $REPO."

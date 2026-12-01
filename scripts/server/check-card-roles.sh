@@ -52,7 +52,7 @@ for f in "${files[@]}"; do
       echo "::error title=Card role from an ordinary role::$f: role ${role} of app ${app} was an ordinary role and is now a card role, which would open its pages to every ordinary role and leave its holders' assignments granting nothing. Declare a new role name for the card pages instead."
       refused=1
     elif [[ -z "$was" ]]; then
-      echo "::warning title=Card role added::$f: app ${app} gains the card role ${role}. Paths it guards open to every ordinary role of the app; check that each is a page a break-glass card should reach."
+      echo "::warning title=Card role added::$f: app ${app} gains the card role ${role}. Every path it guards becomes readable by everyone who holds any ordinary role in ${app}, User included, as well as by its cards. Check that each is a page a break-glass card should reach, and that no section moved to it from a role that was meant to keep it private."
     fi
   done <<<"$head_roles"
 done

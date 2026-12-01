@@ -133,6 +133,12 @@ lines just above the site address or inside the site block.
   request's base (`scripts/server/check-card-roles.sh`): a role that was
   ordinary and is now a card role fails, with a request to name a new card
   role instead, and a new card role is flagged for the reviewer.
+
+  The check cannot refuse a section moved to a newly named card role, for
+  example `/admin/*` from `admin` to a new `staffcards`: the name is new, so
+  only the warning shows, and the section becomes readable by everyone with
+  any ordinary role in the app. A reviewer should treat every new card role
+  as making its paths readable by all of the app's users.
 - `# scaffold-app: <app>` names the app. The marker is optional, and when
   present it must name the app that the site's guards name.
 

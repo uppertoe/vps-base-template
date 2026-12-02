@@ -30,6 +30,17 @@ while true; do
        "${DEPLOY_TRIGGER_URL}/json" 2>/dev/null \
   | while IFS= read -r line; do
       printf '%s' "$line" | grep -q '"event":"message"' || continue
+      # A start on a oneshot unit that is already running joins that run
+      # rather than queueing another, and that run may have fetched main
+      # before this ping's commit existed. So wait for a deploy in progress
+      # to finish (bounded by the unit's own timeout, with a cap here), then
+      # start a fresh one.
+      waited=0
+      while [[ "$(systemctl show -p ActiveState --value auto-deploy.service)" == activating ]] \
+            && (( waited < 3600 )); do
+        (( waited == 0 )) && logger -t deploy-trigger "deploy ping received during a deploy; starting another once it finishes"
+        sleep 5; waited=$((waited + 5))
+      done
       logger -t deploy-trigger "deploy ping received; starting auto-deploy"
       systemctl start --no-block auto-deploy.service || true
       # Debounce: a burst of pings (e.g. several quick merges) collapses into

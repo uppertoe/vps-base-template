@@ -490,12 +490,60 @@
     - name: Assert common-auth enables pam_faillock without inline parameters
       ansible.builtin.assert:
         that:
-          - "'auth required pam_faillock.so preauth silent audit' in (common_auth_raw.content | b64decode)"
-          - "'auth [default=die] pam_faillock.so authfail audit' in (common_auth_raw.content | b64decode)"
+          - "'pam_faillock.so preauth' in (common_auth_raw.content | b64decode)"
+          - "(common_auth_raw.content | b64decode).count('pam_faillock.so authfail') == 1"
           - "'deny=' not in (common_auth_raw.content | b64decode)"
           - "'unlock_time=' not in (common_auth_raw.content | b64decode)"
           - "'fail_interval=' not in (common_auth_raw.content | b64decode)"
         msg: "common-auth does not use the expected single-source faillock setup"
+
+    - name: Assert faillock config is silent and audited
+      ansible.builtin.assert:
+        that:
+          - "'silent' in (faillock_config_raw.content | b64decode).split()"
+          - "'audit' in (faillock_config_raw.content | b64decode).split()"
+        msg: "faillock.conf is missing silent or audit"
+
+    - name: Install pamtester to exercise the auth stack
+      ansible.builtin.apt:
+        name: pamtester
+        state: present
+
+    - name: Set credentials as cron does
+      ansible.builtin.command: pamtester cron root setcred
+      changed_when: false
+
+    - name: Create a throwaway user with a password
+      ansible.builtin.user:
+        name: pamprobe
+        password: "{{ 'Probe-horse-9-staple' | password_hash('sha512', 'pamprobesalt') }}"
+
+    - name: Sign in with the correct password
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      changed_when: false
+
+    - name: Sign in with a wrong password
+      ansible.builtin.shell: echo 'wrong' | pamtester login pamprobe authenticate
+      register: pam_wrong
+      changed_when: false
+      failed_when: pam_wrong.rc == 0
+
+    - name: Count the failure faillock recorded
+      ansible.builtin.command: faillock --user pamprobe
+      register: pam_faillock_tally
+      changed_when: false
+
+    - name: Assert faillock recorded the wrong password
+      ansible.builtin.assert:
+        that:
+          - pam_faillock_tally.stdout_lines | select('search', ' V$') | list | length == 1
+        msg: "faillock did not record the wrong password"
+
+    - name: Remove the throwaway user
+      ansible.builtin.user:
+        name: pamprobe
+        state: absent
+        remove: true
 
     - name: Check session hardening profile exists
       ansible.builtin.stat:

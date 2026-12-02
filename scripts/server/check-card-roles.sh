@@ -17,8 +17,10 @@
 #     renaming one, moving a section under an existing card role, renaming
 #     the app, and another app on the same host taking the paths. A section that user decided may move to a card role, since
 #     every ordinary role still reaches it;
-#   - a card role new in this change is reported, with its paths, for a
-#     reviewer;
+#   - every path a card role decides now that no card role decided at the
+#     base is reported, for a reviewer: a new card role, or an existing one
+#     gaining a section (a user section may move to a card role, but that
+#     still lets cards read it);
 #   - a card role removed is fine: cards holding it then open nothing.
 #
 #   bash scripts/check-card-roles.sh <base-commit>
@@ -126,12 +128,27 @@ for app, decided in sorted(head_paths.items()):
                   f"is now decided by card role {role}, but at the base it was private to "
                   f"{', '.join(hits)}. A card role opens its paths to every ordinary role of the "
                   f"app. Keep those pages under their role, and give the card its own pages.")
-    for role in sorted(cards - base_cards.get(app, set())):
-        mine = sorted({p for (p, r) in decided if r == role}) or ["(no paths yet)"]
-        print(f"::warning title=Card role added::app {app} gains the card role {role}, which "
-              f"decides {' '.join(mine)}. Every path it guards becomes readable by everyone who "
-              f"holds any ordinary role in {app}, User included, as well as by its cards. Check "
-              f"that each is a page a break-glass card should reach.")
+    # Every path a card role decides now that no card role decided at the
+    # base widens who can read it, to cards: shown every time, whether the
+    # role is new or not, so a reviewer weighs it. (A user path moving to a
+    # card role is allowed: every ordinary role still reaches it.)
+    base_card_patterns = {p for (p, r) in base_paths.get(app, [])
+                          if r in base_cards.get(app, set())}
+    widened = {}
+    for pattern, role in decided:
+        if role in cards and pattern not in base_card_patterns:
+            widened.setdefault(role, set()).add(pattern)
+    for role in sorted(cards):
+        new_role = role not in base_cards.get(app, set())
+        if role in widened:
+            what = "gains the card role" if new_role else "widens the card role"
+            print(f"::warning title=Card role widened::app {app} {what} {role}, which now also "
+                  f"decides {' '.join(sorted(widened[role]))}. Every path it guards is readable by "
+                  f"everyone who holds any ordinary role in {app}, User included, and by its cards. "
+                  f"Check that each is a page a break-glass card should reach.")
+        elif new_role:
+            print(f"::warning title=Card role added::app {app} gains the card role {role}, which "
+                  f"decides no paths yet.")
 if refused:
     sys.exit(1)
 PY

@@ -58,10 +58,10 @@ printf '@card-role\tapp\tadmin\n' >> "$second"
 expect_refused "moving the app to another gateway and flipping admin is refused" 'path /admin/\* is now decided by card role admin'
 
 sed -i.bak "s|^@path${T}app${T}/notes /notes/\*${T}user\$|@path${T}app${T}/notes /notes/*${T}emergency|" "$main"; rm -f "$main.bak"
-expect_pass "a user section moving to a card role passes"
+expect_warn "a user section moving to an existing card role passes, with a warning" 'widens the card role emergency, which now also decides /notes /notes/\*'
 
 printf 'app\tdrills\tDrills\th\n@path\tapp\t/drills/*\tdrills\n@card-role\tapp\tdrills\n' >> "$main"
-expect_warn "a new card role on new paths warns with its paths" 'gains the card role drills, which decides /drills/\*'
+expect_warn "a new card role on new paths warns with its paths" 'gains the card role drills, which now also decides /drills/\*'
 
 sed -i.bak "/^@card-role${T}app${T}emergency\$/d" "$main"; rm -f "$main.bak"
 expect_pass "removing a card role passes"

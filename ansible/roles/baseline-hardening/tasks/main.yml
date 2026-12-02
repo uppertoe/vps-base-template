@@ -36,6 +36,8 @@
           deny = {{ baseline_faillock_deny }}
           fail_interval = {{ baseline_faillock_fail_interval }}
           unlock_time = {{ baseline_faillock_unlock_time }}
+          silent
+          audit
           {% if baseline_faillock_even_deny_root | default(false) | bool %}
           even_deny_root
           root_unlock_time = {{ baseline_faillock_root_unlock_time | default(60) }}
@@ -50,26 +52,33 @@
         - /etc/pam.d/common-auth
         - /etc/pam.d/common-password
 
-    - name: Ensure pam_faillock preauth line is present before pam_unix
+    # os-hardening (devsec) already puts pam_faillock into the auth and
+    # account stacks through pam-auth-update, with pam_unix jumping over its
+    # authfail line and pam_deny to reach pam_permit. Extra faillock lines
+    # here once sat between pam_unix and that target, so a correct password
+    # landed on pam_deny: every password login and every cron job's
+    # credentials were refused. silent and audit now live in faillock.conf
+    # above, and these remove the old lines from servers that have them.
+    - name: Remove the scaffold's old pam_faillock auth lines
       ansible.builtin.lineinfile:
         path: /etc/pam.d/common-auth
-        regexp: '^auth required pam_faillock\.so preauth silent audit$'
-        line: 'auth required pam_faillock.so preauth silent audit'
-        insertbefore: '^auth\s+\[success=2 default=ignore\]\s+pam_unix\.so'
+        regexp: '{{ item }}'
+        state: absent
+      loop:
+        - '^auth required pam_faillock\.so preauth silent audit$'
+        - '^auth \[default=die\] pam_faillock\.so authfail audit$'
 
-    - name: Ensure pam_faillock authfail line is present after pam_unix
-      ansible.builtin.lineinfile:
-        path: /etc/pam.d/common-auth
-        regexp: '^auth \[default=die\] pam_faillock\.so authfail audit$'
-        line: 'auth [default=die] pam_faillock.so authfail audit'
-        insertafter: '^auth\s+\[success=2 default=ignore\]\s+pam_unix\.so'
-
-    - name: Ensure pam_faillock account line is present
+    - name: Remove the scaffold's old pam_faillock account line
       ansible.builtin.lineinfile:
         path: /etc/pam.d/common-account
         regexp: '^account required pam_faillock\.so$'
-        line: 'account required pam_faillock.so'
-        insertbefore: '^account\s+\[success=1 new_authtok_reqd=done default=ignore\]\s+pam_unix\.so'
+        state: absent
+
+    - name: Check that a correct password in the auth stack reaches pam_permit
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth]
+        stdin: "{{ baseline_pam_jump_check }}"
+      changed_when: false
 
     - name: Configure pwquality policy in main config
       ansible.builtin.blockinfile:

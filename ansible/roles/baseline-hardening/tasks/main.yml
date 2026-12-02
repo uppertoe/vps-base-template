@@ -95,25 +95,41 @@
         - /etc/pam.d/common-auth
         - /etc/pam.d/common-password
 
-    # This role once added its own faillock lines by hand, between pam_unix
-    # and the target of its success=2 jump, so a correct password landed on
-    # pam_deny: every password login and every cron job's credentials were
-    # refused. silent and audit now live in faillock.conf above, and these
-    # remove the old lines from servers that have them.
-    - name: Remove the scaffold's old pam_faillock auth lines
+    # This role once added its own faillock lines by hand. Where os-hardening's
+    # pam-auth-update lines were also present, the role's lines sat between
+    # pam_unix and the target of its success=2 jump, so a correct password
+    # landed on pam_deny: every password login and every cron job's
+    # credentials were refused. Each old line is removed only where another
+    # line does the same job, so a server whose only faillock lines are the
+    # old ones (journal watch) keeps them; there the jump is already right.
+    # silent and audit now live in faillock.conf above.
+    - name: Read the auth and account stacks
+      ansible.builtin.slurp:
+        src: "/etc/pam.d/{{ item }}"
+      loop: [common-auth, common-account]
+      register: baseline_pam_stacks
+
+    - name: Remove the scaffold's old pam_faillock lines where they are duplicates
       ansible.builtin.lineinfile:
-        path: /etc/pam.d/common-auth
-        regexp: '{{ item }}'
+        path: "/etc/pam.d/{{ item.file }}"
+        regexp: "{{ item.old }}"
         state: absent
       loop:
-        - '^auth required pam_faillock\.so preauth silent audit$'
-        - '^auth \[default=die\] pam_faillock\.so authfail audit$'
-
-    - name: Remove the scaffold's old pam_faillock account line
-      ansible.builtin.lineinfile:
-        path: /etc/pam.d/common-account
-        regexp: '^account required pam_faillock\.so$'
-        state: absent
+        - file: common-auth
+          old: '^auth required pam_faillock\.so preauth silent audit$'
+          any: '^auth\s.*pam_faillock\.so\s+preauth'
+        - file: common-auth
+          old: '^auth \[default=die\] pam_faillock\.so authfail audit$'
+          any: '^auth\s.*pam_faillock\.so\s+authfail'
+        - file: common-account
+          old: '^account required pam_faillock\.so$'
+          any: '^account\s.*pam_faillock\.so'
+      loop_control:
+        label: "{{ item.old }}"
+      when: >-
+        (baseline_pam_stacks.results
+         | selectattr('item', 'equalto', item.file) | first).content | b64decode
+        | regex_findall(item.any, multiline=True) | length > 1
 
     - name: Check that a correct password in the auth stack reaches pam_permit
       ansible.builtin.command:

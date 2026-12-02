@@ -43,6 +43,49 @@
           root_unlock_time = {{ baseline_faillock_root_unlock_time | default(60) }}
           {% endif %}
 
+    # pam_faillock goes into common-auth and common-account through
+    # pam-auth-update, which works out pam_unix's success= jump itself.
+    # os-hardening (devsec) writes these two profiles on a VPS; it is skipped
+    # in containers, so the same profiles are written here only when absent.
+    # Run before nullok is removed: pam-auth-update leaves a locally
+    # modified file alone.
+    - name: Add the pam_faillock profiles where os-hardening has not
+      ansible.builtin.copy:
+        dest: "/usr/share/pam-configs/{{ item.name }}"
+        content: "{{ item.content }}"
+        mode: "0644"
+        force: false
+      loop:
+        - name: faillock
+          content: |
+            Name: faillock boilerplate
+            Default: yes
+            Priority: 1024
+            Auth-Type: Primary
+            Auth:
+              required           pam_faillock.so preauth
+            Account-Type: Primary
+            Account:
+              required           pam_faillock.so
+        - name: faillock_authfail
+          content: |
+            Name: faillock lockout after failed attempts enforcement
+            Default: yes
+            Priority: 0
+            Auth-Type: Primary
+            Auth:
+              required           pam_faillock.so authfail
+      loop_control:
+        label: "{{ item.name }}"
+      register: baseline_faillock_profiles
+
+    - name: Apply the pam_faillock profiles
+      ansible.builtin.command: pam-auth-update --package
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      when: baseline_faillock_profiles is changed
+      changed_when: true
+
     - name: Remove nullok from pam_unix auth rules
       ansible.builtin.replace:
         path: "{{ item }}"
@@ -52,13 +95,11 @@
         - /etc/pam.d/common-auth
         - /etc/pam.d/common-password
 
-    # os-hardening (devsec) already puts pam_faillock into the auth and
-    # account stacks through pam-auth-update, with pam_unix jumping over its
-    # authfail line and pam_deny to reach pam_permit. Extra faillock lines
-    # here once sat between pam_unix and that target, so a correct password
-    # landed on pam_deny: every password login and every cron job's
-    # credentials were refused. silent and audit now live in faillock.conf
-    # above, and these remove the old lines from servers that have them.
+    # This role once added its own faillock lines by hand, between pam_unix
+    # and the target of its success=2 jump, so a correct password landed on
+    # pam_deny: every password login and every cron job's credentials were
+    # refused. silent and audit now live in faillock.conf above, and these
+    # remove the old lines from servers that have them.
     - name: Remove the scaffold's old pam_faillock auth lines
       ansible.builtin.lineinfile:
         path: /etc/pam.d/common-auth

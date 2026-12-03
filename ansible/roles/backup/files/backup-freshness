@@ -27,14 +27,21 @@ for env in "$CONF_DIR"/services/*.env; do
   name="$(sed -n 's/^SERVICE_NAME=//p' "$env" | tail -1 | tr -d "\"'")"
   optional="$(sed -n 's/^OPTIONAL=//p' "$env" | tail -1 | tr -d "\"'")"
   [[ -n "$name" && "$optional" != "true" ]] || continue
+  # A service backed up every N hours (BACKUP_INTERVAL_HOURS) is stale only
+  # after N + 2 hours, or the global limit if that is longer.
+  every="$(sed -n 's/^BACKUP_INTERVAL_HOURS=//p' "$env" | tail -1 | tr -d "\"'")"
+  svc_limit=$limit
+  if [[ "$every" =~ ^[0-9]+$ ]] && (( (every + 2) * 3600 > svc_limit )); then
+    svc_limit=$(((every + 2) * 3600))
+  fi
   if [[ -f "$STAMPS/$name" ]]; then
     last="$(cat "$STAMPS/$name")"
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
     age=$((now - last))
-    if (( age > limit )); then
+    if (( age > svc_limit )); then
       stale+=("$name (last success $((age / 3600)) h ago)")
     fi
-  elif (( now - since > limit )); then
+  elif (( now - since > svc_limit )); then
     stale+=("$name (no successful backup recorded)")
   fi
 done

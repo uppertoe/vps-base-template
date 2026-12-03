@@ -12,9 +12,15 @@ restore drill runs an integrity check on them.
 
     sqlite-snapshot STAGE PATH [PATH ...]
 
+SQLITE_SNAPSHOT_EXCLUDE holds the service's BACKUP_EXCLUDE (colon-separated),
+and a database it matches is not copied, as restic would leave it out: a
+pattern with a slash matches the absolute path or any parent directory, one
+without matches any single path component; globs as in fnmatch.
+
 Exits non-zero if any copy fails or fails its quick check.
 """
 
+import fnmatch
 import os
 import sqlite3
 import sys
@@ -46,6 +52,20 @@ def databases(path):
             continue
 
 
+def excluded(db, patterns):
+    """Whether restic would leave db out under these --exclude patterns."""
+    parts = db.split("/")
+    prefixes = ["/".join(parts[:i]) for i in range(2, len(parts) + 1)]
+    for pat in patterns:
+        if "/" in pat:
+            pat = pat.rstrip("/")
+            if any(fnmatch.fnmatchcase(p, pat) for p in prefixes):
+                return True
+        elif any(fnmatch.fnmatchcase(c, pat) for c in parts if c):
+            return True
+    return False
+
+
 def snapshot(src_path, dest):
     os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
     tmp = dest + ".partial"
@@ -70,9 +90,12 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__.strip().splitlines()[-3])
     stage = os.path.abspath(sys.argv[1])
+    patterns = [p for p in os.environ.get("SQLITE_SNAPSHOT_EXCLUDE", "").split(":") if p]
     failed = 0
     for path in sys.argv[2:]:
         for db in databases(path):
+            if excluded(db, patterns):
+                continue
             dest = stage + db
             try:
                 snapshot(db, dest)

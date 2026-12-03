@@ -98,6 +98,28 @@
     state: absent
   when: not (common_automatic_reboot_enabled | bool)
 
+- name: Create the apt-daily-upgrade timer drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/apt-daily-upgrade.timer.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Schedule unattended upgrades out of hours
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/apt-daily-upgrade.timer.d/schedule.conf
+    content: |
+      # Managed by Ansible (common role). See common_apt_upgrade_schedule.
+      [Timer]
+      OnCalendar=
+      OnCalendar={{ common_apt_upgrade_schedule }}
+      RandomizedDelaySec={{ common_apt_upgrade_random_delay }}
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
 # --- Desktop-era apt hooks ---------------------------------------------------
 # See the role defaults for why. Masking rather than disabling: these units
 # are static (started by hooks and timers, not by an [Install] section), so

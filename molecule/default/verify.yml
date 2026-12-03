@@ -545,6 +545,18 @@
         state: absent
         remove: true
 
+    - name: Read the unattended-upgrades schedule
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/apt-daily-upgrade.timer.d/schedule.conf
+      register: apt_upgrade_schedule_raw
+
+    - name: Assert unattended upgrades run overnight
+      ansible.builtin.assert:
+        that:
+          - "'OnCalendar=*-*-* 15:30:00' in (apt_upgrade_schedule_raw.content | b64decode)"
+          - "'RandomizedDelaySec=10min' in (apt_upgrade_schedule_raw.content | b64decode)"
+        msg: "apt-daily-upgrade.timer is not scheduled overnight"
+
     - name: Check session hardening profile exists
       ansible.builtin.stat:
         path: /etc/profile.d/99-vps-scaffold-session.sh

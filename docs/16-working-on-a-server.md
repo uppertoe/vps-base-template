@@ -2,9 +2,12 @@
 
 This page is for anyone, person or agent, who needs to change an app's
 settings or run a one-off command on a server built from this scaffold. It
-assumes the server keeps its secrets in SOPS ([13-secrets.md](13-secrets.md))
-and deploys from the release tree ([15-release-tree.md](15-release-tree.md)),
-as every server in the estate now does.
+assumes the server keeps its secrets in SOPS ([13-secrets.md](13-secrets.md)).
+Most servers also run in restricted mode and deploy from the release tree
+([05-access-model.md](05-access-model.md),
+[15-release-tree.md](15-release-tree.md)); the server's inventory says so
+with `deploy_restricted_mode=true` and `deploy_release_tree=true`. Where a
+step differs for a server without them, the step says so.
 
 ## An app's settings
 
@@ -42,9 +45,9 @@ sops --input-type dotenv --output-type dotenv secrets/apps/<app>/.env.sops
 
 ## Knowing a deploy has finished
 
-A push to `main` reaches the box within a minute or two. The deploy switches
-the `/opt/deploy` link to the new release first, and only then renders the
-secrets and runs `docker compose up`. A container inspected in between still
+A push to `main` reaches the box within a minute or two. Under the release
+tree the deploy switches the `/opt/deploy` link to the new release first, and
+only then renders the secrets and runs `docker compose up`. A container inspected in between still
 shows the old settings, which is not a fault. The deploy has finished when:
 
 - `systemctl show -p ActiveState --value auto-deploy.service` is no longer
@@ -61,19 +64,23 @@ sudo docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' deploy-<app>-
 
 ## One-off commands
 
-Use the server's admin alias (for example `prod-rch-vps-admin`), never the
-deploy account: in restricted mode the deploy account can run only the deploy
-wrapper. Run the command in the app's container directly:
+In restricted mode, use the server's admin alias (for example
+`prod-rch-vps-admin`): the deploy account there can run only the deploy
+wrapper. On a server in the default mode, the deploy account runs docker
+itself, so its own alias serves and `sudo` is not needed. Either way, run the
+command in the app's container directly:
 
 ```bash
 ssh prod-rch-vps-admin 'sudo docker exec deploy-<app>-1 <command>'
 ```
 
-- Never run `docker compose` from `/opt/deploy`. It is a link to a root-owned
-  release that the deploy wrapper manages, and a compose run from there
-  starts containers outside the wrapper's checks.
-- Running `sudo vps-deploy` again recreates every container on the box, not
-  one app's. Ask the platform owner before doing it.
+- Never run `docker compose` from `/opt/deploy`. Under the release tree it is
+  a link to a root-owned release that the deploy wrapper manages, and in
+  either mode a compose run from there starts containers outside the
+  wrapper's checks.
+- Running the deploy again by hand (`sudo vps-deploy`, or `./deploy` in the
+  default mode) recreates every container on the box, not one app's. Ask the
+  platform owner before doing it.
 - Never start a host play (`site-quick.yml`, `backup.yml`) while another is
   running, and check with the platform owner before starting one at all.
 - Keep work on the box short. The link from home is lossy, and a long parse

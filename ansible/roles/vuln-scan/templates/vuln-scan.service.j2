@@ -27,6 +27,10 @@ TimeoutStartSec=1h
 # dockerd's cgroup, not this unit's. The real caps (--memory / --cpu-shares) are
 # applied at the docker run in vuln-scan.sh; these just keep the orchestrator
 # from competing with the app tier (default weight 100) on the 2 GB host.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
 CPUWeight=20
 IOWeight=20
 

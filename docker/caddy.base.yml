@@ -82,8 +82,11 @@ services:
     # Every request on the host passes through here, including the forward_auth
     # subrequest for a gated app, so it is the one container that must never be
     # faulted back from swap. It runs around 60 MB against this ceiling, so the
-    # slice costs nothing worth having. Installed by the docker role.
-    cgroup_parent: vps-noswap.slice
+    # slice costs nothing worth having. vps-noswap-front.slice is a child of
+    # vps-noswap.slice, so the swap ban still applies, and it adds CPU
+    # priority over the apps (docker role: docker_front_cpu_weight). The
+    # gateway carries the same cgroup_parent in its own compose file.
+    cgroup_parent: vps-noswap-front.slice
     # The slice is shared with the gateway and Planka, whose ceilings add up
     # to more than the slice's own. When the slice runs out, the kernel kills
     # its likeliest process, which must not be Caddy (2026-11-04 review). The

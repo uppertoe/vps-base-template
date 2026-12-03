@@ -12,6 +12,7 @@ deploy_restricted_mode: false
 #                       MemorySwapMax = what the swappable tiers may borrow
 #                       beyond it. Their sum is the estate's worst case.
 #   vps-noswap.slice    user-facing apps and Caddy; MemorySwapMax=0
+#     vps-noswap-front.slice  Caddy and the auth gateway; CPU priority only
 #   vps-batch.slice     jobs nobody is waiting on; may swap
 #   vps-data.slice      databases, caches and the apps a deployment keeps out
 #                       of the no-swap tier; may swap
@@ -38,6 +39,22 @@ docker_slice_swap_max: 1024M
 docker_noswap_memory_max: 1100M
 docker_batch_memory_max: 700M
 docker_data_memory_max: 900M
+
+# CPU priority. One vCPU is shared by everything, and a weight only matters
+# while two cgroups want it at once; it reserves nothing. Caddy and the auth
+# gateway answer every request, including the forward_auth check for every
+# gated page, and use a few milliseconds each, so they sit in
+# vps-noswap-front.slice (a child of the no-swap tier, so its memory rules
+# still apply) with four times the default weight of 100. They then go ahead
+# of a busy app in the no-swap tier without being able to take much from it.
+# Against the data tier (databases, and apps kept out of the no-swap tier)
+# the comparison is between the tiers, at 100 each; the databases answer the
+# apps' own queries, so they are not ranked lower. The batch tier is
+# work nobody is waiting on, so it yields to the rest at half the default.
+# Host jobs (backups, AIDE, apt) are ranked by background.slice in the common
+# role.
+docker_front_cpu_weight: 400
+docker_batch_cpu_weight: 50
 
 # Docker daemon configuration written to /etc/docker/daemon.json
 # See: https://docs.docker.com/engine/reference/commandline/dockerd/#daemon-configuration-file

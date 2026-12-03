@@ -20,3 +20,6 @@ Before=slices.target
 
 [Slice]
 MemoryMax={{ docker_batch_memory_max }}
+# Below the default of 100, so a site build or an allocation run gives the
+# vCPU to the apps and Caddy when they want it.
+CPUWeight={{ docker_batch_cpu_weight }}

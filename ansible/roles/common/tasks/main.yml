@@ -120,6 +120,46 @@
     mode: "0644"
   notify: Reload systemd
 
+# The host's scheduled work runs in background.slice, behind the containers
+# for CPU (see common_background_cpu_weight). The other roles' units name it.
+- name: Install the background slice
+  ansible.builtin.template:
+    src: background.slice.j2
+    dest: /etc/systemd/system/background.slice
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+# unattended-upgrades and its download pass are packaged units, so they move
+# with a drop-in. Services that apt restarts are restarted in their own
+# slices; only dpkg and the maintainer scripts run here.
+- name: Create the apt service drop-in directories
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - apt-daily.service
+    - apt-daily-upgrade.service
+
+- name: Run apt's daily services in the background slice
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item }}.d/slice.conf"
+    content: |
+      # Managed by Ansible (common role). See common_background_cpu_weight.
+      [Service]
+      Slice=background.slice
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - apt-daily.service
+    - apt-daily-upgrade.service
+  notify: Reload systemd
+
 # --- Desktop-era apt hooks ---------------------------------------------------
 # See the role defaults for why. Masking rather than disabling: these units
 # are static (started by hooks and timers, not by an [Install] section), so

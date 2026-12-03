@@ -71,6 +71,7 @@ jobs:
           sudo install -m 0755 /tmp/sops /usr/local/bin/sops
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
           bash docker/tests/test-check-secrets-encrypted.sh
+          bash docker/tests/test-set-app-secret.sh
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

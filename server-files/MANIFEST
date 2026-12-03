@@ -30,6 +30,7 @@ exact    scripts/make-recovery-bundle.sh
 exact    scripts/post-provision-smoke-test.sh
 exact    scripts/provision.sh
 exact    scripts/restore.sh
+exact    scripts/set-app-secret.sh
 exact    scripts/aws-backup-setup.py
 exact    scripts/aws-logs-setup.py
 exact    scripts/aws-ses-setup.py

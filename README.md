@@ -71,6 +71,7 @@ a submodule and includes the backup configuration structure.
 | [docs/13-secrets.md](docs/13-secrets.md) | SOPS-encrypted secrets in git, rendered at deploy |
 | [docs/14-server-tooling.md](docs/14-server-tooling.md) | The shared server tooling and CI workflows, carried by the pointer |
 | [docs/15-release-tree.md](docs/15-release-tree.md) | The release tree: root fetches, verifies and exports each deploy |
+| [docs/16-working-on-a-server.md](docs/16-working-on-a-server.md) | Setting an app's settings, knowing a deploy has finished, and one-off commands on a server |
 
 ## CI
 

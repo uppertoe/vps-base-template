@@ -1,0 +1,120 @@
+# Working on a server
+
+This page is for anyone, person or agent, who needs to change an app's
+settings or run a one-off command on a server built from this scaffold. It
+assumes the server keeps its secrets in SOPS ([13-secrets.md](13-secrets.md)).
+Most servers also run in restricted mode and deploy from the release tree
+([05-access-model.md](05-access-model.md),
+[15-release-tree.md](15-release-tree.md)); the server's inventory says so
+with `deploy_restricted_mode=true` and `deploy_release_tree=true`. Where a
+step differs for a server without them, the step says so.
+
+## An app's settings
+
+An app's settings live encrypted in the server repo, never in a file edited
+on the box:
+
+| What | File in the server repo | Rendered on the box as |
+|---|---|---|
+| The app's `.env` | `secrets/apps/<app>/.env.sops` | `apps/<app>/.env` |
+| The app's backup settings | `secrets/backup/services/<app>.env.sops` | `/etc/restic/services/<app>.env` |
+
+Set one value with the helper, on the laptop that holds the owner's age key,
+from the server repo's root:
+
+```bash
+printf '%s' "$TOKEN" | bash scripts/set-app-secret.sh <app> NTFY_TOKEN
+bash scripts/set-app-secret.sh --prompt <app> API_KEY        # typed, not shown
+bash scripts/set-app-secret.sh --backup <app> RESTIC_PASSWORD
+```
+
+The helper reads the value from stdin, replaces the setting if it is already
+there, creates the file with the recipients in `.sops.yaml` if it is not, and
+never prints the value. Commit the file signed and push. The next deploy
+renders it, and compose recreates the app by itself because its environment
+changed; no restart by hand is needed. A setting that is not secret, such as
+`PUBLIC_URL`, goes in the same file.
+
+To edit several values at once, run `sops` yourself, always with the dotenv
+types, because SOPS otherwise reads a `.env.sops` file as JSON and stops with
+"invalid character '#'":
+
+```bash
+sops --input-type dotenv --output-type dotenv secrets/apps/<app>/.env.sops
+```
+
+## Knowing a deploy has finished
+
+A push to `main` reaches the box within a minute or two. Under the release
+tree the deploy switches the `/opt/deploy` link to the new release first, and
+only then renders the secrets and runs `docker compose up`. A container inspected in between still
+shows the old settings, which is not a fault. The deploy has finished when:
+
+- `systemctl show -p ActiveState --value auto-deploy.service` is no longer
+  `activating`; and
+- `sudo journalctl -u auto-deploy.service` ends with
+  `vps-deploy-probes: N site(s) answered as their access rules declare.`
+
+Check an app's settings by length or by name, never by printing them:
+
+```bash
+sudo docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' deploy-<app>-1 \
+  | sed -n 's/^NTFY_TOKEN=//p' | awk '{ print length($0) }'
+```
+
+## One-off commands
+
+In restricted mode, use the server's admin alias (for example
+`prod-rch-vps-admin`): the deploy account there can run only the deploy
+wrapper. On a server in the default mode, the deploy account runs docker
+itself, so its own alias serves and `sudo` is not needed. Either way, run the
+command in the app's container directly:
+
+```bash
+ssh prod-rch-vps-admin 'sudo docker exec deploy-<app>-1 <command>'
+```
+
+- Never run `docker compose` from `/opt/deploy`. Under the release tree it is
+  a link to a root-owned release that the deploy wrapper manages, and in
+  either mode a compose run from there starts containers outside the
+  wrapper's checks.
+- Running the deploy again by hand (`sudo vps-deploy`, or `./deploy` in the
+  default mode) recreates every container on the box, not one app's. Ask the
+  platform owner before doing it.
+- Never start a host play (`site-quick.yml`, `backup.yml`) while another is
+  running, and check with the platform owner before starting one at all.
+- Keep work on the box short. The link from home is lossy, and a long parse
+  on the box has wedged a server before; copy logs to the laptop and analyse
+  them there.
+
+## Secrets stay out of command lines
+
+auditd records the arguments of every command run on the box, and the audit
+log is exported off it. A password or token typed into an `ssh`, `sudo` or
+`docker exec` command line is therefore copied to the log archive. Two habits
+avoid that:
+
+- A password that nobody will use (a service account that signs in with a
+  token) is generated inside the container, so it never leaves it.
+- A token printed by the container is captured into a variable on the laptop,
+  handed to `set-app-secret.sh`, and then unset. It is never echoed.
+
+## Worked example: an ntfy publisher for an app
+
+An app that posts to an ntfy topic needs its own write-only user and token:
+
+```bash
+# The user, with a random password that never leaves the container.
+ssh prod-rch-vps-admin "sudo docker exec deploy-ntfy-1 sh -c 'NTFY_PASSWORD=\$(head -c 24 /dev/urandom | base64) ntfy user add <app>'"
+# Write-only on the one topic the app posts to.
+ssh prod-rch-vps-admin 'sudo docker exec deploy-ntfy-1 ntfy access <app> <topic> wo'
+# A token, straight into the app's settings.
+TOKEN=$(ssh prod-rch-vps-admin 'sudo docker exec deploy-ntfy-1 ntfy token add <app>' | grep -o 'tk_[A-Za-z0-9]*')
+printf '%s' "$TOKEN" | bash scripts/set-app-secret.sh <app> NTFY_TOKEN
+unset TOKEN
+```
+
+Commit and push the settings file, wait for the deploy to finish, and check
+the token's length as above. The ntfy user lives in the ntfy volume, which the
+hourly backup copies, so a restore brings it back; a rebuild from nothing does
+not, so record the three commands in the app's README.

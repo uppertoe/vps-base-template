@@ -516,8 +516,9 @@ Where secrets live depends on whether the server has adopted SOPS
 - On a SOPS server, every secret is an age-encrypted file in the repo:
   `secrets/.env.sops` becomes `.env`, `secrets/apps/<app>/.env.sops` becomes
   `apps/<app>/.env`, and `secrets/backup/` holds the restic configuration.
-  Change a secret with `sops secrets/apps/<app>/.env.sops` on your laptop,
-  commit it signed and push; the next deploy, including the automatic one,
+  Change a secret with `bash scripts/set-app-secret.sh <app> <KEY>` on your
+  laptop ([16-working-on-a-server.md](16-working-on-a-server.md)), commit it
+  signed and push; the next deploy, including the automatic one,
   renders the `.env` files on the box, and any edit made on the box is
   overwritten. Under the release tree there is no writable checkout at all.
   The renderer also installs `secrets/backup/` into `/etc/restic/`, so the

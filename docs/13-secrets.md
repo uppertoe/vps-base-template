@@ -124,6 +124,10 @@ let them write, read or hang anything they could not already
 - Decrypted dotenv content that sets a `COMPOSE_*` variable or holds a
   carriage return is refused.
 
+To set or change one value in an app's file, use `scripts/set-app-secret.sh`;
+[16-working-on-a-server.md](16-working-on-a-server.md) gives the commands and
+how to tell when the deploy has applied it.
+
 ## Whole files
 
 Some secrets are not environment variables: Authelia's OIDC signing key and

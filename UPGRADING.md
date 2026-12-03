@@ -48,6 +48,14 @@ it.
 Check it with `systemctl list-timers apt-daily-upgrade.timer`: the next run
 should be at 15:30–15:40 UTC.
 
+The timer catches up missed runs (`Persistent=true`), so on a running server
+the play starts one update run straight away if the server's last run came
+before the latest 15:30 UTC. Any package change then brings an AIDE
+re-baseline 20 minutes later. On a busy single-vCPU server, run the play
+after that day's 17:00–18:00 AEDT update and its re-baseline have finished;
+the new schedule then has nothing to catch up. (Touching the timer's stamp
+file does not prevent it: systemd keeps the last trigger time itself.)
+
 ---
 
 ## 2026-12-01 — Card roles for break-glass cards

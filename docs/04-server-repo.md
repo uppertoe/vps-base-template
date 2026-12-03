@@ -437,7 +437,10 @@ use all of it.
 | `vps-batch.slice` | 50 | `docker_batch_cpu_weight` | site builds and allocation runs, behind the other tiers (100) |
 | `background.slice` | 20 | `common_background_cpu_weight` | backups, AIDE, unattended upgrades, log export and the other timers, behind the containers in `vps.slice` (100) |
 
-Weights compare siblings only. A unit's own `CPUWeight` ranks it against the
+Weights compare siblings only, so Caddy and the gateway rank ahead of the
+apps in the no-swap tier but compete with the data tier as a whole, at 100
+each; the databases there answer the apps' own queries, so they are not
+ranked lower. A unit's own `CPUWeight` ranks it against the
 other units in its slice, so a host job ranks below the apps only by sitting
 in `background.slice`, which is at the top level beside `vps.slice`. Put a new
 scheduled host job there with `Slice=background.slice`. Put nothing but Caddy

@@ -53,6 +53,9 @@ vCPU whenever it collided with the apps. Three slices now set the order:
   prune, the SQLite watch and the pending-updates check.
 
 A weight only matters while the vCPU is contended, and reserves nothing.
+Caddy and the gateway go ahead of the apps in the no-swap tier; against the
+data tier (databases, and apps such as neverdrugs kept out of the no-swap
+tier) the tiers compete at 100 each, as before.
 `docker/caddy.base.yml` now names `cgroup_parent: vps-noswap-front.slice`, and
 the compose audit accepts children of the no-swap slice for `web_no_swap`.
 

@@ -676,13 +676,36 @@
       Nice=19
       CPUSchedulingPolicy=idle
       IOSchedulingClass=idle
-      # The idle policy ranks AIDE only against its neighbours in the same
-      # slice; background.slice (common role) ranks it below the apps.
-      Slice=background.slice
   notify: Reload systemd daemon
   when:
     - baseline_enable_aide | bool
     - baseline_cis_l2_audit_rules | bool
+
+# The idle policy above ranks AIDE only against its neighbours in the same
+# slice; background.slice (common role) ranks it below the apps. This drop-in
+# stands apart from failonchange.conf, which only exists with the L2 audit
+# rules, so the daily check moves whatever those rules are set to.
+- name: Ensure dailyaidecheck.service drop-in directory exists for the slice
+  ansible.builtin.file:
+    path: /etc/systemd/system/dailyaidecheck.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: baseline_enable_aide | bool
+
+- name: Run the daily AIDE check in the background slice
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.service.d/slice.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      [Service]
+      Slice=background.slice
+  notify: Reload systemd daemon
+  when: baseline_enable_aide | bool
 
 # Move the packaged timer out of the working day (see
 # baseline_aide_check_schedule). The empty OnCalendar= clears the package's

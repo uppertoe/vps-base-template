@@ -46,7 +46,10 @@ docker_data_memory_max: 900M
 # gated page, and use a few milliseconds each, so they sit in
 # vps-noswap-front.slice (a child of the no-swap tier, so its memory rules
 # still apply) with four times the default weight of 100. They then go ahead
-# of a busy app without being able to take much from it. The batch tier is
+# of a busy app in the no-swap tier without being able to take much from it.
+# Against the data tier (databases, and apps kept out of the no-swap tier)
+# the comparison is between the tiers, at 100 each; the databases answer the
+# apps' own queries, so they are not ranked lower. The batch tier is
 # work nobody is waiting on, so it yields to the rest at half the default.
 # Host jobs (backups, AIDE, apt) are ranked by background.slice in the common
 # role.

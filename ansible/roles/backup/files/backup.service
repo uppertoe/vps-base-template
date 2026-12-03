@@ -26,11 +26,15 @@ TimeoutStartSec=30min
 # pressure. On the 2 GB host a backup that overlaps live traffic then slows down
 # instead of starving the proxy or driving the box into swap. MemoryHigh is a
 # soft throttle, not a kill — this data-protection job must still complete.
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
 CPUWeight=20
 IOWeight=20
 MemoryHigh=512M
-# CPUWeight only bites inside one slice, so the backup also runs at the lowest
-# CPU priority. IOWeight needs the BFQ scheduler, and these virtio disks use
+# Nice ranks the backup's own processes against each other only; the slice
+# above is what ranks it below the apps. IOWeight needs the BFQ scheduler, and these virtio disks use
 # mq-deadline, which ignores I/O weights and ionice; a bandwidth cap works
 # with any scheduler. On prod-rch-vps the hourly copy of neverdrugs' SQLite
 # databases (about 500 MB in 30 s) held a page load for 6 s on 2026-12-03.

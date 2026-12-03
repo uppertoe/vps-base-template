@@ -29,6 +29,10 @@ TimeoutStartSec=2h
 # (default weight 100) under contention and soft-cap memory. On the 2 GB host
 # the drill then throttles instead of starving Caddy or thrashing swap.
 # (The drill DB import lands on the app DB container, governed separately.)
+# background.slice (common role, CPUWeight 20) is what ranks this below the
+# apps: a unit's own CPUWeight only compares it with the other units in its
+# slice, and every container sits in vps.slice, not beside it.
+Slice=background.slice
 CPUWeight=20
 IOWeight=20
 MemoryHigh=512M

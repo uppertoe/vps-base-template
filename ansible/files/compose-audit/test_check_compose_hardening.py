@@ -185,6 +185,16 @@ WEB_CASES = [
         True,
     ),
     (
+        "Caddy under the front child of the no-swap slice passes",
+        {"HostConfig": {"CgroupParent": "vps-noswap-front.slice"}},
+        True,
+    ),
+    (
+        "a look-alike that is not a child of the no-swap slice fails",
+        {"HostConfig": {"CgroupParent": "vps-noswapfront.slice"}},
+        False,
+    ),
+    (
         "app with no cgroup parent fails",
         {"HostConfig": {}},
         False,
@@ -204,6 +214,7 @@ TIER_CASES = [
     ("no-swap tier", {"HostConfig": {"CgroupParent": "vps-noswap.slice"}}, True),
     ("batch tier", {"HostConfig": {"CgroupParent": "vps-batch.slice"}}, True),
     ("data tier", {"HostConfig": {"CgroupParent": "vps-data.slice"}}, True),
+    ("front child of the no-swap tier", {"HostConfig": {"CgroupParent": "vps-noswap-front.slice"}}, True),
     ("the parent itself", {"HostConfig": {"CgroupParent": "vps.slice"}}, True),
     ("no cgroup parent -> system.slice", {"HostConfig": {}}, False),
     ("system.slice named explicitly", {"HostConfig": {"CgroupParent": "system.slice"}}, False),

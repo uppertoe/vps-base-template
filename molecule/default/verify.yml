@@ -930,6 +930,34 @@
         msg: "vps.slice must set MemorySwapMax and vps-noswap.slice must set MemorySwapMax=0"
 
     # -------------------------------------------------------------------------
+    # CPU priority: Caddy and the gateway ahead, host jobs behind
+    # -------------------------------------------------------------------------
+    - name: Read the CPU priority slices and the apt drop-in
+      ansible.builtin.slurp:
+        path: "{{ item }}"
+      loop:
+        - /etc/systemd/system/vps-noswap-front.slice
+        - /etc/systemd/system/vps-batch.slice
+        - /etc/systemd/system/background.slice
+        - /etc/systemd/system/apt-daily-upgrade.service.d/slice.conf
+        - /etc/systemd/system/docker-prune.service
+      register: cpu_slices
+
+    # The front slice must rank above the default of 100 and the other two
+    # below it; a weight of 100 everywhere is the state this change replaced.
+    - name: Assert the CPU weights rank Caddy first and host jobs last
+      vars:
+        weight: "{{ cpu_slices.results | map(attribute='content') | map('b64decode') | map('regex_search', '(?m)^CPUWeight=(\\d+)$', '\\1') | list }}"
+      ansible.builtin.assert:
+        that:
+          - "weight[0][0] | int > 100"
+          - "weight[1][0] | int < 100"
+          - "weight[2][0] | int < 100"
+          - "'Slice=background.slice' in (cpu_slices.results[3].content | b64decode)"
+          - "'Slice=background.slice' in (cpu_slices.results[4].content | b64decode)"
+        msg: "vps-noswap-front.slice must weigh more than 100, vps-batch.slice and background.slice less, and apt and docker-prune must run in background.slice"
+
+    # -------------------------------------------------------------------------
     # Docker prune timer
     # -------------------------------------------------------------------------
     - name: Check docker-prune service unit exists

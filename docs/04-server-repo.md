@@ -396,7 +396,8 @@ v2 enforces the smallest limit found along the path.
 | Slice | Default cap | Swap | Who goes here |
 |---|---|---|---|
 | `vps.slice` | `MemoryMax=1600M`, `MemorySwapMax=1024M` (`docker_slice_memory_max`, `docker_slice_swap_max`) | the allowance for the tiers below | nothing directly; the parent of the three tiers |
-| `vps-noswap.slice` | `1100M` (`docker_noswap_memory_max`) | none (`MemorySwapMax=0`) | Caddy and every container a visitor waits on |
+| `vps-noswap.slice` | `1100M` (`docker_noswap_memory_max`) | none (`MemorySwapMax=0`) | every container a visitor waits on |
+| `vps-noswap-front.slice` | the no-swap tier's | none (inherited) | Caddy and the auth gateway only; adds CPU priority (below) |
 | `vps-batch.slice` | `700M` (`docker_batch_memory_max`) | allowed | jobs nobody is waiting on: allocation runs, site builds, narration |
 | `vps-data.slice` | `900M` (`docker_data_memory_max`) | allowed | Postgres, Redis, and the apps a deployment keeps out of the no-swap tier |
 
@@ -423,6 +424,25 @@ estate's swap stays in RAM in the common case. When both parent limits are
 exhausted the kernel OOM-kills inside `vps.slice` and compose restarts the
 container, which is the failure we want instead of the host paging itself
 into a wedge. All five values are role variables; change them together.
+
+### CPU priority
+
+The same slices set the order in which work gets the vCPU when more than one
+thing wants it. A weight reserves nothing: when the vCPU is idle, any job may
+use all of it.
+
+| Slice | `CPUWeight` | Variable | What it ranks |
+|---|---|---|---|
+| `vps-noswap-front.slice` | 400 | `docker_front_cpu_weight` | Caddy and the auth gateway, ahead of the apps in `vps-noswap.slice` (100) |
+| `vps-batch.slice` | 50 | `docker_batch_cpu_weight` | site builds and allocation runs, behind the other tiers (100) |
+| `background.slice` | 20 | `common_background_cpu_weight` | backups, AIDE, unattended upgrades, log export and the other timers, behind the containers in `vps.slice` (100) |
+
+Weights compare siblings only. A unit's own `CPUWeight` ranks it against the
+other units in its slice, so a host job ranks below the apps only by sitting
+in `background.slice`, which is at the top level beside `vps.slice`. Put a new
+scheduled host job there with `Slice=background.slice`. Put nothing but Caddy
+and the gateway in `vps-noswap-front.slice`: an app placed there would jump
+the queue ahead of every other app.
 
 **Anything Caddy can reach belongs in the no-swap slice.** By definition it is
 something a person waits on, and the compose audit asserts it — a

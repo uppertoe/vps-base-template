@@ -676,6 +676,9 @@
       Nice=19
       CPUSchedulingPolicy=idle
       IOSchedulingClass=idle
+      # The idle policy ranks AIDE only against its neighbours in the same
+      # slice; background.slice (common role) ranks it below the apps.
+      Slice=background.slice
   notify: Reload systemd daemon
   when:
     - baseline_enable_aide | bool
@@ -897,6 +900,7 @@
         Nice=19
         CPUSchedulingPolicy=idle
         IOSchedulingClass=idle
+        Slice=background.slice
         # A whole-host scan peaked at 330-690 MB on a 2 GB box. MemoryHigh
         # makes it reclaim its own page cache rather than push others into
         # swap; CPUQuota leaves the vCPU to the apps.

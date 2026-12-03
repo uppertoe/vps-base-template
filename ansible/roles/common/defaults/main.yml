@@ -37,6 +37,15 @@ common_automatic_reboot_time: "17:00"
 common_apt_upgrade_schedule: "*-*-* 15:30:00"
 common_apt_upgrade_random_delay: 10min
 
+# CPU weight of background.slice, where the host's own scheduled work runs:
+# backups, AIDE, unattended upgrades, log export, vuln scans. A unit's own
+# CPUWeight compares it only with the other units in its slice, and the
+# containers sit in vps.slice at the top level beside system.slice, so before
+# this slice existed a backup at CPUWeight=20 still had half the vCPU whenever
+# it collided with the apps. At 20 against vps.slice's 100 it now has about a
+# sixth, and the whole vCPU when the apps are quiet.
+common_background_cpu_weight: 20
+
 # Safety-net defaults so the role works standalone; the scaffold's
 # group_vars/all.yml is the canonical place these are set.
 host_swap_encrypted: true

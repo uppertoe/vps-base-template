@@ -145,6 +145,9 @@ PROXY_CONTROLS = [
 # beneath it cannot be paged out, because cgroup v2 enforces the smallest limit
 # along the path.
 NOSWAP_SLICE = "vps-noswap.slice"
+# Children of the no-swap slice (vps-noswap-front.slice for Caddy and the
+# gateway) inherit its MemorySwapMax=0, so they keep the control too.
+NOSWAP_CHILD_RE = re.compile(r"^vps-noswap(-[a-z0-9]+)+\.slice$")
 
 # These hosts are small and their swap is dm-crypt, so a page faulted back costs
 # a decrypt on one vCPU. An app that sits idle between visitors gets evicted by
@@ -172,7 +175,7 @@ INTERNAL_NET_CONTROLS = [
 # excepted from web_no_swap, 1696 MiB of ceilings) sat outside every tier on a
 # live host without a finding (2026-11-02). One-shot init containers are
 # exempt: they run for seconds with network_mode none and a 64 MiB limit.
-TIER_SLICE_RE = re.compile(r"^vps(-[a-z0-9]+)?\.slice$")
+TIER_SLICE_RE = re.compile(r"^vps(-[a-z0-9]+)*\.slice$")
 TIER_CONTROLS = [
     ("scaffold app: placed in a memory tier (vps*.slice)", "memory_tier"),
 ]
@@ -197,7 +200,8 @@ def evaluate_db(c, proxy_networks):
 
 def evaluate_web(c):
     host = c.get("HostConfig") or {}
-    return {"web_no_swap": (host.get("CgroupParent") or "") == NOSWAP_SLICE}
+    parent = host.get("CgroupParent") or ""
+    return {"web_no_swap": parent == NOSWAP_SLICE or bool(NOSWAP_CHILD_RE.match(parent))}
 
 
 def evaluate_tier(c):

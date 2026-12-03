@@ -50,12 +50,19 @@
 #   BACKUP_EXCLUDE    Colon-separated paths/patterns to exclude from BACKUP_PATHS
 #                     (e.g. /srv/data/apps/ha/media:/srv/data/apps/ha/tmp).
 #                     Passed as --exclude to restic; supports globs.
+#   BACKUP_INTERVAL_HOURS  Back this service up only every N hours (default 1:
+#                     every run). A run skips the service while its last
+#                     success (/var/lib/vps-backup/success/<service>) is less
+#                     than N hours old, give or take 15 minutes, and
+#                     backup-freshness allows N + 2 hours before alerting.
+#                     For services whose data changes rarely but is large.
 #   SQLITE_SNAPSHOT   "true" (default): every SQLite database under BACKUP_PATHS is
 #                     copied with SQLite's online backup API into
 #                     SQLITE_STAGING_DIR/<service>/<original path> first, and the
 #                     snapshot holds that consistent copy instead of the live
 #                     .db/-wal/-shm, which restic would read at different moments.
 #                     restore.sh moves the copies back. "false" backs up live files.
+#                     A database matched by BACKUP_EXCLUDE is not copied.
 #   OPTIONAL          Set to "true" to skip this service gracefully (default: false).
 #                     For DB services: skipped if the container is not running.
 #                     For files-only services: skipped if no BACKUP_PATHS exist on disk.
@@ -458,7 +465,7 @@ backup_service() {
   # between services.
   local SERVICE_NAME="" CONTAINER_NAME="" DB_NAME="" DB_USER="" DB_PASSWORD=""
   local RESTIC_REPOSITORY="" RESTIC_PASSWORD="" STDIN_FILENAME="" BACKUP_PATHS="" BACKUP_EXCLUDE=""
-  local OPTIONAL="false"
+  local OPTIONAL="false" BACKUP_INTERVAL_HOURS=""
   local RESOLVED_CONTAINER_NAME=""
 
   # shellcheck source=/dev/null
@@ -489,6 +496,20 @@ backup_service() {
     record_failure "$failure_id" "$(basename "$env_file" .env)" "config" "no snapshot attempted" \
       "required service configuration is missing"
     return 1
+  fi
+
+  # A service backed up every N hours is skipped while its last success is
+  # recent. 15 minutes of slack keeps the timer's jitter from pushing a due
+  # run back a whole cycle.
+  if [[ "${BACKUP_INTERVAL_HOURS:-}" =~ ^[0-9]+$ ]] && (( BACKUP_INTERVAL_HOURS > 1 )) \
+     && [[ "$DRY_RUN" != "true" ]]; then
+    local _stamp="${BACKUP_STAMP_DIR:-/var/lib/vps-backup/success}/$SERVICE_NAME" _last=0
+    [[ -f "$_stamp" ]] && _last="$(cat "$_stamp" 2>/dev/null)"
+    [[ "$_last" =~ ^[0-9]+$ ]] || _last=0
+    if (( $(date -u +%s) - _last < BACKUP_INTERVAL_HOURS * 3600 - 900 )); then
+      info "--- Service: $SERVICE_NAME: not due (every ${BACKUP_INTERVAL_HOURS} h) ---"
+      return 0
+    fi
   fi
 
   if "$FILES_ONLY"; then
@@ -636,7 +657,7 @@ backup_service() {
       # a directory in place of the link.
       _stage="$(cd "$_stage" && pwd -P)"
       local _dbs
-      if ! _dbs="$(python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
+      if ! _dbs="$(SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
         warn "[$SERVICE_NAME] A consistent SQLite copy failed."
         record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
           "consistent SQLite copy failed"

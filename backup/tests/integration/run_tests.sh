@@ -904,7 +904,7 @@ EOF
     fail "drill_files_only: no files-mode PASS row for drillfiles"
   elif [[ "$leftover" -ne 0 ]]; then
     fail "drill_files_only: $leftover item(s) left in $drill_state/scratch"
-  elif [[ "$(stat -f %Lp "$drill_state/scratch" 2>/dev/null || stat -c %a "$drill_state/scratch")" != "700" ]]; then
+  elif [[ "$(stat -c %a "$drill_state/scratch" 2>/dev/null || stat -f %Lp "$drill_state/scratch")" != "700" ]]; then
     fail "drill_files_only: scratch dir is not mode 700"
   elif [[ "$tight_exit" -eq 0 ]] || ! echo "$tight_report" | grep -q '^drillfiles | mode=files .* FAIL (no room: needs '; then
     fail "drill_files_only: a drill without room should FAIL (no room) (exit=$tight_exit)"

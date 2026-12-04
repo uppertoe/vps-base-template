@@ -24,6 +24,9 @@
 # GLOBAL CONFIG VARIABLES (config.env)
 #   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION
 #   KEEP_DAILY (default 7), KEEP_WEEKLY (default 4), KEEP_MONTHLY (default 6)
+#   STOPPED_FAMILY_DAYS (default 14): a snapshot family whose newest snapshot
+#     is older than this has stopped, and its snapshots older than
+#     KEEP_MONTHLY calendar months are forgotten (see expire_stopped_family)
 #   ALERT_EMAIL, SMTP_HOST, SMTP_PORT, SMTP_TLS, SMTP_USER, SMTP_PASSWORD,
 #   SMTP_FROM, NOTIFY_ON_SUCCESS
 #
@@ -301,6 +304,113 @@ run_restic_with_lock_retry() {
   done
 }
 
+# A snapshot family stops when its service stops producing that tag: DB_NAME
+# emptied (a move to SQLite or files-only), BACKUP_PATHS removed, or the
+# service's last run long past. restic's keep-daily/weekly/monthly count only
+# periods THAT HAVE SNAPSHOTS, so a stopped family's last 7 daily, 4 weekly
+# and 6 monthly snapshots stay "the newest" and are kept forever, and any
+# retention promise made to the people in that data stops being true.
+#
+# After the ordinary forget, a family whose newest snapshot is older than
+# STOPPED_FAMILY_DAYS (global config, default 14) is treated as stopped, and
+# each of its snapshots older than KEEP_MONTHLY calendar months is forgotten,
+# the newest included once it is that old. So a stopped family is gone
+# KEEP_MONTHLY months after its last snapshot, the same horizon a live family
+# gives its oldest monthly. A live family is never touched here, and nothing
+# younger than KEEP_MONTHLY months is ever removed, so a backup that has merely
+# been failing for a fortnight (backup-freshness alerts within hours) loses
+# nothing it would otherwise have kept.
+# Args: service label, tag, repo, password, B2 id, B2 key, keep_monthly.
+expire_stopped_family() {
+  local service_name="$1" tag="$2" repo="$3" password="$4"
+  local b2_id="${5:-}" b2_key="${6:-}" keep_monthly="${7:-6}"
+  local stopped_days="${STOPPED_FAMILY_DAYS:-14}"
+  local listing="" plan="" state="" newest="" ids=()
+
+  [[ "$stopped_days" =~ ^[0-9]+$ ]] && (( stopped_days >= 1 )) || stopped_days=14
+  [[ "$keep_monthly" =~ ^[0-9]+$ ]] && (( keep_monthly >= 1 )) || keep_monthly=1
+
+  if ! listing="$(RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$b2_id" B2_ACCOUNT_KEY="$b2_key" \
+      restic snapshots --no-lock --json --tag "$tag" 2>"$RUN_STATE_DIR/snapshots.err")"; then
+    RESTIC_LAST_OUTPUT="$(cat "$RUN_STATE_DIR/snapshots.err" 2>/dev/null)"
+    warn "[$service_name] Could not list the snapshots tagged $tag."
+    return 1
+  fi
+
+  # Prints "<state> <newest>" on the first line (state: empty, live or
+  # stopped), then one snapshot id per line to forget.
+  if ! plan="$(printf '%s' "$listing" | python3 -c '
+import json, re, sys
+from datetime import datetime, timezone, timedelta
+
+stopped_days, months = int(sys.argv[1]), int(sys.argv[2])
+snaps = json.load(sys.stdin) or []
+if not snaps:
+    print("empty -")
+    sys.exit(0)
+
+def when(s):
+    # Normalise restic RFC3339 nanosecond timestamps for fromisoformat.
+    t = re.sub(r"(\.\d{6})\d+", r"\1", s["time"]).replace("Z", "+00:00")
+    return datetime.fromisoformat(t).astimezone(timezone.utc)
+
+def months_before(d, n):
+    y, m = divmod(d.year * 12 + (d.month - 1) - n, 12)
+    m += 1
+    days = [31, 29 if (y % 4 == 0 and y % 100 != 0) or y % 400 == 0 else 28,
+            31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+    return d.replace(year=y, month=m, day=min(d.day, days))
+
+now = datetime.now(timezone.utc)
+newest = max(when(s) for s in snaps)
+if now - newest < timedelta(days=stopped_days):
+    print("live", newest.strftime("%Y-%m-%dT%H:%MZ"))
+    sys.exit(0)
+print("stopped", newest.strftime("%Y-%m-%dT%H:%MZ"))
+horizon = months_before(now, months)
+for s in snaps:
+    if when(s) < horizon:
+        print(s["id"])
+' "$stopped_days" "$keep_monthly")"; then
+    RESTIC_LAST_OUTPUT="$listing"
+    warn "[$service_name] Could not read the snapshot list for tag $tag."
+    return 1
+  fi
+
+  read -r state newest <<< "${plan%%$'\n'*}"
+  # A read loop, not mapfile: the integration suite also runs on macOS's bash 3.2.
+  local _id
+  while IFS= read -r _id; do
+    [[ "$_id" =~ ^[0-9a-f]{8,64}$ ]] && ids+=("$_id")
+  done < <(printf '%s\n' "$plan" | tail -n +2)
+
+  case "$state" in
+    empty|live) return 0 ;;
+    stopped) ;;
+    *) warn "[$service_name] Unexpected snapshot plan for tag $tag."; return 1 ;;
+  esac
+
+  if [[ ${#ids[@]} -eq 0 ]] || [[ -z "${ids[0]:-}" ]]; then
+    info "[$service_name] Tag $tag has stopped (newest snapshot $newest); nothing is older than ${keep_monthly} months yet."
+    return 0
+  fi
+
+  info "[$service_name] Tag $tag has stopped (newest snapshot $newest); forgetting ${#ids[@]} snapshot(s) older than ${keep_monthly} months."
+  if [[ "${DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: restic forget --tag $tag ${ids[*]}"
+    return 0
+  fi
+
+  if ! RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$b2_id" B2_ACCOUNT_KEY="$b2_key" \
+      run_restic_with_lock_retry "$service_name" "retention" \
+      restic forget --retry-lock "$RESTIC_RETRY_LOCK_DURATION" "${ids[@]}"; then
+    warn "[$service_name] Forgetting the stopped tag $tag failed."
+    return 1
+  fi
+}
+
 apply_retention() {
   local service_name="$1"
   local prune_mode="${2:-false}"
@@ -343,6 +453,10 @@ apply_retention() {
           restic forget --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
             --group-by host --tag "$_tag" "${forget_args[@]}"; then
         warn "[$service_name] Retention application failed (tag $_tag)."
+        return 1
+      fi
+      if ! expire_stopped_family "$service_name" "$_tag" "$repo" "$password" \
+          "$_b2_id_env" "$_b2_key_env" "$keep_monthly"; then
         return 1
       fi
     done

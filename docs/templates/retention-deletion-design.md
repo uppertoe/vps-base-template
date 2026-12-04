@@ -18,6 +18,22 @@ The invariant: **no snapshot prune may ever remove the only remaining copy of
 undeleted health information** — which holds automatically while the live
 database retains the record.
 
+**When a snapshot family stops.** restic's keep rules count only days, weeks
+and months that have snapshots, so a family that stops being produced (an
+app moved to SQLite or files-only, a service retired) would otherwise keep
+its last snapshots forever. `backup.sh` treats a family whose newest snapshot
+is older than `STOPPED_FAMILY_DAYS` (default 14) as stopped, and forgets each
+of its snapshots once it is older than `KEEP_MONTHLY` calendar months, the
+newest included. A copy of a deleted record therefore leaves the repository
+at most `KEEP_MONTHLY` months after the last snapshot that held it, plus up to
+a week until the weekly prune, plus the bucket's noncurrent-version expiry.
+State that worst case, not `KEEP_MONTHLY` alone, in any privacy policy. A
+service whose `services/*.env` file is deleted is no longer visited at all,
+so keep a retired service's file, marked `OPTIONAL=true`, until its
+snapshots have aged out: the hourly run then skips it and the freshness check
+ignores it, while the weekly verify still visits its repository and forgets
+what has expired. Otherwise forget its repository by hand.
+
 ## Per-app retention
 
 | App | Record types | Retention rule | Deletion mechanism | Deletion log |

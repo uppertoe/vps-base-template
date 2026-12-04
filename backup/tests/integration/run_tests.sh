@@ -23,6 +23,9 @@
 #     and restore writes files back without touching any database
 #   - SQLite under BACKUP_PATHS: a consistent copy is backed up, not the live
 #     .db/-wal/-shm, and restore puts it back whole at its original path
+#   - A snapshot family that has stopped (no new snapshot for STOPPED_FAMILY_DAYS)
+#     is forgotten once older than KEEP_MONTHLY calendar months, the newest
+#     included; a live family is left to the keep-* rules
 #
 # PREREQUISITES
 #   - Docker (for PostgreSQL container)
@@ -1010,6 +1013,162 @@ EOF
   fi
 }
 
+test_stopped_family_ages_out() {
+  header "test_stopped_family_ages_out"
+  # restic's keep-* rules count only periods that have snapshots, so a family
+  # that stops (DB_NAME emptied, a service retired) would be kept forever.
+  # backup.sh forgets a stopped family's snapshots once they are older than
+  # KEEP_MONTHLY calendar months, and leaves a live family to keep-*.
+  local files_dir repo="${RESTIC_REPO_DIR}/retiredsvc" pw="retired-password"
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    files_dir="$(mktemp -d /private/tmp/retired-XXXXXX)"
+  else
+    files_dir="$(mktemp -d)"
+  fi
+  echo "retired-marker" > "$files_dir/data.txt"
+
+  ago() { python3 -c 'import sys,datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%d %H:%M:%S"))' "$1"; }
+  snap() { RESTIC_PASSWORD="$pw" restic -r "$repo" backup --quiet --time "$(ago "$1")" --tag "$2" "$files_dir" > /dev/null; }
+  ids_for() {
+    RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --json --tag "$1" 2>/dev/null \
+      | python3 -c 'import json,sys; print(" ".join(sorted(s["short_id"] for s in json.load(sys.stdin))))'
+  }
+
+  RESTIC_PASSWORD="$pw" restic -r "$repo" init > /dev/null 2>&1
+  # A stopped database family: two snapshots beyond six months, one within.
+  snap 400 retiredsvc; snap 250 retiredsvc; snap 60 retiredsvc
+  # The live files family: an old snapshot that keep-monthly still keeps.
+  snap 400 retiredsvc-files
+
+  local keep_recent old_live
+  keep_recent="$(RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --json --tag retiredsvc 2>/dev/null \
+    | python3 -c 'import json,sys; d=sorted(json.load(sys.stdin), key=lambda s: s["time"]); print(d[-1]["short_id"])')"
+  old_live="$(ids_for retiredsvc-files)"
+
+  cat > "$CONFIG_DIR/services/retiredsvc.env" <<EOF
+SERVICE_NAME=retiredsvc
+RESTIC_REPOSITORY=${repo}
+RESTIC_PASSWORD=${pw}
+BACKUP_PATHS=${files_dir}
+EOF
+
+  local output exit_code=0
+  output="$(KEEP_MONTHLY=6 run_backup --service retiredsvc 2>&1)" || exit_code=$?
+
+  local stopped_left files_left
+  stopped_left="$(ids_for retiredsvc)"
+  files_left="$(ids_for retiredsvc-files)"
+
+  rm -f "$CONFIG_DIR/services/retiredsvc.env"
+  rm -rf "$files_dir"
+
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "stopped_family: backup exited $exit_code"
+    printf '%s\n' "$output" | tail -20 >&2
+  elif [[ "$stopped_left" != "$keep_recent" ]]; then
+    fail "stopped_family: expected only the 60-day snapshot ($keep_recent) to remain, got '$stopped_left'"
+  elif ! grep -q "Tag retiredsvc has stopped" <<< "$output"; then
+    fail "stopped_family: the log does not say the tag has stopped"
+  elif [[ " $files_left " != *" $old_live "* ]]; then
+    fail "stopped_family: the live files family lost its old snapshot ($old_live; left '$files_left')"
+  else
+    pass "stopped_family: stopped snapshots older than six months forgotten; live family left to keep-*"
+  fi
+}
+
+test_stopped_family_newest_goes() {
+  header "test_stopped_family_newest_goes"
+  # A service whose database family stopped long ago: every snapshot in it,
+  # the newest included, is forgotten.
+  local files_dir repo="${RESTIC_REPO_DIR}/gonesvc" pw="gone-password"
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    files_dir="$(mktemp -d /private/tmp/gone-XXXXXX)"
+  else
+    files_dir="$(mktemp -d)"
+  fi
+  echo "gone-marker" > "$files_dir/data.txt"
+  local when
+  RESTIC_PASSWORD="$pw" restic -r "$repo" init > /dev/null 2>&1
+  for when in 300 250; do
+    RESTIC_PASSWORD="$pw" restic -r "$repo" backup --quiet --tag gonesvc \
+      --time "$(python3 -c 'import sys,datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%d %H:%M:%S"))' "$when")" \
+      "$files_dir" > /dev/null
+  done
+
+  cat > "$CONFIG_DIR/services/gonesvc.env" <<EOF
+SERVICE_NAME=gonesvc
+RESTIC_REPOSITORY=${repo}
+RESTIC_PASSWORD=${pw}
+BACKUP_PATHS=${files_dir}
+EOF
+
+  local exit_code=0 left
+  KEEP_MONTHLY=6 run_backup --service gonesvc > /dev/null 2>&1 || exit_code=$?
+  left="$(RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --json --tag gonesvc 2>/dev/null \
+    | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+
+  rm -f "$CONFIG_DIR/services/gonesvc.env"
+  rm -rf "$files_dir"
+
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "stopped_family_newest: backup exited $exit_code"
+  elif [[ "$left" -ne 0 ]]; then
+    fail "stopped_family_newest: expected the whole stopped family gone, $left left"
+  else
+    pass "stopped_family_newest: a family stopped beyond six months is forgotten, newest included"
+  fi
+}
+
+test_stopped_family_retired_optional() {
+  header "test_stopped_family_retired_optional"
+  # A retired service kept as OPTIONAL=true with its paths gone: the hourly
+  # run skips it, but the weekly verify still ages out its stopped families.
+  local repo="${RESTIC_REPO_DIR}/retiredopt" pw="retiredopt-password" src
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    src="$(mktemp -d /private/tmp/retiredopt-XXXXXX)"
+  else
+    src="$(mktemp -d)"
+  fi
+  echo "retired" > "$src/data.txt"
+  RESTIC_PASSWORD="$pw" restic -r "$repo" init > /dev/null 2>&1
+  local when
+  for when in 300 30; do
+    RESTIC_PASSWORD="$pw" restic -r "$repo" backup --quiet --tag retiredopt \
+      --time "$(python3 -c 'import sys,datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%d %H:%M:%S"))' "$when")" \
+      "$src" > /dev/null
+  done
+  rm -rf "$src"
+
+  cat > "$CONFIG_DIR/services/retiredopt.env" <<EOF
+SERVICE_NAME=retiredopt
+RESTIC_REPOSITORY=${repo}
+RESTIC_PASSWORD=${pw}
+BACKUP_PATHS=/nonexistent/retiredopt
+OPTIONAL=true
+EOF
+
+  local count_cmd='import json,sys; print(len(json.load(sys.stdin)))'
+  local hourly_exit=0 verify_exit=0 after_hourly left
+  KEEP_MONTHLY=6 run_backup --service retiredopt > /dev/null 2>&1 || hourly_exit=$?
+  after_hourly="$(RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --json --tag retiredopt 2>/dev/null | python3 -c "$count_cmd")"
+  KEEP_MONTHLY=6 run_backup --verify-only --service retiredopt > /dev/null 2>&1 || verify_exit=$?
+  left="$(RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --json --tag retiredopt 2>/dev/null | python3 -c "$count_cmd")"
+
+  rm -f "$CONFIG_DIR/services/retiredopt.env"
+
+  if [[ "$hourly_exit" -ne 0 ]]; then
+    fail "retired_optional: the hourly run failed ($hourly_exit) instead of skipping"
+  elif [[ "$after_hourly" -ne 2 ]]; then
+    fail "retired_optional: the hourly run changed the snapshots ($after_hourly left)"
+  elif [[ "$verify_exit" -ne 0 ]]; then
+    fail "retired_optional: the weekly verify failed ($verify_exit)"
+  elif [[ "$left" -ne 1 ]]; then
+    fail "retired_optional: expected only the 30-day snapshot to remain, $left left"
+  else
+    pass "retired_optional: the weekly verify ages out a retired OPTIONAL service"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -1038,6 +1197,9 @@ test_files_only_service
 test_sqlite_consistent_copy
 test_files_only_optional_skips_when_paths_missing
 test_multi_service_restore
+test_stopped_family_ages_out
+test_stopped_family_newest_goes
+test_stopped_family_retired_optional
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

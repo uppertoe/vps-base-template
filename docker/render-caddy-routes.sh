@@ -17,7 +17,8 @@
 #                    line each: a roles row, "<app> <role>", for each role
 #                    guard ("import role", an "import auth_gate_role" written
 #                    out in a route, "import role_gate" or "import
-#                    role_redir"), and a public row with the marker's reason
+#                    role_redir"; "import role_gate_person" adds a third
+#                    word, "person"), and a public row with the marker's reason
 #                    for a public site or for an open path beside a gate,
 #                    declared with "# scaffold-lint: open-path -- <paths>:
 #                    <why>", whose value is "<paths>: <why>". The auth
@@ -239,8 +240,8 @@ if [[ -d "$repo_root/apps" ]]; then
         # with the snippet named, wherever it is written.
         if (substr(trimmed, 1, 1) != "#" && match(trimmed, /^import[[:space:]]+[A-Za-z0-9_-]+/)) {
           imported = substr(trimmed, 1, RLENGTH); sub(/^import[[:space:]]+/, "", imported)
-          if (imported ~ /^protected/ || imported ~ /^auth_gate(_labeled|_alt|_common)?$/ || (imported ~ /_(gate|redir)$/ && imported !~ /^role_(gate|redir)$/)) {
-            printf "ERROR: %s:%d: import %s is an older guard, which the gateway no longer accepts; guard the site by app role with import role, role_gate or role_redir\n", FILENAME, FNR, imported > "/dev/stderr"
+          if (imported ~ /^protected/ || imported ~ /^auth_gate(_labeled|_alt|_common)?$/ || (imported ~ /_(gate|redir)$/ && imported !~ /^role_(gate|gate_person|redir)$/)) {
+            printf "ERROR: %s:%d: import %s is an older guard, which the gateway no longer accepts; guard the site by app role with import role, role_gate, role_gate_person or role_redir\n", FILENAME, FNR, imported > "/dev/stderr"
             bad = 1
           }
         }
@@ -273,7 +274,7 @@ if [[ -d "$repo_root/apps" ]]; then
           }
           printf "site\t%s\t%s\t%s:%d\t%s\n", site_gw, app_dir, FILENAME, FNR, site_addr >> gw_out
         } else if (in_site && depth > 0) {
-          if (trimmed ~ /^import (role(_gate|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { site_guarded = 1 }
+          if (trimmed ~ /^import (role(_gate|_gate_person|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { site_guarded = 1 }
           if (substr(trimmed, 1, 1) == "#" && trimmed ~ /scaffold-lint: public/) { site_declared = 1 }
         }
 
@@ -325,7 +326,7 @@ if [[ -d "$repo_root/apps" ]]; then
               if (nframes > 0) { frame_marker[nframes] = 1 } else { top_marker = 1 }
               pending_open = 0
             }
-            serves = (trimmed ~ /^(reverse_proxy|file_server|respond)([[:space:]]|\{|$)/) || (trimmed ~ /^import[[:space:]]/ && trimmed !~ /^import[[:space:]]+(role|role_gate|role_redir|auth_gate_role|strip_client_identity|strip_public|strip_auth_cookie|error_pages)([[:space:]]|$)/)
+            serves = (trimmed ~ /^(reverse_proxy|file_server|respond)([[:space:]]|\{|$)/) || (trimmed ~ /^import[[:space:]]/ && trimmed !~ /^import[[:space:]]+(role|role_gate|role_gate_person|role_redir|auth_gate_role|strip_client_identity|strip_public|strip_auth_cookie|error_pages)([[:space:]]|$)/)
             if (trimmed ~ /^import[[:space:]]+strip_client_identity([[:space:]]|$)/ && nframes > 0) { frame_sci[nframes] = 1 }
             if (trimmed ~ /^import[[:space:]]+auth_gate_role([[:space:]]|$)/ && (nframes == 0 || !frame_route[nframes] || !frame_sci[nframes])) {
               printf "ERROR: %s:%d: import auth_gate_role must sit in a route block after import strip_client_identity in that same block, so the Remote-* headers a client sends are deleted before the gate runs\n", FILENAME, FNR > "/dev/stderr"
@@ -333,11 +334,11 @@ if [[ -d "$repo_root/apps" ]]; then
             }
             if (nframes > 0) {
               if (serves) { frame_code[nframes] = 1 }
-              if (trimmed ~ /^import (role(_gate|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { frame_guard[nframes] = 1 }
+              if (trimmed ~ /^import (role(_gate|_gate_person|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { frame_guard[nframes] = 1 }
               if (trimmed ~ /^forward_auth([[:space:]]|$)/) { frame_fwd[nframes] = 1 }
             } else if (depth == 1) {
               if (serves && !top_code) { top_code = 1; top_code_line = FNR }
-              if (trimmed ~ /^import (role(_gate|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { top_guard = 1 }
+              if (trimmed ~ /^import (role(_gate|_gate_person|_redir)?|auth_gate_role)[[:space:]]/ || trimmed ~ /^forward_auth([[:space:]]|$)/) { top_guard = 1 }
             }
           }
         }
@@ -576,17 +577,29 @@ if [[ -n "$missing" ]]; then
 fi
 # With a second gateway running, a guard that still names auth:8080 would ask
 # apps/auth about the other gateway's sites. The catalogue must ask the
-# gateway of the site.
+# gateway of the site, in (auth_gate_role) and in the static-site gates
+# (auth_gate_static, auth_gate_person) when the catalogue has them.
 if [[ $second_gateway_enabled -eq 1 ]]; then
   catalogue="$repo_root/apps/auth/auth.caddy"
-  if [[ ! -f "$catalogue" ]] || ! awk '
-      /^\(auth_gate_role\)[[:space:]]*\{/ { f = 1 }
-      f && /reverse_proxy[[:space:]]+\{vars\.scaffold_gateway\}/ { ok = 1 }
-      f && /^\}/ { f = 0 }
-      END { exit ok ? 0 : 1 }' "$catalogue"; then
-    echo "ERROR: apps/auth/auth.caddy: a second gateway is enabled, so the (auth_gate_role) snippet must send its check to {vars.scaffold_gateway}, not to auth:8080 (see scaffold/UPGRADING.md)" >&2
-    gateway_bad=1
+  bad_gates=""
+  if [[ ! -f "$catalogue" ]]; then
+    bad_gates="(auth_gate_role)"
+  else
+    bad_gates="$(awk '
+      /^\((auth_gate_role|auth_gate_static|auth_gate_person)\)[[:space:]]*\{/ {
+        f = $1; sub(/[[:space:]]*\{.*/, "", f); seen[f] = 1; ok = 0; next
+      }
+      f != "" && /reverse_proxy[[:space:]]+\{vars\.scaffold_gateway\}/ { ok = 1 }
+      f != "" && /^\}/ { if (!ok) { bad[f] = 1 }; f = "" }
+      END {
+        if (!("(auth_gate_role)" in seen)) { printf "%s ", "(auth_gate_role)" }
+        for (g in bad) { printf "%s ", g }
+      }' "$catalogue")"
   fi
+  for g in $bad_gates; do
+    echo "ERROR: apps/auth/auth.caddy: a second gateway is enabled, so the $g snippet must send its check to {vars.scaffold_gateway}, not to auth:8080 (see scaffold/UPGRADING.md)" >&2
+    gateway_bad=1
+  done
 fi
 if [[ $gateway_bad -ne 0 ]]; then
   exit 1
@@ -840,6 +853,11 @@ rm -f "$out_dir/route-groups.tsv"
               }
               if (site != "") {
                 if (trimmed ~ /^import (role|role_gate|role_redir|auth_gate_role)[[:space:]]/) { rule("roles", quoted(trimmed, 1) " " quoted(trimmed, 2)) }
+                # role_gate_person admits only a signed-in person: the row
+                # carries a third word, "person", so the table can say that a
+                # network or a card does not open it. Readers that split the
+                # value on spaces and take the app keep working.
+                if (trimmed ~ /^import role_gate_person[[:space:]]/) { rule("roles", quoted(trimmed, 1) " " quoted(trimmed, 2) " person") }
               }
               opens = gsub(/\{/, "{", line)
               closes = gsub(/\}/, "}", line)

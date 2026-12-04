@@ -1703,6 +1703,62 @@ docs	user	User	docs.{$DOMAIN}
 @source	docs	apps/app/app.caddy
 @path	docs	*	user
 EOF
+# import role_gate_person is role_gate for pages a signed-in person alone may
+# open: it counts as a role guard in the manifest and the lint, and its
+# route-access row carries "person", so the table can say that a network or a
+# card does not open it.
+render_case roles-gate-person pass <<'EOF'
+handbook.{$DOMAIN} {
+	handle /rosters/* {
+		import role_gate_person "handbook" "user"
+		root * /srv/handbook
+		file_server
+	}
+	handle {
+		import role_gate "handbook" "user"
+		root * /srv/handbook
+		file_server
+	}
+}
+EOF
+manifest_is roles-gate-person "import role_gate_person beside import role_gate" <<'EOF'
+handbook	user	User	handbook.{$DOMAIN}
+@label	handbook	Handbook
+@source	handbook	apps/app/app.caddy
+@path	handbook	/rosters/*	user
+@path	handbook	*	user
+EOF
+expect_row roles-gate-person $'handbook.{$DOMAIN}\troles\thandbook user person'
+expect_row roles-gate-person $'handbook.{$DOMAIN}\troles\thandbook user'
+# Guarded only by role_gate_person, the site is not reported as ungated.
+render_case roles-gate-person-top pass <<'EOF'
+handbook.{$DOMAIN} {
+	import role_gate_person "handbook" "user"
+	root * /srv/handbook
+	file_server
+}
+EOF
+expect_row roles-gate-person-top $'handbook.{$DOMAIN}\troles\thandbook user person'
+# A look-alike name guards nothing, so the site declares no access; a look-alike
+# ending in _gate is refused like the older guards.
+render_case roles-gate-person-lookalike-gate fail 'import person_gate is an older guard' <<'EOF'
+handbook.{$DOMAIN} {
+	import person_gate "handbook" "user"
+	file_server
+}
+EOF
+render_case roles-gate-person-lookalike fail 'declares no access' <<'EOF'
+handbook.{$DOMAIN} {
+	import role_gate_people "handbook" "user"
+	file_server
+}
+EOF
+render_case roles-gate-person-malformed fail 'the gate must read import role_gate_person' <<'EOF'
+handbook.{$DOMAIN} {
+	import role_gate_person "handbook"
+	file_server
+}
+EOF
 render_case roles-gate-undeclared fail '3: role "admin" is not declared for app "docs"' <<'EOF'
 docs.{$DOMAIN} {
 	handle /admin/* {
@@ -1867,6 +1923,14 @@ auth.stonn.org {
 		header_up X-Auth-Role "{args[1]}"
 	}
 }
+
+(auth_gate_person) {
+	reverse_proxy {vars.scaffold_gateway} {
+		method GET
+		rewrite /verify
+		header_up X-Auth-Require person
+	}
+}
 EOF
   cat > "$root/apps/auth-markbot/auth-markbot.caddy" <<'EOF'
 # scaffold-gateway-domains: mark-bot.org
@@ -1996,6 +2060,8 @@ gw_refused members-gateway-not-enabled 'but apps/auth-markbot is not enabled' \
   'sed -i.bak "/auth-markbot/d" "$root/docker-compose.yml"; printf "# scaffold-members: markbot_teachers -- lists the teachers\n# scaffold-lint: public -- the student pages\nmark-bot.org {\n\treverse_proxy markbot:8000 {\n\t\timport strip_public\n\t}\n}\n" > "$root/apps/markbot/markbot.caddy"'
 gw_refused catalogue-names-auth 'must send its check to {vars.scaffold_gateway}' \
   'sed -i.bak "s/reverse_proxy {vars.scaffold_gateway} {/reverse_proxy auth:8080 {/" "$root/apps/auth/auth.caddy"'
+gw_refused person-gate-names-auth 'the (auth_gate_person) snippet must send its check to {vars.scaffold_gateway}' \
+  'printf "\n(auth_gate_person) {\n\treverse_proxy auth:8080 {\n\t\trewrite /verify\n\t}\n}\n" >> "$root/apps/auth/auth.caddy"'
 }
 
 # A subdomain belongs to the gateway of its domain, and a look-alike host to

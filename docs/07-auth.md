@@ -239,6 +239,36 @@ copies them with the other guards. The renderer counts both as it counts
 `import role`, in the manifest, in the route lint, in `route-access.tsv` and
 in every refusal below.
 
+`import role_gate_person "<app>" "<role>"` is `role_gate` for pages that a
+person must sign in to read even on a hospital computer, such as rosters or
+staff phone numbers. The gateway never admits a request to it through a
+network, and sends a break-glass card to the "no access" page, which offers
+sign-in. The gate also opens only when the gateway answers
+`Remote-Reader: person`, so an older gateway that does not know the rule
+leaves the page shut rather than open.
+
+```caddyfile
+	handle /rosters/* {
+		import role_gate_person "handbook" "user"
+		root * /srv/handbook
+		file_server
+	}
+	handle {
+		import role_gate "handbook" "user"
+		root * /srv/handbook
+		file_server
+	}
+```
+
+The renderer counts it as it counts `role_gate`. Its row in
+`route-access.tsv` carries a third word, `<app> <role> person`, so the table
+can show that a network or a card does not open it.
+
+**Release order.** The gateway image that understands `X-Auth-Require` and
+sends `Remote-Reader` must be live before any server's `auth.caddy` uses
+`role_gate_person`. In the other order the gate stays shut for everyone,
+which is safe but leaves the pages unreadable until the gateway is updated.
+
 A public page that greets a signed-in visitor by name may ask `/verify` only
 when a session cookie is present, sending `header_up X-Auth-App "<app>"` and
 `header_up X-Auth-Role "<role>"`, and serve the page whatever the answer.
@@ -255,7 +285,7 @@ The render fails, naming the file and line, in each of these cases:
   site guards with two apps;
 - a snippet imports an older guard: `protected` or any `protected_*` form,
   `auth_gate` or one of its variants, or a `*_gate` or `*_redir` snippet
-  other than `role_gate` and `role_redir`. The gateway no longer accepts
+  other than `role_gate`, `role_gate_person` and `role_redir`. The gateway no longer accepts
   them, and the error names the snippet;
 - a site mixes a role guard with `forward_auth`, which names no app;
 - a `route` block sits at the top level of the site, where Caddy runs it

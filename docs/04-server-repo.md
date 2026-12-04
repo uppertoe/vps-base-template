@@ -156,8 +156,8 @@ sources, and `audit-compose.yml` fails at runtime if two apps ever share a
 proxy network.
 
 The renderer also refuses a site that does not declare who may reach it.
-Every site block must import a role guard (`role`, `role_gate`, `role_redir`,
-or `auth_gate_role` written out in a route) or use `forward_auth` to another
+Every site block must import a role guard (`role`, `role_gate`,
+`role_gate_person`, `role_redir`, or `auth_gate_role` written out in a route) or use `forward_auth` to another
 sign-in service, or carry a marker on a comment line just above its address
 or inside the block:
 

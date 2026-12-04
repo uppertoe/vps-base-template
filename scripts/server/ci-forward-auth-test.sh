@@ -28,7 +28,7 @@
 # below. No real auth image is needed. This test covers the (role) snippet
 # only; the gateway's own end-to-end suite (the gateway-chain job, run where
 # .scaffold-server.yml sets gateway_chain: true) is the authoritative test of
-# role_gate, role_redir and the gateway's decisions.
+# role_gate, role_gate_person, role_redir and the gateway's decisions.
 
 set -euo pipefail
 

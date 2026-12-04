@@ -19,11 +19,15 @@
 #
 #   import role_gate "<app>" "<role>"
 #
+# or its form for pages only a signed-in person may open,
+#
+#   import role_gate_person "<app>" "<role>"
+#
 # and the gate that redirects once the person is let through,
 #
 #   import role_redir "<app>" "<role>" "<target>"
 #
-# all three defined in the gateway's deploy/auth.caddy. The gateway reads the
+# all defined in the gateway's deploy/auth.caddy. The gateway reads the
 # manifest this script writes (APP_ROLES_FILE; the format is described in the gateway's
 # internal/roles/manifest.go) to learn each app's roles, which paths need
 # which role, which paths are open by design and why, and which pages a
@@ -216,14 +220,15 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
     }
     # The guard line: import role "<app>" "<role>" <upstream>; the gate
     # written out in a route, import auth_gate_role "<app>" "<role>"; the
-    # gate in front of a site handler, import role_gate "<app>" "<role>";
+    # gate in front of a site handler, import role_gate (or
+    # role_gate_person) "<app>" "<role>";
     # or import role_redir "<app>" "<role>" "<target>". Sets g_app and
     # g_role, or reports the malformed line.
     function guard(trimmed, n,    p, k) {
       k = split(trimmed, p, "\"")
-      if (trimmed ~ /^import (auth_gate_role|role_gate)([[:space:]]|$)/) {
+      if (trimmed ~ /^import (auth_gate_role|role_gate|role_gate_person)([[:space:]]|$)/) {
         g_kind = trimmed; sub(/^import[[:space:]]+/, "", g_kind); sub(/[[:space:]].*/, "", g_kind)
-        if (k != 5 || p[1] !~ /^import (auth_gate_role|role_gate)[[:space:]]+$/ || p[3] !~ /^[[:space:]]+$/ || p[5] != "") {
+        if (k != 5 || p[1] !~ /^import (auth_gate_role|role_gate|role_gate_person)[[:space:]]+$/ || p[3] !~ /^[[:space:]]+$/ || p[5] != "") {
           err(FILENAME, n, "the gate must read import " g_kind " \"<app>\" \"<role>\"")
           return 0
         }
@@ -547,7 +552,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
               spec = trimmed; sub(/^[a-z_]+[[:space:]]*/, "", spec); sub(/[[:space:]]*\{$/, "", spec)
               h_spec[nh] = spec; h_app[nh] = ""
               if (pending_open) { h_open[nh] = 1; h_reason[nh] = p_reason; h_mpaths[nh] = p_mpaths; pending_open = 0 }
-            } else if (trimmed ~ /^import (role|role_gate|role_redir|auth_gate_role)([[:space:]]|$)/) {
+            } else if (trimmed ~ /^import (role|role_gate|role_gate_person|role_redir|auth_gate_role)([[:space:]]|$)/) {
               if (guard(trimmed, FNR)) {
                 if (top_app != "") { err(FILENAME, FNR, "a second role guard at the top level of the site") }
                 else { top_app = g_app; top_role = g_role; top_line = FNR }
@@ -560,7 +565,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
             # Caddy sorts a nested handle, handle_path or invoke ahead of the
             # route a role guard expands to; checked when the site closes.
             if (!h_nested[cur]) { h_nested[cur] = FNR }
-          } else if (cur && !in_errors && trimmed ~ /^import (role|role_gate|role_redir|auth_gate_role)([[:space:]]|$)/) {
+          } else if (cur && !in_errors && trimmed ~ /^import (role|role_gate|role_gate_person|role_redir|auth_gate_role)([[:space:]]|$)/) {
             if (guard(trimmed, FNR)) {
               if (h_app[cur] != "") { err(FILENAME, FNR, "a second role guard in one handle; give each role its own handle") }
               else { h_app[cur] = g_app; h_role[cur] = g_role; h_guard_line[cur] = FNR }

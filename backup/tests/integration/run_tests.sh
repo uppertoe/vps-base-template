@@ -867,6 +867,58 @@ EOF
   fi
 }
 
+test_restore_drill_files_only() {
+  header "test_restore_drill_files_only"
+  # See note in test_backup_paths re: /private/tmp on macOS.
+  local files_dir drill_state
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    files_dir="$(mktemp -d /private/tmp/drill-files-XXXXXX)"
+  else
+    files_dir="$(mktemp -d)"
+  fi
+  drill_state="$(mktemp -d)"
+  echo "drill-marker" > "$files_dir/notes.txt"
+  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/app.db"
+
+  cat > "$CONFIG_DIR/services/drillfiles.env" <<EOF
+SERVICE_NAME=drillfiles
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/drillfiles
+RESTIC_PASSWORD=drill-files-password
+BACKUP_PATHS=${files_dir}
+EOF
+  run_backup --service drillfiles > /dev/null 2>&1
+
+  # A drill with room: PASS, and the scratch restore is cleared afterwards.
+  local exit_code=0
+  BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" \
+    "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || exit_code=$?
+  local leftover
+  leftover="$(find "$drill_state/scratch" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+
+  # A drill that would leave less than the spare: FAIL (no room), nothing restored.
+  local tight_exit=0 tight_report
+  BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$drill_state" DRILL_MIN_FREE_MB=999999999 \
+    "$DRILL_SCRIPT" --service drillfiles > /dev/null 2>&1 || tight_exit=$?
+  tight_report="$(cat "$drill_state/latest.txt" 2>/dev/null || true)"
+
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "drill_files_only: drill with room exited $exit_code"
+  elif ! grep -Eq '^drillfiles \| mode=files \| snapshot=\S+ \| rpo=\S+ \| rto=\S+ \| PASS$' "$drill_state"/drill-*.txt 2>/dev/null; then
+    fail "drill_files_only: no files-mode PASS row for drillfiles"
+  elif [[ "$leftover" -ne 0 ]]; then
+    fail "drill_files_only: $leftover item(s) left in $drill_state/scratch"
+  elif [[ "$(stat -c %a "$drill_state/scratch" 2>/dev/null || stat -f %Lp "$drill_state/scratch")" != "700" ]]; then
+    fail "drill_files_only: scratch dir is not mode 700"
+  elif [[ "$tight_exit" -eq 0 ]] || ! echo "$tight_report" | grep -q '^drillfiles | mode=files .* FAIL (no room: needs '; then
+    fail "drill_files_only: a drill without room should FAIL (no room) (exit=$tight_exit)"
+  else
+    pass "drill_files_only: restores on disk, clears its scratch, refuses when the disk lacks room"
+  fi
+
+  rm -f "$CONFIG_DIR/services/drillfiles.env"
+  rm -rf "$files_dir" "$drill_state"
+}
+
 test_sqlite_consistent_copy() {
   header "test_sqlite_consistent_copy"
   local files_dir stage holder
@@ -1194,6 +1246,7 @@ test_list_snapshots
 test_backup_paths
 test_restore_no_files_skips_file_restore
 test_files_only_service
+test_restore_drill_files_only
 test_sqlite_consistent_copy
 test_files_only_optional_skips_when_paths_missing
 test_multi_service_restore

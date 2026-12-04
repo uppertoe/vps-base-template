@@ -9,8 +9,11 @@
 #                     throwaway database in the live PostgreSQL container (the
 #                     real restore path, including its table-count verification),
 #                     which is then dropped.
-#   - files-only:     restic restore into a scratch directory, asserted
-#                     non-empty, then deleted.
+#   - files-only:     restic restore into a scratch directory on disk
+#                     ($DRILL_SCRATCH_DIR), asserted non-empty, then deleted.
+#                     The drill first checks the disk has room for the
+#                     restore plus $DRILL_MIN_FREE_MB to spare, and records
+#                     FAIL (no room) rather than filling the disk.
 #
 # Live data is never touched: --no-files skips the restore-to-/ file step and
 # the drill database name never equals the live one.
@@ -36,6 +39,12 @@ GLOBAL_CONFIG="$CONFIG_DIR/config.env"
 SERVICES_DIR="$CONFIG_DIR/services"
 RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
 DRILL_STATE_DIR="${DRILL_STATE_DIR:-/var/lib/backup-drill}"
+# Files-only restores land on disk, not in /var/tmp: the hardened /var/tmp is
+# a 256 MB tmpfs, so a larger restore failed there (RCH 2026-12-03, two
+# 187 MB copies of neverdrugs.db) and every byte it held was RAM.
+DRILL_SCRATCH_DIR="${DRILL_SCRATCH_DIR:-$DRILL_STATE_DIR/scratch}"
+# Space the host keeps free while a drill restore sits on disk.
+DRILL_MIN_FREE_MB="${DRILL_MIN_FREE_MB:-1024}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RESTORE_SH="$SCRIPT_DIR/restore.sh"
 
@@ -74,6 +83,11 @@ die()  { log "ERROR $*" >&2; exit 1; }
 
 mkdir -p "$DRILL_STATE_DIR"
 chmod 750 "$DRILL_STATE_DIR"
+# Restored files are copies of live data, so only root may read them. A drill
+# killed mid-restore (timeout, reboot) skips its EXIT trap; clear what it left.
+mkdir -p "$DRILL_SCRATCH_DIR"
+chmod 700 "$DRILL_SCRATCH_DIR"
+find "$DRILL_SCRATCH_DIR" -mindepth 1 -maxdepth 1 -name 'restore-drill.*' -exec rm -rf {} +
 
 RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 REPORT="$DRILL_STATE_DIR/drill-$RUN_STAMP.txt"
@@ -128,6 +142,29 @@ print(f"{sid} {age}")
 '
 }
 
+# Prints the bytes the latest snapshot with the given tag restores to, or
+# nothing when restic cannot say (the drill then goes ahead without the check).
+restore_size() {
+  local tag="$1"
+  (restic stats --json --mode restore-size --tag "$tag" latest 2>/dev/null || true) \
+    | python3 -c '
+import json, sys
+try:
+    print(int(json.load(sys.stdin)["total_size"]))
+except (ValueError, KeyError, TypeError):
+    pass
+'
+}
+
+# Prints the bytes free on the filesystem holding the given directory.
+free_bytes() {
+  df -Pk "$1" | awk 'NR == 2 { print $4 * 1024 }'
+}
+
+format_mb() {
+  echo "$(( ($1 + 1048575) / 1048576 )) MB"
+}
+
 format_duration() {
   local s="$1"
   printf '%dh%02dm%02ds' $((s / 3600)) $(((s % 3600) / 60)) $((s % 60))
@@ -179,9 +216,20 @@ drill_service() {
   start="$(date +%s)"
 
   if [[ "$files_only" == "true" ]]; then
-    info "[$svc] Drilling files-only restore of snapshot $snap_id into a scratch dir..."
+    local need free spare
+    need="$(restore_size "$tag")"
+    free="$(free_bytes "$DRILL_SCRATCH_DIR")"
+    spare=$(( DRILL_MIN_FREE_MB * 1048576 ))
+    if [[ -n "$need" && -n "$free" ]] && (( need + spare > free )); then
+      warn "[$svc] Not enough disk for the drill: the restore needs $(format_mb "$need") and $(format_mb "$free") is free, keeping ${DRILL_MIN_FREE_MB} MB spare."
+      echo "$svc | mode=files | snapshot=$snap_id | $rpo_note | rto=n/a | FAIL (no room: needs $(format_mb "$need"), $(format_mb "$free") free)" >> "$REPORT"
+      return 1
+    fi
+    [[ -n "$need" ]] || warn "[$svc] Could not read the restore size; drilling without the disk-space check."
+
+    info "[$svc] Drilling files-only restore of snapshot $snap_id into $DRILL_SCRATCH_DIR..."
     local scratch
-    scratch="$(mktemp -d /var/tmp/restore-drill.XXXXXX)"
+    scratch="$(mktemp -d "$DRILL_SCRATCH_DIR/restore-drill.XXXXXX")"
     # shellcheck disable=SC2064  # expand scratch now, not at trap time
     trap "rm -rf '$scratch'" EXIT
 

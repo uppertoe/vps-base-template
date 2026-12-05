@@ -212,7 +212,7 @@ case "$1" in
     c="$(git --git-dir=$STATE/repo.git rev-parse refs/remotes/origin/main)"; d="$R/$c"
     if [[ ! -f "$d/.release" ]]; then
       mkdir -p "$d"; git --git-dir=$STATE/repo.git archive "$c" | tar -x -C "$d"
-      printf 'commit=%s\nscaffold=none\nexported=now\n' "$c" >"$d/.release"
+      printf 'commit=%s\nscaffold=%s\nexported=now\n' "$c" "$(cat /tmp/next-scaffold 2>/dev/null || echo none)" >"$d/.release"
     fi
     echo "$d" ;;
   switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
@@ -221,6 +221,7 @@ case "$1" in
   held) cat "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
   recheck|prune) ;;
+  scaffold-behind) echo 0 ;;
   *) echo "stub: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -336,5 +337,49 @@ rm -f /tmp/switch-fail /tmp/probes-fail
 [[ "$(live)" == "$nosw" ]] || fail "/opt/deploy moved although the switch failed"
 grep -q '^notify: Deploy probes failed and the rollback did not start$' /tmp/notify.log || fail "a failed switch back was not announced: $(cat /tmp/notify.log)"
 ok "a switch back that fails is announced, with the deploy live"
+
+# 18. A deploy that moves the scaffold past the applied commit alerts only
+#     when vps-host-apply says a person is needed (its --plan); when the
+#     server will apply the host layer itself, the deploy logs it instead.
+cat >/usr/local/sbin/vps-host-apply <<'STUB'
+#!/bin/bash
+case "$1" in
+  --plan) if [[ -f /tmp/host-plan ]]; then cat /tmp/host-plan; else exit 1; fi ;;
+  --status) echo "status sentence for $(cat /tmp/host-plan 2>/dev/null || echo unknown)" ;;
+esac
+STUB
+chmod 0755 /usr/local/sbin/vps-host-apply
+echo 1111111111111111111111111111111111111111 >/var/lib/vps-site-applied
+scaffold_deploy() {  # scaffold_deploy <plan, or "missing"> <scaffold commit>
+  : >/tmp/notify.log
+  if [[ "$1" == missing ]]; then rm -f /tmp/host-plan; else echo "$1" >/tmp/host-plan; fi
+  echo "$2" >/tmp/next-scaffold
+  echo "$2" >>/srv/work/docker-compose.yml && commit "rt-scaffold-$2"
+  run >/tmp/out.log 2>&1 || fail "the scaffold deploy failed: $(cat /tmp/out.log)"
+}
+scaffold_deploy auto 2222222222222222222222222222222222222222
+if grep -q '^notify: Host play due' /tmp/notify.log; then fail "a scaffold move the server applies itself sent an alert: $(cat /tmp/notify.log)"; fi
+grep -q 'scaffold moved .* status sentence for auto' /tmp/out.log || fail "the scaffold move was not logged: $(cat /tmp/out.log)"
+scaffold_deploy person 3333333333333333333333333333333333333333
+grep -q '^notify: Host play due: scaffold moved to 3333333$' /tmp/notify.log || fail "a scaffold move that needs a person was not alerted: $(cat /tmp/notify.log)"
+grep -q 'status sentence for person' /tmp/notify.log || fail "the alert does not carry the status sentence: $(cat /tmp/notify.log)"
+for plan in disabled held failed missing; do
+  scaffold_deploy "$plan" "$(printf '%s' "$plan" | sha1sum | cut -c1-40)"
+  grep -q '^notify: Host play due' /tmp/notify.log || fail "plan $plan did not alert: $(cat /tmp/notify.log)"
+done
+# The weekly scaffold-drift check makes the same decision.
+mkdir -p /opt/deploy/scaffold
+for plan in auto current person held; do
+  : >/tmp/notify.log; echo "$plan" >/tmp/host-plan
+  bash /t/files/scaffold-drift-check >/tmp/out.log 2>&1 || fail "scaffold-drift-check failed: $(cat /tmp/out.log)"
+  case "$plan" in
+    auto|current)
+      if grep -q '^notify: Host play due' /tmp/notify.log; then fail "the drift check alerted with plan $plan: $(cat /tmp/notify.log)"; fi
+      grep -q '^scaffold-drift-check: scaffold .* applied' /tmp/out.log || fail "the drift check did not log the gap: $(cat /tmp/out.log)" ;;
+    *) grep -q '^notify: Host play due' /tmp/notify.log || fail "the drift check did not alert with plan $plan: $(cat /tmp/notify.log)" ;;
+  esac
+done
+rm -f /usr/local/sbin/vps-host-apply /tmp/host-plan /tmp/next-scaffold
+ok "a scaffold move alerts only when a person is needed, and is logged otherwise (deploy and weekly check)"
 
 echo "all vps-deploy checks passed"

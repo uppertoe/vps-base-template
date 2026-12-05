@@ -58,6 +58,14 @@
   ],
   "packageRules": [
     {
+      // ansible/requirements.yml pins the collections the box runs, which
+      // host-apply's defaults pin by checksum; the two move together by hand
+      // (check-scaffold-invariants.py fails while they differ).
+      "description": "Ansible collection pins follow the box's pins, by hand",
+      "matchManagers": ["ansible-galaxy"],
+      "enabled": false,
+    },
+    {
       // The benchmark script runs as root on production hosts, so a new
       // commit is proposed, not automerged: an operator reads the upstream
       // diff before the pin moves.

@@ -7,9 +7,12 @@
 # Complements the CI Trivy step (which can only see the images CI can pull) by
 # scanning what is really deployed — including private first-party images.
 #
-# Trivy runs as a container (the host already has Docker), so nothing is
-# installed on the host. Its vulnerability DB is cached under /var/cache/trivy
-# so re-runs are fast.
+# The scan itself is the vuln-scan role's script (roles/vuln-scan/files/
+# vuln-scan.sh), copied to the box and run with a state directory of its own,
+# so this playbook and the daily timer scan the same way: by image ID, once
+# per image, with the same failure accounting. Trivy runs as a container, so
+# nothing is installed on the host; its vulnerability DB is cached under
+# /var/cache/trivy so re-runs are fast.
 #
 # Usage:
 #   standalone: ansible-playbook -i ansible/inventory/myserver ansible/audit-vuln.yml
@@ -45,6 +48,11 @@
     local_report_dir: "{{ local_reports_root }}/reports/vuln-{{ inventory_hostname }}-{{ ansible_facts['date_time']['date'] }}"
 
   tasks:
+    - name: Start from an empty work directory
+      ansible.builtin.file:
+        path: "{{ audit_vuln_work_dir }}"
+        state: absent
+
     - name: Ensure Trivy cache and work directories exist
       ansible.builtin.file:
         path: "{{ item }}"
@@ -56,135 +64,68 @@
         - "{{ audit_vuln_cache_dir }}"
         - "{{ audit_vuln_work_dir }}"
 
-    # One shell block keeps the playbook self-contained like the other audit-*.yml.
-    # It enumerates the distinct running images, scans each with Trivy (table for
-    # humans + json for tooling), then aggregates the json into a summary line and
-    # an exit signal we use to drive the notification.
+    - name: Copy the vuln-scan script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/roles/vuln-scan/files/vuln-scan.sh"
+        dest: "{{ audit_vuln_work_dir }}/vuln-scan.sh"
+        owner: root
+        group: root
+        mode: "0750"
+
+    # The script's own alert is grace-aware and keyed to the daily state; this
+    # audit starts from empty state and alerts below on any fixable CRITICAL,
+    # so the script's alert is off (NOTIFY=0). It exits 1 when an image could
+    # not be scanned: the artifacts are fetched first and the play fails at
+    # the end.
     - name: Scan every running image with Trivy
-      ansible.builtin.shell:
-        executable: /bin/bash  # mapfile/pipefail — the default /bin/sh is dash
-        cmd: |
-          set -euo pipefail
-          WORK="{{ audit_vuln_work_dir }}"
-          CACHE="{{ audit_vuln_cache_dir }}"
-          SEV="{{ audit_vuln_severity }}"
-          TRIVY="{{ audit_vuln_trivy_image }}"
-          rm -f "$WORK"/trivy-*.txt "$WORK"/trivy-*.json
-          : > "$WORK/summary.txt"
-
-          # Distinct images backing the running containers as "<id> <ref>" pairs,
-          # scanned BY IMAGE ID: on a digest-pinned host the local :latest tags
-          # go stale (pull-by-digest never moves them), so tag refs scan images
-          # that are not what is running. The ref is kept for report names only.
-          mapfile -t images < <(docker ps -q \
-            | xargs -r docker inspect --format '{{ '{{' }}.Image{{ '}}' }} {{ '{{' }}.Config.Image{{ '}}' }}' \
-            | grep -v -F "$TRIVY" | sort -u | awk '!seen[$1]++')
-          if [[ {% raw %}${#images[@]}{% endraw %} -eq 0 ]]; then
-            echo "No running containers found — nothing to scan." | tee -a "$WORK/summary.txt"
-            exit 0
-          fi
-
-          # Pull trivy once so the per-image runs don't each block on a pull.
-          docker pull -q "$TRIVY" >/dev/null
-
-          # An image Trivy cannot scan is counted as failed and named in
-          # failed.txt, and its partial reports are removed, so the summary
-          # never reads a scan that did not happen as zero findings.
-          scanned=0
-          nfail=0
-          : > "$WORK/failed.txt"
-          for pair in "${images[@]}"; do
-            img="${pair%% *}"
-            ref="${pair#* }"
-            safe="$(printf '%s' "${ref%%@*}" | tr '/:@' '___')"
-            echo "=== Scanning ${ref%%@*} ($img) ===" | tee -a "$WORK/summary.txt"
-            image_ok=1
-            docker run --rm \
-              -v "$CACHE:/root/.cache/trivy" \
-              -v /var/run/docker.sock:/var/run/docker.sock \
-              "$TRIVY" image --quiet --no-progress --scanners vuln \
-              --severity "$SEV" --format table --output "/dev/stdout" "$img" \
-              > "$WORK/trivy-$safe.txt" 2>"$WORK/trivy-$safe.err" || image_ok=0
-            docker run --rm \
-              -v "$CACHE:/root/.cache/trivy" \
-              -v /var/run/docker.sock:/var/run/docker.sock \
-              "$TRIVY" image --quiet --no-progress --scanners vuln \
-              --severity "$SEV" --format json --output "/dev/stdout" "$img" \
-              > "$WORK/trivy-$safe.json" 2>>"$WORK/trivy-$safe.err" || image_ok=0
-            if [[ "$image_ok" == 1 ]]; then
-              scanned=$((scanned + 1))
-              rm -f "$WORK/trivy-$safe.err"
-            else
-              nfail=$((nfail + 1))
-              echo "FAILED to scan ${ref%%@*}: $(tail -n 3 "$WORK/trivy-$safe.err" | tr '\n' ' ')" | tee -a "$WORK/summary.txt"
-              rm -f "$WORK/trivy-$safe.json" "$WORK/trivy-$safe.txt"
-              echo "${ref%%@*}" >> "$WORK/failed.txt"
-            fi
-          done
-
-          # Aggregate the json: count HIGH/CRITICAL and fixable CRITICALs across images.
-          python3 - "$WORK" "$scanned" "$nfail" <<'PY' | tee -a "$WORK/summary.txt"
-          import glob, json, os, sys
-          work, scanned, failed = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-          high = crit = crit_fixable = 0
-          fixable = []
-          for path in sorted(glob.glob(os.path.join(work, "trivy-*.json"))):
-              try:
-                  with open(path) as fh:
-                      doc = json.load(fh)
-              except (ValueError, OSError):
-                  continue
-              for res in doc.get("Results") or []:
-                  for v in res.get("Vulnerabilities") or []:
-                      sev = (v.get("Severity") or "").upper()
-                      if sev == "HIGH":
-                          high += 1
-                      elif sev == "CRITICAL":
-                          crit += 1
-                          if v.get("FixedVersion"):
-                              crit_fixable += 1
-                              fixable.append(
-                                  f"{v.get('VulnerabilityID')} {v.get('PkgName')} "
-                                  f"{v.get('InstalledVersion')} -> {v.get('FixedVersion')}"
-                              )
-          print(f"TOTAL HIGH={high} CRITICAL={crit} CRITICAL_FIXABLE={crit_fixable} "
-                f"SCANNED={scanned} FAILED={failed}")
-          for line in fixable[:25]:
-              print(f"  FIXABLE: {line}")
-          with open(os.path.join(work, "failed.txt")) as fh:
-              for ref in fh:
-                  if ref.strip():
-                      print(f"  FAILED: {ref.strip()} could not be scanned; its findings are not counted above")
-          # Machine-readable signal for the next tasks: high, critical,
-          # fixable critical, images scanned, images that failed.
-          with open(os.path.join(work, "gate.txt"), "w") as fh:
-              fh.write(f"{high} {crit} {crit_fixable} {scanned} {failed}\n")
-          PY
+      # Through bash, so a noexec /tmp does not matter.
+      ansible.builtin.command:
+        argv: [bash, "{{ audit_vuln_work_dir }}/vuln-scan.sh"]
+      environment:
+        TRIVY_IMAGE: "{{ audit_vuln_trivy_image }}"
+        SEVERITY: "{{ audit_vuln_severity }}"
+        CACHE_DIR: "{{ audit_vuln_cache_dir }}"
+        STATE_DIR: "{{ audit_vuln_work_dir }}/state"
+        GRACE_DAYS: "0"
+        NOTIFY: "0"
       register: audit_vuln_scan
       changed_when: false
+      failed_when: false
+
+    - name: Find the scan's report directory
+      ansible.builtin.find:
+        paths: "{{ audit_vuln_work_dir }}/state"
+        file_type: directory
+      register: audit_vuln_out
+
+    - name: Read the scan summary
+      ansible.builtin.slurp:
+        src: "{{ (audit_vuln_out.files | map(attribute='path') | sort | last) ~ '/summary.txt' }}"
+      register: audit_vuln_summary
+      failed_when: false
+      when: audit_vuln_out.files | length > 0
 
     - name: Show scan summary
       ansible.builtin.debug:
         msg: "{{ audit_vuln_scan.stdout_lines }}"
 
-    - name: Read the fixable-CRITICAL gate
-      ansible.builtin.slurp:
-        src: "{{ audit_vuln_work_dir }}/gate.txt"
-      register: audit_vuln_gate
-      failed_when: false
+    # "TOTAL HIGH=.. CRITICAL=.. CRITICAL_FIXABLE=.. OVERDUE=.. SCANNED=.. FAILED=..".
+    # A run with no summary at all (the script did not get that far) counts
+    # as a failed scan.
+    - name: Read the summary's first line
+      ansible.builtin.set_fact:
+        audit_vuln_counts: >-
+          {{ ((audit_vuln_summary.content | b64decode).splitlines() | first | default(''))
+             if (audit_vuln_summary.content is defined) else '' }}
 
-    - name: Parse gate counts
+    - name: Parse the summary counts
       ansible.builtin.set_fact:
         audit_vuln_crit_fixable: >-
-          {{
-            ((audit_vuln_gate.content | b64decode).split()[2] | int)
-            if (audit_vuln_gate.content is defined) else 0
-          }}
+          {{ (audit_vuln_counts | regex_replace('^.*CRITICAL_FIXABLE=([0-9]+).*$', '\\1')) | int
+             if 'CRITICAL_FIXABLE=' in audit_vuln_counts else 0 }}
         audit_vuln_failed: >-
-          {{
-            ((audit_vuln_gate.content | b64decode).split()[4] | int)
-            if (audit_vuln_gate.content is defined) else 0
-          }}
+          {{ (audit_vuln_counts | regex_replace('^.*FAILED=([0-9]+).*$', '\\1')) | int
+             if 'FAILED=' in audit_vuln_counts else (0 if audit_vuln_counts | length > 0 else 1) }}
 
     # vps-notify is installed by the notify role and is a silent no-op until
     # notify_ntfy_url is set, so this is safe to call unconditionally where it exists.
@@ -216,7 +157,8 @@
 
     - name: List scan artifacts to fetch
       ansible.builtin.find:
-        paths: "{{ audit_vuln_work_dir }}"
+        paths: "{{ audit_vuln_work_dir }}/state"
+        recurse: true
         patterns: "trivy-*.txt,trivy-*.json,trivy-*.err,summary.txt,failed.txt"
       register: audit_vuln_artifacts
 
@@ -252,4 +194,4 @@
           {{ audit_vuln_failed }} image(s) could not be scanned; the summary
           in {{ local_report_dir }}/summary.txt names them and the trivy-*.err
           files carry Trivy's error output. Their findings are not counted.
-      when: (audit_vuln_failed | int) > 0
+      when: (audit_vuln_failed | int) > 0 or audit_vuln_scan.rc != 0

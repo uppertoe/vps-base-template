@@ -27,7 +27,11 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_REF: ${{ github.head_ref }}
+          # The Renovate identities whose pull requests move pins only: the
+          # hosted app's, and this fleet's self-hosted runner's app. Matched
+          # on the pull request's author, not its branch name.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          RENOVATE_AUTHORS: "renovate[bot] uppertoe-fleet-bot[bot]"
         run: |
           set -euo pipefail
           python3 scripts/tests/test_upgrading_notes.py
@@ -73,6 +77,7 @@ jobs:
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_host_expectations.py
+          python3 scripts/tests/test_no_log_secrets.py
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh

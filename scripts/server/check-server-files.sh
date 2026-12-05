@@ -149,7 +149,7 @@ if [[ -f "$cfg" ]]; then
   if ! cfg_errors="$(python3 - "$cfg" <<'PY'
 import re, sys
 booleans = ("gateway_chain", "image_provenance", "secrets_sops")
-known = set(booleans) | {"gateway_ref"}
+known = set(booleans) | {"gateway_ref", "first_party_owners"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
     line = raw.split("#", 1)[0].rstrip()
@@ -170,6 +170,9 @@ for n, raw in enumerate(open(sys.argv[1]), 1):
         errors.append(f"line {n}: '{key}' must be exactly true or false, not '{value}'")
     if key == "gateway_ref" and value and not re.fullmatch(r"[0-9a-f]{40}", value):
         errors.append(f"line {n}: gateway_ref must be a 40-character commit hash, not '{value}'")
+for owner in re.split(r"[\s,]+", values.get("first_party_owners", "").strip()):
+    if owner and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", owner):
+        errors.append(f"first_party_owners holds '{owner}', which is not a GitHub owner name; separate owners with spaces")
 if values.get("gateway_chain") == "true" and not values.get("gateway_ref"):
     errors.append("gateway_chain is true but gateway_ref names no commit; the suite would run from a moving branch")
 print("\n".join(errors))
@@ -178,6 +181,31 @@ PY
   )"; then
     while IFS= read -r line; do note "invalid: .scaffold-server.yml: $line"; done <<<"$cfg_errors"
     note "  (--fix does not edit this file; correct it by hand)"
+    drift=1
+  fi
+fi
+
+# The server's Renovate config is its own, but two things in it break the
+# shared files or the update pipeline (check-renovate-config.py says which):
+# a managed workflow that Renovate may edit, and an age requirement on digest
+# updates. Only a managed workflow with an action reference can be bumped, so
+# only those must be listed in ignorePaths.
+renovate_cfg=""
+for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
+  [[ -f "$ROOT_DIR/$c" ]] && { renovate_cfg="$c"; break; }
+done
+if [[ -n "$renovate_cfg" ]]; then
+  managed_args=()
+  while read -r kind path; do
+    [[ "$kind" == exact || "$kind" == ref || "$kind" == optional ]] || continue
+    [[ "$path" == .github/workflows/* ]] || continue
+    [[ "$kind" == optional && ! -f "$ROOT_DIR/$path" ]] && continue
+    grep -qE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*[^[:space:].]' "$CANON/$path" || continue
+    managed_args+=(--managed-workflow "$path")
+  done < "$MANIFEST"
+  if ! renovate_out="$(cd "$ROOT_DIR" && python3 scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"})"; then
+    while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
+    note "  (--fix does not edit the Renovate config; correct it by hand)"
     drift=1
   fi
 fi

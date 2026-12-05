@@ -187,6 +187,30 @@ baseline_aide_exclude_paths:
   - '/dev/disk(/|$)'
   - '/dev/cpu(/|$)'
 
+# Canary paths no exclusion may cover, whatever an inventory adds to the list
+# above: binaries, libraries, boot, system config, cron persistence, root's
+# maintainer scripts and every account's authorized_keys. A noisy upgrade is
+# answered with a re-baseline, never by excluding these trees. The role
+# refuses to run, and CI (scripts/check-scaffold-invariants.py) fails, when
+# an exclusion regex matches one of them.
+baseline_aide_protected_paths:
+  - /usr/bin/sudo
+  - /usr/sbin/sshd
+  - /usr/lib/x86_64-linux-gnu/libc.so.6
+  - /usr/local/bin/vps-deploy
+  - /bin/sh
+  - /sbin/init
+  - /lib/systemd/systemd
+  - /boot/grub/grub.cfg
+  - /etc/passwd
+  - /etc/ssh/sshd_config
+  - /etc/sudoers
+  - /etc/systemd/system/auto-deploy.service
+  - /var/spool/cron/crontabs/root
+  - /var/lib/dpkg/info/openssh-server.postinst
+  - /root/.ssh/authorized_keys
+  - /home/deploy/.ssh/authorized_keys
+
 # Raw aide.conf rule lines (not exclusions) written verbatim into a managed block.
 # Use for per-node rule overrides that '!' exclusion can't express.
 #   =/ VarDir   The root '/' inode's mtime/ctime flap daily: cron runs jobs via

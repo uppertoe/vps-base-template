@@ -33,6 +33,14 @@ jobs:
           python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
           python3 -m py_compile ansible/roles/notify/files/audit-notify
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
+          python3 -m py_compile scripts/server/check-renovate-config.py
+
+      # Lessons from live faults that a role line fixed: no Requires= or
+      # catch-up on the wrong timers, AIDE exclusions that leave binaries and
+      # config monitored and cover the scaffold's own state, and no audit
+      # watch under /run.
+      - name: Scaffold invariants
+        run: python3 scripts/check-scaffold-invariants.py
 
       - name: Compose-audit control unit checks
         run: python3 ansible/files/compose-audit/test_check_compose_hardening.py
@@ -58,6 +66,27 @@ jobs:
       # fails in CI instead of stopping Caddy on the box.
       - name: Caddy adapt check tests
         run: bash docker/tests/test-check-caddy-adapt.sh
+
+      # The shared-files drift check's Renovate rules (managed workflows in
+      # ignorePaths, no age requirement on digest updates), and the scaffold's
+      # own renovate.json5 against the second.
+      - name: Shared-files and Renovate config tests
+        run: bash docker/tests/test-check-server-files.sh
+
+      # Which images the provenance check treats as first-party, from
+      # first_party_owners, with a stub docker (no network).
+      - name: Image provenance namespace tests
+        run: bash docker/tests/test-check-image-provenance.sh
+
+      - name: Image pin check tests
+        run: bash docker/tests/test-check-image-pins.sh
+
+      # The notify role's memory-limit kill report and the ANALYZE after
+      # Postgres crash recovery, with stub docker, /proc and cgroup trees.
+      - name: Notify script tests
+        run: |
+          bash ansible/roles/notify/files/test_vps_container_watch.sh
+          bash ansible/roles/notify/files/test_vps_boot_check.sh
 
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: sops is the pinned,

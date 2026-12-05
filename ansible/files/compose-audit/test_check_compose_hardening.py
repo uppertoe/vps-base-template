@@ -390,6 +390,36 @@ def main():
                 else:
                     print(f"[OK] {name}: {cname}.{key}={actual}")
 
+    # start_period advice: (name, healthcheck, advice expected)
+    sp_cases = [
+        ("no healthcheck: no advice (the healthcheck control reports it)", {}, False),
+        ("no start_period", {"Test": ["CMD", "true"]}, True),
+        ("compose 30s", {"Test": ["CMD", "true"], "StartPeriod": "30s"}, True),
+        ("compose 1m", {"Test": ["CMD", "true"], "StartPeriod": "1m0s"}, False),
+        ("compose 3m", {"Test": ["CMD", "true"], "StartPeriod": "3m"}, False),
+        ("inspect 120 s in ns", {"Test": ["CMD", "true"], "StartPeriod": 120 * 10**9}, False),
+        ("inspect 10 s in ns", {"Test": ["CMD", "true"], "StartPeriod": 10 * 10**9}, True),
+        ("disabled healthcheck", {"Test": ["NONE"]}, False),
+    ]
+    for name, hc, want in sp_cases:
+        total += 1
+        got = cch.start_period_advice({"Config": {"Healthcheck": hc}}) is not None
+        if got is not want:
+            fails += 1
+            print(f"[FAIL] start_period {name}: advice={got} (want {want})")
+        else:
+            print(f"[OK] start_period {name}: advice={got}")
+
+    # The compose-config synthesis carries start_period through to the advice.
+    synth = cch.inspected_from_compose({"services": {"web": {
+        "image": "x", "healthcheck": {"test": ["CMD", "true"], "start_period": "2m0s"}}}}, "p")
+    total += 1
+    if cch.start_period_advice(synth["p-web-1"]) is not None:
+        fails += 1
+        print("[FAIL] compose synthesis: start_period 2m0s should give no advice")
+    else:
+        print("[OK] compose synthesis: start_period reaches the advice")
+
     print(f"\n{total - fails}/{total} passed")
     return 1 if fails else 0
 

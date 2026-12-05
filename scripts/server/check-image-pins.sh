@@ -17,7 +17,8 @@
 #   * deploy hooks: no docker run/pull/create of an unpinned image and no
 #     download piped into a shell.
 # Trailing comments on an image: line are stripped before the digest test, so
-# a comment cannot hide an unpinned image.
+# a comment cannot hide an unpinned image. A whole-line comment in a deploy
+# hook is skipped, since it runs nothing. The verdict is always the last line.
 set -euo pipefail
 
 # The server repo root: this file is installed at <server>/scaffold/scripts/server/,
@@ -86,11 +87,11 @@ for f in apps/*/deploy.sh; do
   while IFS= read -r line; do
     echo "ERROR: unpinned helper image in $f: ${line#"${line%%[![:space:]]*}"}" >&2
     fail=1
-  done < <(grep -nE '\bdocker[[:space:]]+(container[[:space:]]+)?(run|pull|create)\b' "$f" | grep -v '@sha256:' || true)
+  done < <(grep -nE '\bdocker[[:space:]]+(container[[:space:]]+)?(run|pull|create)\b' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -v '@sha256:' || true)
   while IFS= read -r line; do
     echo "ERROR: download piped into a shell in $f: ${line#"${line%%[![:space:]]*}"}" >&2
     fail=1
-  done < <(grep -nE '\b(curl|wget)\b[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba|z|da)?sh\b' "$f" || true)
+  done < <(grep -nE '\b(curl|wget)\b[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba|z|da)?sh\b' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' || true)
 done
 
 if [[ $fail -ne 0 ]]; then
@@ -98,6 +99,7 @@ if [[ $fail -ne 0 ]]; then
   echo "Pin images as repo:tag@sha256:<digest> (docker buildx imagetools inspect <image>" >&2
   echo "prints the digest; Renovate pinDigests maintains compose pins afterwards)." >&2
   echo "Avoid ad-hoc helper containers in deploy hooks; prefer declared compose services." >&2
+  echo "Image pin checks FAILED: fix each ERROR line above." >&2
   exit 1
 fi
 

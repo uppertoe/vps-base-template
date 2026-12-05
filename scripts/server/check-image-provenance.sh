@@ -8,7 +8,7 @@
 # portal silently lacked its shared-secret gate. Nothing failed; everything was
 # "healthy".
 #
-# This prints, for every pinned ghcr.io/{uppertoe,anaes-data-lab}/* image, the
+# This prints, for every pinned image in a first-party namespace, the
 # revision + commit subject it was built from, whether that commit is the source
 # repo's main HEAD, and FAILS if the commit is not in the source repo at all (a
 # dangling / mis-pinned digest). It makes "exactly what code is deploying"
@@ -34,8 +34,32 @@ strict="${PROVENANCE_STRICT:-0}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 fail=0
 
-# First-party namespaces: our own images, gated by their own repo CI.
-first_party_re='ghcr\.io/(uppertoe|anaes-data-lab)/'
+# First-party namespaces: the server's own images, gated by their own repo
+# CI. The GitHub owners come from FIRST_PARTY_OWNERS, else from
+# first_party_owners in .scaffold-server.yml, else from the owner of this
+# repository (a server whose images all live under its own owner needs to set
+# nothing). Owners are separated by spaces or commas.
+owners="${FIRST_PARTY_OWNERS:-}"
+if [[ -z "$owners" && -f .scaffold-server.yml ]]; then
+  owners="$(sed -nE 's/^first_party_owners:[[:space:]]*([^#]*).*/\1/p' .scaffold-server.yml | tr -d "'\"" | head -n1)"
+fi
+if [[ -z "$owners" ]]; then
+  owners="${GITHUB_REPOSITORY_OWNER:-$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+)/.*#\1#p')}"
+  echo "NOTE: first_party_owners is not set in .scaffold-server.yml, so only images under this repository's owner (${owners:-unknown}) are checked. If the server runs first-party images from other GitHub owners, list them all there, separated by spaces." >&2
+fi
+owners="$(tr ',' ' ' <<<"$owners" | xargs)"
+if [[ -z "$owners" ]]; then
+  echo "FAIL: no first-party GitHub owner is known; set first_party_owners in .scaffold-server.yml (for example: first_party_owners: example-org)." >&2
+  exit 1
+fi
+for o in $owners; do
+  if ! [[ "$o" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$ ]]; then
+    echo "FAIL: first_party_owners holds '$o', which is not a GitHub owner name; correct it in .scaffold-server.yml." >&2
+    exit 1
+  fi
+done
+first_party_re="ghcr\.io/($(tr ' ' '|' <<<"$owners"))/"
+is_first_party_owner() { [[ " $owners " == *" $1 "* ]]; }
 
 {
   echo "## Image provenance (first-party)"
@@ -87,14 +111,14 @@ for ref in "${refs[@]}"; do
   fi
 
   # Derive the source repo from the image PATH (the trust anchor — we only reach
-  # this loop for first-party ghcr.io/{uppertoe,anaes-data-lab}/* images). The
+  # this loop for images in a first-party namespace). The
   # image's own source label is attacker-influenceable, so only honour it when
   # its owner is still first-party (it can then name the exact repo but can't
   # redirect verification to an external one).
   slug="$(sed -E 's#^ghcr\.io/([^/]+)/([^:@]+).*#\1/\2#' <<<"$name")"
   if [[ "$src" =~ github\.com/([^/]+)/([^/[:space:]]+) ]]; then
     owner="${BASH_REMATCH[1]}"; repo="${BASH_REMATCH[2]%.git}"
-    case "$owner" in uppertoe|anaes-data-lab) slug="$owner/$repo" ;; esac
+    is_first_party_owner "$owner" && slug="$owner/$repo"
   fi
 
   short="${rev:0:9}"

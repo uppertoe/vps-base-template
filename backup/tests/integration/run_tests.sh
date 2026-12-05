@@ -26,6 +26,8 @@
 #   - A snapshot family that has stopped (no new snapshot for STOPPED_FAMILY_DAYS)
 #     is forgotten once older than KEEP_MONTHLY calendar months, the newest
 #     included; a live family is left to the keep-* rules
+#   - Each dump's size is compared with the database container's mem_limit,
+#     and one at or past DUMP_MEMORY_WARN_PERCENT is logged and notified
 #
 # PREREQUISITES
 #   - Docker (for PostgreSQL container)
@@ -1231,6 +1233,33 @@ EOF
   fi
 }
 
+test_dump_size_warning() {
+  header "test_dump_size_warning"
+  # Give the database container a memory limit, then back up with a
+  # threshold every dump crosses (0) and with the default (50 %), which a
+  # seed database of a few kilobytes never reaches.
+  local notifier out_low out_default
+  notifier="$(mktemp)"
+  # shellcheck disable=SC2016  # $1 belongs to the stub, not to this script
+  printf '#!/bin/sh\necho "$1" >> "%s.sent"\n' "$notifier" > "$notifier"
+  chmod +x "$notifier"
+  docker update --memory 256m --memory-swap 256m "$PG_CONTAINER" > /dev/null
+  out_low="$(DUMP_MEMORY_WARN_PERCENT=0 BACKUP_NOTIFY="$notifier" run_backup --service testapp 2>&1 || true)"
+  out_default="$(BACKUP_NOTIFY="$notifier" run_backup --service testapp 2>&1 || true)"
+  if ! grep -q "Dump size .* mem_limit is 256 MiB" <<<"$out_default"; then
+    fail "dump_size: the dump size and the limit are not logged"
+  elif ! grep -q "is 0% or more of the database container's mem_limit (256 MiB)" <<<"$out_low"; then
+    fail "dump_size: a dump past the threshold is not warned about"
+  elif [[ "$(grep -c "nearing its container's memory limit" "${notifier}.sent" 2>/dev/null || true)" != 1 ]]; then
+    fail "dump_size: expected exactly one notice (the low threshold run)"
+  elif grep -q "or more of the database container's mem_limit" <<<"$out_default"; then
+    fail "dump_size: a small dump under the default threshold was warned about"
+  else
+    pass "dump_size: the dump is compared with the container's mem_limit, and only a large one is reported"
+  fi
+  rm -f "$notifier" "${notifier}.sent"
+}
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -1263,6 +1292,7 @@ test_multi_service_restore
 test_stopped_family_ages_out
 test_stopped_family_newest_goes
 test_stopped_family_retired_optional
+test_dump_size_warning
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

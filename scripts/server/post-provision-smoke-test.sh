@@ -244,6 +244,68 @@ check_remote "sudo logging is configured" "sudo grep -F 'Defaults logfile=\"/var
 check_remote "timesyncd config is present" "[[ -f /etc/systemd/timesyncd.conf ]]"
 check_remote "timesyncd config includes expected NTP servers" "grep -F 'NTP=0.ubuntu.pool.ntp.org 1.ubuntu.pool.ntp.org 2.ubuntu.pool.ntp.org 3.ubuntu.pool.ntp.org' /etc/systemd/timesyncd.conf >/dev/null && grep -F 'FallbackNTP=ntp.ubuntu.com' /etc/systemd/timesyncd.conf >/dev/null"
 
+header "Kernel and memory"
+# Each check here guards a setting that once failed silently on a live box
+# while every unit reported healthy, so only the running kernel's value is
+# evidence. Docker routes published ports into its bridge networks, and the
+# CIS sysctl default of 0 dropped every inbound request (2026-07-06).
+check_remote "IPv4 forwarding is on, so Docker can route published ports (net.ipv4.ip_forward=1; if not, re-run site-quick.yml, whose os-hardening role pins it)" \
+  "[[ \$(sysctl -n net.ipv4.ip_forward) == 1 ]]"
+# Every host sysctl the os-hardening role writes must be live: a value in the
+# file that the kernel does not hold (vm.swappiness sat at 60 for months)
+# means sysctl --system failed or never ran.
+check_remote "Every setting in /etc/sysctl.d/99-vps-scaffold.conf is live (if not, run 'sudo sysctl --system' on the box and read its errors)" \
+  "f=/etc/sysctl.d/99-vps-scaffold.conf; [[ -f \$f ]] || exit 0; bad=0; while IFS='=' read -r k v; do k=\$(echo \"\$k\" | tr -d '[:space:]'); v=\$(echo \"\$v\" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ \$//'); [[ -z \$k || \$k == '#'* || \$k == ';'* ]] && continue; live=\$(sysctl -n \"\$k\" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/^ //; s/ \$//'); [[ \$live == \"\$v\" ]] || { echo \"\$k is \$live, file says \$v\"; bad=1; }; done < \$f; exit \$bad"
+# The encrypted swapfile once never came up at boot (the fstab cryptswap
+# device timed out), leaving the box with no swap until it wedged. zram alone
+# is not the swapfile; a host with host_swapfile_enabled=false has only zram.
+check_remote "Swap is active (if not, read 'systemctl status vps-cryptswap-swapon.service' on the box)" \
+  "swapon --noheadings --show=NAME | grep -q ."
+check_soft "The encrypted swapfile is active beside zram (if host_swapfile_enabled is true, read 'systemctl status vps-cryptswap-swapon.service' on the box)" \
+  "swapon --noheadings --show=NAME | grep -qv '^/dev/zram'"
+# hidepid hides every other process from earlyoom's DynamicUser unless it
+# holds CAP_SYS_PTRACE; without it earlyoom logs "Could not find a process to
+# kill" and the box thrashes into a wedge (2026-08-05). Bit 19 of CapEff is
+# CAP_SYS_PTRACE. A host with host_earlyoom_enabled=false has no unit.
+check_remote "earlyoom can see other processes under hidepid (CAP_SYS_PTRACE in its effective set; if not, re-run site-quick.yml, whose common role installs earlyoom.service.d/10-hidepid.conf)" \
+  "systemctl cat earlyoom.service >/dev/null 2>&1 || exit 0; pid=\$(systemctl show -p MainPID --value earlyoom); [[ \$pid =~ ^[1-9][0-9]*\$ ]] || { echo 'earlyoom is not running'; exit 1; }; cap=\$(sudo awk '/^CapEff:/ {print \$2}' /proc/\$pid/status); [[ \$cap =~ ^[0-9a-f]+\$ ]] && (( (16#\$cap >> 19) & 1 ))"
+check_soft "earlyoom has not failed to find a process to kill since boot (if it has, check CAP_SYS_PTRACE above)" \
+  "! sudo journalctl -b -u earlyoom --no-pager -q 2>/dev/null | grep -q 'Could not find a process to kill'"
+# The panic guard (vps-panic-guard) arms kernel.panic and hung_task_panic so a
+# crash or a storage hang reboots once instead of waiting for the provider
+# panel. It disarms itself after an unclean stop and re-arms after
+# PANIC_GUARD_STABLE_MIN minutes, so a WARN shortly after a crash is expected.
+check_soft "The panic guard is armed (kernel.panic > 0 and kernel.hung_task_panic = 1; if it stays disarmed, read /var/lib/vps-notify/panic-guard/strikes and the PANIC_GUARD_* settings in /etc/vps-scaffold/notify.env)" \
+  "sudo grep -qE '^PANIC_GUARD_ENABLED=\"?0' /etc/vps-scaffold/notify.env 2>/dev/null && exit 0; [[ \$(sysctl -n kernel.panic) -gt 0 ]] && { sudo grep -qE '^PANIC_GUARD_ON_HUNG_TASK=\"?0' /etc/vps-scaffold/notify.env 2>/dev/null || [[ \$(sysctl -n kernel.hung_task_panic) == 1 ]]; }"
+
+header "Containers"
+# A file a deploy hook created as root, bind-mounted into a container that
+# runs as uid 1000, could not be read, and sign-in went down on every site
+# (2026-09). For each running container with a numeric user, every bind
+# source must be readable by that uid and gid (and a directory searchable),
+# with the container's extra groups. A container whose user is a name, or
+# root, is not checked.
+bind_check='
+command -v setpriv >/dev/null || { echo "setpriv is missing (util-linux)"; exit 1; }
+bad=0
+for id in $(sudo docker ps -q); do
+  info="$(sudo docker inspect --format "{{.Name}}|{{.Config.User}}|{{join .HostConfig.GroupAdd \",\"}}|{{range .Mounts}}{{if eq .Type \"bind\"}}{{.Source}} {{end}}{{end}}" "$id")"
+  IFS="|" read -r name user groups sources <<<"$info"
+  [[ "$user" =~ ^[0-9]+(:[0-9]+)?$ ]] || continue
+  uid="${user%%:*}"; gid="${user#*:}"; [[ "$user" == *:* ]] || gid="$uid"
+  [[ "$uid" == 0 ]] && continue
+  grp=(--clear-groups); [[ "$groups" =~ ^[0-9,]+$ ]] && grp=(--groups "$groups")
+  for src in $sources; do
+    sudo test -e "$src" || continue
+    if sudo test -d "$src"; then t=(test -r "$src" -a -x "$src"); else t=(test -r "$src"); fi
+    if ! sudo setpriv --reuid="$uid" --regid="$gid" "${grp[@]}" "${t[@]}" 2>/dev/null; then
+      echo "${name#/} (uid $uid) cannot read $src ($(sudo stat -c "%U:%G %a" "$src"))"; bad=1
+    fi
+  done
+done
+exit $bad'
+check_soft "Each container can read its bind mounts as its own user (if not, give the source the container's uid or gid, or make it group- or world-readable, in the app's deploy.sh or the repo)" "$bind_check"
+
 header "Auth"
 # The sign-in gateway (apps/auth, docs/07) protects administrators with a
 # second step at the admin door: an authenticator code, or an admin passkey
@@ -316,6 +378,11 @@ check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet
 check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
 check_soft "Notify config present and locked down (600)" "sudo test -f /etc/vps-scaffold/notify.env && [[ \$(sudo stat -c '%a' /etc/vps-scaffold/notify.env) == '600' ]]"
 check_soft "Notify channel is configured (ntfy URL/token set)" "sudo grep -qE '^[[:space:]]*(NTFY_URL|NTFY_TOKEN)=.+' /etc/vps-scaffold/notify.env"
+# A dead-man receiver on a home line pages false outages whenever the home
+# line drops. A bare IP address in DEADMAN_URL usually means one. Only the
+# verdict is printed: the URL itself may carry a check's secret.
+check_soft "The dead-man receiver is a named service, not a bare IP address (if it is a home server, move the check to a hosted receiver such as healthchecks.io and set notify_deadman_url)" \
+  "u=\$(sudo sed -n 's/^DEADMAN_URL=//p' /etc/vps-scaffold/notify.env 2>/dev/null | tr -d '\"'\"'\"); [[ -z \$u ]] && exit 0; h=\${u#*://}; h=\${h%%/*}; h=\${h##*@}; h=\${h%:*}; h=\${h#[}; h=\${h%]}; ! [[ \$h =~ ^[0-9.]+\$ || \$h == *:* ]]"
 check_soft "Notify self-test timer is active" "sudo systemctl is-active --quiet vps-notify-selftest.timer"
 check_soft "Off-host log export timer is active" "sudo systemctl is-active --quiet log-export.timer"
 check_soft "Off-host log export timer is enabled" "sudo systemctl is-enabled --quiet log-export.timer"

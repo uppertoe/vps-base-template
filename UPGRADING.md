@@ -33,6 +33,94 @@ of the actions, once.
 
 ---
 
+## 2026-12-05 — Each database dump is compared with its container's memory limit
+
+After each database dump, `backup.sh` logs the dump's size beside the
+database container's `mem_limit`, and sends a notice when the dump is half
+the limit or more. `DUMP_MEMORY_WARN_PERCENT` in the backup `config.env`
+changes the share, and `off` disables the check. The check never fails a
+backup.
+
+**Operator actions.** Re-run `site-quick.yml` to install the new
+`backup.sh`. If a notice arrives, raise that database's `mem_limit` within
+the data tier, or reduce what the database holds.
+
+Auto-apply: yes
+
+## 2026-12-05 — Memory-limit kills are reported, and Postgres is analysed after crash recovery
+
+`vps-container-watch` now reads each running container's `memory.events`
+and sends a notice when its `oom_kill` count rises, naming the container
+and its memory limit. `vps-boot-check` runs `vacuumdb --all
+--analyze-only` in every Postgres container whose log shows crash recovery
+at this start, and says so in the "Rebooted OK" notice.
+`BOOT_CHECK_PG_ANALYZE=0` in `notify.env` turns the second off.
+
+**Operator actions.** Re-run `site-quick.yml` to install the new scripts.
+
+Auto-apply: yes
+
+## 2026-12-05 — First-party image owners come from `.scaffold-server.yml`
+
+The image provenance check and the server's image-age alert no longer carry
+a built-in list of GitHub owners. Both read `first_party_owners` from the
+server repo's `.scaffold-server.yml` (owner names separated by spaces). If
+the setting is absent, the provenance check uses the repository's own owner
+and prints a note, and the image-age alert sends one notice that it has
+nothing to watch. `notify_image_age_namespaces` now defaults to empty; an
+inventory value still takes precedence.
+
+**Operator actions.** Add `first_party_owners:` to `.scaffold-server.yml`,
+listing every GitHub owner whose `ghcr.io` images this server runs as its
+own, and commit it with the pointer bump. A server whose images all live
+under the repository's own owner may leave it out. Then re-run
+`site-quick.yml`, so that the image-age unit stops passing the old list.
+
+Auto-apply: no — set `first_party_owners` in `.scaffold-server.yml`, then re-run `site-quick.yml`
+
+## 2026-12-05 — Advice on short healthcheck start periods
+
+The compose audit, in CI and on the box, now prints an `[ADVICE]` line (and
+a GitHub warning in Actions) for each service Caddy reaches whose
+healthcheck has no `start_period` or one under 60 seconds. The advice does
+not fail the audit.
+
+**Operator actions.** None. For each service the advice names, set
+`healthcheck.start_period` to 60s or more unless the app answers its
+healthcheck within a few seconds of starting.
+
+Auto-apply: yes
+
+## 2026-12-05 — AIDE exclusions may not cover binaries or system config
+
+The baseline-hardening role now refuses to run when an entry in
+`baseline_aide_exclude_paths`, including one an inventory adds, matches a
+path in the new `baseline_aide_protected_paths` (binaries, libraries,
+`/boot`, `/etc`, cron, dpkg's maintainer scripts and `authorized_keys`). The
+scaffold's CI also checks timers and the audit rules, which changes nothing
+on a server.
+
+**Operator actions.** None unless the site play stops at "Refuse AIDE
+exclusions that cover binaries or system config". If it does, remove or
+narrow the exclusion it names in the inventory, then re-run the play.
+
+Auto-apply: yes
+
+## 2026-12-05 — The drift check reads the server's Renovate config
+
+`check-server-files.sh` now fails when the server's Renovate config lets
+Renovate edit a scaffold-managed workflow (each managed workflow with an
+action reference must be listed in `ignorePaths`, or covered by a glob), or
+when a rule matching digest updates sets `minimumReleaseAge` without
+`"minimumReleaseAgeBehaviour": "timestamp-optional"`. The failure names the
+file, the rule or path, and the line to add.
+
+**Operator actions.** None for a server whose Renovate config already lists
+the managed workflows. If the check fails after the bump, add the paths it
+names to `ignorePaths` in `renovate.json5` and commit.
+
+Auto-apply: yes
+
 ## 2026-12-05 — Server CI loads the routes in Caddy
 
 Auto-apply: yes

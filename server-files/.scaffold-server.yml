@@ -14,6 +14,12 @@ gateway_ref: 241ea8960a2e798ac53858f59daf6cc001fd2df3
 # source repository's main branch (scripts/check-image-provenance.sh).
 image_provenance: true
 
+# The GitHub owners whose ghcr.io images are this organisation's own,
+# separated by spaces. The provenance check above and the server's image-age
+# alert (vps-image-age) treat images under these owners as first-party. Left
+# unset, only images under this repository's owner count.
+# first_party_owners: example-org
+
 # Secrets are SOPS-encrypted under secrets/ (docs/13-secrets.md): fail CI if
 # any plaintext secret or env file is tracked.
 secrets_sops: false

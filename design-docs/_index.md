@@ -1,0 +1,74 @@
+---
+title: The platform
+summary: The shared scaffold and the components around it, which together run each department's web tools on one small, hardened server per department.
+status: live
+contact: Eamonn Upperton
+decided-by: Eamonn Upperton, as the platform's owner, with each server's department
+lastmod: 2026-12-05
+---
+
+The department's web tools run on a small platform that one person built and
+looks after. Each department, or each outside project, has one rented server
+of about two gigabytes of memory. Every server is described completely by its
+own Git repository, and every one of those repositories is built on the same
+shared scaffold. The scaffold hardens the operating system, runs the reverse
+proxy, deploys each change, backs up the data, ships the logs off the server
+and raises the alarm when something goes wrong. Around the scaffold sit the
+sign-in gateway, the site builder, the kits that authors use to build new
+tools and sites, and a few supporting services.
+
+These pages explain how the parts fit together. Each component also has its
+own section on this site, written from its own repository, and the catalogue
+below links to each one. The pages are written for someone who is
+comfortable with terms such as container, reverse proxy and Git but has not
+read the code.
+
+## The components
+
+| Component | What it does | Repository | Section |
+|---|---|---|---|
+| The scaffold | Holds everything that is the same on every server: the hardening of the operating system, Caddy, the deploy wrapper, backups, log export, alerts, audits and the checks that each server's CI runs. | `uppertoe/vps-base-template` | These pages |
+| The server template | Gives a new server repository its folder layout, its CI, the gateway's wiring and the compliance-pack templates, with the scaffold already attached. | `uppertoe/server-instance-template` | [Starting a server](starting-a-server.md) |
+| The sign-in gateway | Signs people in with an emailed code and decides, on every request, whether the person holds a role that opens the page. | `uppertoe/vps-scaffold-auth` | [The sign-in gateway](../gateway/_index.md) |
+| The site builder | Builds each static website from its Git repository on every push and swaps the new version in whole. | `uppertoe/hugo-orchestrate` | [The site builder](../orchestrator/_index.md) |
+| The app kit | Supplies the shared Go code that every new app uses to read the gateway's identity, declare each route's access, set the security headers and keep its data in SQLite. | `uppertoe/vps-app-kit` | [The app kit](../app-kit/_index.md) |
+| The app template | Gives an author a working Go app built on the kit, with its checks passing, its Caddy snippet generated and its design docs started. | `uppertoe/vps-app-template` | [The app template](../app-template/_index.md) |
+| The static site template | Gives an author a Hugo website whose access is declared in one file, with an optional in-browser editor. | `uppertoe/vps-static-site-template` | [The static site template](../site-template/_index.md) |
+| The brand packs | Hold each organisation's colours, fonts, header motif and logo, so that a site or app picks its look by name. | `uppertoe/vps-site-brands` | [The brand packs](../brands/_index.md) |
+| The content-editor broker | Lets editors who have no GitHub account save changes to a site, signing them in through the gateway and committing in their name. | `uppertoe/cms-auth` | [The content editor](../editor/_index.md) |
+| The Planka fork | Signs people in to the Planka project boards from the gateway's identity instead of a password. | `uppertoe/kanban-gateway-signin` | [The project boards](../planka/_index.md) |
+| The server repositories | Describe one server each: its tools, their roles, its encrypted settings, its backup definitions and its filled-in compliance pack. Four servers use the scaffold: the RCH department server (`anaes-data-lab/rch-server-image`), the MCH department server (`mch-anaesthesia/mch-server-image`), markbot (`uppertoe/markbot-server`) and Journal Watch (`uppertoe/journal-watch-vps`). Journal Watch uses the scaffold without the gateway, because its own application signs its readers in. | One per server | [The server](../server/_index.md) |
+
+## The pages
+
+[How it fits together](how-it-fits-together.md) sets out the layers, from the
+shared scaffold to a single tool, and shows the parts in one diagram.
+[How a request is answered](how-a-request-is-answered.md) follows a request
+from the browser through Caddy and the gateway to an app or a built site.
+[How a change reaches a server](how-a-change-reaches-a-server.md) follows a
+signed push through the release tree to running containers, and explains how
+scaffold updates and Renovate's updates travel.
+[The host](the-host.md) covers the operating system's hardening, the memory
+slices, the alerts and the audits. [Backups and logs](backups-and-logs.md)
+covers the encrypted backups, the monthly restore drill and the off-server
+log archive. [Building a tool](building-a-tool.md) helps an author choose
+between the app kit and the static site template, and explains how a new
+tool joins a server. [Starting a server](starting-a-server.md) explains how a
+new server repository is made and how the scaffold's shared tooling stays the
+same on every server.
+
+## Work still open
+
+These items are recorded in the scaffold's own documents and are listed here
+so that there is one list.
+
+- The second phase of the secrets design, in which the most valuable secrets
+  move from environment variables to files mounted into only the container
+  that needs them, has not been built.
+- The provisioning and restore orchestrators still assume the simpler access
+  model, so a new or rebuilt server is brought up in that model and moved to
+  the restricted model and the release tree afterwards.
+- The route check requests every declared path without signing in and
+  confirms that each guarded path sends a stranger to sign in. The check
+  cannot yet sign in with each role to confirm that the right people are
+  admitted, because it has no way to create a test session.

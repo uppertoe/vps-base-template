@@ -34,9 +34,8 @@ or executed.
    half-updated tree, and rollback is switching the link back.
 3. Nothing is hand-placed inside a release. Files that today live untracked in
    `/opt/deploy` move to SOPS (secrets), a Docker volume (anything a container
-   writes) or out of the deploy path altogether. On markbot this means
-   Authelia's signing key and user list go into SOPS and its writable
-   configuration folder becomes a volume.
+   writes) or out of the deploy path altogether. The renderer's whole-file
+   mode (docs/13 "Whole files") carries a secret that is not a dotenv file.
 
 ## 3. How a deploy runs
 
@@ -245,10 +244,6 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   whose old history carries fsck warnings needs `fetch.fsck.<msg-id>=ignore`
   for that warning, not the check turned off.
 
-- markbot's two non-dotenv files (Authelia's key and user list) are carried
-  by the renderer's whole-file mode (docs/13 "Whole files", 2026-11-04); the
-  server still has to move them into `secrets/` and make its Authelia
-  configuration bind read-only before it can adopt.
 - `provision.sh` and `restore.sh` assume the default access model and a
   checkout at `/opt/deploy`, and need a release-tree path. Until then a
   server is provisioned or rebuilt in default mode and switched afterwards

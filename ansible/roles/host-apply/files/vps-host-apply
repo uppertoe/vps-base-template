@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# vps-host-apply — apply the deployed scaffold's host layer on the box itself.
+#
+# Installed as /usr/local/sbin/vps-host-apply (root, 0755) by the host-apply
+# role and started by vps-host-apply.timer in the maintenance window. See
+# docs/12-applying-scaffold-updates.md.
+#
+#   vps-host-apply              the timer's run: apply if it may, else say why
+#   vps-host-apply --status     print one sentence on what will happen, and exit
+#   vps-host-apply --retry      run again on a scaffold whose apply failed
+#   vps-host-apply --notes-done run although UPGRADING.md flags an operator
+#                               action, once a person has carried it out
+#
+# What it does, in order:
+#   1. Exits quietly when the scaffold the last site play applied
+#      (/var/lib/vps-site-applied) is the one deployed (/opt/deploy/.release).
+#   2. Works only on the release tree (docs/15): the playbooks, the inventory
+#      and the expectations then come from a root-owned export of a verified
+#      commit. A checkout server needs a person.
+#   3. Reads the UPGRADING.md entries the deployed scaffold has and the
+#      applied one lacks. If any says "Auto-apply: no", sends one "Host play
+#      needs you" alert per deployed scaffold, naming the actions, and stops.
+#   4. Honours host_auto_apply (HOST_APPLY_ENABLED in
+#      /etc/vps-scaffold/host-apply.env) and the hold file
+#      /etc/vps/host-auto-apply.hold.
+#   5. Takes the site-play lock (vps-site-lock), decrypts the host play's
+#      secret variables into a root-only file under /run, and runs
+#      site-quick.yml with -c local from the release, as a transient unit
+#      with memory and CPU limits: first with --check, then for real.
+#   6. On success the play records the applied scaffold and re-baselines AIDE
+#      as any play does, and vps-conformance runs. On failure one alert
+#      carries the unit's last lines (with the secret values removed), and the
+#      apply is not retried until a newer scaffold is deployed or a person
+#      runs --retry.
+set -euo pipefail
+umask 077
+
+CONF=/etc/vps-scaffold/host-apply.env
+HOLD=/etc/vps/host-auto-apply.hold
+STATE=/var/lib/vps-host-apply
+APPLIED_FILE=/var/lib/vps-site-applied
+SCAFFOLD_GIT=/var/lib/vps-deploy/scaffold.git
+# A link to the pinned Ansible in use, /usr/local/lib/vps-ansible/<pin hash>.
+# The play is run from the resolved directory, so a play that installs a new
+# pin set switches the link without changing the files the running play uses.
+VENV_LINK=/usr/local/lib/vps-ansible/current
+NOTIFY=/usr/local/bin/vps-notify
+LOCK=/usr/local/sbin/vps-site-lock
+RENDER=/usr/local/sbin/vps-secrets-render
+CONFORMANCE=/usr/local/sbin/vps-conformance
+
+mode=run; retry=0; notes_done=0
+for a in "$@"; do
+  case "$a" in
+    --status) mode=status ;;
+    --retry) retry=1 ;;
+    --notes-done) notes_done=1 ;;
+    *) echo "usage: vps-host-apply [--status | --retry | --notes-done]" >&2; exit 2 ;;
+  esac
+done
+[[ "$(id -u)" -eq 0 ]] || { echo "vps-host-apply: must run as root" >&2; exit 1; }
+
+# Settings written by the role. Read as data, never sourced.
+setting() {
+  local v
+  v="$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1)"
+  printf '%s' "${v:-$2}"
+}
+ENABLED="$(setting HOST_APPLY_ENABLED true)"
+INV_HOST="$(setting HOST_APPLY_INVENTORY_HOST '')"
+WINDOW="$(setting HOST_APPLY_WINDOW 'the next maintenance window')"
+CHECK_FIRST="$(setting HOST_APPLY_CHECK_FIRST true)"
+MEM_HIGH="$(setting HOST_APPLY_MEMORY_HIGH 640M)"
+MEM_MAX="$(setting HOST_APPLY_MEMORY_MAX 900M)"
+RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX 3h)"
+[[ "$MEM_HIGH" =~ ^[0-9]+[KMG]$ && "$MEM_MAX" =~ ^[0-9]+[KMG]$ && "$RUNTIME_MAX" =~ ^[0-9]+(s|min|h)$ ]] \
+  || { echo "vps-host-apply: $CONF holds a malformed limit" >&2; exit 1; }
+
+install -d -m 0700 "$STATE"
+
+notify() { [[ -x "$NOTIFY" ]] && "$NOTIFY" "$@" || true; }
+
+# --- What is deployed, and what was applied -----------------------------------
+plan=""; reason=""; actions=""
+release=""; deployed=""; applied="none"
+
+hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+
+if [[ ! -L /opt/deploy ]]; then
+  plan=person
+  reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"
+else
+  release="$(readlink -f /opt/deploy)"
+  if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || [[ "$(stat -c %u "$release")" != 0 ]]; then
+    echo "vps-host-apply: /opt/deploy points at $release, which is not a root-owned release" >&2
+    exit 1
+  fi
+  deployed="$(sed -n 's/^scaffold=//p' "$release/.release" 2>/dev/null | head -1)"
+  hex40 "$deployed" || { echo "vps-host-apply: $release/.release names no scaffold commit" >&2; exit 1; }
+fi
+a="$(head -c 64 "$APPLIED_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+hex40 "$a" && applied="$a"
+
+if [[ -n "$deployed" && "$applied" == "$deployed" ]]; then
+  [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
+  exit 0
+fi
+
+workdir=""
+token=""
+cleanup() {
+  [[ -n "$workdir" ]] && rm -rf -- "$workdir"
+  [[ -n "$token" ]] && "$LOCK" release --token "$token" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+sgit() {
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_NO_REPLACE_OBJECTS=1 git --git-dir="$SCAFFOLD_GIT" -c core.hooksPath=/dev/null "$@"
+}
+
+if [[ -z "$plan" ]]; then
+  workdir="$(mktemp -d /run/vps-host-apply.XXXXXX)"
+  if [[ "$ENABLED" != true ]]; then
+    plan=disabled; reason="automatic host apply is off for this server (host_auto_apply)"
+  elif [[ -e "$HOLD" ]]; then
+    plan=held; reason="automatic host apply is on hold ($HOLD)"
+  elif [[ "$applied" == none ]]; then
+    plan=person; reason="no site play has recorded the scaffold it applied, so the first play must be run by a person"
+  elif [[ ! "$INV_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    plan=person; reason="the site play has not yet recorded which inventory host this server is"
+  elif [[ ! -f "$release/ansible/inventory.yml" || -L "$release/ansible/inventory.yml" ]]; then
+    plan=person; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
+  elif ! sgit merge-base --is-ancestor "$applied" "$deployed" 2>/dev/null; then
+    plan=person; reason="the deployed scaffold ${deployed:0:7} does not descend from the applied ${applied:0:7} (a rollback, or a commit root's mirror lacks)"
+  elif ! sgit show "$applied:UPGRADING.md" > "$workdir/old-notes.md" 2>/dev/null; then
+    plan=person; reason="the upgrade notes of the applied scaffold ${applied:0:7} could not be read"
+  elif ! python3 -I "$release/scaffold/scripts/upgrading-notes.py" new "$workdir/old-notes.md" "$release/scaffold/UPGRADING.md" \
+         > "$workdir/new-notes.json" 2>/dev/null; then
+    plan=person; reason="the deployed scaffold's UPGRADING.md does not classify every entry"
+  else
+    actions="$(python3 -I - "$workdir/new-notes.json" <<'PY'
+import json, sys
+notes = json.load(open(sys.argv[1], encoding="utf-8"))
+for n in notes:
+    if not n["auto_apply"]:
+        print(f"- {n['heading'][:120]}: {n['action'][:300]}")
+PY
+)"
+    if [[ -n "$actions" && "$notes_done" -ne 1 ]]; then
+      plan=person; reason="UPGRADING.md asks a person to act before the play"
+    elif [[ "$retry" -ne 1 && "$(cat "$STATE/last-failed" 2>/dev/null || true)" == "$deployed" ]]; then
+      plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} failed; it is not retried until a newer scaffold is deployed or someone runs sudo vps-host-apply --retry"
+    else
+      plan=auto
+    fi
+  fi
+fi
+
+if [[ "$mode" == status ]]; then
+  case "$plan" in
+    auto) echo "This server will apply the host layer itself in $WINDOW." ;;
+    person) echo "This server will not apply the host layer by itself, because $reason. A person needs to run the site play (docs/12).${actions:+
+$actions}" ;;
+    *) echo "This server will not apply the host layer now: $reason." ;;
+  esac
+  exit 0
+fi
+
+case "$plan" in
+  person)
+    # One alert per deployed scaffold; the weekly drift check repeats it.
+    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "${deployed:-checkout}" ]]; then
+      notify "Host play needs you" \
+"The host layer is at scaffold ${applied:0:7} and scaffold ${deployed:0:7} is deployed. This server will not apply it by itself, because $reason.${actions:+
+
+The upgrade notes ask for these actions first:
+$actions}
+
+Once the actions are done, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done" \
+        default package
+      printf '%s\n' "${deployed:-checkout}" > "$STATE/last-notice"
+    fi
+    echo "vps-host-apply: not applying: $reason"
+    exit 0 ;;
+  held|disabled|failed)
+    echo "vps-host-apply: not applying: $reason"
+    exit 0 ;;
+esac
+
+# --- The apply ----------------------------------------------------------------
+VENV="$(readlink -f "$VENV_LINK" 2>/dev/null || true)"
+[[ "$VENV" =~ ^/usr/local/lib/vps-ansible/[0-9a-f]{12}$ && -x "$VENV/bin/ansible-playbook" ]] \
+  || { echo "vps-host-apply: no pinned Ansible at $VENV_LINK; run the site play once by hand" >&2; exit 1; }
+[[ -x "$LOCK" && -x "$RENDER" ]] || { echo "vps-host-apply: the lock or render helper is missing" >&2; exit 1; }
+
+set +e
+out="$("$LOCK" acquire --owner "vps-host-apply" 2>&1)"; rc=$?
+set -e
+if [[ $rc -eq 75 ]]; then
+  echo "vps-host-apply: $out; trying again in the next window"
+  exit 0
+elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
+  echo "vps-host-apply: could not take the site-play lock: $out" >&2
+  exit 1
+fi
+token="${out#acquired }"
+
+fail() {
+  local phase="$1" unit="$2" excerpt=""
+  printf '%s\n' "$deployed" > "$STATE/last-failed"
+  if [[ -n "$unit" ]]; then
+    journalctl -u "$unit" -o cat --no-pager -n 600 > "$workdir/journal.txt" 2>/dev/null || true
+    # The lines that say what failed, with every secret value removed.
+    excerpt="$(python3 -I - "$workdir/journal.txt" "$workdir/vars.json" <<'PY'
+import json, re, sys
+try:
+    lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
+except OSError:
+    lines = []
+try:
+    values = [v for v in json.load(open(sys.argv[2], encoding="utf-8")).values() if isinstance(v, str) and len(v) >= 4]
+except (OSError, ValueError):
+    values = []
+keep = [l for l in lines if re.match(r"^(TASK \[|fatal:|failed:|ERROR|\S+\s+: ok=)", l) or "FAILED" in l]
+out = []
+for l in keep[-14:]:
+    for v in sorted(values, key=len, reverse=True):
+        l = l.replace(v, "<secret>")
+    out.append(l[:300])
+print("\n".join(out))
+PY
+)" || excerpt=""
+  fi
+  notify "Host play failed" \
+"vps-host-apply could not apply scaffold ${deployed:0:7} (the host layer is still at ${applied:0:7}): the $phase failed.
+${excerpt:+
+$excerpt
+}
+It will not try again until a newer scaffold is deployed. The full output is in journalctl -u ${unit:-vps-host-apply}. Once the cause is fixed, run sudo vps-host-apply --retry or the site play by hand." \
+    high warning
+  echo "vps-host-apply: the $phase failed" >&2
+  exit 0
+}
+
+if ! "$RENDER" --repo "$release" --host-vars "$workdir/vars.json" >/dev/null 2>"$workdir/render.err"; then
+  cat "$workdir/render.err" >&2
+  fail "decryption of the host play's secret variables" ""
+fi
+
+slice_args=()
+systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
+
+run_play() {
+  local phase="$1" unit="vps-host-apply-$1"; shift
+  systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
+  echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit)"
+  systemd-run --quiet --wait --collect --unit="$unit" \
+    --description="Site play from the deployed scaffold ($phase)" \
+    "${slice_args[@]}" \
+    -p MemoryHigh="$MEM_HIGH" -p MemoryMax="$MEM_MAX" -p RuntimeMaxSec="$RUNTIME_MAX" \
+    -p Nice=10 -p IOSchedulingClass=best-effort -p IOSchedulingPriority=7 \
+    -p WorkingDirectory="$release" \
+    --setenv=HOME=/root \
+    --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    --setenv=PYTHONUNBUFFERED=1 \
+    --setenv=ANSIBLE_CONFIG="$release/scaffold/ansible/ansible.cfg" \
+    --setenv=ANSIBLE_COLLECTIONS_PATH="$VENV/collections" \
+    --setenv=ANSIBLE_HOME="$STATE/ansible" \
+    --setenv=ANSIBLE_LOCAL_TEMP="$workdir/tmp" \
+    --setenv=ANSIBLE_REMOTE_TEMP="$workdir/tmp" \
+    --setenv=ANSIBLE_RETRY_FILES_ENABLED=0 \
+    --setenv=ANSIBLE_NOCOLOR=1 \
+    -- "$VENV/bin/ansible-playbook" \
+      -i "$release/ansible/inventory.yml" -l "$INV_HOST" -c local \
+      -e ansible_connection=local \
+      -e "@$workdir/vars.json" \
+      -e "vps_site_lock_token=$token" \
+      "$@" "$release/scaffold/ansible/site-quick.yml" \
+    || fail "$phase" "$unit.service"
+}
+
+install -d -m 0700 "$workdir/tmp"
+if [[ "$CHECK_FIRST" == true ]]; then
+  run_play check --check
+fi
+run_play run
+
+rm -f "$STATE/last-failed" "$STATE/last-notice"
+now_applied="$(head -c 64 "$APPLIED_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+if [[ "$now_applied" != "$deployed" ]]; then
+  notify "Host play ran but recorded ${now_applied:0:7}" \
+"vps-host-apply ran site-quick.yml from scaffold ${deployed:0:7}, but the play recorded ${now_applied:-nothing} in $APPLIED_FILE. Check journalctl -u vps-host-apply-run." \
+    high warning
+  exit 0
+fi
+echo "vps-host-apply: the host layer now matches scaffold ${deployed:0:7}"
+notify "Host layer applied: scaffold ${deployed:0:7}" \
+  "vps-host-apply ran site-quick.yml from the deployed release; the host layer moved from ${applied:0:7} to ${deployed:0:7}." \
+  low package
+if [[ -x "$CONFORMANCE" ]]; then
+  "$CONFORMANCE" --notify || true
+fi

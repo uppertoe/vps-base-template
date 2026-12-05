@@ -21,6 +21,12 @@
   vars:
     common_run_safe_upgrade: true
     baseline_initialize_aide_database: true
+  # One site play at a time, whoever starts it (vps-site-lock). The lock is
+  # released by the last post_task.
+  pre_tasks:
+    - name: Take the site-play lock
+      ansible.builtin.import_tasks: tasks/site-lock-acquire.yml
+      tags: [always]
   roles:
     - role: common
       tags: [common, baseline]
@@ -28,6 +34,10 @@
     # e.g. flipping deploy_restricted_mode — apply on a normal site run.
     - role: deploy-user
       tags: [access, deploy-user]
+    # The on-box apply (vps-host-apply), the site-play lock and the pinned
+    # Ansible they run with (docs/12-applying-scaffold-updates.md).
+    - role: host-apply
+      tags: [host-apply]
     - role: ssh-hardening
       tags: [hardening, ssh]
     - role: os-hardening
@@ -56,7 +66,10 @@
     # cannot read the deploy-owned .git, so fall back to a privileged read of
     # the very checkout the play ran from (playbook_dir is inside it). Under
     # the release tree (docs/15) the exported release has no .git at all, so
-    # the last resort is the scaffold commit recorded in /opt/deploy/.release.
+    # the scaffold commit comes from the .release file of the release the
+    # playbook sits in (vps-host-apply runs the play from
+    # /opt/deploy-releases/<commit>, so a deploy that switches /opt/deploy
+    # mid-play cannot change the answer), then from /opt/deploy/.release.
     - name: Read the scaffold commit this play ran from (controller)
       ansible.builtin.set_fact:
         site_applied_commit: "{{ lookup('pipe', 'git -c safe.directory=* -C ' ~ playbook_dir ~ ' rev-parse HEAD 2>/dev/null || echo unknown') }}"
@@ -67,6 +80,8 @@
         cmd: >-
           set -o pipefail;
           git -c safe.directory=* -C {{ playbook_dir | quote }} rev-parse HEAD 2>/dev/null
+          || sed -n 's/^scaffold=\([0-9a-f]\{40\}\)$/\1/p' {{ (playbook_dir ~ '/../../.release') | quote }} 2>/dev/null
+          | grep .
           || sed -n 's/^scaffold=\([0-9a-f]\{40\}\)$/\1/p' /opt/deploy/.release 2>/dev/null
           | grep .
         executable: /bin/bash
@@ -94,4 +109,8 @@
         name: aide-rebaseline-after-deploy.timer
         state: restarted
       failed_when: false
+      tags: [always]
+
+    - name: Release the site-play lock
+      ansible.builtin.import_tasks: tasks/site-lock-release.yml
       tags: [always]

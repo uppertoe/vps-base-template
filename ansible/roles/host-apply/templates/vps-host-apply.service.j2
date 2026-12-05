@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Apply the deployed scaffold's host layer (docs/12)
+After=network-online.target
+Wants=network-online.target
+OnFailure=notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-host-apply
+# The play itself runs in a transient unit with its own limits; this unit
+# only waits for it.
+TimeoutStartSec=4h

@@ -10,6 +10,17 @@
 set -euo pipefail
 
 SCAFFOLD=/opt/deploy/scaffold
+
+# What happens next, from vps-host-apply itself (docs/12): whether this
+# server will apply the host layer in its window, or why a person must.
+next_step() {
+  if [[ -x /usr/local/sbin/vps-host-apply ]]; then
+    /usr/local/sbin/vps-host-apply --status 2>/dev/null \
+      || echo "Run site-quick.yml so roles, timers and scripts match the deployed scaffold (scaffold/docs/12-applying-scaffold-updates.md)."
+  else
+    echo "Run site-quick.yml so roles, timers and scripts match the deployed scaffold (scaffold/docs/12-applying-scaffold-updates.md)."
+  fi
+}
 [[ -d "$SCAFFOLD" ]] || exit 0
 
 if [[ -L /opt/deploy ]]; then
@@ -19,13 +30,13 @@ if [[ -L /opt/deploy ]]; then
   applied="$(cat /var/lib/vps-site-applied 2>/dev/null || echo none)"
   if [[ "$applied" != "$checked_out" ]]; then
     /usr/local/bin/vps-notify "Host play due: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied" \
-      "Run site-quick.yml so roles, timers and scripts match the deployed scaffold (scaffold/docs/12-applying-scaffold-updates.md)." \
+      "$(next_step)" \
       default package || true
   fi
   behind="$(/usr/local/sbin/vps-release scaffold-behind)"
   [[ "$behind" -eq 0 ]] && exit 0
   /usr/local/bin/vps-notify "Scaffold ${behind} commit(s) behind upstream" \
-    "Review UPGRADING.md entries newer than your pointer, bump the submodule, and re-run site-quick." || true
+    "On a server where Renovate bumps the pointer this clears once the bump merges. Otherwise review the UPGRADING.md entries newer than your pointer and bump the submodule." || true
   exit 0
 fi
 

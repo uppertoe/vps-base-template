@@ -46,9 +46,10 @@ sops --input-type dotenv --output-type dotenv secrets/apps/<app>/.env.sops
 ## Knowing a deploy has finished
 
 A push to `main` reaches the box within a minute or two. Under the release
-tree the deploy switches the `/opt/deploy` link to the new release first, and
-only then renders the secrets and runs `docker compose up`. A container inspected in between still
-shows the old settings, which is not a fault. The deploy has finished when:
+tree the deploy renders the secrets into the new release, switches the
+`/opt/deploy` link to that release, and only then runs `docker compose up`. A
+container inspected before compose has recreated it still shows the old
+settings, which is not a fault. The deploy has finished when:
 
 - `systemctl show -p ActiveState --value auto-deploy.service` is no longer
   `activating`; and

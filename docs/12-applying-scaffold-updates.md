@@ -122,7 +122,8 @@ a commit.
 
 - **Security-relevant** scaffold updates: apply promptly (the "Host play due"
   alert tells you one is waiting).
-- **Routine** updates: batch them at your monthly maintenance window
-  (`maintenance-day.yml` opens the reminder issue).
+- **Routine** updates: batch them at your quarterly maintenance window
+  (`maintenance-day.yml` opens the reminder issue on the first day of
+  January, April, July and October).
 - After applying, the alerts clear on their next run — a quiet drift channel
   means you are current.

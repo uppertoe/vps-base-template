@@ -1,4 +1,12 @@
-# Sveltia CMS OAuth relay (optional templated app)
+# Sveltia CMS OAuth relay (retired, kept for reference)
+
+This folder holds the retired Sveltia CMS OAuth relay. No server uses it. The
+servers' `apps/cms-auth` now run the Decap commit broker from
+[uppertoe/cms-auth](https://github.com/uppertoe/cms-auth)
+(`ghcr.io/uppertoe/cms-auth`), which is set up from that repository's own
+instructions, not from this folder. Do not copy this folder into a server
+repo. The description below records how the relay worked.
+
 
 Backs the in-browser [Sveltia CMS](https://github.com/sveltia/sveltia-cms) on
 Hugo (or any Git-backed) sites. Sveltia commits to GitHub over the API and needs
@@ -18,10 +26,7 @@ It is **public** by design (GitHub redirects a browser to `/callback`), so it is
 **not** behind the login wall — protection is GitHub OAuth + the origin
 allow-list.
 
-This is an **opt-in templated app**: copy `docker/cms-auth/` into your server
-repo's `apps/cms-auth/` and wire it up.
-
-## Enable on a server repo
+## How a server enabled it (historical)
 
 1. **GitHub OAuth App** — github.com → Settings → Developer settings → OAuth Apps
    → New OAuth App. Homepage `https://cms-auth.<DOMAIN>`, **Authorization

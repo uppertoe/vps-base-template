@@ -460,7 +460,7 @@ reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
 ## Step 14 — Restricted access mode (last)
 
 The `admin` break-glass account exists from bootstrap. Once the box serves and
-you have verified `ssh admin@host 'sudo -n true && docker ps'`, follow the
+you have verified `ssh admin@host 'sudo -n true && sudo docker ps'`, follow the
 runbook in [05-access-model.md](05-access-model.md): set
 `deploy_restricted_mode=true` with `deploy_release_tree=true` and
 `deploy_verify_signature=true` (the play refuses restricted mode without

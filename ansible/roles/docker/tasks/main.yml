@@ -142,8 +142,9 @@
     state: present
 
 # Restricted mode (docs/05): deploy loses ad-hoc Docker access; the root-owned
-# vps-deploy / vps-app-manage wrappers are its only container path. The admin
-# break-glass account keeps docker-group membership (deploy-user role).
+# vps-deploy wrapper (and vps-app-manage, where verbs are set) is its only
+# container path. The admin break-glass account uses sudo docker; it joins the
+# group only with deploy_allow_direct_docker_for_admin (deploy-user role).
 - name: Add deploy user to docker group
   ansible.builtin.user:
     name: "{{ deploy_user }}"

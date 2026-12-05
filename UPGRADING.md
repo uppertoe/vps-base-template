@@ -41,6 +41,30 @@ CI refuses an entry without the line, and a pull request that changes the host
 layer (`ansible/`) without adding an entry.
 
 ---
+## 2026-12-06 — The site plays install the backup scripts and units
+
+Auto-apply: yes
+
+The backup role now runs in `site-quick.yml` and `site-first-run.yml`, so
+the nightly `vps-host-apply` keeps `/opt/backup`, the backup units and
+`backup-freshness` current with the scaffold. Before this, only the server
+repo's own `ansible/backup.yml` installed them, and no host apply delivered
+a change to `backup.sh`.
+
+The site plays run the role only where the server repo carries
+`secrets/backup/config.env.sops`, and the role then copies no config: the
+deploy renders the backup set into `/etc/restic` as before. A server with no
+SOPS backup set gets nothing from the site plays, and its `ansible/backup.yml`
+still installs from plaintext `backup/` as before. The role also refreshes
+the package lists at most hourly, and its restic check runs correctly under
+`--check`.
+
+**Operator actions.** None. The first apply after this entry installs the
+current `backup.sh`, including the 2026-12-05 staging-directory fix. To
+confirm, compare `sudo sha256sum /opt/backup/backup.sh` on the box with
+`sha256sum scaffold/ansible/roles/backup/files/backup.sh` in the server repo.
+`ansible/backup.yml` still works and is no longer needed after a site play.
+
 ## 2026-12-06 — "Host play due" is sent only when a person is needed
 
 Auto-apply: yes
@@ -401,7 +425,7 @@ import, then re-render. Run it locally with
 
 ## 2026-12-05 — A backup stops when its SQLite staging directory cannot be prepared
 
-Auto-apply: no — run site-quick
+Auto-apply: yes
 
 `backup.sh` copies each SQLite database into a staging directory
 (`/var/lib/vps-backup/sqlite/<service>` by default) before restic reads it.
@@ -418,7 +442,9 @@ unavailable") when the directory cannot be prepared, and
 any copy whose destination is the live database. A healthy server is
 unaffected: root can always create the default directory.
 
-**Operator actions.** Run `site-quick.yml` to install the new scripts.
+**Operator actions.** None from the 2026-12-06 entry on, whose site play
+installs the backup scripts. With a scaffold older than that, `site-quick.yml`
+does not install them: run the server repo's `ansible/backup.yml` instead.
 
 
 ## 2026-12-04 — A gate for pages that need a person, not a network

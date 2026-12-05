@@ -163,12 +163,15 @@ box has no such file until you create it (step 4).
    `.env`, `apps/*/.env`, `backup/config.env`, `backup/services/*.env` (scp
    to `/tmp`, then `install -o deploy -g deploy -m 600` into `/opt/deploy`).
 
-5. **Configure backups**: `ansible-playbook -i ansible/hosts ansible/backup.yml`
-   — this is a separate play, NOT part of site-first-run; it installs restic
-   and `/etc/restic/` from the laptop's `backup/config.env` +
-   `backup/services/*.env` (the files decrypted in step 2). From the first
-   deploy onward a SOPS server reinstalls `/etc/restic` from `secrets/backup/`
-   itself. Confirm the repo is reachable: `ssh <host> 'sudo restic … snapshots'`.
+5. **Configure backups.** On a server whose repo carries
+   `secrets/backup/config.env.sops`, site-first-run has already installed
+   restic, the backup scripts and the units, and the first deploy renders
+   `/etc/restic` from `secrets/backup/`. A server without a SOPS backup set
+   runs `ansible-playbook -i ansible/hosts ansible/backup.yml`, which installs
+   `/etc/restic/` from the laptop's `backup/config.env` and
+   `backup/services/*.env` (the files decrypted in step 2). Once `/etc/restic`
+   is in place, confirm the repository is reachable:
+   `ssh <host> 'sudo restic … snapshots'`.
 6. Deploy the stack: `ssh <host> ./deploy`.
 7. Restore app data from restic into the named volumes where an app has a
    database (the backup role's restore path; the restore-drill unit exercises

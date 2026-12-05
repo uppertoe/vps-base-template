@@ -63,9 +63,11 @@ jobs:
       - name: Scaffold invariants
         run: python3 scripts/check-scaffold-invariants.py
 
-      # The host apply's pieces that run without a host: every timer a role
-      # installs is in ansible/host-expectations.tsv (or exempt), and the
-      # tracked-inventory check refuses what an on-box play must not read.
+      # The host apply's pieces: every timer a role installs is in
+      # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
+      # refuses what an on-box play must not read, and the site-play lock and
+      # vps-host-apply run against the runner's own systemd (as root, with a
+      # stand-in for ansible-playbook).
       - name: Host apply checks
         run: |
           set -euo pipefail
@@ -73,6 +75,7 @@ jobs:
           python3 scripts/tests/test_host_expectations.py
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
+          bash ansible/roles/host-apply/files/test_vps_host_apply.sh
 
       - name: Compose-audit control unit checks
         run: python3 ansible/files/compose-audit/test_check_compose_hardening.py

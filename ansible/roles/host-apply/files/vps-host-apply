@@ -206,11 +206,13 @@ elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
 fi
 token="${out#acquired }"
 
+run_started=""
 fail() {
   local phase="$1" unit="$2" excerpt=""
   printf '%s\n' "$deployed" > "$STATE/last-failed"
   if [[ -n "$unit" ]]; then
-    journalctl -u "$unit" -o cat --no-pager -n 600 > "$workdir/journal.txt" 2>/dev/null || true
+    # This run's lines only: the unit name is reused by every run.
+    journalctl -u "$unit" --since "@${run_started:-0}" -o cat --no-pager -n 600 > "$workdir/journal.txt" 2>/dev/null || true
     # The lines that say what failed, with every secret value removed.
     excerpt="$(python3 -I - "$workdir/journal.txt" "$workdir/vars.json" <<'PY'
 import json, re, sys
@@ -254,6 +256,7 @@ systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=backgroun
 run_play() {
   local phase="$1" unit="vps-host-apply-$1"; shift
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
+  run_started="$(date +%s)"
   echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit)"
   systemd-run --quiet --wait --collect --unit="$unit" \
     --description="Site play from the deployed scaffold ($phase)" \

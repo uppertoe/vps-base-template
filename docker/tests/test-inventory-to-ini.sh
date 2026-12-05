@@ -28,7 +28,7 @@ printf 'notify_ntfy_token=tk_secret123\nlog_export_aws_secret_access_key=s3cr3t/
 (cd "$repo" && sops --encrypt --input-type dotenv --output-type dotenv \
   --filename-override secrets/host/vars.env.sops plain > enc && mv enc secrets/host/vars.env.sops && rm plain)
 
-# shellcheck disable=SC1091
+# shellcheck disable=SC1091,SC2119  # no inventory-to-ini.py options here
 out="$(cd "$repo" && source "$scaffold/scripts/server/lib/orchestrate.sh" && recovery_set_from_sops 2>&1)" \
   && ok "recovery_set_from_sops succeeds with a tracked inventory and no recovery.sops" \
   || bad "recovery_set_from_sops with a tracked inventory: $out"

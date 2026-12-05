@@ -378,6 +378,11 @@ check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet
 check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
 check_soft "Notify config present and locked down (600)" "sudo test -f /etc/vps-scaffold/notify.env && [[ \$(sudo stat -c '%a' /etc/vps-scaffold/notify.env) == '600' ]]"
 check_soft "Notify channel is configured (ntfy URL/token set)" "sudo grep -qE '^[[:space:]]*(NTFY_URL|NTFY_TOKEN)=.+' /etc/vps-scaffold/notify.env"
+# A dead-man receiver on a home line pages false outages whenever the home
+# line drops. A bare IP address in DEADMAN_URL usually means one. Only the
+# verdict is printed: the URL itself may carry a check's secret.
+check_soft "The dead-man receiver is a named service, not a bare IP address (if it is a home server, move the check to a hosted receiver such as healthchecks.io and set notify_deadman_url)" \
+  "u=\$(sudo sed -n 's/^DEADMAN_URL=//p' /etc/vps-scaffold/notify.env 2>/dev/null | tr -d '\"'\"'\"); [[ -z \$u ]] && exit 0; h=\${u#*://}; h=\${h%%/*}; h=\${h##*@}; h=\${h%:*}; h=\${h#[}; h=\${h%]}; ! [[ \$h =~ ^[0-9.]+\$ || \$h == *:* ]]"
 check_soft "Notify self-test timer is active" "sudo systemctl is-active --quiet vps-notify-selftest.timer"
 check_soft "Off-host log export timer is active" "sudo systemctl is-active --quiet log-export.timer"
 check_soft "Off-host log export timer is enabled" "sudo systemctl is-enabled --quiet log-export.timer"

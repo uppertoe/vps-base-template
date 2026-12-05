@@ -16,6 +16,25 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The upgrade-notes check compares a pull request with its merge base.
+          fetch-depth: 0
+
+      # Every UPGRADING.md entry says whether a server may apply it by itself
+      # (vps-host-apply reads the line), and a pull request that changes the
+      # host layer must add an entry. See docs/12-applying-scaffold-updates.md.
+      - name: Upgrade notes are classified
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_upgrading_notes.py
+          python3 scripts/upgrading-notes.py check UPGRADING.md
+          if [ "$EVENT" = pull_request ]; then
+            python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
+          fi
 
       # Every operational shell script the roles install, plus repo tooling
       # (sh/bash shebangs only — audit-notify is python, checked below).

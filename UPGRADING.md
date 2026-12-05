@@ -31,6 +31,15 @@ what this file records.
 Entries are newest-first. Skipping several versions is fine — apply the union
 of the actions, once.
 
+Every entry carries one classification line under its heading.
+`Auto-apply: yes` means a server may apply the entry's host changes by itself.
+`Auto-apply: no — <the operator action>` means a person must act first, and
+the text after the dash names the action. A server that applies its own host
+layer (`vps-host-apply`, docs/12) reads these lines for every entry newer than
+the scaffold it last applied, and stops with one alert when any says `no`.
+CI refuses an entry without the line, and a pull request that changes the host
+layer (`ansible/`) without adding an entry.
+
 ---
 
 ## 2026-12-05 — Stale assistant guidance fails the server-files check
@@ -206,6 +215,8 @@ unaffected: root can always create the default directory.
 
 ## 2026-12-04 — A gate for pages that need a person, not a network
 
+Auto-apply: yes
+
 The renderer accepts `import role_gate_person "<app>" "<role>"`, the
 gateway's new static-site gate for pages that a person must sign in to read
 even on a hospital computer. It counts as `role_gate` does in the manifest,
@@ -224,6 +235,8 @@ commit.
 
 ## 2026-12-03 — Working on a server, and one SOPS setting at a time
 
+Auto-apply: yes
+
 `docs/16-working-on-a-server.md` gathers what a person or an agent needs to
 change an app's settings or run a one-off command on a server: where the
 settings live, how to tell a deploy has finished, the admin alias and
@@ -236,6 +249,8 @@ without printing it.
 shim, and commit it.
 
 ## 2026-12-03 — Caddy and the gateway go first for CPU
+
+Auto-apply: no — set `cgroup_parent: vps-noswap-front.slice` on the gateway service in `apps/auth/docker-compose.yml`
 
 Until now every container and every host job competed for the single vCPU at
 the same weight, so a page from Caddy or a forward_auth check from the
@@ -277,6 +292,8 @@ the compose audit accepts children of the no-swap slice for `web_no_swap`.
 
 ## 2026-12-03 — Backups give way to the apps
 
+Auto-apply: yes
+
 The hourly backup now runs at the lowest CPU priority and reads and writes at
 no more than 10 MB/s each way (`IOReadBandwidthMax`/`IOWriteBandwidthMax` on
 `backup.service`). The virtio disks use mq-deadline, which ignores the
@@ -296,6 +313,8 @@ large, slow-changing or regenerable.
 ---
 
 ## 2026-12-03 — Security updates install overnight
+
+Auto-apply: no — on a busy server, run the play after that day's update run and its re-baseline have finished
 
 Ubuntu installs its daily updates at 06:00 UTC plus up to an hour, which is
 17:00–18:00 in Melbourne. Any package change then starts a full AIDE
@@ -322,6 +341,8 @@ file does not prevent it: systemd keeps the last trigger time itself.)
 
 ## 2026-12-01 — Card roles for break-glass cards
 
+Auto-apply: yes
+
 A snippet may now name roles that only break-glass cards hold, with
 `# scaffold-card-roles: <role> ...`, and guard exactly the pages a card
 should reach with them, instead of giving a card the app's whole User role
@@ -338,6 +359,8 @@ uses it needs a gateway release that reads `@card-role` (vps-scaffold-auth
 #118 and later).
 
 ## 2026-12-01 — Renovate pull requests merge as soon as their checks pass
+
+Auto-apply: no — add the server repository to the Renovate runner's list and delete any `RENOVATE_DISPATCH_TOKEN` secret
 
 Renovate merges a pull request only during one of its own runs, and only when
 the checks have already passed, so first-party image updates waited a day or
@@ -358,6 +381,8 @@ removed.
 
 ## 2026-12-01 — An alert when our own app images stop reaching the server
 
+Auto-apply: yes
+
 `vps-image-age` checks four times a day whether a newer build of any
 first-party image (by registry namespace: `notify_image_age_namespaces`) has
 waited more than `notify_image_age_hours` (6) without reaching the server,
@@ -373,6 +398,8 @@ prints the current state without alerting.
 
 ## 2026-11-30 — The daily AIDE check runs overnight and gives way to the apps
 
+Auto-apply: yes
+
 Ubuntu's packaged timer started the daily AIDE check between 12:50 and 14:50
 AEDT, and on a single vCPU the scan slowed every app for most of an hour. The
 check now starts at 14:30 UTC (01:30 AEDT, 00:30 AEST) with up to 30 minutes
@@ -387,6 +414,8 @@ catches up with one check straight away; at idle priority it does not slow
 the apps.
 
 ## 2026-11-29 — A second gateway for another domain
+
+Auto-apply: no — re-render and commit `.generated`, and change `apps/auth/auth.caddy` before enabling a second gateway
 
 A server can now run a second sign-in gateway for a domain that is managed
 apart from the others, in an app folder `apps/auth-<name>/` whose snippet
@@ -423,6 +452,8 @@ No host play is needed.
 
 ## 2026-11-27 — CI uses fewer Actions minutes
 
+Auto-apply: yes
+
 The secret scan now runs inside CI's Static Checks job on every push and pull
 request, and `secret-scan.yml` keeps only the weekly and on-demand runs. The
 gateway suite runs only when `apps/auth/`, `.scaffold-server.yml`, the CI
@@ -439,6 +470,8 @@ server bills.
 ---
 
 ## 2026-11-27 — The older guards are refused, and route-groups.tsv is gone
+
+Auto-apply: no — replace `apps/auth/auth.caddy` with the role guards, remove `ROUTE_GROUPS_FILE`, re-render and commit
 
 The renderer now refuses any import of an older guard: `protected` and its
 `protected_*` forms, `auth_gate` and its variants, and every `*_gate` or
@@ -476,6 +509,8 @@ longer uses an older guard keeps the same access, which a comparison of
 
 ## 2026-11-18 — A site guarded by roles may be public apart from its protected sections
 
+Auto-apply: no — give each handle nested beside a guard import its own handle with the guard inside it
+
 In a site guarded by app roles, the renderer now accepts an open-path marker
 on the catch-all `handle` when the marker names the whole site, as
 `# scaffold-lint: open-path -- /*: <reason>` (or `*`). The manifest then
@@ -507,6 +542,8 @@ already reads an open `*` line.
 
 ## 2026-11-18 — Roles can be declared before the switch; two more role guards
 
+Auto-apply: yes
+
 A site still on the older guards may now name its app with
 `# scaffold-app: <app>` and carry the `scaffold-roles`, `scaffold-app-label`
 and `scaffold-card-pages` markers. `app-roles.tsv` then lists the app's roles
@@ -535,6 +572,8 @@ into the server repo's copy, from a gateway release that defines them.
 
 ## 2026-11-16 — The renderer writes the member-readers manifest
 
+Auto-apply: no — re-render and commit `.generated`
+
 `render-caddy-routes.sh` now writes a sixth file,
 `.generated/caddy/member-readers.tsv`, which lists the groups each app may
 read from the gateway's members endpoint, one `<app><TAB><group>` line each.
@@ -559,6 +598,8 @@ place does no harm. Each app's `MEMBER_READER_TOKEN_<APP>` stays as it is.
 
 ## 2026-11-12 — The renderer writes the app-roles manifest
 
+Auto-apply: no — re-render and commit `.generated`
+
 `render-caddy-routes.sh` now writes a fifth file, `.generated/caddy/app-roles.tsv`,
 the manifest of every app guarded with `import role "<app>" "<role>" <upstream>`.
 The gateway reads it as `APP_ROLES_FILE`. Until an app is migrated to role
@@ -581,6 +622,8 @@ at the next site play.
 ---
 
 ## 2026-11-06 — A failed probe set rolls the deploy back when no image or hook changed
+
+Auto-apply: no — decide `deploy_probe_rollback` in the inventory before the play
 
 Under the release tree, `vps-deploy` now undoes a deploy whose acceptance
 probes fail, provided the deploy changed no image and no `apps/*/deploy.sh`
@@ -616,6 +659,8 @@ outside the repo and the same commit should go out again, run
 
 ## 2026-11-04 — Deploys end with acceptance probes against the local Caddy
 
+Auto-apply: no — list any site whose DNS the box does not yet serve in `deploy-probes.skip`
+
 After `docker compose up --wait` has reported the containers healthy, both
 deploy entrypoints (`vps-deploy`, and the default-mode `./deploy`) now run
 `vps-deploy-probes`. It reads the release's `.generated/caddy/route-access.tsv`
@@ -641,6 +686,8 @@ at the root of the server repo and committed.
 
 ## 2026-11-04 — Documentation brought into line with restricted mode, SOPS and the release tree
 
+Auto-apply: no — bring the compliance pack up to date with the templates
+
 No code lands with this entry. The docs now describe the platform as it runs:
 the rebuild and LTS runbooks say that `restore.sh` and `provision.sh` assume
 default mode and a checkout, docs/04 and docs/07 say where a secret is changed
@@ -662,6 +709,8 @@ restricted mode as the controls.
 ---
 
 ## 2026-11-04 — Ansible corrections from the 2026-11-03 review
+
+Auto-apply: no — remove outer quotes from `deploy_allowed_signers` in the inventory before the play
 
 **The CIS L2 audit ruleset now follows `baseline_cis_l2_audit_rules`.** The
 task that copied `cis-l2-audit.d/*.rules` into `/etc/audit/rules.d/` ran on
@@ -715,6 +764,8 @@ takes its "newer than" mark at the start of a run; `vps-deploy` reads
 
 ## 2026-11-04 — CI checks what the docs say it checks
 
+Auto-apply: no — re-render, add the open-path markers the render reports, and commit
+
 From the 2026-11-03 review, batch 3 (docs/14 "The check", docs/08 "Container
 CIS Docker §5 controls").
 
@@ -762,6 +813,8 @@ key). Each is reported with the line; correct it by hand.
 
 ## 2026-11-04 — Whole files in SOPS: the renderer carries a key or a user list, not only env files
 
+Auto-apply: yes
+
 A secrets file whose name does not end in `.env.sops` is now a whole file
 (docs/13 "Whole files"): `vps-secrets-render` decrypts it with sops' binary
 type and writes it byte for byte to its mirrored path, mode `0600`, below a
@@ -788,6 +841,8 @@ rendered over a tracked file is refused by CI, by the wrapper and by
 ---
 
 ## 2026-11-03 — Restricted mode requires the release tree and the signature gate; the wrapper refuses rewinds
+
+Auto-apply: no — add `deploy_release_tree` or `deploy_restricted_checkout_ok` to each restricted host's inventory
 
 From the 2026-11-03 review (docs/05 "The Repo-to-Root Trust Boundary").
 
@@ -831,6 +886,8 @@ through `xargs`.
 
 ## 2026-11-03 — The recovery bundle retires on SOPS servers; the deploy installs /etc/restic from secrets/backup/
 
+Auto-apply: no — move the restic configuration into `secrets/backup/` and compare the service files before the next deploy
+
 On a server whose repo carries `secrets/recovery.sops`, the smoke test now
 passes the recovery check as "held in SOPS", `provision.sh` skips the bundle
 stage, and `make-recovery-bundle.sh` does nothing unless `FORCE_BUNDLE=1`.
@@ -862,6 +919,8 @@ leaves `/etc/restic` alone.
 ---
 
 ## 2026-11-03 — The release tree (opt-in): root fetches, verifies and exports each deploy
+
+Auto-apply: yes
 
 **Nothing changes until you opt in.** With `deploy_release_tree: true` in the
 inventory, the next site play installs `vps-release`, copies the read-only
@@ -896,6 +955,8 @@ releases.
 
 ## 2026-11-03 — A deploy recreates only what changed
 
+Auto-apply: yes
+
 **What lands automatically on the next `site-quick.yml`:** `vps-deploy`,
 which every automatic deploy and every restricted-mode or release-tree
 `./deploy` runs, no
@@ -919,6 +980,8 @@ and still recreates every container.
 
 ## 2026-11-02 — Digest freshness resolves private images and closes its issue; empty comment lines in secrets
 
+Auto-apply: yes
+
 **What to do in each server repo:** `bash scripts/check-server-files.sh --fix`
 after the bump; the canonical `digest-freshness.yml` is report-only, opens or
 updates a drift issue and closes it when the pins are fresh again, and passes
@@ -932,6 +995,8 @@ be encrypted.
 ---
 
 ## 2026-11-02 — Server tooling moves into the scaffold; servers keep shims and call reusable workflows
+
+Auto-apply: no — edit `.scaffold-server.yml` for this server
 
 **What to do in each server repo (one-off, after bumping the pointer):**
 
@@ -959,6 +1024,8 @@ and the SOPS encryption check, each switched by `.scaffold-server.yml`.
 
 ## 2026-11-02 — The renderer sorts in one collation; the deploy wrapper waits for AIDE
 
+Auto-apply: no — re-render and commit `.generated`
+
 **What lands automatically on the next `site-quick.yml`:**
 
 - `vps-deploy` waits for `dailyaidecheck.service` and `aide-rebaseline.service`
@@ -978,6 +1045,8 @@ and the SOPS encryption check, each switched by `.scaffold-server.yml`.
 ---
 
 ## 2026-11-02 — Deploy checks run as root against a copied index; checkout self-heal; web-flow key allow-list
+
+Auto-apply: no — replace `deploy_github_webflow_fingerprint` with the list `deploy_github_webflow_fingerprints` in the inventory
 
 **What lands automatically on the next `site-quick.yml`:**
 
@@ -1008,6 +1077,8 @@ and the SOPS encryption check, each switched by `.scaffold-server.yml`.
 
 ## 2026-11-02: Open paths beside a gate must be declared; the access-log filter covers percent-encoded tokens and Location
 
+Auto-apply: no — add the open-path markers the render reports and commit `.generated/caddy`
+
 **What lands automatically on the next render and deploy:**
 
 - The Caddy route renderer requires a marker on every open path of a gated
@@ -1037,6 +1108,8 @@ and the SOPS encryption check, each switched by `.scaffold-server.yml`.
 ---
 
 ## 2026-11-02 — zram swap tier; a data tier and one ceiling for the whole estate; quieter apt and journal
+
+Auto-apply: no — give every container a `cgroup_parent` in the server repo
 
 **What lands automatically on the next `site-quick.yml`:**
 
@@ -1097,6 +1170,8 @@ and the SOPS encryption check, each switched by `.scaffold-server.yml`.
 
 ## 2026-11-02: Kernel crash record kept in reserved RAM (ramoops), archived and shipped
 
+Auto-apply: yes
+
 **What lands automatically on the next `site-quick.yml`:**
 
 - The notify role chooses a 1 MiB region at the top of low RAM from the
@@ -1128,6 +1203,8 @@ and the SOPS encryption check, each switched by `.scaffold-server.yml`.
 
 ## 2026-11-02 — Secrets phase 1: age, sops and the server key land on every host
 
+Auto-apply: yes
+
 **What lands automatically on the next `site-quick.yml`:** the deploy-user
 role installs `age` from the Ubuntu archive, the pinned and checksum-verified
 `sops` release (`deploy_secrets_sops_version`, 3.13.3) and
@@ -1141,6 +1218,8 @@ are in docs/13 "Adopting on a server".
 ---
 
 ## 2026-10-11 — Deploy wrapper executes only the verified HEAD; off-host Caddy logs; audit rules load at boot
+
+Auto-apply: no — fix any `reverse_proxy` the renderer reports before bumping the pointer
 
 **What lands automatically on the next `site-quick.yml`:**
 
@@ -1190,6 +1269,8 @@ are in docs/13 "Adopting on a server".
 
 ## 2026-07-04 — Hands-off update fast path
 
+Auto-apply: no — set `deploy_auto_update` in the inventory
+
 **What lands automatically on the next `site-quick.yml`:** the
 `auto-deploy` and `scaffold-drift` timers (installed but auto-deploy is
 opt-in), and Renovate automerge rules for digest-class updates in both
@@ -1214,6 +1295,8 @@ require an operator (they carry the actions in this file) — the weekly
    `sudo systemctl start auto-deploy.service` (no-op when already current).
 
 ## 2026-07-04 — Victorian health compliance wave
+
+Auto-apply: no — the compliance steps in this entry, in order
 
 Covers everything merged 2026-07-02 → 2026-07-04 (compliance controls, the
 deploy/admin access split, evidence dashboard, CIS/docker findings closure).

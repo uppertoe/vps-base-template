@@ -19,11 +19,13 @@ The write-only user + Object Lock is what turns "off-host" into
 "tamper-evident, delete-resistant" (ISM-1988/1815): a compromised VPS can stop
 future exports (visible, because exports are daily) but cannot rewrite history.
 
-The new key is written straight into the inventory (ansible/hosts, mode 0600,
-gitignored), where the site play reads it, and never printed. When the repo
-keeps its recovery set in SOPS, the inventory is then sealed into
-secrets/recovery.sops through set-app-secret.sh, so the encrypted copy is
-never older than the key.
+The new key is never printed. On a server whose inventory is tracked
+(ansible/inventory.yml, docs/05 "Where the inventory lives"), the key id and
+secret go into secrets/host/vars.env.sops through set-app-secret.sh --host,
+and the bucket URI and region become host variables in ansible/inventory.yml;
+commit both. Otherwise the key is written into the older gitignored
+ansible/hosts (mode 0600), which is then sealed into secrets/recovery.sops
+when the repo keeps its recovery set in SOPS.
 """
 
 from __future__ import annotations
@@ -296,9 +298,68 @@ def write_hosts(hosts_path: Path, bucket: str, region: str, creds) -> None:
     print(f"  log_export_aws_region={region}")
 
 
-def print_next_steps() -> None:
+def set_inventory_vars(path: Path, updates: dict) -> None:
+    """Set host variables in a tracked YAML inventory with one host, keeping its
+    comments: replace a "key:" line under the host, else add the key just
+    below the host's name. Values are written as quoted YAML strings."""
+    try:
+        import yaml
+    except ImportError:
+        sys.exit("PyYAML is not installed. Run: pip install pyyaml")
+    hosts = (((yaml.safe_load(path.read_text()) or {}).get("all") or {}).get("children") or {}) \
+        .get("servers", {}).get("hosts") or {}
+    if len(hosts) != 1:
+        sys.exit(f"{path} must list exactly one host under all.children.servers.hosts")
+    host = next(iter(hosts))
+    lines = path.read_text().splitlines()
+    start = next(i for i, l in enumerate(lines) if re.match(rf"^\s+{re.escape(host)}:\s*$", l))
+    indent = len(lines[start]) - len(lines[start].lstrip()) + 2
+    end = start + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end].lstrip().startswith("#")
+                                or len(lines[end]) - len(lines[end].lstrip()) >= indent):
+        end += 1
+    for key, value in updates.items():
+        line = " " * indent + f"{key}: {json.dumps(value)}"
+        hit = next((i for i in range(start + 1, end) if re.match(rf"^\s{{{indent}}}{re.escape(key)}:", lines[i])), None)
+        if hit is None:
+            lines.insert(start + 1, line)
+            end += 1
+        else:
+            lines[hit] = line
+    path.write_text("\n".join(lines) + "\n")
+
+
+def set_host_secret(root: Path, name: str, value: str) -> None:
+    """Write one site-play variable into secrets/host/vars.env.sops, unseen."""
+    helper = Path(__file__).resolve().parent / "set-app-secret.sh"
+    proc = subprocess.run(["bash", str(helper), "--host", name], input=value, text=True,
+                          env=dict(os.environ, SERVER_ROOT=str(root)), capture_output=True)
+    if proc.returncode != 0:
+        sys.exit(f"Could not write {name} into secrets/host/vars.env.sops: {proc.stderr.strip()}\n"
+                 f"The key exists in AWS; delete it there and re-run once SOPS works.")
+
+
+def write_tracked(root: Path, inventory: Path, bucket: str, region: str, creds) -> None:
+    section(f"Write host variables into {inventory.relative_to(root)} and secrets/host/vars.env.sops")
+    if creds is None:
+        warn("IAM user already has an access key; its secret is unrecoverable from AWS, so nothing "
+             "was written. Delete the old key in AWS and re-run to mint and write a fresh one.")
+        return
+    access_key_id, secret_access_key = creds
+    set_host_secret(root, "log_export_aws_access_key_id", access_key_id)
+    set_host_secret(root, "log_export_aws_secret_access_key", secret_access_key)
+    set_inventory_vars(inventory, {"log_export_s3_uri": f"s3://{bucket}/logs", "log_export_aws_region": region})
+    ok("Wrote the key into secrets/host/vars.env.sops (encrypted; the secret is not shown)")
+    ok(f"Set log_export_s3_uri and log_export_aws_region in {inventory.relative_to(root)}")
+    print("  Commit ansible/inventory.yml and secrets/host/vars.env.sops.")
+
+
+def print_next_steps(tracked: bool = False) -> None:
     section("Then")
-    print("  1. Re-run the site play: ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml")
+    if tracked:
+        print("  1. Run the site play: bash scripts/site-play.sh scaffold/ansible/site-quick.yml")
+    else:
+        print("  1. Re-run the site play: ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml")
     print("  2. First export: ssh <host> 'sudo systemctl start log-export.service'")
     print("  3. Verify: ssh <host> 'sudo tail /var/lib/log-export/hash-chain.log'")
 
@@ -357,7 +418,12 @@ def main(argv=None) -> int:
     hosts_path = Path(args.hosts_path)
     if not hosts_path.is_absolute():
         hosts_path = root / hosts_path
-    if not hosts_path.is_file():
+    tracked = root / "ansible" / "inventory.yml"
+    use_tracked = tracked.is_file() and args.hosts_path == "ansible/hosts"
+    if use_tracked and not sops_ready(root):
+        sys.exit("Not changed anything in AWS: ansible/inventory.yml is tracked, so the key goes into "
+                 "secrets/host/vars.env.sops, and .sops.yaml is missing or still holds placeholders.")
+    if not use_tracked and not hosts_path.is_file():
         sys.exit(f"Not changed anything in AWS: {hosts_path} not found. "
                  "Copy ansible/hosts.example to ansible/hosts and set the host first; "
                  "the new key is written there and is not shown.")
@@ -393,10 +459,13 @@ def main(argv=None) -> int:
     except ClientError as exc:
         sys.exit(f"AWS error: {exc}")
 
-    write_hosts(hosts_path, args.bucket, args.region, creds)
-    if creds is not None and sops_ready(root):
-        seal_inventory(root, hosts_path)
-    print_next_steps()
+    if use_tracked:
+        write_tracked(root, tracked, args.bucket, args.region, creds)
+    else:
+        write_hosts(hosts_path, args.bucket, args.region, creds)
+        if creds is not None and sops_ready(root):
+            seal_inventory(root, hosts_path)
+    print_next_steps(use_tracked)
 
     print(f"\n{GREEN}Done.{RESET}")
     return 0

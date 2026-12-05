@@ -420,16 +420,37 @@ sops_dotenv() {  # sops_dotenv <file>  — decrypt one dotenv file to stdout
 # render secrets/backup/*.sops into backup/ so ansible/backup.yml can install
 # /etc/restic. Nothing else is decrypted on the laptop: the apps' env files are
 # rendered on the box by its own key once the secrets are re-keyed to it.
+# A repo with a tracked inventory (ansible/inventory.yml) needs no
+# ANSIBLE_HOSTS_B64: ansible/hosts is built from the inventory and
+# secrets/host/vars.env.sops, with the rebuild's access settings (docs/09).
+inventory_from_tracked() {
+  local plain_vars="/dev/null" tmp=""
+  if [[ -f secrets/host/vars.env.sops ]]; then
+    tmp="$(umask 077 && mktemp)"
+    (umask 077; sops_dotenv secrets/host/vars.env.sops > "$tmp") \
+      || { rm -f "$tmp"; die "could not decrypt secrets/host/vars.env.sops (is the owner or recovery age key in SOPS_AGE_KEY_FILE?)"; }
+    plain_vars="$tmp"
+  fi
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/../inventory-to-ini.py" ansible/inventory.yml "$plain_vars" ansible/hosts --rebuild \
+    || { [[ -z "$tmp" ]] || rm -f "$tmp"; die "could not build ansible/hosts from ansible/inventory.yml"; }
+  [[ -z "$tmp" ]] || rm -f "$tmp"
+  ok "wrote ansible/hosts (0600, gitignored) from ansible/inventory.yml and secrets/host/, set for the rebuild; delete it once the box serves"
+}
 recovery_set_from_sops() {
-  [[ -f secrets/recovery.sops ]] || die "secrets/recovery.sops not found: this repo does not keep its recovery set in SOPS"
-  local plain
-  plain="$(sops_dotenv secrets/recovery.sops)" || die "could not decrypt secrets/recovery.sops (is the owner or recovery age key in SOPS_AGE_KEY_FILE?)"
-  local hosts_b64 restic_b64
-  hosts_b64="$(printf '%s\n' "$plain" | sed -n 's/^ANSIBLE_HOSTS_B64=//p' | head -1)"
-  restic_b64="$(printf '%s\n' "$plain" | sed -n 's/^RESTIC_ETC_TGZ_B64=//p' | head -1)"
-  [[ -n "$hosts_b64" ]] || die "secrets/recovery.sops carries no ANSIBLE_HOSTS_B64"
-  (umask 077; printf '%s' "$hosts_b64" | base64 -d > ansible/hosts) || die "could not write ansible/hosts"
-  ok "wrote ansible/hosts from secrets/recovery.sops (0600)"
+  local plain="" hosts_b64="" restic_b64=""
+  if [[ -f secrets/recovery.sops ]]; then
+    plain="$(sops_dotenv secrets/recovery.sops)" || die "could not decrypt secrets/recovery.sops (is the owner or recovery age key in SOPS_AGE_KEY_FILE?)"
+    hosts_b64="$(printf '%s\n' "$plain" | sed -n 's/^ANSIBLE_HOSTS_B64=//p' | head -1)"
+    restic_b64="$(printf '%s\n' "$plain" | sed -n 's/^RESTIC_ETC_TGZ_B64=//p' | head -1)"
+  fi
+  if [[ -f ansible/inventory.yml ]]; then
+    inventory_from_tracked
+  else
+    [[ -f secrets/recovery.sops ]] || die "secrets/recovery.sops not found: this repo does not keep its recovery set in SOPS"
+    [[ -n "$hosts_b64" ]] || die "secrets/recovery.sops carries no ANSIBLE_HOSTS_B64"
+    (umask 077; printf '%s' "$hosts_b64" | base64 -d > ansible/hosts) || die "could not write ansible/hosts"
+    ok "wrote ansible/hosts from secrets/recovery.sops (0600)"
+  fi
   if [[ -n "$restic_b64" ]]; then
     mkdir -p backup/services
     (umask 077; printf '%s' "$restic_b64" | base64 -d | tar -xz -C backup --no-same-owner) \

@@ -8,7 +8,8 @@
 # mid-way failure; completed stages skip.
 #
 # Two sources for the recovery set (docs/09, docs/13):
-#   --from-sops   the repo keeps it in SOPS: secrets/recovery.sops (inventory)
+#   --from-sops   the repo keeps it in SOPS: the tracked ansible/inventory.yml
+#                 with secrets/host/ (or, on an older repo, secrets/recovery.sops)
 #                 and secrets/backup/ (restic). Needs sops and the owner or
 #                 recovery age key in SOPS_AGE_KEY_FILE. After the box is
 #                 hardened, the secrets are re-keyed to its new server key and
@@ -62,7 +63,7 @@ fi
 
 if [[ "$FROM_SOPS" == "1" ]]; then
   [[ -z "$BUNDLE" ]] || die "--from-sops takes only the new box IP, not a bundle"
-  [[ -f secrets/recovery.sops ]] || die "--from-sops needs secrets/recovery.sops in this repo"
+  [[ -f secrets/recovery.sops || -f ansible/inventory.yml ]] || die "--from-sops needs ansible/inventory.yml (with secrets/host/) or secrets/recovery.sops in this repo"
 else
   [[ -f "$BUNDLE" ]] || die "recovery bundle not found: $BUNDLE"
 fi
@@ -94,7 +95,11 @@ if [[ -f .restore-decrypted ]]; then
   skip "recovery set already placed this rebuild (.restore-decrypted)"
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ "$FROM_SOPS" == "1" ]]; then
-    info "[dry-run] would decrypt secrets/recovery.sops into ansible/hosts and secrets/backup/*.sops into backup/"
+    if [[ -f ansible/inventory.yml ]]; then
+      info "[dry-run] would build ansible/hosts from ansible/inventory.yml and secrets/host/vars.env.sops (rebuild settings), and decrypt secrets/backup/*.sops into backup/"
+    else
+      info "[dry-run] would decrypt secrets/recovery.sops into ansible/hosts and secrets/backup/*.sops into backup/"
+    fi
   else
     info "[dry-run] would decrypt $BUNDLE (passphrase prompt) and lay secrets over the checkout"
   fi

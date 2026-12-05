@@ -103,7 +103,12 @@ stack is deployed with `./deploy` from its home. Both production servers run
 restricted mode on the release tree, and their inventories say so. For the
 rebuild, set `deploy_restricted_mode` and `deploy_release_tree` to `false` and
 `ansible_user=deploy` in the recovered `ansible/hosts`; `restore.sh` stops with
-a message if either flag is still `true`. Complete the drill, then put the
+a message if either flag is still `true`. On a server whose inventory is
+tracked (`ansible/inventory.yml` with `secrets/host/vars.env.sops`, docs/05
+"Where the inventory lives"), `restore.sh --from-sops` builds that
+`ansible/hosts` itself with the three rebuild settings already in place, and
+the tracked inventory keeps the real ones; delete `ansible/hosts` once the box
+serves, because it holds the host secrets in plain text. Complete the drill, then put the
 three settings back and run `site-quick.yml` as `admin`, which is the
 restricted-mode runbook in docs/05 (the play refuses to narrow deploy's sudo
 while connected as deploy). Before that play, the read-only deploy key must

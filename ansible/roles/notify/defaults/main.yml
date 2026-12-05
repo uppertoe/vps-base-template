@@ -7,16 +7,20 @@ notify_default_priority: high
 
 # External dead-man's switch. The on-box ntfy cannot alert when the host itself
 # is down, so a small timer pings an external monitor — silence past the
-# monitor's grace period is the host-down alarm. Opt-in: empty URL installs
-# nothing active.
+# monitor's grace period is the host-down alarm.
 #
-# Self-hosted Gatus (recommended — set the token, pings become Bearer POSTs):
+# Use a hosted receiver (recommended): a Healthchecks check (healthchecks.io's
+# free tier is enough) or any push-URL monitor. Set the ping URL only (plain
+# GET), set the check's period to notify_deadman_interval_min and its grace to
+# about three times that, and have it alert by email or phone, never through
+# this server's ntfy:
+#   notify_deadman_url: https://hc-ping.com/<uuid>
+# A self-hosted Gatus also works (set the token, pings become Bearer POSTs):
 #   notify_deadman_url:   https://gatus.example/api/v1/endpoints/<group>_<name>/external?success=true
 #   notify_deadman_token: <the external endpoint's token>
-#   Gatus side: an external-endpoints entry with heartbeat.interval set to
-#   ~3x notify_deadman_interval_min. Gatus must alert via a channel that does
-#   not depend on this VPS (not the on-box ntfy).
-# Healthchecks / Uptime Kuma push URLs: set the URL only (plain GET).
+# but it must run somewhere that stays up when this server's network does not:
+# a receiver on a home or office line pages a false outage every time that
+# line drops. The smoke test warns when the URL is an IP address.
 #
 # The heartbeat is REQUIRED for a set-and-forget host: every other alert in the
 # scaffold originates on the box, so "the box is down" is invisible without it.

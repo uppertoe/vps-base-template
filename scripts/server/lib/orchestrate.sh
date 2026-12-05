@@ -111,42 +111,6 @@ deploy_reachable() {
   remote_test 'sudo -n true'
 }
 
-# --- secret placement ------------------------------------------------------
-# install_secret_remote <local-relpath> — copy a local secret to /opt/deploy on
-# the box at mode 0600, owner deploy. No-op if the local file is missing. Uses a
-# mode-700 temp dir (never a world-readable /tmp window).
-install_secret_remote() {
-  local rel="$1"
-  [[ -f "$rel" ]] || return 0
-  local base; base="$(basename "$rel")"
-  if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    printf '  %s[dry-run]%s install %s -> /opt/deploy/%s (0600 deploy)\n' \
-      "$_C_YELLOW" "$_C_RESET" "$rel" "$rel"
-    return 0
-  fi
-  local tgt tmp
-  tgt="$(_target)"
-  tmp="$(ssh "${_SSH_OPTS[@]}" "$tgt" 'd=$(mktemp -d) && chmod 700 "$d" && printf %s "$d"')"
-  [[ -n "$tmp" ]] || die "could not create remote temp dir for $rel"
-  scp "${_SSH_OPTS[@]}" -q "$rel" "$tgt:$tmp/$base"
-  ssh "${_SSH_OPTS[@]}" "$tgt" \
-    "sudo install -D -o deploy -g deploy -m 600 $tmp/$base /opt/deploy/$rel && rm -rf $tmp"
-  ok "placed /opt/deploy/$rel (0600)"
-}
-
-# The canonical not-in-git secret set (matches make-recovery-bundle.sh). Places
-# whatever exists in the local checkout onto the box.
-SECRET_GLOBS=(".env" "apps/*/.env" "backup/config.env" "backup/services/*.env" "docker-compose.override.yml")
-install_all_secrets_remote() {
-  local g f
-  for g in "${SECRET_GLOBS[@]}"; do
-    for f in $g; do
-      if [[ -e "$f" ]]; then install_secret_remote "$f"; fi
-    done
-  done
-  return 0
-}
-
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).
 inv_host_alias() {
@@ -394,15 +358,6 @@ PY
     fi
   done <<< "$hosts"
   ((bad)) || ok "DNS: every site host answers with $ip4"
-}
-
-# --- recovery bundle currency ---------------------------------------------
-# bundle_current — true when /opt/deploy/.recovery-bundle-last exists and no
-# captured secret is newer than it (mirrors post-provision-smoke-test.sh).
-bundle_current() {
-  local state
-  state="$(ssh_box 'm=/opt/deploy/.recovery-bundle-last; if [ ! -f "$m" ]; then echo MISSING; else n=$( { find /opt/deploy/.env /opt/deploy/apps -type f -name ".env" -newer "$m"; sudo find /etc/restic -type f -name "*.env" -newer "$m"; } 2>/dev/null | head -1 ); [ -n "$n" ] && echo STALE || echo OK; fi' 2>/dev/null || echo ERROR)"
-  [[ "$state" == "OK" ]]
 }
 
 # ---------------------------------------------------------------------------

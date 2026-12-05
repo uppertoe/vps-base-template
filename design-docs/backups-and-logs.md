@@ -82,12 +82,10 @@ keeps up to 90 days of access log, and the archive keeps the rest.
 
 A rebuild needs three things: the server's repository, one of the owner's
 age keys, and the logins for the domain registrar, the hosting provider and
-GitHub. On a server that keeps its settings in SOPS, the repository holds
-every setting, the backup configuration and the inventory as ciphertext, so
+GitHub. The repository holds every setting, the backup configuration and
+the inventory as ciphertext in SOPS, so
 the recovery key in the password manager is the one thing that must be kept
-safe. A server that has not adopted SOPS keeps the same set in an encrypted
-recovery bundle instead, which must be refreshed after any change to a
-secret.
+safe.
 
 The scaffold's restore script provisions a fresh server from those inputs,
 re-encrypts the settings to the new server's own key, deploys the stack and

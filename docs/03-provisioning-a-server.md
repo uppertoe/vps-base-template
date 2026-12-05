@@ -407,29 +407,9 @@ password manager are the recovery set. Keep the inventory's copy current
 with `bash scripts/setup.sh seal-inventory` after any change to
 `ansible/hosts` (`provision.sh` does it at the end of a run), confirm the
 recovery key is stored where it should be, and check that
-`scripts/post-provision-smoke-test.sh` reports the set as held in SOPS; there
-is no bundle to make, and the bundle script says so if run.
-
-On a server that has not adopted SOPS, package the set into one encrypted
-archive:
-
-```bash
-# Run ON the server, with sudo — the restic secrets in /etc/restic are
-# root-only and a laptop/non-sudo bundle silently omits them. Preview first:
-ssh myserver 'cd /opt/deploy && sudo DRY_RUN=1 scripts/make-recovery-bundle.sh'
-ssh -t myserver 'cd /opt/deploy && sudo scripts/make-recovery-bundle.sh'  # -t: openssl needs a TTY to read your passphrase
-scp myserver:'~/recovery-bundle-*.tar.gz.enc' .                          # pull it off the box
-```
-
-Then store the **bundle** and its **passphrase** in your password manager as
-two separate entries (split across two places — losing either loses
-everything), and keep the bundle somewhere that survives your laptop. A
-success drops a `/opt/deploy/.recovery-bundle-last` marker; the `--strict`
-smoke test (Step 13) reports the bundle **stale** whenever a captured secret is
-newer than it — so **re-run this after any credential rotation.** Once the
-server is in restricted mode (Step 14), run the bundle commands through the
-admin alias instead, and copy the file from admin's home. The full rebuild
-drill and RTO log are in [09-recovery.md](09-recovery.md).
+`scripts/post-provision-smoke-test.sh` reports the set as held in SOPS.
+The encrypted recovery bundle of earlier releases is retired (2026-12-06).
+The full rebuild drill and RTO log are in [09-recovery.md](09-recovery.md).
 
 ## Step 13 — Evidence baseline
 
@@ -473,8 +453,8 @@ biggest exception.
 From then on the deploy account can run only `./deploy`. Everything above
 that used `sudo` or `docker compose` through the deploy alias is run through
 the admin alias instead: the smoke test (pass the admin alias, so it detects
-the mode from the account it connects as), the timers, the ntfy token, and
-the recovery bundle on a server without SOPS. The site plays run as `admin`
+the mode from the account it connects as), the timers and the ntfy token.
+The site plays run as `admin`
 from the inventory.
 
 ## Upgrading an existing instance

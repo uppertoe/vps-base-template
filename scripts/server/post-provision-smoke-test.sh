@@ -101,7 +101,7 @@ check_remote() {
 
 # Like check_remote, but a failure is a WARN (soft) unless --strict is set, in
 # which case it FAILs. For layers a box can run without but shouldn't in prod
-# (alerting, off-host logs, a recovery bundle).
+# (alerting, off-host logs, a recovery set).
 check_soft() {
   local label="$1"
   local cmd="$2"
@@ -120,7 +120,7 @@ check_soft() {
 }
 
 # Emit a bare WARN, or FAIL under --strict, for a message computed inline
-# (used where the check has more than two outcomes, e.g. bundle missing vs stale).
+# (used where the check has more than two outcomes).
 soft_note() {
   if "$STRICT"; then
     fail "$1"
@@ -400,16 +400,14 @@ check_soft "AIDE daily integrity check timer is active" "sudo systemctl is-activ
 check_soft "unattended-upgrades is enabled" "systemctl is-enabled --quiet unattended-upgrades"
 
 header "Recovery set"
-# A rebuild needs what git does not hold. On a server that keeps its secrets
-# in SOPS (docs/13-secrets.md), secrets/recovery.sops carries the inventory
-# and secrets/backup/ carries the restic configuration, so the repo plus the
-# recovery key rebuild the box and no bundle is needed; the renderer installs
-# the backup set into /etc/restic at each deploy, so check the two agree.
-# Otherwise fall back to the recovery bundle: make-recovery-bundle.sh drops a
-# timestamp marker on success; flag it missing, or stale when any captured
-# secret (.env / apps/*/.env / restic config) is newer than the last bundle.
-if remote 'test -f /opt/deploy/secrets/recovery.sops' >/dev/null 2>&1; then
-  pass "Recovery set is held in SOPS (secrets/recovery.sops): the repo and the recovery key rebuild the box; no bundle is needed"
+# A rebuild needs what git does not hold. A server that keeps its secrets in
+# SOPS (docs/13-secrets.md) carries the inventory (ansible/inventory.yml with
+# secrets/host/, or an older secrets/recovery.sops) and the restic
+# configuration (secrets/backup/), so the repo plus the recovery key rebuild
+# the box (restore.sh). The renderer installs the backup set into
+# /etc/restic at each deploy, so check the two agree.
+if remote 'test -f /opt/deploy/secrets/recovery.sops || test -f /opt/deploy/ansible/inventory.yml' >/dev/null 2>&1; then
+  pass "Recovery set is held in the repo (SOPS): the repo and the recovery key rebuild the box"
   if remote 'test -f /opt/deploy/secrets/backup/config.env.sops' >/dev/null 2>&1; then
     check_soft "restic configuration on the box matches secrets/backup/ (installed at deploy)" \
       'cd /opt/deploy && sudo cmp -s backup/config.env /etc/restic/config.env && for f in backup/services/*.env; do [ -e "$f" ] || continue; sudo cmp -s "$f" "/etc/restic/services/$(basename "$f")" || exit 1; done && for f in $(sudo find /etc/restic/services -name "*.env" -type f); do [ -e "backup/services/$(basename "$f")" ] || exit 1; done'
@@ -417,22 +415,7 @@ if remote 'test -f /opt/deploy/secrets/recovery.sops' >/dev/null 2>&1; then
     soft_note "The restic configuration is not in SOPS (no secrets/backup/): /etc/restic is hand-managed and a rebuild needs a copy of it; move it into secrets/backup/ (docs/13-secrets.md)"
   fi
 else
-  bundle_state="$(remote 'm=/opt/deploy/.recovery-bundle-last; if [ ! -f "$m" ]; then echo MISSING; else n=$( { find /opt/deploy/.env /opt/deploy/apps -type f -name ".env" -newer "$m"; sudo find /etc/restic -type f -name "*.env" -newer "$m"; } 2>/dev/null | head -1 ); [ -n "$n" ] && echo STALE || echo OK; fi' 2>/dev/null || echo ERROR)"
-  bundle_when="$(remote 'cat /opt/deploy/.recovery-bundle-last 2>/dev/null' 2>/dev/null || true)"
-  case "$bundle_state" in
-    OK)
-      pass "Recovery bundle recorded and current (${bundle_when:-unknown})"
-      ;;
-    STALE)
-      soft_note "Recovery bundle is STALE — a secret changed since it was last made (${bundle_when:-unknown}); re-run 'ssh $HOST_ALIAS \"cd /opt/deploy && sudo scripts/make-recovery-bundle.sh\"', or move the secrets into SOPS (docs/13-secrets.md) and retire the bundle"
-      ;;
-    MISSING)
-      soft_note "No recovery bundle recorded — run 'ssh $HOST_ALIAS \"cd /opt/deploy && sudo scripts/make-recovery-bundle.sh\"' and store it offsite, or move the secrets into SOPS (docs/13-secrets.md)"
-      ;;
-    *)
-      soft_note "Recovery bundle status could not be determined"
-      ;;
-  esac
+  soft_note "No recovery set in the repo (neither ansible/inventory.yml nor secrets/recovery.sops): restore.sh cannot rebuild this box. Move the inventory and secrets into the repo (docs/13-secrets.md, UPGRADING.md 2026-12-05)"
 fi
 
 header "Summary"

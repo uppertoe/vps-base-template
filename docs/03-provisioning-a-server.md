@@ -2,31 +2,68 @@
 
 A full walkthrough from creating a VPS to a hardened, Docker-ready server.
 
-## Fast path — `./provision.sh`
+## Before you start: `scripts/setup.sh`
 
-Your server repo ships `scripts/provision.sh`, a re-runnable orchestrator that
-chains every step below — bootstrap → hardening → AWS → clone and secrets →
-backups → deploy → alerting → recovery set → strict verify — into one
+Your server repo ships `scripts/setup.sh`, a checklist of everything the
+provisioning needs, in order. It changes nothing on its own. Each run reports
+the steps that are done and gives the exact next action for the first one
+that is not. Steps that need an account, a purchase, a passphrase or a
+decision are marked for a person; an assistant working through the list
+stops at those and asks.
+
+```bash
+bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
+bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
+```
+
+The order is deliberate. Commit signing comes first, because every commit to
+the server repo should be signed and the server can be told to refuse one
+that is not. The encryption keys come next, because every secret is
+encrypted as it is written. The data class comes before the VPS is bought,
+because it decides where the VPS may be hosted (Step 1).
+
+## Fast path — `scripts/provision.sh`
+
+Once the checklist passes, `scripts/provision.sh` chains every step below —
+bootstrap → hardening → AWS → secrets to the server's key → deploy key and
+clone → backups → deploy → alerting → recovery set → strict verify — into one
 idempotent command:
 
 ```bash
+scripts/provision.sh --dry-run <host>    # preview every stage and list every failed gate
 scripts/provision.sh <host>              # <host> = your inventory alias
-scripts/provision.sh --dry-run <host>    # preview: prints each stage's skip/run
 ```
 
-It prompts for at most two things — the root credential (only on the first
-bootstrap, and only if the provider gave a root password) and, on a server
-without SOPS, the recovery-bundle passphrase — and skips both on a converged
-re-run. Wire the AWS
-buckets in the same pass with `--aws-backup-bucket/--aws-backup-user` and
-`--aws-logs-bucket/--aws-logs-user` (needs an AWS admin profile via
-`--aws-profile`). You still create the VPS and cut DNS over yourself.
+The preflight checks everything at once and lists every gate that fails, and
+`--dry-run` carries on past them to preview each stage. A dry run still reads
+the box over SSH where it can, so that its plan matches the box.
+
+The run prompts for the root credential on the first bootstrap only, and only
+if the provider gave a root password. It stops twice for a person, and a
+re-run of the same command carries on from there:
+
+- After bootstrap it puts the server's age key into `.sops.yaml`,
+  re-encrypts every file under `secrets/` to it and commits. The server can
+  decrypt nothing until that commit is on `main`, so the run stops until you
+  have pushed it (or merged it, if `main` is protected).
+- It makes a read-only deploy key on the server and stops until the key is
+  registered on the GitHub repository. It prints the key and a `gh` command
+  that registers it.
+
+No plaintext secret is copied to the server: the box renders its own `.env`
+files from `secrets/` at every deploy. Wire the AWS buckets in the same pass
+with `--aws-backup-bucket/--aws-backup-user` and
+`--aws-logs-bucket/--aws-logs-user` (needs an AWS administrator profile via
+`--aws-profile`). DNS must point at the server before the run: the preflight
+resolves every site host in `.generated/caddy/route-access.tsv` and refuses
+one that answers with any other address. `--skip-dns-check` is for a
+migration whose DNS still points at the old server.
 
 `provision.sh` assumes the default access model and a checkout at
 `/opt/deploy`: it connects as the inventory's `ansible_user` and runs `sudo`,
-`docker compose` and `./deploy` through that account. Provision a new server
-in default mode, and switch to restricted mode as the last step (Step 14),
-once the box serves.
+`docker` and `./deploy` through that account. Provision a new server in
+default mode, and switch to restricted mode as the last step (Step 14), once
+the box serves.
 
 The manual step-by-step below is the reference — what `provision.sh` runs in
 order, and the fallback when a stage needs hand-holding. Every command is run
@@ -35,16 +72,37 @@ for a slow or lossy link.
 
 ## Step 1 — Create a VPS
 
-At your hosting provider (Hetzner, DigitalOcean, Vultr, etc.):
+Decide first what the server will hold, because that decides where it may be
+hosted, and neither the region nor the disk can be changed once the VPS
+exists. Record the decision in the inventory as `provision_data_class`:
 
-1. Choose **Ubuntu 24.04 LTS**
-2. Choose your server size (smallest works fine for a start)
-3. **Paste your SSH public key** when prompted — this is how you'll connect:
+| `provision_data_class` | The server holds | Hosting |
+|---|---|---|
+| `public` | nothing about identifiable people | any region |
+| `personal` | names, email addresses, rosters and the like | any region the organisation's privacy obligations allow; record it in `compliance/hosting-jurisdiction-record.md` |
+| `health` | identifiable health information | an Australian region, with the disk encrypted at rest; record both in `compliance/hosting-jurisdiction-record.md` before provisioning |
+
+Under `health`, administrators also sign in with a second factor (TOTP, on by
+default in the gateway). `provision.sh` refuses `health` without the hosting
+record. The record and the rest of the evidence pack are copied from
+[templates/](templates/).
+
+At your hosting provider:
+
+1. Choose **Ubuntu 24.04 LTS**.
+2. Choose the region the table above allows. If the data class is `health`,
+   choose a provider and plan whose disk is encrypted at rest, and keep the
+   provider's statement of it for the hosting record.
+3. Choose the size: 2 GB of memory is the smallest the scaffold is tuned for.
+4. **Paste your SSH public key** when prompted — this is how you'll connect:
    ```bash
    cat ~/.ssh/id_ed25519.pub
    # Copy the output and paste into the provider's SSH key field
    ```
-4. Note the server's IP address once it's created
+5. Note the server's IP address once it's created, and point an A record for
+   the domain and each site host at it. Leave the records unproxied (no CDN
+   or "orange cloud"), and add no AAAA record unless it holds the server's own
+   IPv6 address: Caddy requests a certificate for every site when it starts.
 
 Test that you can connect as root:
 
@@ -72,7 +130,7 @@ Edit it:
 
 ```ini
 [servers]
-myserver ansible_host=YOUR_SERVER_IP
+myserver ansible_host=YOUR_SERVER_IP provision_data_class=personal
 
 [servers:vars]
 ansible_user=deploy
@@ -207,89 +265,132 @@ ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml --tags docker
 ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml --tags hardening
 ```
 
-## Step 8 — Clone the server repo and place the secrets
+## Step 8 — Encrypt the secrets to the server, then clone
 
-The site play creates `/opt/deploy` but does not clone into it. Clone the
-server repo there as the deploy account. A private repo needs a read-only
-deploy key on the box: create one at `/home/deploy/.ssh/github-deploy`
-(the path the release tree later expects, `deploy_release_key_source`) and
-register its public half as a deploy key on the repo in GitHub.
+The server keeps its secrets in SOPS ([13-secrets.md](13-secrets.md)): the
+box renders its own `.env` files from `secrets/` at every deploy, so nothing
+is copied to it. Bootstrap (Step 4) created the server's age key. Put its
+public half on the secrets rule in `.sops.yaml`, beside the owner and
+recovery keys, then re-encrypt every file under `secrets/` except
+`recovery.sops` and commit signed:
 
 ```bash
-ssh myserver 'git clone --recurse-submodules <server-repo> /opt/deploy'
+ssh myserver 'sudo cat /etc/vps-scaffold/age/key.pub'
+$EDITOR .sops.yaml
+find secrets -name '*.sops' ! -name recovery.sops -exec sops updatekeys -y {} \;
+git add .sops.yaml secrets && git commit -m "secrets: encrypt to the server's key"
+git push origin HEAD:main
 ```
 
-Then the secrets. Where they come from depends on whether the server keeps
-them in SOPS ([13-secrets.md](13-secrets.md)):
+The first deploy needs at least `secrets/.env.sops` with `DOMAIN`
+(`printf '%s' example.org | bash scripts/set-app-secret.sh --root DOMAIN`).
+Do not edit `.env` on the box: the next deploy overwrites it.
 
-- On a SOPS server the box renders its own `.env` files from `secrets/` at
-  every deploy, so nothing is copied to it. Put the server's public key from
-  Step 4 on the secrets rule in `.sops.yaml`; if the repo already carries
-  encrypted files (a rebuild), run `sops updatekeys -y` on every file under
-  `secrets/` except `recovery.sops`, and if it does not yet, encrypt them as
-  described in [13-secrets.md](13-secrets.md) "Adopting on a server". Commit
-  signed and push. Do not edit `.env` on the box: the next deploy overwrites it.
-- On a server without SOPS, copy the server `.env` and each `apps/*/.env`
-  into `/opt/deploy` on the box, owned by `deploy`, mode `600`.
+The site play creates `/opt/deploy` but does not clone into it. The box
+clones the private server repo with a read-only deploy key, made on the box
+at `/home/deploy/.ssh/github-deploy` (the path the release tree later copies,
+`deploy_release_key_source`):
+
+```bash
+ssh myserver 'ssh-keygen -t ed25519 -N "" -C "myserver read-only" -f ~/.ssh/github-deploy'
+ssh myserver 'printf "Host github.com\n  IdentityFile ~/.ssh/github-deploy\n  IdentitiesOnly yes\n" >> ~/.ssh/config'
+ssh myserver 'cat ~/.ssh/github-deploy.pub' | gh repo deploy-key add - --repo yourorg/server-myserver --title "myserver read-only"
+ssh myserver 'git clone --recurse-submodules git@github.com:yourorg/server-myserver.git /opt/deploy'
+```
+
+Without `gh`, add the key under the repository's **Settings, Deploy keys**
+and leave "Allow write access" unticked. GitHub's host key is pinned in the
+scaffold at `ansible/roles/deploy-user/files/github_known_hosts`; add its line
+to the box's `~/.ssh/known_hosts` rather than accepting the key on first use.
 
 ## Step 9 — Backups and off-host logs
 
-The AWS resources are created from your laptop, then land via Ansible:
+Both need an AWS account with an administrator profile on the laptop
+(`aws configure --profile <name>`). For Australian data, use the Sydney
+region, `ap-southeast-2`, which is the scripts' default. The AWS resources
+are created from your laptop:
 
 ```bash
 pip install boto3
-# Backup bucket + scoped IAM user → values into backup/config.env
+# Backup bucket + scoped IAM user; the key goes into secrets/backup/config.env.sops
 python3 scripts/aws-backup-setup.py --profile my-aws-admin --bucket myserver-backups --iam-user myserver-backup
-# Object-locked log bucket + WRITE-ONLY IAM user → log_export_* vars into ansible/hosts
+# Object-locked log bucket + WRITE-ONLY IAM user; the key goes into ansible/hosts
 python3 scripts/aws-logs-setup.py --profile my-aws-admin --bucket myserver-logs --iam-user myserver-log-writer
 ```
 
-On a SOPS server the restic configuration lives in `secrets/backup/`
-(`config.env.sops` and `services/<name>.env.sops`), and the renderer installs
-it into `/etc/restic` at every deploy; encrypt `backup/config.env` and each
-service file with `sops` and commit them. On a server without SOPS, keep
-`backup/config.env` and `backup/services/*.env` on your laptop in the server
-repo, including the `env-files` service that backs up the `.env` files
-themselves, and install them with the backup playbook:
+Neither script prints a secret. The backup key is written straight into the
+encrypted restic settings, and the log-export key into the inventory, which
+is then sealed into `secrets/recovery.sops`. Each database has its own
+restic repository and password in `secrets/backup/services/<name>.env.sops`;
+generate the password without seeing it:
 
 ```bash
-cp backup/services/env-files.env.example backup/services/env-files.env
-$EDITOR backup/services/env-files.env
-# >>> This service's RESTIC_REPOSITORY + RESTIC_PASSWORD is the recovery root
-# >>> after a total loss. Step 12 packages it, with every other secret that is
-# >>> not in git, into one encrypted bundle. That step is not optional.
-
-ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
-ansible-playbook -i ansible/hosts ansible/backup.yml
+openssl rand -base64 33 | bash scripts/set-app-secret.sh --backup <name> RESTIC_PASSWORD
 ```
 
-The backup playbook is run in both cases on a fresh box: it installs restic
-and the backup units. Then deploy the stack:
+Commit `secrets/` signed and push; the deploy installs the set into
+`/etc/restic`. Then install restic and the backup units, and deploy:
 
 ```bash
+ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
+ansible-playbook -i ansible/hosts ansible/backup.yml
 ssh myserver ./deploy
 ```
 
+A server without off-host logs sets `log_export_accept_none=true`. The
+compliance pack must then record the gap, because the logs on the box are the
+only record of what happened on it.
+
 ## Step 10 — Alerting and availability
 
-```bash
-# On the server: mint an ntfy publish token, then set it in the inventory
-ssh myserver 'cd /opt/deploy && docker compose exec ntfy ntfy token add admin'
-# ansible/hosts:  notify_ntfy_url=http://127.0.0.1:8080/alerts  notify_ntfy_token=tk_...
+The bundled ntfy server receives the box's alerts. `provision.sh` mints its
+publish token in the container and writes it into the inventory as
+`notify_ntfy_token`, beside `notify_ntfy_url=http://127.0.0.1:8080/alerts`,
+without showing it. By hand, mint it with
+`ssh myserver 'sudo docker exec deploy-ntfy-1 ntfy token add admin'` and put
+it on the host line.
 
-# Dead-man's switch (host-down alarm) — Gatus external endpoint or
-# Healthchecks URL; see ansible/hosts.example for both dialects:
-#   notify_deadman_url=...   notify_deadman_token=...   (Gatus)
+Every other alert comes from the box, so a dead box is silent without a
+dead-man's switch: a heartbeat the box sends every few minutes to a monitor
+elsewhere, which alarms when the heartbeats stop. Use a hosted monitor: a
+check at healthchecks.io (the free tier is enough) with a period of 5 minutes
+and a grace of 15, alerting by email or phone, never through this server's
+ntfy. Put its ping URL in the inventory as `notify_deadman_url`. A monitor
+on a home or office line pages a false outage whenever that line drops, and
+the smoke test warns when the URL is an IP address. Then apply:
+
+```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
 ```
 
 ## Step 11 — Auth tier (if any app needs a login wall)
 
-Uncomment the `apps/auth` include, create the gateway's settings (keep
+Uncomment the `apps/auth` include, write the gateway's settings into
+`secrets/apps/auth/.env.sops` with `set-app-secret.sh` (keep
 `TOTP_ENABLED=true` — admins get email-OTP **plus** TOTP), and guard routes
-by app role with `import role "<app>" "<role>" <upstream>`. On a SOPS server the settings are
-`secrets/apps/auth/.env.sops`; on a server without SOPS they are
-`apps/auth/.env` on the box. See [07-auth.md](07-auth.md).
+by app role with `import role "<app>" "<role>" <upstream>`. See
+[07-auth.md](07-auth.md).
+
+The gateway sends sign-in codes by email, and nobody, the first
+administrator included, can sign in without it. With Amazon SES,
+`scripts/aws-ses-setup.py` verifies the domain, makes SMTP credentials and
+writes the email settings into the gateway's encrypted settings without
+showing them. It reads the ntfy token for bounce alerts from stdin, never
+from the command line:
+
+```bash
+ssh myserver 'sudo docker exec deploy-ntfy-1 ntfy token add admin' | grep -o 'tk_[A-Za-z0-9]*' \
+  | python3 scripts/aws-ses-setup.py --profile my-aws-admin --domain example.org \
+      --ntfy-url https://ntfy.example.org/alerts --ntfy-token-stdin
+```
+
+The bounce alerts are posted from AWS, so `--ntfy-url` must be reachable from
+the internet (ntfy with `ntfy.caddy` enabled, or a hosted ntfy topic). Add
+the DNS records the script prints. A new SES account sends only to verified
+addresses (the "sandbox"); the script reports whether the account has
+production access, and if it has not, request it in the SES console under
+**Account dashboard, Request production access** before anyone else needs to
+sign in.
 
 ## Step 12 — Recovery set (after any secret change)
 
@@ -302,10 +403,12 @@ On a server that keeps its secrets in SOPS ([13-secrets.md](13-secrets.md))
 this step is a check, not a task: the env files are under `secrets/`, the
 restic configuration under `secrets/backup/`, and the inventory in
 `secrets/recovery.sops`, so the repository and the recovery key in the
-password manager are the recovery set. Confirm the recovery key is stored
-where it should be and that `scripts/post-provision-smoke-test.sh` reports the
-set as held in SOPS; there is no bundle to make, and the bundle script says so
-if run.
+password manager are the recovery set. Keep the inventory's copy current
+with `bash scripts/setup.sh seal-inventory` after any change to
+`ansible/hosts` (`provision.sh` does it at the end of a run), confirm the
+recovery key is stored where it should be, and check that
+`scripts/post-provision-smoke-test.sh` reports the set as held in SOPS; there
+is no bundle to make, and the bundle script says so if run.
 
 On a server that has not adopted SOPS, package the set into one encrypted
 archive:

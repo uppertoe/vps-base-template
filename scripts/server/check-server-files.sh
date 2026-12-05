@@ -115,6 +115,28 @@ PY
   esac
 done < "$MANIFEST"
 
+# The assistant guidance (CLAUDE.md, AGENTS.md) is the first file an
+# assistant reads and the most authoritative-looking. Guidance written for the
+# retired model (plaintext .env files on the box, /opt/deploy as a git
+# checkout that pulls) leads it to write plaintext secrets on the server, so
+# a phrase from that model fails the check. --fix cannot rewrite a server's
+# own guidance; the server-instance-template's CLAUDE.md is the reference.
+for doc in CLAUDE.md AGENTS.md; do
+  [[ -f "$ROOT_DIR/$doc" ]] || continue
+  while IFS='|' read -r phrase why; do
+    if grep -qF -- "$phrase" "$ROOT_DIR/$doc"; then
+      note "stale: $doc says \"$phrase\", which $why. Rewrite that part for SOPS and the release tree (the server-instance-template's CLAUDE.md is the reference)."; drift=1
+    fi
+  done <<'RETIRED'
+set to mode 600 on the server by|describes .env files kept in plaintext on the server; secrets are SOPS files under secrets/ (docs/13)
+per-app `.env` files (gitignored|describes plaintext .env files; secrets are SOPS files under secrets/ (docs/13)
+is a clone of this repo|describes /opt/deploy as a checkout; under the release tree it is a link to a root-owned release (docs/15)
+git pull --recurse-submodules|describes the retired pull-to-deploy; the server fetches and verifies each signed commit (docs/15)
+docs/01`–`12|points at a docs range that stops before secrets, the release tree and working on a server (docs/13–16)
+live **only here**|says runtime secrets exist only on the server; they are SOPS files in the repo (docs/13)
+RETIRED
+done
+
 # Shims must stay executable, or `scripts/<name>` stops working for operators.
 for f in "$ROOT_DIR"/scripts/*.sh "$ROOT_DIR"/scripts/*.py; do
   [[ -f "$f" ]] || continue

@@ -29,6 +29,7 @@ exact    scripts/check-image-provenance.sh
 exact    scripts/make-recovery-bundle.sh
 exact    scripts/post-provision-smoke-test.sh
 exact    scripts/provision.sh
+exact    scripts/setup.sh
 exact    scripts/restore.sh
 exact    scripts/set-app-secret.sh
 exact    scripts/aws-backup-setup.py

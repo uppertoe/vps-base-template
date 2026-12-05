@@ -18,13 +18,22 @@ It creates or updates:
 The write-only user + Object Lock is what turns "off-host" into
 "tamper-evident, delete-resistant" (ISM-1988/1815): a compromised VPS can stop
 future exports (visible, because exports are daily) but cannot rewrite history.
+
+The new key is written straight into the inventory (ansible/hosts, mode 0600,
+gitignored), where the site play reads it, and never printed. When the repo
+keeps its recovery set in SOPS, the inventory is then sealed into
+secrets/recovery.sops through set-app-secret.sh, so the encrypted copy is
+never older than the key.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -234,18 +243,45 @@ def update_hosts_file(path: Path, updates: dict) -> None:
     path.write_text("\n".join(result) + "\n")
 
 
-def write_hosts(hosts_path: str, bucket: str, region: str, creds) -> None:
+def server_root() -> Path:
+    env = os.environ.get("SERVER_ROOT")
+    return Path(env) if env else Path(__file__).resolve().parents[3]
+
+
+def sops_ready(root: Path) -> bool:
+    """True when .sops.yaml exists with real recipients (no placeholders)."""
+    sops_yaml = root / ".sops.yaml"
+    if not sops_yaml.is_file():
+        return False
+    live = "\n".join(l for l in sops_yaml.read_text().splitlines() if not l.lstrip().startswith("#"))
+    return not re.search(r"<[a-z ]*public key>", live)
+
+
+def seal_inventory(root: Path, hosts: Path) -> None:
+    """Store the inventory in secrets/recovery.sops (ANSIBLE_HOSTS_B64), unseen."""
+    helper = Path(__file__).resolve().parent / "set-app-secret.sh"
+    value = base64.b64encode(hosts.read_bytes()).decode("ascii")
+    proc = subprocess.run(["bash", str(helper), "--recovery", "ANSIBLE_HOSTS_B64"], input=value,
+                          text=True, env=dict(os.environ, SERVER_ROOT=str(root)), capture_output=True)
+    if proc.returncode != 0:
+        warn("Could not seal the inventory into secrets/recovery.sops: " + proc.stderr.strip())
+        warn("Seal it by hand: base64 < ansible/hosts | tr -d '\\n' | bash scripts/set-app-secret.sh --recovery ANSIBLE_HOSTS_B64")
+    else:
+        ok("Sealed the inventory into secrets/recovery.sops (encrypted); commit it")
+
+
+def write_hosts(hosts_path: Path, bucket: str, region: str, creds) -> None:
     section(f"Write host vars into {hosts_path}")
     if creds is None:
         warn(
             "IAM user already has an access key; its secret is unrecoverable from AWS, "
             f"so {hosts_path} was NOT written. Delete the old key in AWS and re-run to "
-            "mint + write a fresh one, or paste the saved secret by hand."
+            "mint and write a fresh one."
         )
         return
     access_key_id, secret_access_key = creds
     update_hosts_file(
-        Path(hosts_path),
+        hosts_path,
         {
             "log_export_s3_uri": f"s3://{bucket}/logs",
             "log_export_aws_access_key_id": access_key_id,
@@ -253,21 +289,14 @@ def write_hosts(hosts_path: str, bucket: str, region: str, creds) -> None:
             "log_export_aws_region": region,
         },
     )
-    ok(f"Wrote log_export_* into {hosts_path}")
-
-
-def print_inventory_snippet(bucket: str, region: str, creds) -> None:
-    section("Copy into ansible/hosts (host vars — the inventory is gitignored)")
+    os.chmod(hosts_path, 0o600)
+    ok(f"Wrote log_export_* into {hosts_path} (the secret key is not shown)")
     print(f"  log_export_s3_uri=s3://{bucket}/logs")
-    if creds is None:
-        print("  log_export_aws_access_key_id=<existing key on IAM user>")
-        print("  log_export_aws_secret_access_key=<existing secret on IAM user>")
-    else:
-        access_key_id, secret_access_key = creds
-        print(f"  log_export_aws_access_key_id={access_key_id}")
-        print(f"  log_export_aws_secret_access_key={secret_access_key}")
+    print(f"  log_export_aws_access_key_id={access_key_id}")
     print(f"  log_export_aws_region={region}")
 
+
+def print_next_steps() -> None:
     section("Then")
     print("  1. Re-run the site play: ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml")
     print("  2. First export: ssh <host> 'sudo systemctl start log-export.service'")
@@ -310,12 +339,12 @@ def parse_args(argv=None):
     parser.add_argument(
         "--write-hosts",
         action="store_true",
-        help="Write log_export_* directly into the inventory (default: print for manual paste)",
+        help="Accepted for older commands; the key is always written into the inventory, never printed",
     )
     parser.add_argument(
         "--hosts-path",
         default="ansible/hosts",
-        help="Inventory file to update with --write-hosts (default: ansible/hosts)",
+        help="Inventory file to update, relative to the server repo (default: ansible/hosts)",
     )
     return parser.parse_args(argv)
 
@@ -324,6 +353,14 @@ def main(argv=None) -> int:
     args = parse_args(argv)
     policy_name = args.policy_name or f"{args.iam_user}-policy"
     mode = "COMPLIANCE" if args.compliance else "GOVERNANCE"
+    root = server_root()
+    hosts_path = Path(args.hosts_path)
+    if not hosts_path.is_absolute():
+        hosts_path = root / hosts_path
+    if not hosts_path.is_file():
+        sys.exit(f"Not changed anything in AWS: {hosts_path} not found. "
+                 "Copy ansible/hosts.example to ansible/hosts and set the host first; "
+                 "the new key is written there and is not shown.")
 
     try:
         global boto3, ClientError
@@ -356,10 +393,10 @@ def main(argv=None) -> int:
     except ClientError as exc:
         sys.exit(f"AWS error: {exc}")
 
-    if args.write_hosts:
-        write_hosts(args.hosts_path, args.bucket, args.region, creds)
-    else:
-        print_inventory_snippet(args.bucket, args.region, creds)
+    write_hosts(hosts_path, args.bucket, args.region, creds)
+    if creds is not None and sops_ready(root):
+        seal_inventory(root, hosts_path)
+    print_next_steps()
 
     print(f"\n{GREEN}Done.{RESET}")
     return 0

@@ -1,31 +1,47 @@
 #!/usr/bin/env bash
-# set-app-secret.sh -- set one setting in an app's encrypted settings file,
+# set-app-secret.sh -- set one setting in a server's encrypted settings files,
 # without the value ever appearing on screen or in a command line.
 #
 #   printf '%s' "$TOKEN" | bash scripts/set-app-secret.sh <app> <KEY>
 #   bash scripts/set-app-secret.sh --prompt <app> <KEY>      (typed, not echoed)
-#   ... --backup <app> <KEY>    the app's backup settings instead
+#   ... --backup <service> <KEY>   a database's backup settings
+#   ... --root <KEY>               the root .env (DOMAIN, shared gateway values)
+#   ... --backup-config <KEY>      the shared restic settings (S3 keys, KEEP_*)
+#   ... --recovery <KEY>           the recovery set (the inventory, base64)
 #
 # Run from the server repo, on the laptop that holds the owner's age key. The
 # value is read from stdin (or typed at --prompt) and written to
-#   secrets/apps/<app>/.env.sops              (the app's .env), or
-#   secrets/backup/services/<app>.env.sops    (with --backup),
+#   secrets/apps/<app>/.env.sops                (an app; apps/<app>/ must exist)
+#   secrets/backup/services/<service>.env.sops  (--backup)
+#   secrets/.env.sops                           (--root)
+#   secrets/backup/config.env.sops              (--backup-config)
+#   secrets/recovery.sops                       (--recovery; never rendered)
 # replacing KEY if it is already there. A missing file is created, encrypted
-# to the recipients .sops.yaml names for that path. Commit the file and push;
-# the next deploy renders it, and compose recreates the app because its
+# to the recipients .sops.yaml names for that path. An app name with no
+# apps/<app>/ folder is refused, because nothing would render the file; a new
+# backup service needs its app folder too, or --create. Commit the file and
+# push; the next deploy renders it, and compose recreates the app because its
 # environment changed. See docs/16-working-on-a-server.md.
 set -euo pipefail
 
 usage() {
-  echo "usage: set-app-secret.sh [--backup] [--prompt] <app> <KEY>  (value on stdin)" >&2
+  {
+    echo "usage: set-app-secret.sh [--prompt] <app> <KEY>                 (value on stdin)"
+    echo "       set-app-secret.sh [--prompt] --backup [--create] <service> <KEY>"
+    echo "       set-app-secret.sh [--prompt] --root|--backup-config|--recovery <KEY>"
+  } >&2
   exit 2
 }
 
-backup=0 prompt=0
+backup=0 prompt=0 create=0 target=app
 args=()
 while (($#)); do
   case "$1" in
     --backup) backup=1 ;;
+    --create) create=1 ;;
+    --root) target=root ;;
+    --backup-config) target="backup-config" ;;
+    --recovery) target=recovery ;;
     -i|--prompt) prompt=1 ;;
     -h|--help) usage ;;
     -*) echo "set-app-secret: unknown option $1" >&2; usage ;;
@@ -33,20 +49,54 @@ while (($#)); do
   esac
   shift
 done
-((${#args[@]} == 2)) || usage
-app="${args[0]}" key="${args[1]}"
-
-[[ "$app" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "set-app-secret: '$app' is not an app name (lower case, digits and hyphens)" >&2; exit 2; }
+if [[ "$target" != app ]]; then
+  ((backup == 0)) || { echo "set-app-secret: --backup cannot be combined with --$target" >&2; usage; }
+  ((${#args[@]} == 1)) || usage
+  app="" key="${args[0]}"
+else
+  ((${#args[@]} == 2)) || usage
+  app="${args[0]}" key="${args[1]}"
+  [[ "$app" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "set-app-secret: '$app' is not an app name (lower case, digits and hyphens)" >&2; exit 2; }
+fi
 [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "set-app-secret: '$key' is not a setting name (upper case, digits and underscores)" >&2; exit 2; }
 command -v sops >/dev/null || { echo "set-app-secret: sops is not installed" >&2; exit 2; }
 
 root="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 cd "$root"
 [[ -f .sops.yaml ]] || { echo "set-app-secret: no .sops.yaml in $root; run this from a server repo that uses SOPS" >&2; exit 2; }
-if ((backup)); then
-  file="secrets/backup/services/$app.env.sops"
-else
-  file="secrets/apps/$app/.env.sops"
+case "$target" in
+  root) file="secrets/.env.sops" ;;
+  backup-config) file="secrets/backup/config.env.sops" ;;
+  recovery) file="secrets/recovery.sops" ;;
+  app)
+    if ((backup)); then
+      file="secrets/backup/services/$app.env.sops"
+    else
+      file="secrets/apps/$app/.env.sops"
+    fi
+    # A file nothing renders is a silent mistake ("root" for the root .env,
+    # a misspelt app). The app's folder must exist; a backup service may be
+    # new only when its app exists or --create says it is meant.
+    if [[ ! -f "$file" && ! -d "apps/$app" ]]; then
+      if ((backup == 0)); then
+        hint=""
+        [[ "$app" == root ]] && hint=" For the root .env (DOMAIN and the shared gateway values) use: set-app-secret.sh --root $key"
+        echo "set-app-secret: there is no apps/$app/ folder, so nothing would render secrets/apps/$app/.env.sops; check the app name.$hint" >&2
+        exit 2
+      elif ((create == 0)); then
+        echo "set-app-secret: there is no apps/$app/ folder and no $file yet. If '$app' is a new backup service on purpose, add --create." >&2
+        exit 2
+      fi
+    fi
+    ;;
+esac
+
+# A recipient still reading "<... public key>" means .sops.yaml has not been
+# filled in; sops would stop with a parse error that does not say so.
+placeholders="$(grep -v '^[[:space:]]*#' .sops.yaml | grep -Eo '<[a-z ]*public key>' | sort -u | tr '\n' ' ' || true)"
+if [[ -n "$placeholders" ]]; then
+  echo "set-app-secret: .sops.yaml still holds placeholder recipients: ${placeholders% }. Put the owner and recovery public keys in place of theirs (secrets/README.md). Delete a <server public key> entry until the server exists: provision.sh adds the server's key after bootstrap and re-encrypts every file to it." >&2
+  exit 2
 fi
 
 # Read the value. A terminal on stdin without --prompt would echo what is

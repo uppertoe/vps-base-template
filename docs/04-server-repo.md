@@ -21,11 +21,13 @@ use the HTTPS URL:
 git submodule add https://github.com/uppertoe/vps-base-template.git scaffold
 ```
 
-Then fill in:
+Then run `bash scripts/setup.sh`, which lists what to fill in and in what
+order: commit signing, the encryption keys in `.sops.yaml`, the inventory
+(`cp ansible/hosts.example ansible/hosts`), and the domain, which goes into
+the encrypted root settings rather than a plaintext `.env`:
 
 ```bash
-cp .env.example .env                   # set DOMAIN, ACME_EMAIL
-cp ansible/hosts.example ansible/hosts # set server IP
+printf '%s' example.org | bash scripts/set-app-secret.sh --root DOMAIN
 ```
 
 ## Structure
@@ -530,7 +532,8 @@ Where secrets live depends on whether the server has adopted SOPS
   `secrets/.env.sops` becomes `.env`, `secrets/apps/<app>/.env.sops` becomes
   `apps/<app>/.env`, and `secrets/backup/` holds the restic configuration.
   Change a secret with `bash scripts/set-app-secret.sh <app> <KEY>` on your
-  laptop ([16-working-on-a-server.md](16-working-on-a-server.md)), commit it
+  laptop (`--root <KEY>` for the root `.env`, `--backup-config <KEY>` for the
+  shared restic settings) ([16-working-on-a-server.md](16-working-on-a-server.md)), commit it
   signed and push; the next deploy, including the automatic one,
   renders the `.env` files on the box, and any edit made on the box is
   overwritten. Under the release tree there is no writable checkout at all.
@@ -559,10 +562,9 @@ See [03-provisioning-a-server.md](03-provisioning-a-server.md) for the full
 walkthrough. The short version from the server repo root:
 
 ```bash
-ansible-galaxy collection install -r scaffold/ansible/requirements.yml
-ansible-playbook -i ansible/hosts scaffold/ansible/bootstrap.yml
-ansible-playbook -i ansible/hosts scaffold/ansible/site-first-run.yml
-ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
+bash scripts/setup.sh                    # until every step is done
+scripts/provision.sh --dry-run myserver  # every stage previewed, every failed gate listed
+scripts/provision.sh myserver
 ```
 
 ## Local development

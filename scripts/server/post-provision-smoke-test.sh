@@ -376,6 +376,15 @@ header "Monitoring & Alerting"
 # host should not. WARN by default, FAIL under --strict.
 check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet vps-deadman.timer"
 check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
+# A receiver on an IP address is usually a monitor on a home or office line,
+# which pages a false outage whenever that line drops. Only the host part is
+# read back, never the URL (a ping URL can carry its token).
+deadman_host="$(remote "sudo sed -n 's#^DEADMAN_URL=[a-z]*://\\([^/?]*\\).*#\\1#p' /etc/vps-scaffold/notify.env" 2>/dev/null | head -1 | sed -E 's/.*@//; /^\[/!s/:[0-9]+$//; s/^\[([^]]*)\].*/\1/' || true)"
+if [[ "$deadman_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$deadman_host" == *:*:* ]]; then
+  warn "Dead-man receiver is an IP address ($deadman_host): a monitor on a home or office line pages false outages when that line drops; a hosted receiver such as healthchecks.io is recommended (docs/03-provisioning-a-server.md, Step 10)"
+elif [[ -n "$deadman_host" ]]; then
+  pass "Dead-man receiver is a named host ($deadman_host)"
+fi
 check_soft "Notify config present and locked down (600)" "sudo test -f /etc/vps-scaffold/notify.env && [[ \$(sudo stat -c '%a' /etc/vps-scaffold/notify.env) == '600' ]]"
 check_soft "Notify channel is configured (ntfy URL/token set)" "sudo grep -qE '^[[:space:]]*(NTFY_URL|NTFY_TOKEN)=.+' /etc/vps-scaffold/notify.env"
 # A dead-man receiver on a home line pages false outages whenever the home

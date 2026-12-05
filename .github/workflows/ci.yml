@@ -34,6 +34,7 @@ jobs:
           python3 -m py_compile ansible/roles/notify/files/audit-notify
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
+          python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -107,6 +108,13 @@ jobs:
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
           bash docker/tests/test-check-secrets-encrypted.sh
           bash docker/tests/test-set-app-secret.sh
+          python3 docker/tests/test_aws_setup_scripts.py
+
+      # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
+      # failed gate is listed at once and every stage is still previewed. After
+      # the secrets checks, which install the sops and age it requires.
+      - name: Provision preflight tests
+        run: bash docker/tests/test-provision-preflight.sh
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

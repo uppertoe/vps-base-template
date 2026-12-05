@@ -1,6 +1,26 @@
 # Prerequisites
 
-Everything you need on your local machine before provisioning a server.
+Everything you need on your local machine, and outside it, before
+provisioning a server. `bash scripts/setup.sh` in a server repo checks this
+list and gives the next action ([03-provisioning-a-server.md](03-provisioning-a-server.md)).
+
+## What a person sets up outside the laptop
+
+An assistant can do most of the work in the repository, but these need a
+person, an account or a payment:
+
+- **A GitHub organisation or account** that holds the private server repo.
+- **A domain** whose DNS records you can change.
+- **A VPS** at a provider in the region the server's data class allows
+  ([03](03-provisioning-a-server.md), Step 1). Decide the data class before
+  buying it.
+- **An AWS account** with an administrator profile on the laptop, for
+  backups, off-host logs and, if the sign-in gateway is used, email through
+  SES with production access.
+- **A hosted heartbeat monitor** for the dead-man's switch, such as a free
+  healthchecks.io check that alerts by email or phone.
+- **A password manager** for the recovery key and the signing key's
+  passphrase.
 
 ## 1. SSH key pair
 
@@ -102,10 +122,38 @@ pip3 install --user -r requirements.txt   # the pinned molecule, plugins and ans
 molecule --version
 ```
 
-## 7. Set up your local SSH config (optional but recommended)
+## 7. SOPS, age and the AWS client library
+
+The server's secrets are encrypted with SOPS and age
+([13-secrets.md](13-secrets.md)), and the AWS setup scripts use boto3:
+
+```bash
+brew install sops age
+pip3 install --user boto3
+```
+
+The GitHub CLI (`brew install gh`) is optional; `provision.sh` suggests a
+`gh` command that registers the server's deploy key.
+
+## 8. A signing key for commits
+
+Every commit to a server repo should be signed, because the server can be
+told to refuse one that is not. Signing uses a separate SSH key with a
+passphrase. In the server repo, run:
+
+```bash
+bash scripts/setup.sh signing
+```
+
+It makes `~/.ssh/git-signing` (you choose the passphrase), sets the repo to
+sign every commit with it, and prints the value the server's inventory needs
+later. Add the key to the agent once per session (`ssh-add
+~/.ssh/git-signing`), and add the public half on GitHub as a signing key.
+
+## 9. Set up your local SSH config
 
 Add an entry to `~/.ssh/config` for each server so you can `ssh myserver`
-instead of `ssh deploy@1.2.3.4`:
+instead of `ssh deploy@1.2.3.4`. `provision.sh` refuses to run without one:
 
 ```
 Host myserver

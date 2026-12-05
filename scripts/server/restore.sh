@@ -158,7 +158,9 @@ if remote_test 'test -d /opt/deploy/.git'; then
 else
   origin="$(git remote get-url origin 2>/dev/null || true)"
   [[ -n "$origin" ]] || die "no git 'origin' remote — cannot clone /opt/deploy"
-  run_box "git clone --recurse-submodules $origin /opt/deploy"
+  clone_url="$(github_ssh_url "$origin")"
+  ensure_deploy_key "$clone_url"
+  run_box "git clone --recurse-submodules $clone_url /opt/deploy"
 fi
 if [[ "$FROM_SOPS" == "1" ]]; then
   # The box renders its own env files from secrets/ at deploy, once they are
@@ -167,8 +169,7 @@ if [[ "$FROM_SOPS" == "1" ]]; then
     info "[dry-run] would re-key secrets/ to the new server key, commit, and wait for that commit on main"
   else
     rekey_secrets_to_box
-    git fetch -q origin main
-    if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+    if ! secrets_on_main "$SERVER_AGE_PUB"; then
       warn "the re-key commit is not on main yet. Push it (a PR if main is protected), merge, then re-run this same command; the stages so far skip."
       warn "  git push origin HEAD:restore/rekey-$NEW_IP"
       exit 2

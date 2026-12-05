@@ -132,6 +132,24 @@ for d, f in sorted(seen.items()):
                "scaffold rewrites it between plays, add it to the exclusions; if it should "
                "stay monitored, add it to MONITORED with the reason")
 
+# --- background job priority ----------------------------------------------
+# The hourly backup slowed pages on a single vCPU until it was capped
+# (IOWeight does nothing under mq-deadline, so the bandwidth caps are what
+# hold), and AIDE's scan did the same in the working day until it ran at
+# idle priority.
+backup_unit = ROLES / "backup" / "files" / "backup.service"
+unit = backup_unit.read_text()
+for line in ("Nice=19", "IOReadBandwidthMax=/ ", "IOWriteBandwidthMax=/ ", "MemoryHigh="):
+    if not re.search(r"^" + re.escape(line), unit, re.M):
+        problem(backup_unit, f"no '{line}...' line; the hourly backup must stay capped so it "
+                             "cannot slow the apps (restore the line)")
+aide_tasks = ROLES / "baseline-hardening" / "tasks" / "main.yml"
+tasks = aide_tasks.read_text()
+if len(re.findall(r"^\s*IOSchedulingClass=idle\s*$", tasks, re.M)) < 2 or \
+        len(re.findall(r"^\s*Nice=19\s*$", tasks, re.M)) < 2:
+    problem(aide_tasks, "the AIDE check and re-baseline drop-ins must both set Nice=19 and "
+                        "IOSchedulingClass=idle, so a scan cannot slow the apps")
+
 # --- audit rules ----------------------------------------------------------
 # A watch on a runtime socket under /run aborts augenrules at boot (the path
 # does not exist yet) and silently drops every later rule, the immutable flag

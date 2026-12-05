@@ -113,11 +113,17 @@ the server repo commit it applied in `/var/lib/vps-site-applied-repo`, and
    encrypt with `sops --encrypt --input-type dotenv --output-type dotenv`.
 3. Run `bash scripts/check-server-files.sh --fix` to add the
    `check-inventory.sh` and `site-play.sh` shims, then
-   `bash scripts/check-inventory.sh`, and commit.
+   `bash scripts/check-inventory.sh`, and commit. Push with `[skip ci]` in
+   the last commit's message so that no deploy starts yet. The box's
+   secrets renderer predates `secrets/host/` and refuses to deploy a commit
+   that carries it, so the deploy has to wait for the play in step 4.
 4. Run one site play by hand:
    `bash scripts/site-play.sh scaffold/ansible/site-quick.yml`. This installs
-   the role and records the inventory host; from the next deployed scaffold
-   on, the server applies the host layer itself.
+   the role and the new secrets renderer, and records the inventory host.
+   Then start the deploy (`sudo systemctl start auto-deploy.service` through
+   the admin alias, or `~/deploy` on a server in the default access mode)
+   and confirm that the box serves the new commit. From the next deployed
+   scaffold on, the server applies the host layer itself.
 5. To keep the host layer manual on a server, set `host_auto_apply: false`
    in its inventory before step 4.
 

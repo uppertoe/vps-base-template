@@ -57,11 +57,6 @@ jobs:
       - name: Route check tests
         run: bash docker/tests/test-check-routes.sh
 
-      # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
-      # failed gate is listed at once and every stage is still previewed.
-      - name: Provision preflight tests
-        run: bash docker/tests/test-provision-preflight.sh
-
       # Break-glass card roles against a base commit: an ordinary role must
       # not become a card role.
       - name: Card role history tests
@@ -114,6 +109,12 @@ jobs:
           bash docker/tests/test-check-secrets-encrypted.sh
           bash docker/tests/test-set-app-secret.sh
           python3 docker/tests/test_aws_setup_scripts.py
+
+      # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
+      # failed gate is listed at once and every stage is still previewed. After
+      # the secrets checks, which install the sops and age it requires.
+      - name: Provision preflight tests
+        run: bash docker/tests/test-provision-preflight.sh
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

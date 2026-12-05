@@ -350,11 +350,13 @@ check_data_class() {
 site_hosts() {
   local domain="$1" f=.generated/caddy/route-access.tsv
   [[ -f "$f" ]] || return 0
-  awk -F'\t' '!/^#/ && NF { print $1 }' "$f" | sort -u | while read -r h; do
+  # Sorted after the domain is filled in, in the C locale, so the order does
+  # not depend on the machine's locale.
+  awk -F'\t' '!/^#/ && NF { print $1 }' "$f" | while read -r h; do
     h="${h#*://}"; h="${h%%:*}"; h="${h//\{\$DOMAIN\}/$domain}"
     [[ "$h" == *'{'* || "$h" == *'*'* || -z "$h" ]] && continue
     printf '%s\n' "$h"
-  done
+  done | LC_ALL=C sort -u
 }
 
 # check_dns <domain> <ipv4> [ipv6] — every site host must answer with the

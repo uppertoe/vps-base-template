@@ -1,26 +1,53 @@
 ---
 title: How a change reaches a server
-summary: The path from a signed push to running containers, how root verifies and exports each release, how Renovate keeps images and the scaffold current, and why the host layer waits for a person.
+summary: The path from a signed push to running containers, how root verifies and exports each release, how Renovate keeps images and the scaffold current, and how the server applies its own host layer unless a person must act first.
 weight: 3
 lastmod: 2026-12-05
 ---
 
 ## Two lanes
 
-A change to a server travels by one of two lanes, and only one of them is
-automatic.
+A change to a server travels by one of two lanes. Both are automatic, and
+the host lane stops for a person when the change asks for one.
 
 | Lane | What travels by it | How it is applied |
 |---|---|---|
 | Compose and Caddy | App images, routes, encrypted settings, the Caddy base, the route renderer and the scaffold pointer itself | A push to the server repository's main branch deploys within a minute or two, through the release tree described below. |
-| The host | Hardening roles, timers, host scripts and the deploy wrapper | An operator runs the site play. Nothing on this lane is applied unattended. |
+| The host | Hardening roles, timers, host scripts and the deploy wrapper | The server runs the site play itself in a nightly window, from the release it is running, unless an upgrade note says a person must act first. |
 
-The host lane waits for a person because a role change can carry an action
-that only an operator can take, such as a new setting the inventory must
-supply or a one-way migration. The scaffold sends a "Host play due" alert
-when a deploy has moved the scaffold pointer past the version that the last
-site play applied, and repeats it weekly until the play has been run. The
-scaffold's `UPGRADING.md` records the actions that each change needs.
+Every entry in the scaffold's `UPGRADING.md` carries one line that says
+whether a server may apply it unattended: `Auto-apply: yes`, or
+`Auto-apply: no` followed by the action a person must take, such as a new
+setting the inventory must supply or a one-way migration. The scaffold's CI
+refuses an entry without that line, and refuses a change to the roles that
+adds no entry.
+
+Each night at 13:10 UTC, which is late evening in eastern Australia and
+clear of the backups, the security updates and the reboot window, the
+server compares the scaffold its last site play applied with the scaffold it
+has deployed. If they match, nothing happens. If they differ, the server
+reads the upgrade notes between the two. When any note says a person must
+act, the server sends one "Host play needs you" alert naming the actions,
+and waits. Otherwise it takes the lock that every site play takes, so that
+a play started from a laptop can never overlap it, and runs the play
+against itself from the verified release, first as a dry run and then for
+real. A failure raises one alert with the lines that failed, and the server
+does not try that scaffold again until a newer one is deployed or a person
+asks it to.
+
+The inventory the play needs lives in the server repository beside
+everything else: the ordinary settings in a tracked file, which CI checks
+for completeness and for anything that looks like a secret, and the secret
+ones encrypted with SOPS, as described under "Settings and secrets" below.
+The server decrypts them only for the length of the play.
+
+After each apply, and weekly, a conformance check compares the server with
+what the deployed scaffold says it should be running: each timer that
+should exist is installed, enabled and recent enough, the backups, their
+verification and the restore drill have run on time, and the host layer
+matches the deployed scaffold. The check is read from the deployed release,
+so it is always the current version even while the host layer is behind. A
+failure raises an alert, and the weekly digest carries the summary.
 
 ## From push to deploy
 
@@ -126,6 +153,13 @@ When Renovate moves the scaffold pointer, it also refreshes the files that
 every server carries from the scaffold, as [Starting a
 server](starting-a-server.md) explains, so the pull request arrives
 complete.
+
+The scaffold also publishes a dated release, such as `v2026.12.05`, each
+time CI passes on a commit that changes something a server uses. The
+release notes list the upgrade notes added since the last release, with the
+actions a person must take first. Servers follow the scaffold's main branch
+by default; a server that would rather move only from release to release
+can point Renovate at the release tags instead.
 
 ## What is trusted rather than checked
 

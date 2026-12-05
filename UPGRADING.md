@@ -42,6 +42,55 @@ layer (`ansible/`) without adding an entry.
 
 ---
 
+## 2026-12-05 — The server applies its own host layer; the inventory moves into the repo
+
+Auto-apply: no — move the inventory into `ansible/inventory.yml` and `secrets/host/vars.env.sops`, then run one site play by hand
+
+A release-tree server now applies the scaffold's host layer itself. Each
+night at 13:10 UTC, `vps-host-apply` compares the applied scaffold with the
+deployed one; when they differ and no entry in between says
+`Auto-apply: no`, it runs `site-quick.yml` against the box from the
+deployed release, first with `--check`, under a lock that every site play
+now takes. A flagged entry, a failure or a missing inventory sends one
+alert instead. `vps-conformance` checks the host against
+`ansible/host-expectations.tsv` after each apply and weekly. The scaffold
+also tags a dated release when CI passes on `main`. See docs/12.
+
+The site play now carries a new role, `host-apply`, which installs a pinned
+ansible-core in a root-owned venv, the lock helper, the apply and the
+conformance check. Both site plays take the site-play lock first, so a play
+fails to start while another holds it.
+
+**Operator actions.**
+
+1. Move the inventory into the server repo. Copy the host's variables from
+   `ansible/hosts` into `ansible/inventory.yml`
+   (`scaffold/ansible/inventory/inventory.example.yml` shows the shape), as
+   host variables, with `deploy_user_public_key` and
+   `deploy_admin_public_key` as the literal keys and `provision_data_class`
+   set.
+2. Move every secret variable (`notify_ntfy_token`, `notify_deadman_token`,
+   `log_export_aws_access_key_id`, `log_export_aws_secret_access_key` and
+   any other token or password) into `secrets/host/vars.env.sops`, one
+   `name=value` line each. Add a `.sops.yaml` rule for `secrets/host/` that
+   encrypts to the server key as well as the owner and recovery keys, then
+   encrypt with `sops --encrypt --input-type dotenv --output-type dotenv`.
+3. Run `bash scripts/check-server-files.sh --fix` to add the
+   `check-inventory.sh` and `site-play.sh` shims, then
+   `bash scripts/check-inventory.sh`, and commit.
+4. Run one site play by hand:
+   `bash scripts/site-play.sh scaffold/ansible/site-quick.yml`. This installs
+   the role and records the inventory host; from the next deployed scaffold
+   on, the server applies the host layer itself.
+5. To keep the host layer manual on a server, set `host_auto_apply: false`
+   in its inventory before step 4.
+
+`secrets/recovery.sops` still carries the old `ansible/hosts` for a rebuild.
+Refresh it once `ansible/inventory.yml` is in place, or leave it until
+`restore.sh` reads the tracked inventory.
+
+---
+
 ## 2026-12-05 — Stale assistant guidance fails the server-files check
 
 `check-server-files.sh` now reads a server's `CLAUDE.md` and `AGENTS.md` and

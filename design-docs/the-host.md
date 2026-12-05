@@ -89,7 +89,7 @@ cannot be delivered is kept on the server and sent again later.
 | Backups | A backup fails, a service has not been backed up recently, or the restore drill fails. |
 | Images | A daily scan finds a fixable critical vulnerability that has outlasted the grace period, or a newer first-party image has not reached the server. |
 | Deploys | A deploy fails, rolls back or applies a change. |
-| The scaffold | The host play is due, or the scaffold pointer is behind. |
+| The scaffold | The host play needs a person, the server's own host apply failed, the conformance check found a gap, or the scaffold pointer is behind. |
 | Crashes | The kernel crashed and the server rebooted itself. |
 
 A weekly digest summarises SSH abuse, bans, sudo use, new listening
@@ -106,6 +106,28 @@ memory reserved for the purpose keeps the kernel's last messages across that
 reboot, and the next boot archives them and ships them with the logs. A
 power cycle or a reset from the provider's side never preserves that
 memory, so such a stop still leaves no record on the server.
+
+## Keeping the host current
+
+The server applies the scaffold's host layer itself. Each night in a set
+window it runs the site play against itself from the verified release it is
+running, with a pinned copy of Ansible whose every file is checked against
+a recorded checksum. The play runs in a unit with its own memory ceiling
+and a low priority, so the apps keep the processor. It runs only when the
+deployed scaffold is newer than the one last applied, and only when no
+upgrade note between them asks a person to act first; otherwise one alert
+names what is waiting. The play takes the same lock as a play started from
+a laptop, so two plays never run at once. An owner who wants the host layer
+left to a person can turn this off for a server, or pause it with a hold
+file.
+
+A weekly conformance check, which also runs after each apply, asks the
+server whether every scheduled job the scaffold expects is installed,
+enabled and has run on time: backups within two hours, the backup
+verification within eight days, the restore drill within thirty-five days,
+and so on. The list of expectations is one file in the scaffold, and the
+scaffold's CI refuses a role that adds a scheduled job without adding it to
+that list.
 
 ## Audits
 

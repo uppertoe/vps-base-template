@@ -166,6 +166,29 @@ def main() -> int:
         check("SMTP_USERNAME=AKIASTUBKEYID" in got and "EMAIL_BACKEND=smtp" in got, "aws-ses-setup writes the email settings")
         check("production access: NO" in out, "aws-ses-setup reports a sandboxed account")
 
+    # A tracked inventory: the key goes into secrets/host/vars.env.sops, the
+    # bucket and region into ansible/inventory.yml, and ansible/hosts is left alone.
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        env = make_repo(root, sops=True)
+        (root / "ansible" / "hosts").unlink()
+        inv = root / "ansible" / "inventory.yml"
+        inv.write_text("all:\n  children:\n    servers:\n      hosts:\n        clinic:\n"
+                       "          ansible_host: 192.0.2.10\n          # Restricted mode.\n"
+                       "          ansible_user: admin\n          log_export_aws_region: us-east-1\n")
+        p = run("aws-logs-setup.py", ["--bucket", "l", "--iam-user", "w"], env)
+        check(p.returncode == 0, f"aws-logs-setup with a tracked inventory exits 0 ({p.stderr.strip()[-200:]})")
+        check(SECRET not in p.stdout + p.stderr, "aws-logs-setup (tracked) does not print the secret key")
+        got = plain(root, "secrets/host/vars.env.sops", env)
+        check(f"log_export_aws_secret_access_key={SECRET}" in got and "log_export_aws_access_key_id=AKIASTUBKEYID" in got,
+              "aws-logs-setup writes the key into secrets/host/vars.env.sops")
+        text = inv.read_text()
+        check(SECRET not in text and "AKIASTUBKEYID" not in text, "the tracked inventory holds no key")
+        check('log_export_s3_uri: "s3://l/logs"' in text and 'log_export_aws_region: "ap-southeast-2"' in text
+              and "us-east-1" not in text, "aws-logs-setup sets the bucket and replaces the region in the inventory")
+        check("# Restricted mode." in text, "the inventory's comments are kept")
+        check(not (root / "ansible" / "hosts").exists(), "no plaintext ansible/hosts is written")
+
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         env = make_repo(root, sops=False)

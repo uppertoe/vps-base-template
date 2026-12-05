@@ -8,6 +8,7 @@
 #   ... --root <KEY>               the root .env (DOMAIN, shared gateway values)
 #   ... --backup-config <KEY>      the shared restic settings (S3 keys, KEEP_*)
 #   ... --recovery <KEY>           the recovery set (the inventory, base64)
+#   ... --host <name>              a site-play variable (lower case, e.g. log_export_aws_secret_access_key)
 #
 # Run from the server repo, on the laptop that holds the owner's age key. The
 # value is read from stdin (or typed at --prompt) and written to
@@ -16,6 +17,7 @@
 #   secrets/.env.sops                           (--root)
 #   secrets/backup/config.env.sops              (--backup-config)
 #   secrets/recovery.sops                       (--recovery; never rendered)
+#   secrets/host/vars.env.sops                  (--host; read only by the site play, docs/12)
 # replacing KEY if it is already there. A missing file is created, encrypted
 # to the recipients .sops.yaml names for that path. An app name with no
 # apps/<app>/ folder is refused, because nothing would render the file; a new
@@ -29,6 +31,7 @@ usage() {
     echo "usage: set-app-secret.sh [--prompt] <app> <KEY>                 (value on stdin)"
     echo "       set-app-secret.sh [--prompt] --backup [--create] <service> <KEY>"
     echo "       set-app-secret.sh [--prompt] --root|--backup-config|--recovery <KEY>"
+    echo "       set-app-secret.sh [--prompt] --host <variable>"
   } >&2
   exit 2
 }
@@ -42,6 +45,7 @@ while (($#)); do
     --root) target=root ;;
     --backup-config) target="backup-config" ;;
     --recovery) target=recovery ;;
+    --host) target=host ;;
     -i|--prompt) prompt=1 ;;
     -h|--help) usage ;;
     -*) echo "set-app-secret: unknown option $1" >&2; usage ;;
@@ -58,7 +62,14 @@ else
   app="${args[0]}" key="${args[1]}"
   [[ "$app" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "set-app-secret: '$app' is not an app name (lower case, digits and hyphens)" >&2; exit 2; }
 fi
-[[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "set-app-secret: '$key' is not a setting name (upper case, digits and underscores)" >&2; exit 2; }
+if [[ "$target" == host ]]; then
+  # Site-play variables are Ansible names. ansible_* and vps_* would change how
+  # the play connects or the lock it holds, and vps-secrets-render refuses them.
+  [[ "$key" =~ ^[a-z][a-z0-9_]*$ ]] || { echo "set-app-secret: '$key' is not a site-play variable name (lower case, digits and underscores)" >&2; exit 2; }
+  [[ "$key" != ansible_* && "$key" != vps_* ]] || { echo "set-app-secret: '$key' may not be set from secrets/host/ (ansible_* and vps_* are refused)" >&2; exit 2; }
+else
+  [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "set-app-secret: '$key' is not a setting name (upper case, digits and underscores)" >&2; exit 2; }
+fi
 command -v sops >/dev/null || { echo "set-app-secret: sops is not installed" >&2; exit 2; }
 
 root="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
@@ -68,6 +79,7 @@ case "$target" in
   root) file="secrets/.env.sops" ;;
   backup-config) file="secrets/backup/config.env.sops" ;;
   recovery) file="secrets/recovery.sops" ;;
+  host) file="secrets/host/vars.env.sops" ;;
   app)
     if ((backup)); then
       file="secrets/backup/services/$app.env.sops"

@@ -71,6 +71,18 @@ run 'pw' --backup orphan RESTIC_PASSWORD >/dev/null && bad "a new backup service
 run 'pw' --backup --create orphan RESTIC_PASSWORD >/dev/null && ok "--create allows a new backup service" || bad "--create allows a new backup service"
 run 'x' --root submissions DOMAIN >/dev/null && bad "--root takes one name only" || ok "--root takes one name only"
 
+# A site-play variable for the host secrets file; connection and lock names
+# are refused.
+run 'tk_test' --host notify_ntfy_token >/dev/null
+[[ "$(plain secrets/host/vars.env.sops)" == "notify_ntfy_token=tk_test" ]] \
+  && ok "--host writes secrets/host/vars.env.sops" || bad "--host writes secrets/host/vars.env.sops"
+out="$(run 'x' --host ansible_user || true)"
+[[ "$out" == *"ansible_* and vps_* are refused"* ]] \
+  && ok "--host refuses an ansible_* name" || bad "--host refuses an ansible_* name: $out"
+out="$(run 'x' --host LOUD_NAME || true)"
+[[ "$out" == *"not a site-play variable name"* ]] \
+  && ok "--host refuses an upper-case name" || bad "--host refuses an upper-case name: $out"
+
 # A placeholder recipient is refused with a message that names it.
 cp "$repo/.sops.yaml" "$repo/.sops.yaml.real"
 printf 'creation_rules:\n  - path_regex: ^secrets/.*\\.sops$\n    age: <owner public key>,%s\n' "$pub" > "$repo/.sops.yaml"

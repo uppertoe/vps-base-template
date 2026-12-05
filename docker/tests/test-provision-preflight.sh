@@ -131,6 +131,10 @@ out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/s
 rc=0
 out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/missing" 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"--root-key: no file"* ]] && ok_ "--root-key refuses a missing file" || bad "--root-key refuses a missing file (rc $rc): $out"
+# A SOPS server's /etc/restic comes from the first deploy, so restore.sh
+# checks for it only after ./deploy (the drill stopped at stage 6 before).
+awk '/run_box .\.\/deploy./ { d=NR } /test -f \/etc\/restic\/config.env/ { c=NR } END { exit !(d && c && c > d) }' "$here/scripts/server/restore.sh" \
+  && ok_ "restore.sh checks /etc/restic only after the first deploy" || bad "restore.sh checks /etc/restic only after the first deploy"
 mv "$work/hosts.saved" "$repo/ansible/hosts"
 rm -f "$repo/ansible/inventory.yml"
 

@@ -139,7 +139,9 @@ box has no such file until you create it (step 4).
    and `/etc/restic/` from the laptop's `backup/config.env` +
    `backup/services/*.env` (the files decrypted in step 2). From the first
    deploy onward a SOPS server reinstalls `/etc/restic` from `secrets/backup/`
-   itself. Confirm the repo is reachable: `ssh <host> 'sudo restic … snapshots'`.
+   itself; on such a server the play installs restic and the units only, and
+   `/etc/restic` exists once the first deploy (step 6) has run. Confirm the
+   repository is reachable after that: `ssh <host> 'sudo restic … snapshots'`.
 6. Deploy the stack: `ssh <host> ./deploy`.
 7. Restore app data from restic into the named volumes where an app has a
    database (the backup role's restore path; the restore-drill unit exercises

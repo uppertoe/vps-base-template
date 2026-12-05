@@ -215,17 +215,21 @@ else
 fi
 
 # --- 6/10 backups (restic) -------------------------------------------------
-stage "6/10 Install restic + verify repo reachable"
+# On a SOPS server the backup role installs restic, the scripts and the
+# timers, but not /etc/restic: the first deploy renders it from
+# secrets/backup/ with the box's own key (docs/13). So the configuration is
+# checked after the deploy, not here.
+stage "6/10 Install restic and the backup units"
 ans ansible/backup.yml
-if [[ "$DRY_RUN" != "1" ]]; then
-  remote_test 'sudo test -f /etc/restic/config.env' \
-    || die "/etc/restic/config.env missing after backup.yml — cannot restore data."
-  ok "restic config installed"
-fi
 
 # --- 7/10 deploy the stack (Postgres must be up before data restore) -------
 stage "7/10 Deploy the stack (./deploy)"
 run_box './deploy'
+if [[ "$DRY_RUN" != "1" ]]; then
+  remote_test 'sudo test -f /etc/restic/config.env' \
+    || die "/etc/restic/config.env is missing after the deploy, so there is nothing to restore from. The deploy renders it from secrets/backup/config.env.sops; check that the file exists on main and that the deploy rendered the secrets."
+  ok "restic configuration in place"
+fi
 
 # --- 8/10 restore data from restic (disaster mode) -------------------------
 stage "8/10 Restore data from backups"

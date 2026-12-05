@@ -5,49 +5,73 @@
 # role and started by vps-host-apply.timer in the maintenance window. See
 # docs/12-applying-scaffold-updates.md.
 #
-#   vps-host-apply              the timer's run: apply if it may, else say why
+#   vps-host-apply              apply if it may, else say why (the timer's run)
 #   vps-host-apply --status     print one sentence on what will happen, and exit
-#   vps-host-apply --retry      run again on a scaffold whose apply failed
-#   vps-host-apply --notes-done run although UPGRADING.md flags an operator
-#                               action, once a person has carried it out
+#   vps-host-apply --retry      run again on a scaffold whose apply gave up
+#   vps-host-apply --notes-done run although a person was asked to act first,
+#                               once that person has done so
 #
-# What it does, in order:
+# Every run that may apply goes through vps-host-apply.service: run from a
+# shell, the command records its flags and starts the service, so the play's
+# units are always bound to the service (BindsTo) and its runtime directory.
+#
+# What the service does, in order:
 #   1. Exits quietly when the scaffold the last site play applied
 #      (/var/lib/vps-site-applied) is the one deployed (/opt/deploy/.release).
 #   2. Works only on the release tree (docs/15): the playbooks, the inventory
 #      and the expectations then come from a root-owned export of a verified
 #      commit. A checkout server needs a person.
-#   3. Reads the UPGRADING.md entries the deployed scaffold has and the
-#      applied one lacks. If any says "Auto-apply: no", sends one "Host play
-#      needs you" alert per deployed scaffold, naming the actions, and stops.
-#   4. Honours host_auto_apply (HOST_APPLY_ENABLED in
-#      /etc/vps-scaffold/host-apply.env) and the hold file
-#      /etc/vps/host-auto-apply.hold.
-#   5. Takes the site-play lock (vps-site-lock), decrypts the host play's
-#      secret variables into a root-only file under /run, and runs
-#      site-quick.yml with -c local from the release, as a transient unit
-#      with memory and CPU limits: first with --check, then for real.
-#   6. On success the play records the applied scaffold and re-baselines AIDE
-#      as any play does, and vps-conformance runs. On failure one alert
-#      carries the unit's last lines (with the secret values removed), and the
-#      apply is not retried until a newer scaffold is deployed or a person
-#      runs --retry.
+#   3. Asks a person (one "Host play needs you" alert per deployed scaffold)
+#      when any of these holds, unless the run is --notes-done:
+#        - an UPGRADING.md entry new since the applied scaffold says
+#          "Auto-apply: no", or the host layer changed with no new entry;
+#        - a changed scaffold file is listed in
+#          ansible/host-apply-needs-person.tsv (SSH, PAM, sudoers, accounts,
+#          Docker, the firewall);
+#        - ansible/inventory.yml or secrets/host/ changed in the server repo
+#          since the commit the last play applied;
+#        - the inventory fails scripts/check-inventory.sh;
+#        - the deployed scaffold does not descend from the applied one, or
+#          this is the first play.
+#   4. Honours host_auto_apply and /etc/vps/host-auto-apply.hold.
+#   5. Takes the site-play lock, decrypts the play's secret variables into
+#      its runtime directory, checks that SSH, Docker, admin's sudo and Caddy
+#      answer, and runs site-quick.yml with -c local from the release as a
+#      transient unit bound to this service: first --check, then for real.
+#      The play's output goes to a root-only log under
+#      /var/lib/vps-host-apply/logs, never to the journal, which leaves the
+#      host; the journal gets the recap and the unit's resource summary.
+#   6. After the real run, checks the same things again and alerts at urgent
+#      priority if any that answered before does not answer now. Then
+#      vps-conformance runs.
+#   7. On a failure, one alert names the failing tasks and their messages
+#      (secret values replaced). A failure is retried on the next two nights,
+#      then the apply goes quiet until a newer scaffold is deployed or someone
+#      runs --retry. A failure that looks transient (the dpkg lock, the
+#      network, or a check run alone) is retried for up to seven nights.
 set -euo pipefail
 umask 077
 
 CONF=/etc/vps-scaffold/host-apply.env
 HOLD=/etc/vps/host-auto-apply.hold
 STATE=/var/lib/vps-host-apply
+LOGS="$STATE/logs"
+FLAGS="$STATE/next-run-flags"
 APPLIED_FILE=/var/lib/vps-site-applied
+APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
 SCAFFOLD_GIT=/var/lib/vps-deploy/scaffold.git
+REPO_GIT=/var/lib/vps-deploy/repo.git
 # A link to the pinned Ansible in use, /usr/local/lib/vps-ansible/<pin hash>.
-# The play is run from the resolved directory, so a play that installs a new
+# The play runs from the resolved directory, so a play that installs a new
 # pin set switches the link without changing the files the running play uses.
 VENV_LINK=/usr/local/lib/vps-ansible/current
 NOTIFY=/usr/local/bin/vps-notify
 LOCK=/usr/local/sbin/vps-site-lock
 RENDER=/usr/local/sbin/vps-secrets-render
 CONFORMANCE=/usr/local/sbin/vps-conformance
+SERVICE=vps-host-apply.service
+MAX_FAILURES=3      # the night it failed, and two more
+MAX_TRANSIENT=7
 
 mode=run; retry=0; notes_done=0
 for a in "$@"; do
@@ -59,6 +83,22 @@ for a in "$@"; do
   esac
 done
 [[ "$(id -u)" -eq 0 ]] || { echo "vps-host-apply: must run as root" >&2; exit 1; }
+install -d -m 0700 "$STATE" "$LOGS"
+
+# From a shell: hand the run to the service, so the play is bound to it.
+if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
+  printf 'retry=%s notes_done=%s\n' "$retry" "$notes_done" > "$FLAGS"
+  started="$(date +%s)"
+  echo "vps-host-apply: starting $SERVICE; this waits for the play"
+  rc=0; systemctl start "$SERVICE" || rc=$?
+  journalctl -u "$SERVICE" --since "@$started" -o cat --no-pager | tail -n 40
+  exit "$rc"
+fi
+if [[ "$mode" == run && -f "$FLAGS" ]]; then
+  grep -q '^retry=1' "$FLAGS" && retry=1
+  grep -q 'notes_done=1' "$FLAGS" && notes_done=1
+  rm -f "$FLAGS"
+fi
 
 # Settings written by the role. Read as data, never sourced.
 setting() {
@@ -68,23 +108,29 @@ setting() {
 }
 ENABLED="$(setting HOST_APPLY_ENABLED true)"
 INV_HOST="$(setting HOST_APPLY_INVENTORY_HOST '')"
+ADMIN_USER="$(setting HOST_APPLY_ADMIN_USER admin)"
 WINDOW="$(setting HOST_APPLY_WINDOW 'the next maintenance window')"
 CHECK_FIRST="$(setting HOST_APPLY_CHECK_FIRST true)"
 MEM_HIGH="$(setting HOST_APPLY_MEMORY_HIGH 640M)"
 MEM_MAX="$(setting HOST_APPLY_MEMORY_MAX 900M)"
-RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX 3h)"
-[[ "$MEM_HIGH" =~ ^[0-9]+[KMG]$ && "$MEM_MAX" =~ ^[0-9]+[KMG]$ && "$RUNTIME_MAX" =~ ^[0-9]+(s|min|h)$ ]] \
-  || { echo "vps-host-apply: $CONF holds a malformed limit" >&2; exit 1; }
+SWAP_MAX="$(setting HOST_APPLY_MEMORY_SWAP_MAX 256M)"
+RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
+[[ "$MEM_HIGH" =~ ^[0-9]+[KMG]$ && "$MEM_MAX" =~ ^[0-9]+[KMG]$ && "$SWAP_MAX" =~ ^[0-9]+[KMG]$ \
+   && "$RUNTIME_MAX" =~ ^[0-9]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] \
+  || { echo "vps-host-apply: $CONF holds a malformed setting" >&2; exit 1; }
+# The lock outlives both plays (check and run) with a margin; the service's
+# TimeoutStartSec (role template) sits above this again.
+LOCK_MAX=$(( 2 * RUNTIME_MAX + 1800 ))
 
-install -d -m 0700 "$STATE"
-
-notify() { [[ -x "$NOTIFY" ]] && "$NOTIFY" "$@" || true; }
+notify() { if [[ -x "$NOTIFY" ]]; then "$NOTIFY" "$@" || true; fi; }
+hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
 
 # --- What is deployed, and what was applied -----------------------------------
 plan=""; reason=""; actions=""
-release=""; deployed=""; applied="none"
-
-hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
+release=""; deployed=""; deployed_repo=""
+applied="$(first_hex "$APPLIED_FILE" || true)"; applied="${applied:-none}"
+applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
 
 if [[ ! -L /opt/deploy ]]; then
   plan=person
@@ -96,31 +142,46 @@ else
     exit 1
   fi
   deployed="$(sed -n 's/^scaffold=//p' "$release/.release" 2>/dev/null | head -1)"
+  deployed_repo="$(sed -n 's/^commit=//p' "$release/.release" 2>/dev/null | head -1)"
   hex40 "$deployed" || { echo "vps-host-apply: $release/.release names no scaffold commit" >&2; exit 1; }
 fi
-a="$(head -c 64 "$APPLIED_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
-hex40 "$a" && applied="$a"
 
 if [[ -n "$deployed" && "$applied" == "$deployed" ]]; then
   [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
   exit 0
 fi
 
-workdir=""
+# The runtime directory (RuntimeDirectory=vps-host-apply, root 0700, removed
+# by systemd when the service stops) holds the secret variables; --status,
+# run from a shell, uses a private directory of its own.
 token=""
+if [[ -n "${RUNTIME_DIRECTORY:-}" ]]; then
+  workdir="$RUNTIME_DIRECTORY/work"
+  rm -rf -- "$workdir"; install -d -m 0700 "$workdir"
+else
+  workdir="$(mktemp -d /run/vps-host-apply-status.XXXXXX)"
+fi
 cleanup() {
-  [[ -n "$workdir" ]] && rm -rf -- "$workdir"
-  [[ -n "$token" ]] && "$LOCK" release --token "$token" >/dev/null 2>&1 || true
+  rm -rf -- "$workdir"
+  if [[ -n "$token" ]]; then "$LOCK" release --token "$token" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
 
-sgit() {
-  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-    GIT_NO_REPLACE_OBJECTS=1 git --git-dir="$SCAFFOLD_GIT" -c core.hooksPath=/dev/null "$@"
+rgit() {
+  env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_NO_REPLACE_OBJECTS=1 git -c core.hooksPath=/dev/null "$@"
 }
 
+# The failure record: "<scaffold> <failures> <transient failures>".
+f_sha=""; f_count=0; f_transient=0
+if [[ -f "$STATE/last-failed" ]]; then
+  read -r f_sha f_count f_transient < "$STATE/last-failed" || true
+fi
+if [[ "${f_sha:-}" != "$deployed" || ! "${f_count:-}" =~ ^[0-9]+$ || ! "${f_transient:-}" =~ ^[0-9]+$ ]]; then
+  f_count=0; f_transient=0
+fi
+
 if [[ -z "$plan" ]]; then
-  workdir="$(mktemp -d /run/vps-host-apply.XXXXXX)"
   if [[ "$ENABLED" != true ]]; then
     plan=disabled; reason="automatic host apply is off for this server (host_auto_apply)"
   elif [[ -e "$HOLD" ]]; then
@@ -131,28 +192,32 @@ if [[ -z "$plan" ]]; then
     plan=person; reason="the site play has not yet recorded which inventory host this server is"
   elif [[ ! -f "$release/ansible/inventory.yml" || -L "$release/ansible/inventory.yml" ]]; then
     plan=person; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
-  elif ! sgit merge-base --is-ancestor "$applied" "$deployed" 2>/dev/null; then
-    plan=person; reason="the deployed scaffold ${deployed:0:7} does not descend from the applied ${applied:0:7} (a rollback, or a commit root's mirror lacks)"
-  elif ! sgit show "$applied:UPGRADING.md" > "$workdir/old-notes.md" 2>/dev/null; then
-    plan=person; reason="the upgrade notes of the applied scaffold ${applied:0:7} could not be read"
-  elif ! python3 -I "$release/scaffold/scripts/upgrading-notes.py" new "$workdir/old-notes.md" "$release/scaffold/UPGRADING.md" \
-         > "$workdir/new-notes.json" 2>/dev/null; then
-    plan=person; reason="the deployed scaffold's UPGRADING.md does not classify every entry"
+  elif ! python3 -I "$release/scaffold/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
+         --applied "$applied" --deployed "$deployed" --scaffold "$release/scaffold" > "$workdir/plan.json" 2>/dev/null; then
+    plan=person; reason="the deployed scaffold's upgrade notes could not be read"
   else
-    actions="$(python3 -I - "$workdir/new-notes.json" <<'PY'
-import json, sys
-notes = json.load(open(sys.argv[1], encoding="utf-8"))
-for n in notes:
-    if not n["auto_apply"]:
-        print(f"- {n['heading'][:120]}: {n['action'][:300]}")
-PY
-)"
-    if [[ -n "$actions" && "$notes_done" -ne 1 ]]; then
-      plan=person; reason="UPGRADING.md asks a person to act before the play"
-    elif [[ "$retry" -ne 1 && "$(cat "$STATE/last-failed" 2>/dev/null || true)" == "$deployed" ]]; then
-      plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} failed; it is not retried until a newer scaffold is deployed or someone runs sudo vps-host-apply --retry"
+    reasons="$(python3 -I -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' "$workdir/plan.json")"
+    actions="$(python3 -I -c 'import json,sys; [print("- " + a) for a in json.load(open(sys.argv[1]))["actions"]]' "$workdir/plan.json")"
+    changed_inv=""
+    if [[ -z "$applied_repo" ]]; then
+      reasons="${reasons:+$reasons; }the server repo commit the last play applied is not recorded"
+    elif ! hex40 "$deployed_repo"; then
+      reasons="${reasons:+$reasons; }the release names no server repo commit"
+    elif ! changed_inv="$(rgit --git-dir="$REPO_GIT" diff --name-only "$applied_repo" "$deployed_repo" -- ansible/inventory.yml secrets/host 2>/dev/null)"; then
+      reasons="${reasons:+$reasons; }the server repo commit the last play applied (${applied_repo:0:7}) is not in root's mirror"
+    elif [[ -n "$changed_inv" ]]; then
+      reasons="${reasons:+$reasons; }the inventory or the host secrets changed since the last play ($(printf '%s' "$changed_inv" | paste -sd, -))"
+    fi
+    if [[ -z "$reasons" ]] && ! SERVER_ROOT="$release" bash "$release/scaffold/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
+      reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
+    fi
+    if [[ -n "$reasons" && "$notes_done" -ne 1 ]]; then
+      plan=person; reason="$reasons"
+    elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )); then
+      plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} failed on $((f_count + f_transient)) nights and has stopped trying; it starts again when a newer scaffold is deployed or someone runs sudo vps-host-apply --retry"
     else
       plan=auto
+      (( retry )) && { f_count=0; f_transient=0; }
     fi
   fi
 fi
@@ -177,7 +242,7 @@ case "$plan" in
 The upgrade notes ask for these actions first:
 $actions}
 
-Once the actions are done, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done" \
+Once that is dealt with, run the site play (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done" \
         default package
       printf '%s\n' "${deployed:-checkout}" > "$STATE/last-notice"
     fi
@@ -195,7 +260,7 @@ VENV="$(readlink -f "$VENV_LINK" 2>/dev/null || true)"
 [[ -x "$LOCK" && -x "$RENDER" ]] || { echo "vps-host-apply: the lock or render helper is missing" >&2; exit 1; }
 
 set +e
-out="$("$LOCK" acquire --owner "vps-host-apply" 2>&1)"; rc=$?
+out="$("$LOCK" acquire --owner "vps-host-apply" --release "$release" --max-seconds "$LOCK_MAX" 2>&1)"; rc=$?
 set -e
 if [[ $rc -eq 75 ]]; then
   echo "vps-host-apply: $out; trying again in the next window"
@@ -205,47 +270,92 @@ elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
   exit 1
 fi
 token="${out#acquired }"
+# With the lock held, nothing else can be using an older private directory.
+rm -rf /run/vps-host-apply-status.* 2>/dev/null || true
+# Keep the last twenty play logs.
+find "$LOGS" -maxdepth 1 -type f -name '*.log' -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n +21 | cut -d' ' -f2- \
+  | while IFS= read -r f; do rm -f -- "$f"; done
 
-run_started=""
+# Whether SSH, Docker, admin's sudo and Caddy answer: one "name ok|FAIL" line each.
+probe() {
+  local code
+  if sshd -t >/dev/null 2>&1; then echo "sshd-config ok"; else echo "sshd-config FAIL"; fi
+  if systemctl is-active --quiet ssh.service || systemctl is-active --quiet ssh.socket; then echo "ssh ok"; else echo "ssh FAIL"; fi
+  if systemctl is-active --quiet docker.service; then echo "docker ok"; else echo "docker FAIL"; fi
+  if timeout 20 runuser -u "$ADMIN_USER" -- sudo -n true >/dev/null 2>&1; then echo "admin-sudo ok"; else echo "admin-sudo FAIL"; fi
+  code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)"
+  if [[ -n "$code" && "$code" != 000 ]]; then echo "caddy ok"; else echo "caddy FAIL"; fi
+}
+probe > "$workdir/probe-before.txt"
+
+transient=0
 fail() {
-  local phase="$1" unit="$2" excerpt=""
-  printf '%s\n' "$deployed" > "$STATE/last-failed"
-  if [[ -n "$unit" ]]; then
-    # This run's lines only: the unit name is reused by every run.
-    journalctl -u "$unit" --since "@${run_started:-0}" -o cat --no-pager -n 600 > "$workdir/journal.txt" 2>/dev/null || true
-    # The lines that say what failed, with every secret value removed.
-    excerpt="$(python3 -I - "$workdir/journal.txt" "$workdir/vars.json" <<'PY'
+  local phase="$1" log="${2:-}" excerpt="" what
+  if [[ "$phase" == check ]]; then transient=1; fi
+  if [[ -n "$log" ]] && grep -qiE 'Could not get lock|dpkg frontend lock|Temporary failure in name resolution|Could not resolve host|Network is unreachable|Connection timed out|Failed to establish a new connection|Connection refused|timed out' "$log" 2>/dev/null; then
+    transient=1
+  fi
+  if (( transient )); then f_transient=$((f_transient + 1)); else f_count=$((f_count + 1)); fi
+  printf '%s %s %s\n' "$deployed" "$f_count" "$f_transient" > "$STATE/last-failed"
+  if [[ -n "$log" ]]; then
+    # The failing tasks' names and the msg of each fatal line, every secret
+    # value replaced. Nothing else from the log leaves the box.
+    excerpt="$(python3 -I - "$log" "$workdir/vars.yml" <<'PY'
 import json, re, sys
 try:
     lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
 except OSError:
     lines = []
+values = []
 try:
-    values = [v for v in json.load(open(sys.argv[2], encoding="utf-8")).values() if isinstance(v, str) and len(v) >= 4]
+    for l in open(sys.argv[2], encoding="ascii"):
+        m = re.match(r'^[a-z][a-z0-9_]*: !unsafe (".*")$', l.rstrip("\n"))
+        if m:
+            v = json.loads(m.group(1))
+            if len(v) >= 4:
+                values.append(v)
 except (OSError, ValueError):
-    values = []
-keep = [l for l in lines if re.match(r"^(TASK \[|fatal:|failed:|ERROR|\S+\s+: ok=)", l) or "FAILED" in l]
-out = []
-for l in keep[-14:]:
-    for v in sorted(values, key=len, reverse=True):
-        l = l.replace(v, "<secret>")
-    out.append(l[:300])
-print("\n".join(out))
+    pass
+out, task = [], ""
+for l in lines:
+    if l.startswith("TASK ["):
+        task = l.split("[", 1)[1].rsplit("]", 1)[0]
+    elif re.match(r"^(fatal|failed): \[", l):
+        msg = ""
+        body = l.split("=>", 1)[1].strip() if "=>" in l else ""
+        try:
+            msg = str(json.loads(body).get("msg", ""))
+        except (ValueError, AttributeError):
+            msg = ""
+        out.append(f"{task}: {msg}" if msg else task)
+    elif l.startswith("ERROR!"):
+        out.append(l)
+text = "\n".join(x[:300] for x in out[-8:])
+for v in sorted(values, key=len, reverse=True):
+    text = text.replace(v, "<secret>")
+print(text)
 PY
 )" || excerpt=""
   fi
+  if (( transient )); then
+    what="This looks transient, so it will try again in $WINDOW (up to $MAX_TRANSIENT nights)."
+  elif (( f_count < MAX_FAILURES )); then
+    what="It will try again in $WINDOW ($((MAX_FAILURES - f_count)) more night(s)) before it stops."
+  else
+    what="It has failed on $f_count nights and will not try again until a newer scaffold is deployed, or someone runs sudo vps-host-apply --retry once the cause is fixed."
+  fi
   notify "Host play failed" \
-"vps-host-apply could not apply scaffold ${deployed:0:7} (the host layer is still at ${applied:0:7}): the $phase failed.
+"vps-host-apply could not apply scaffold ${deployed:0:7}, so the host layer is still at ${applied:0:7}. The $phase failed.
 ${excerpt:+
 $excerpt
 }
-It will not try again until a newer scaffold is deployed. The full output is in journalctl -u ${unit:-vps-host-apply}. Once the cause is fixed, run sudo vps-host-apply --retry or the site play by hand." \
+$what The full output is in ${log:-the journal of $SERVICE} on the box (root only)." \
     high warning
-  echo "vps-host-apply: the $phase failed" >&2
+  echo "vps-host-apply: the $phase failed (see ${log:-above})" >&2
   exit 0
 }
 
-if ! "$RENDER" --repo "$release" --host-vars "$workdir/vars.json" >/dev/null 2>"$workdir/render.err"; then
+if ! "$RENDER" --repo "$release" --host-vars "$workdir/vars.yml" >/dev/null 2>"$workdir/render.err"; then
   cat "$workdir/render.err" >&2
   fail "decryption of the host play's secret variables" ""
 fi
@@ -254,16 +364,20 @@ slice_args=()
 systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
 
 run_play() {
-  local phase="$1" unit="vps-host-apply-$1"; shift
+  local phase="$1" unit="vps-host-apply-$1" log summary rc=0; shift
+  log="$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-${deployed:0:7}-$phase.log"
+  : > "$log"; chmod 0600 "$log"
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
-  run_started="$(date +%s)"
-  echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit)"
-  systemd-run --quiet --wait --collect --unit="$unit" \
+  echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit, output in $log)"
+  summary="$(systemd-run --wait --collect --unit="$unit" \
     --description="Site play from the deployed scaffold ($phase)" \
+    -p BindsTo="$SERVICE" \
     "${slice_args[@]}" \
-    -p MemoryHigh="$MEM_HIGH" -p MemoryMax="$MEM_MAX" -p RuntimeMaxSec="$RUNTIME_MAX" \
+    -p MemoryHigh="$MEM_HIGH" -p MemoryMax="$MEM_MAX" -p MemorySwapMax="$SWAP_MAX" \
+    -p OOMScoreAdjust=500 -p RuntimeMaxSec="$RUNTIME_MAX" \
     -p Nice=10 -p IOSchedulingClass=best-effort -p IOSchedulingPriority=7 \
     -p WorkingDirectory="$release" \
+    -p StandardOutput="append:$log" -p StandardError="append:$log" \
     --setenv=HOME=/root \
     --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     --setenv=PYTHONUNBUFFERED=1 \
@@ -277,10 +391,14 @@ run_play() {
     -- "$VENV/bin/ansible-playbook" \
       -i "$release/ansible/inventory.yml" -l "$INV_HOST" -c local \
       -e ansible_connection=local \
-      -e "@$workdir/vars.json" \
+      -e "@$workdir/vars.yml" \
       -e "vps_site_lock_token=$token" \
-      "$@" "$release/scaffold/ansible/site-quick.yml" \
-    || fail "$phase" "$unit.service"
+      "$@" "$release/scaffold/ansible/site-quick.yml" 2>&1)" || rc=$?
+  # The journal gets the recap and systemd's summary (run time, CPU, memory
+  # peak), never the play's own lines.
+  sed -n '/^PLAY RECAP/,$p' "$log" | head -n 5
+  printf '%s\n' "$summary" | grep -E 'Finished with result|Service runtime|CPU time|Memory peak|Memory swap peak' || true
+  if (( rc != 0 )); then fail "$phase" "$log"; fi
 }
 
 install -d -m 0700 "$workdir/tmp"
@@ -290,10 +408,25 @@ fi
 run_play run
 
 rm -f "$STATE/last-failed" "$STATE/last-notice"
-now_applied="$(head -c 64 "$APPLIED_FILE" 2>/dev/null | tr -d '[:space:]' || true)"
+
+probe > "$workdir/probe-after.txt"
+broken="$(awk 'NR == FNR { before[$1] = $2; next } $2 == "FAIL" && before[$1] == "ok" { print $1 }' \
+  "$workdir/probe-before.txt" "$workdir/probe-after.txt" | paste -sd, -)"
+still="$(awk '$2 == "FAIL" { print $1 }' "$workdir/probe-after.txt" | paste -sd, -)"
+if [[ -n "$broken" ]]; then
+  notify "Host play may have cut off access" \
+"vps-host-apply applied scaffold ${deployed:0:7}, and afterwards these checks fail that passed before the play: $broken.
+(sshd-config is sshd -t, ssh and docker are their units, admin-sudo is sudo -n as $ADMIN_USER, caddy is a request to 127.0.0.1.)
+Check now from a session you already have open, before it closes. The play's log is in $LOGS." \
+    urgent rotating_light
+elif [[ -n "$still" ]]; then
+  echo "vps-host-apply: these checks failed before the play as well as after it: $still"
+fi
+
+now_applied="$(first_hex "$APPLIED_FILE" || true)"
 if [[ "$now_applied" != "$deployed" ]]; then
   notify "Host play ran but recorded ${now_applied:0:7}" \
-"vps-host-apply ran site-quick.yml from scaffold ${deployed:0:7}, but the play recorded ${now_applied:-nothing} in $APPLIED_FILE. Check journalctl -u vps-host-apply-run." \
+"vps-host-apply ran site-quick.yml from scaffold ${deployed:0:7}, but the play recorded ${now_applied:-nothing} in $APPLIED_FILE. The play's log is in $LOGS." \
     high warning
   exit 0
 fi

@@ -21,10 +21,18 @@ host_apply_random_delay: 10min
 host_apply_window_text: "the next maintenance window (13:10 UTC)"
 # Run the play with --check first, and apply only when that passes.
 host_apply_check_first: true
-# Limits for the transient unit that runs the play on a ~2 GB host.
+# Limits for the transient unit that runs the play on a ~2 GB host. The
+# play's peak has not been measured on a server yet: each run writes systemd's
+# "Memory peak" line to the vps-host-apply journal, so lower these once a few
+# runs have shown it. OOMScoreAdjust=500 makes the play the kernel's first
+# choice over the apps if memory runs out.
 host_apply_memory_high: 640M
 host_apply_memory_max: 900M
-host_apply_runtime_max: 3h
+host_apply_memory_swap_max: 256M
+# Each play (the check and the real run) is stopped after this many seconds.
+# The site-play lock is held for twice this plus 30 minutes, and the service
+# waits twice this plus an hour, so the three always agree.
+host_apply_runtime_max_sec: 10800
 
 # The conformance check (vps-conformance): weekly, before the Monday digest
 # (08:05), and after each host apply.

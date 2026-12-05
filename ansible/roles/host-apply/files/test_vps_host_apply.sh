@@ -2,10 +2,12 @@
 # shellcheck disable=SC2015  # ok() cannot fail, so A && ok || bad is if-then-else here
 # Tests for vps-host-apply against a real systemd, with a stand-in for
 # ansible-playbook. It builds a fake release tree (/opt/deploy ->
-# /opt/deploy-releases/<commit>), root's scaffold mirror, a stub vps-notify
-# and a stub pinned Ansible, so run it only on a throwaway machine as root:
+# /opt/deploy-releases/<id>), root's scaffold and repo mirrors, a stub
+# vps-notify and a stub pinned Ansible, and installs vps-host-apply.service,
+# so run it only on a throwaway machine as root:
 #   sudo bash ansible/roles/host-apply/files/test_vps_host_apply.sh
-# Skips (exit 0) where there is no systemd, root, git or python3.
+# Skips (exit 0) where there is no systemd, root, git, curl or python3 with
+# PyYAML.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
@@ -13,9 +15,10 @@ if [[ "$(id -u)" -ne 0 ]]; then
   if command -v sudo >/dev/null && sudo -n true 2>/dev/null; then exec sudo bash "$0" "$@"; fi
   echo "test_vps_host_apply: skipped (needs root)"; exit 0
 fi
-for c in git python3 systemd-run; do
+for c in git python3 systemd-run curl; do
   command -v "$c" >/dev/null || { echo "test_vps_host_apply: skipped (no $c)"; exit 0; }
 done
+python3 -c 'import yaml' 2>/dev/null || { echo "test_vps_host_apply: skipped (no PyYAML)"; exit 0; }
 [[ -d /run/systemd/system ]] || { echo "test_vps_host_apply: skipped (no systemd)"; exit 0; }
 [[ ! -e /opt/deploy || -L /opt/deploy ]] || { echo "test_vps_host_apply: /opt/deploy is a real directory here; refusing"; exit 1; }
 
@@ -25,8 +28,8 @@ bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
 install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
 install -m 0755 "$HERE/vps-host-apply" /usr/local/sbin/vps-host-apply
-install -m 0755 "$ROOT/ansible/roles/deploy-user/files/vps-secrets-render" /usr/local/sbin/vps-secrets-render
 NOTES=/tmp/test-host-apply-notify.log
+PLAYLOG=/tmp/test-host-apply-play.log
 : > "$NOTES"
 cat > /usr/local/bin/vps-notify <<EOF
 #!/bin/bash
@@ -36,18 +39,30 @@ chmod 0755 /usr/local/bin/vps-notify
 mkdir -p /etc/vps-scaffold /etc/vps
 cat > /etc/vps-scaffold/host-apply.env <<'EOF'
 HOST_APPLY_ENABLED=true
-HOST_APPLY_INVENTORY_HOST=testhost
+HOST_APPLY_INVENTORY_HOST=myserver
 HOST_APPLY_WINDOW=the test window
 HOST_APPLY_CHECK_FIRST=true
 HOST_APPLY_MEMORY_HIGH=256M
 HOST_APPLY_MEMORY_MAX=512M
-HOST_APPLY_RUNTIME_MAX=10min
+HOST_APPLY_MEMORY_SWAP_MAX=64M
+HOST_APPLY_RUNTIME_MAX_SEC=600
+HOST_APPLY_ADMIN_USER=admin
 EOF
+cat > /etc/systemd/system/vps-host-apply.service <<'EOF'
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vps-host-apply
+Environment=VPS_HOST_APPLY_SERVICE=1
+RuntimeDirectory=vps-host-apply
+RuntimeDirectoryMode=0700
+TimeoutStartSec=1800
+EOF
+systemctl daemon-reload
 
 # The stand-in Ansible: logs its arguments, checks the secret variables file,
-# and on a real run records the scaffold of the release it was given, as the
-# play's post_task does. STUB_FAIL makes the real run fail with a secret in
-# its output.
+# and on a real run records the commits of the release it was given, as the
+# play's post_tasks do. /etc/vps/stub-fail makes the real run fail with a
+# secret in its message; /etc/vps/stub-break stops the stand-in web server.
 VENV=/usr/local/lib/vps-ansible/abcdef012345
 mkdir -p "$VENV/bin"
 cat > "$VENV/bin/ansible-playbook" <<'EOF'
@@ -63,129 +78,181 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
-grep -q 's3cretvalue' "$vars" || { echo "secret variable missing"; exit 3; }
-echo "TASK [demo] ****"
+grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
+echo "TASK [demo task] ****"
+echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
-  echo "fatal: [testhost]: FAILED! => {\"msg\": \"token s3cretvalue refused\"}"
+  echo "fatal: [myserver]: FAILED! => {\"changed\": false, \"msg\": \"token s3cretvalue refused\", \"other\": \"s3cretvalue\"}"
   exit 2
 fi
+echo "PLAY RECAP ****"
+echo "myserver : ok=1 changed=0 failed=0"
 [[ $check -eq 1 ]] && exit 0
+[[ -e /etc/vps/stub-break ]] && pkill -f 'http.server 80' || true
 rel="$(dirname "$(dirname "$(dirname "$play")")")"
 sed -n 's/^scaffold=//p' "$rel/.release" > /var/lib/vps-site-applied
+sed -n 's/^commit=//p' "$rel/.release" > /var/lib/vps-site-applied-repo
 EOF
 chmod 0755 "$VENV/bin/ansible-playbook"
 ln -sfn "$VENV" /usr/local/lib/vps-ansible/current
 
-# Root's scaffold mirror with three commits: c1, c2 (an Auto-apply: yes
-# entry) and c3 (an Auto-apply: no entry).
-work="$(mktemp -d)"
-git -C "$work" init -q -b main
-git -C "$work" config user.email t@example.invalid
-git -C "$work" config user.name t
-mkdir -p "$work/scripts" "$work/ansible"
-cp "$ROOT/scripts/upgrading-notes.py" "$work/scripts/"
-echo "# stub" > "$work/ansible/site-quick.yml"
-printf '# U\n\n## 2026-01-01 — One\n\nAuto-apply: yes\n' > "$work/UPGRADING.md"
-git -C "$work" add -A; git -C "$work" commit -qm c1; c1="$(git -C "$work" rev-parse HEAD)"
-printf '# U\n\n## 2026-01-02 — Two\n\nAuto-apply: yes\n\n## 2026-01-01 — One\n\nAuto-apply: yes\n' > "$work/UPGRADING.md"
-git -C "$work" commit -qam c2; c2="$(git -C "$work" rev-parse HEAD)"
-printf '# U\n\n## 2026-01-03 — Three\n\nAuto-apply: no — rotate the widget key\n\n## 2026-01-02 — Two\n\nAuto-apply: yes\n\n## 2026-01-01 — One\n\nAuto-apply: yes\n' > "$work/UPGRADING.md"
-git -C "$work" commit -qam c3; c3="$(git -C "$work" rev-parse HEAD)"
-rm -rf /var/lib/vps-deploy/scaffold.git
-mkdir -p /var/lib/vps-deploy
-git clone -q --bare "$work" /var/lib/vps-deploy/scaffold.git
-
-# A release whose scaffold is $1. The secret variables are plaintext here
-# because the test has no sops: the renderer is pointed at a stand-in.
-release_for() {
-  local sc="$1" id rel
-  id="$(printf '%s' "$sc" | sha1sum | cut -c1-40)"
-  rel="/opt/deploy-releases/$id"
-  rm -rf "$rel"; mkdir -p "$rel/scaffold" "$rel/ansible"
-  git -C "$work" archive "$sc" | tar -x -C "$rel/scaffold"
-  printf 'commit=%s\nscaffold=%s\n' "$id" "$sc" > "$rel/.release"
-  echo "all: {hosts: {testhost: {}}}" > "$rel/ansible/inventory.yml"
-  ln -sfn "$rel" /opt/deploy
-}
-# vps-secrets-render needs sops; give the host-vars path a stand-in renderer
-# that writes the file the real one would.
-mv /usr/local/sbin/vps-secrets-render /usr/local/sbin/vps-secrets-render.real
+# A stand-in renderer that writes what vps-secrets-render --host-vars would.
+if [[ -f /usr/local/sbin/vps-secrets-render ]]; then
+  cp -p /usr/local/sbin/vps-secrets-render /usr/local/sbin/vps-secrets-render.real
+fi
 cat > /usr/local/sbin/vps-secrets-render <<'EOF'
 #!/usr/bin/python3 -I
-import json, os, sys
+import os, sys
 out = sys.argv[sys.argv.index("--host-vars") + 1]
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-os.write(fd, json.dumps({"notify_ntfy_token": "s3cretvalue"}).encode())
+os.write(fd, b'notify_ntfy_token: !unsafe "s3cretvalue"\n')
 os.close(fd)
 EOF
 chmod 0755 /usr/local/sbin/vps-secrets-render
+
+H=$'# U\n\n---\n\n'
+scaf="$(mktemp -d)"; repo="$(mktemp -d)"
 cleanup() {
-  mv -f /usr/local/sbin/vps-secrets-render.real /usr/local/sbin/vps-secrets-render 2>/dev/null || true
-  rm -rf "$work"
+  if [[ -f /usr/local/sbin/vps-secrets-render.real ]]; then
+    mv -f /usr/local/sbin/vps-secrets-render.real /usr/local/sbin/vps-secrets-render
+  fi
+  rm -rf "$scaf" "$repo"
+  pkill -f 'http.server 80' 2>/dev/null || true
   /usr/local/sbin/vps-site-lock release --force >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-H=/usr/local/sbin/vps-host-apply
-rm -rf /var/lib/vps-host-apply /etc/vps/host-auto-apply.hold /etc/vps/stub-fail
-: > /tmp/test-host-apply-play.log
+g() { git -C "$1" "${@:2}"; }
+for d in "$scaf" "$repo"; do
+  g "$d" init -q -b main; g "$d" config user.email t@example.invalid; g "$d" config user.name t
+done
+commit() { g "$1" add -A; g "$1" commit -qm "$2"; g "$1" rev-parse HEAD; }
 
-# 1. Applied c1, deployed c2 (an Auto-apply: yes entry): applies.
-release_for "$c2"; echo "$c1" > /var/lib/vps-site-applied
-[[ "$($H --status)" == *"apply the host layer itself in the test window"* ]] && ok || bad "status before an automatic apply: $($H --status)"
-$H >/dev/null 2>&1 && ok || bad "the apply exited non-zero"
-[[ "$(cat /var/lib/vps-site-applied)" == "$c2" ]] && ok || bad "the applied scaffold was not recorded"
-[[ "$(grep -c '^ARGS' /tmp/test-host-apply-play.log)" -eq 2 ]] && grep -q -- '--check' /tmp/test-host-apply-play.log && ok || bad "expected a check run and a real run"
-grep -q -- '-c local' /tmp/test-host-apply-play.log && grep -q -- "-l testhost" /tmp/test-host-apply-play.log && ok || bad "the play was not run locally for the inventory host"
+# The scaffold: the real notes parser, inventory check and needs-person list.
+mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks"
+cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
+cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
+cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
+echo "# stub" > "$scaf/ansible/site-quick.yml"
+echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
+echo "---" > "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"
+note() { printf '%s' "$H" > "$scaf/UPGRADING.md"; for e in "$@"; do printf '%s\n\n' "$e" >> "$scaf/UPGRADING.md"; done; }
+N1=$'## 2026-01-01 — One\n\nAuto-apply: yes'
+N2=$'## 2026-01-02 — Two\n\nAuto-apply: yes'
+N3=$'## 2026-01-03 — Three\n\nAuto-apply: no — rotate the widget key'
+N4=$'## 2026-01-04 — Four\n\nAuto-apply: yes'
+note "$N1"; c1="$(commit "$scaf" c1)"
+echo "# c2" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N2" "$N1"; c2="$(commit "$scaf" c2)"
+note "$N3" "$N2" "$N1"; c3="$(commit "$scaf" c3)"
+echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"; c4="$(commit "$scaf" c4)"
+echo "# ssh" >> "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"; note "$N4" "$N3" "$N2" "$N1"; c5="$(commit "$scaf" c5)"
+rm -rf /var/lib/vps-deploy/scaffold.git /var/lib/vps-deploy/repo.git; mkdir -p /var/lib/vps-deploy
+git clone -q --bare "$scaf" /var/lib/vps-deploy/scaffold.git
+
+# The server repo: the example inventory, then a change to it.
+mkdir -p "$repo/ansible" "$repo/secrets/host"
+cp "$ROOT/ansible/inventory/inventory.example.yml" "$repo/ansible/inventory.yml"
+printf 'notify_ntfy_token=ENC[x]\nlog_export_aws_access_key_id=ENC[x]\nlog_export_aws_secret_access_key=ENC[x]\nsops_mac=ENC[x]\n' > "$repo/secrets/host/vars.env.sops"
+echo "# docs" > "$repo/README.md"; r1="$(commit "$repo" r1)"
+echo "# docs 2" >> "$repo/README.md"; r2="$(commit "$repo" r2)"
+sed -i 's/provision_data_class: personal/provision_data_class: health/' "$repo/ansible/inventory.yml"; r3="$(commit "$repo" r3)"
+git clone -q --bare "$repo" /var/lib/vps-deploy/repo.git
+
+# A release of scaffold $1 and repo commit $2.
+release_for() {
+  local sc="$1" rc="$2" id rel
+  id="$(printf '%s %s' "$sc" "$rc" | sha1sum | cut -c1-40)"
+  rel="/opt/deploy-releases/$id"
+  rm -rf "$rel"; mkdir -p "$rel/scaffold"
+  git -C "$repo" archive "$rc" | tar -x -C "$rel"
+  git -C "$scaf" archive "$sc" | tar -x -C "$rel/scaffold"
+  printf 'commit=%s\nscaffold=%s\n' "$rc" "$sc" > "$rel/.release"
+  ln -sfn "$rel" /opt/deploy
+}
+applied() { echo "$1" > /var/lib/vps-site-applied; echo "$2" > /var/lib/vps-site-applied-repo; }
+HA=/usr/local/sbin/vps-host-apply
+run() { "$HA" "$@" >/dev/null 2>&1 || true; }
+plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
+reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/host-auto-apply.hold; }
+journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -q -- "$1"; }
+
+# 1. A classified-yes change: check run, real run, records both commits.
+reset; release_for "$c2" "$r2"; applied "$c1" "$r1"
+[[ "$($HA --status)" == *"apply the host layer itself in the test window"* ]] && ok || bad "status before an automatic apply: $($HA --status)"
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c2" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && ok || bad "the applied commits were not recorded"
+[[ "$(plays)" -eq 2 ]] && grep -q -- '--check' "$PLAYLOG" && ok || bad "expected a check run and a real run"
+grep -q -- '-c local' "$PLAYLOG" && grep -q -- '-l myserver' "$PLAYLOG" && ok || bad "the play was not run locally for the inventory host"
 grep -q "Host layer applied" "$NOTES" && ok || bad "no 'applied' notice"
-ls /run/vps-host-apply.* >/dev/null 2>&1 && bad "the secret variables directory was left in /run" || ok
+[[ ! -e /run/vps-host-apply ]] && ok || bad "the runtime directory outlived the service"
 [[ "$(/usr/local/sbin/vps-site-lock status)" == free ]] && ok || bad "the lock was not released"
+journal_has s3cretvalue && bad "a secret reached the journal" || ok
+journal_has 'PLAY RECAP' && ok || bad "the recap is not in the journal"
+ls /var/lib/vps-host-apply/logs/*-run.log >/dev/null 2>&1 && [[ "$(stat -c %a /var/lib/vps-host-apply/logs)" == 700 ]] && ok || bad "no root-only play log"
 
 # 2. Nothing to do: quiet.
-: > "$NOTES"; : > /tmp/test-host-apply-play.log
-out="$($H 2>&1)"; [[ -z "$out" && ! -s "$NOTES" && ! -s /tmp/test-host-apply-play.log ]] && ok || bad "a current host should be quiet: $out"
+reset; run
+[[ ! -s "$NOTES" && ! -s "$PLAYLOG" ]] && ok || bad "a current host should be quiet"
 
-# 3. Deployed c3 (an Auto-apply: no entry): one alert naming the action, no play.
-release_for "$c3"
-$H >/dev/null 2>&1 || true
+# 3. An Auto-apply: no entry: one alert naming the action, no play, no repeat.
+reset; release_for "$c3" "$r2"; applied "$c2" "$r2"
+run; run
 grep -q "Host play needs you" "$NOTES" && grep -q "rotate the widget key" "$NOTES" && ok || bad "no 'needs you' alert naming the action"
-[[ ! -s /tmp/test-host-apply-play.log ]] && ok || bad "the play ran despite a flagged entry"
-n="$(grep -c 'Host play needs you' "$NOTES")"; $H >/dev/null 2>&1 || true
-[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq "$n" ]] && ok || bad "the 'needs you' alert was repeated for the same scaffold"
+[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && ok || bad "the 'needs you' alert was repeated for the same scaffold"
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran despite a flagged entry"
 
-# 4. A hold stops even a --notes-done run.
-touch /etc/vps/host-auto-apply.hold
-$H --notes-done >/dev/null 2>&1 || true
-[[ ! -s /tmp/test-host-apply-play.log ]] && ok || bad "the play ran despite the hold"
-rm -f /etc/vps/host-auto-apply.hold
+# 4. A host-layer change with no new note needs a person.
+reset; release_for "$c4" "$r2"; applied "$c3" "$r2"
+[[ "$($HA --status)" == *"no new upgrade note"* ]] && ok || bad "a silent host change should need a person: $($HA --status)"
 
-# 5. A failure: one alert with the secret removed, then no retry until --retry.
-touch /etc/vps/stub-fail; : > "$NOTES"
-$H --notes-done >/dev/null 2>&1 || true
-grep -q "Host play failed" "$NOTES" && ok || bad "no 'failed' alert"
+# 5. A listed path (SSH) needs a person whatever the notes say.
+reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+[[ "$($HA --status)" == *"SSH daemon settings"* ]] && ok || bad "an SSH change should need a person: $($HA --status)"
+
+# 6. A changed inventory needs a person; --notes-done applies it.
+reset; release_for "$c2" "$r3"; applied "$c1" "$r2"
+[[ "$($HA --status)" == *"inventory or the host secrets changed"* ]] && ok || bad "an inventory change should need a person: $($HA --status)"
+run --notes-done
+[[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" ]] && ok || bad "--notes-done did not apply"
+
+# 7. A hold stops even a --notes-done run.
+reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/host-auto-apply.hold
+run --notes-done
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran despite the hold"
+
+# 8. A failure: one alert with the task and message, never the secret; two
+#    more nights, then quiet until --retry.
+reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/stub-fail
+run
+grep -q "Host play failed" "$NOTES" && grep -q "demo task: token <secret> refused" "$NOTES" && ok || bad "the failure alert lacks the task and its message"
 grep -q "s3cretvalue" "$NOTES" && bad "the failure alert carried the secret value" || ok
-grep -q "<secret>" "$NOTES" && ok || bad "the failure alert did not show the redacted line"
-: > /tmp/test-host-apply-play.log
-$H --notes-done >/dev/null 2>&1 || true
-[[ ! -s /tmp/test-host-apply-play.log ]] && ok || bad "a failed scaffold was retried without --retry"
+journal_has s3cretvalue && bad "a failure put a secret in the journal" || ok
+run; run; : > "$PLAYLOG"; run
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the apply kept trying after three failed nights"
+[[ "$($HA --status)" == *"stopped trying"* ]] && ok || bad "status after giving up: $($HA --status)"
 rm -f /etc/vps/stub-fail
-$H --notes-done --retry >/dev/null 2>&1 || true
-[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "--retry did not apply"
+run --retry
+[[ "$(cat /var/lib/vps-site-applied)" == "$c2" ]] && ok || bad "--retry did not apply"
 
-# 6. Another play holds the lock: the apply waits for the next window.
-release_for "$c2"; echo "$c1" > /var/lib/vps-site-applied; : > /tmp/test-host-apply-play.log
+# 9. Another play holds the lock: the apply waits for the next window.
+reset; release_for "$c2" "$r2"; applied "$c1" "$r2"
 tok="$(/usr/local/sbin/vps-site-lock acquire --owner "a laptop play")"
-out="$($H 2>&1)" || true
-[[ "$out" == *"a laptop play"* && ! -s /tmp/test-host-apply-play.log ]] && ok || bad "the apply did not yield to a held lock: $out"
+run
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the apply did not yield to a held lock"
 /usr/local/sbin/vps-site-lock release --token "${tok#acquired }" >/dev/null
 
-# 7. A deployed scaffold that does not descend from the applied one needs a person.
-release_for "$c1"; echo "$c2" > /var/lib/vps-site-applied
-[[ "$($H --status)" == *"does not descend"* ]] && ok || bad "a rollback should need a person: $($H --status)"
+# 10. Something that answered before the play and not after: an urgent alert.
+reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/stub-break
+(cd /tmp && exec python3 -m http.server 80 --bind 127.0.0.1 >/dev/null 2>&1) &
+for _ in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1/ && break; sleep 0.1; done
+run
+grep -q "may have cut off access" "$NOTES" && grep -q "caddy" "$NOTES" && ok || bad "no alert when a check failed after the play"
 
-# 8. A checkout server needs a person.
+# 11. A rollback and a checkout server need a person.
+reset; release_for "$c1" "$r2"; applied "$c2" "$r2"
+[[ "$($HA --status)" == *"does not descend"* ]] && ok || bad "a rollback should need a person: $($HA --status)"
 rm -f /opt/deploy; mkdir -p /opt/deploy
-[[ "$($H --status)" == *"checkout"* ]] && ok || bad "a checkout server should need a person"
+[[ "$($HA --status)" == *"checkout"* ]] && ok || bad "a checkout server should need a person"
 rmdir /opt/deploy
 
 echo "vps-host-apply tests: $pass passed, $fail failed"

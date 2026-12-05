@@ -96,7 +96,7 @@ jobs:
             safe="$(echo "$img" | tr '/:@' '___')"
             short="${img%@*}"
             if docker run --rm -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
-                -v "$PWD/reports/container-security:/out" aquasec/trivy:latest@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image \
+                -v "$PWD/reports/container-security:/out" aquasec/trivy:latest@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image \
                 --severity HIGH,CRITICAL --no-progress --format json \
                 --output "/out/trivy-${safe}.json" "$img"; then
               jq -r --arg img "$short" '[.Results[]?.Vulnerabilities[]?] | unique_by(.VulnerabilityID + .PkgName) as $v
@@ -115,7 +115,7 @@ jobs:
         if: steps.gate.outputs.scan == 'true'
         run: |
           docker run --rm -v "$PWD/apps:/path" -v "$PWD/reports/container-security:/out" \
-            checkmarx/kics:latest@sha256:49ccc54b6ae7f5d5fc95e96f8f95c18c57f3bba047ab611a03d80792bdff6757 scan -p /path --type DockerCompose \
+            checkmarx/kics:latest@sha256:3a4b37f6dc3e76b0169130e670f439f6d58e3a297734ff9ce1ceac5430634120 scan -p /path --type DockerCompose \
             --exclude-queries 8c978947-0ff6-485c-b0c2-0bfca6026466,bc2908f3-f73c-40a9-8793-c1b7d5544f79,451d79dc-0588-476a-ad03-3c7f0320abb3,ce76b7d0-9e77-464d-b86f-c5c48e03e22d \
             --report-formats json --output-name kics-apps -o /out --fail-on high
 

@@ -4,10 +4,15 @@
 # =============================================================================
 #
 # Installed by the vuln-scan Ansible role and run daily by vuln-scan.timer.
-# Same scan model as ansible/audit-vuln.yml, but on-host and scheduled: dated
-# reports accumulate under $STATE_DIR as patch-SLA evidence, and a fixable
-# CRITICAL that has outstayed the self-heal grace window pushes an urgent
-# alert via vps-notify (no-op until configured).
+# ansible/audit-vuln.yml runs this same script, with its own state directory,
+# and fetches the reports. Dated reports accumulate under $STATE_DIR as
+# patch-SLA evidence, and a fixable CRITICAL that has outstayed the self-heal
+# grace window pushes an urgent alert via vps-notify (no-op until configured).
+#
+# Each image is scanned once, to JSON, by a Trivy container that has the
+# Docker socket (it reads the image through it). The human-readable table is
+# then made from that JSON by `trivy convert` in a second container with no
+# socket and no network, so the scan's cost is not paid twice.
 #
 # Images are scanned BY IMAGE ID, not by repo:tag. Tag refs lie twice on a
 # digest-pinned host: pulls by digest never move the local :latest tag (so a
@@ -34,7 +39,9 @@
 # carried forward unchanged.
 #
 # Configuration comes from the systemd unit (Environment=) or the shell:
-#   TRIVY_IMAGE, SEVERITY, CACHE_DIR, STATE_DIR, RETENTION_DAYS, GRACE_DAYS
+#   TRIVY_IMAGE, SEVERITY, CACHE_DIR, STATE_DIR, RETENTION_DAYS, GRACE_DAYS,
+#   NOTIFY (1, the default, sends the overdue alert; audit-vuln.yml sets 0
+#   and sends its own)
 # =============================================================================
 
 set -euo pipefail
@@ -45,6 +52,7 @@ CACHE_DIR="${CACHE_DIR:-/var/cache/trivy}"
 STATE_DIR="${STATE_DIR:-/var/lib/vuln-scan}"
 RETENTION_DAYS="${RETENTION_DAYS:-400}"
 GRACE_DAYS="${GRACE_DAYS:-8}"
+NOTIFY="${NOTIFY:-1}"
 
 DATE_UTC="$(date -u +%F)"
 OUT_DIR="$STATE_DIR/$DATE_UTC"
@@ -92,17 +100,20 @@ for pair in "${image_pairs[@]}"; do
   safe="$(printf '%s' "${ref%%@*}" | tr '/:@' '___')"
   log "Scanning ${ref%%@*} (${image_id:7:12})"
   image_ok=1
-  for fmt in table json; do
-    ext="txt"; [[ "$fmt" == "json" ]] && ext="json"
-    if ! docker run --rm "${TRIVY_LIMITS[@]}" \
-      -v "$CACHE_DIR:/root/.cache/trivy" \
-      -v /var/run/docker.sock:/var/run/docker.sock \
-      "$TRIVY_IMAGE" image --quiet --no-progress --scanners vuln \
-      --severity "$SEVERITY" --format "$fmt" --output /dev/stdout "$image_id" \
-      > "$OUT_DIR/trivy-$safe.$ext" 2>"$OUT_DIR/trivy-$safe.err"; then
-      image_ok=0
-    fi
-  done
+  if ! docker run --rm "${TRIVY_LIMITS[@]}" \
+    -v "$CACHE_DIR:/root/.cache/trivy" \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    "$TRIVY_IMAGE" image --quiet --no-progress --scanners vuln \
+    --severity "$SEVERITY" --format json --output /dev/stdout "$image_id" \
+    > "$OUT_DIR/trivy-$safe.json" 2>"$OUT_DIR/trivy-$safe.err"; then
+    image_ok=0
+  elif ! docker run --rm "${TRIVY_LIMITS[@]}" --network none \
+    -v "$OUT_DIR/trivy-$safe.json:/scan/report.json:ro" \
+    "$TRIVY_IMAGE" convert --quiet --scanners vuln --severity "$SEVERITY" \
+    --format table --output /dev/stdout /scan/report.json \
+    > "$OUT_DIR/trivy-$safe.txt" 2>>"$OUT_DIR/trivy-$safe.err"; then
+    image_ok=0
+  fi
   if (( image_ok )); then
     scanned=$((scanned + 1))
     rm -f "$OUT_DIR/trivy-$safe.err"
@@ -216,7 +227,7 @@ PY
 printf '%s\n' "$summary" | tee "$OUT_DIR/summary.txt"
 
 overdue="$(printf '%s\n' "$summary" | head -n1 | sed -E 's/.*OVERDUE=([0-9]+).*/\1/')"
-if [[ "${overdue:-0}" -gt 0 && -x /usr/local/bin/vps-notify ]]; then
+if [[ "$NOTIFY" == 1 && "${overdue:-0}" -gt 0 && -x /usr/local/bin/vps-notify ]]; then
   detail="$(printf '%s\n' "$summary" | grep '^  OVERDUE: ' | head -5)"
   /usr/local/bin/vps-notify \
     "Vulnerability scan: ${overdue} fixable CRITICAL CVE(s) past grace" \

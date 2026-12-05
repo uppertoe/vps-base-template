@@ -50,119 +50,139 @@ provisioning. The point is not the ceremony — it's discovering the missing
 step while it's cheap.
 
 **Fast path — `./restore.sh`:** your server repo ships `scripts/restore.sh`,
-which automates steps 1–9 below (everything except creating the VPS and cutting
-DNS). From a fresh `git clone --recurse-submodules` of the server repo:
+which runs every step below except creating the VPS and, for a real
+rebuild, cutting DNS. From a fresh `git clone --recurse-submodules`
+of the server repo:
 
 ```bash
-scripts/restore.sh --from-sops <new-ip>                       # repo + owner/recovery key
-scripts/restore.sh --dry-run --from-sops <new-ip>             # preview
+scripts/restore.sh --drill --dry-run <new-ip>   # preview a drill
+scripts/restore.sh --drill <new-ip>             # a drill while production serves
+scripts/restore.sh --real <new-ip>              # production is gone; this box replaces it
 ```
 
-It needs `sops` and the owner or recovery age key in
-`SOPS_AGE_KEY_FILE` (default `~/.config/sops/age/keys.txt`). It decrypts the
-inventory and the restic configuration on the laptop, provisions the box, then
-re-keys every secrets file to the new server's age key and commits; that
-commit has to reach `main` (a pull request, if `main` is protected) before the
-deploy stage can render on the box, and the script stops and says so, then
-resumes from there when re-run. It asks for the new box's root password;
-if the provider gave a root key instead, pass `--root-key <file>`. Every
-connection it makes uses the inventory's `ansible_ssh_private_key_file`, so
-that key must be on the laptop. A dry run works on a fresh clone: it previews
-from `ansible/inventory.yml` without decrypting anything. The script is
-resumable: re-run the same command after any mid-way failure and completed
-stages skip. The annotated manual steps below are the reference, and exactly
-what `restore.sh` executes in order (the "order matters" note is why the
-orchestrator enforces it).
+`restore.sh` refuses to start until you pass `--drill` or `--real`, because
+the two may change different things:
 
-`restore.sh`, and the manual steps below, assume the default access model and
-a checkout at `/opt/deploy`: the clone is made as the deploy account and the
-stack is deployed with `./deploy` from its home. Both production servers run
-restricted mode on the release tree, and their inventories say so. For the
-rebuild, set `deploy_restricted_mode` and `deploy_release_tree` to `false` and
-`ansible_user=deploy` in the recovered `ansible/hosts`; `restore.sh` stops with
-a message if either flag is still `true`. On a server whose inventory is
-tracked (`ansible/inventory.yml` with `secrets/host/vars.env.sops`, docs/05
-"Where the inventory lives"), `restore.sh --from-sops` builds that
-`ansible/hosts` itself with the three rebuild settings already in place, and
-the tracked inventory keeps the real ones; delete `ansible/hosts` once the box
-serves, because it holds the host secrets in plain text. Complete the drill, then put the
-three settings back and run `site-quick.yml` as `admin`, which is the
-restricted-mode runbook in docs/05 (the play refuses to narrow deploy's sudo
-while connected as deploy). Before that play, the read-only deploy key must
-exist at `/home/deploy/.ssh/github-deploy` (`deploy_release_key_source`),
-because the release tree copies it to `/etc/vps-scaffold/deploy-key`; a fresh
-box has no such file until you create it (step 4).
+- **`--drill`** leaves `main` alone, so the production server can still
+  decrypt its own secrets. `restore.sh` creates a branch named
+  `drill/<date>` from `main`, and puts the re-key and the drill settings in
+  one signed commit on that branch, which it pushes. The drill settings go
+  into the tracked inventory: the new address, `deploy_branch` set to the
+  drill branch, `vps_drill_box: true`, `backup_timers_enabled: false`,
+  `docker_firewall_block_egress: true`, and an empty `notify_deadman_url`
+  with `notify_deadman_accept_none: true`. The drill box deploys that branch
+  through the release tree as production deploys `main`, and its nightly host
+  play reads the same settings from its own release. A drill needs the
+  tracked inventory (`ansible/inventory.yml`, docs/05 "Where the inventory
+  lives") and a scaffold that knows `vps_drill_box`; `restore.sh` refuses
+  without either. If `secrets/host/vars.env.sops` sets one of the drill
+  settings, move it to the tracked inventory first, because a host secret
+  outranks the inventory on the box.
+- **`--real`** is for a production server that is gone. `restore.sh` writes
+  the new address into the tracked inventory, sets `vps_drill_box=false`
+  explicitly in `ansible/hosts`, and commits the re-key with the new address
+  for `main`. It then stops until that commit is on `main`, which you push,
+  or merge through a pull request if `main` is protected.
+
+`restore.sh` needs `sops`, the owner or recovery age key in
+`SOPS_AGE_KEY_FILE` (default `~/.config/sops/age/keys.txt`), and commit
+signing (`bash scripts/setup.sh signing`) with a key in
+`deploy_allowed_signers`, because the box deploys only commits signed by
+one of those keys. It builds `ansible/hosts` from the
+tracked inventory as it stands, so the box is rebuilt in the access model the
+inventory names, restricted mode included, and straight onto the release tree
+([15-release-tree.md](15-release-tree.md)); it refuses an inventory without
+`deploy_release_tree: true` and an SSH `deploy_repo_url`. It asks for the new
+box's root password; if the provider gave a root key instead, pass
+`--root-key <file>`. Every connection uses the inventory's
+`ansible_ssh_private_key_file`, so that key must be on the laptop. The run
+stops twice for a person: once until the re-key is on the deployed branch
+(for a drill, `restore.sh` pushes it itself), and once to register the new
+box's read-only deploy key on GitHub. A dry run works on a fresh clone,
+because it previews from `ansible/inventory.yml` without decrypting
+anything. The script is resumable: re-run the same command after a
+checkpoint or a failure, and completed stages skip. A clone part way through
+a drill cannot carry on as a real rebuild, or the other way round. Delete
+`ansible/hosts` once the box serves, because it holds the host secrets in
+plain text.
+
+After a drill, destroy the drill box at the provider, delete the drill branch
+(`git push origin --delete drill/<date>`), and remove the drill box's deploy
+key from the repository's deploy keys. `restore.sh` prints these steps at the
+end.
+
+The annotated manual steps below are the reference, and exactly what
+`restore.sh` executes in order (the "order matters" note is why the
+orchestrator enforces it).
 
 1. Create a fresh VPS at the provider (same Ubuntu LTS). Note the IP. Clear
    the stale SSH host key locally: `ssh-keygen -R <ip>`.
 2. Recover the inventory and the restic configuration into a fresh clone of
-   the server repo. On a SOPS server, with the owner or recovery key in
-   `SOPS_AGE_KEY_FILE`:
+   the server repo. For a drill, first create the drill branch from `main`
+   and write the drill settings above into `ansible/inventory.yml`. With the
+   owner or recovery key in `SOPS_AGE_KEY_FILE`, build `ansible/hosts` from
+   the tracked inventory and the host secrets:
 
    ```bash
    git clone --recurse-submodules <server-repo> && cd <server-repo>
-   sops -d --input-type dotenv --output-type dotenv secrets/recovery.sops \
-     | sed -n 's/^ANSIBLE_HOSTS_B64=//p' | base64 -d > ansible/hosts
-   for f in secrets/backup/config.env.sops secrets/backup/services/*.sops; do
-     out="${f#secrets/}"; sops -d --input-type dotenv --output-type dotenv "$f" > "${out%.sops}"
-   done
+   sops -d --input-type dotenv --output-type dotenv secrets/host/vars.env.sops > /tmp/host-vars
+   python3 scaffold/scripts/server/inventory-to-ini.py ansible/inventory.yml /tmp/host-vars ansible/hosts
+   rm /tmp/host-vars
    ```
 
-3. Point `ansible/hosts` at the new IP. Provision as on first run — from a
-   provider root password, that is `bootstrap.yml --ask-pass` (creates the
-   users + installs your key), then `site-first-run.yml` over the key (full
-   hardening; see docs/03). If the provider gave a root key instead,
-   `restore.sh --root-key <file>` bootstraps with that key and still installs
-   the inventory's key for the deploy account. Run ansible from the server repo root, where its
-   `ansible.cfg` applies the transport settings for a slow or lossy link.
-4. **Populate `/opt/deploy` on the server** (site-first-run creates the
-   directory but does not clone the repo). The clone is made as the deploy
-   account, which owns the directory. A private repo needs a read-only deploy
-   key on the new box: create it at `/home/deploy/.ssh/github-deploy` and
-   register its public half as a deploy key on the repo in GitHub, because
-   the old box's key died with it.
+   On an older repo without a tracked inventory, `ansible/hosts` is the
+   `ANSIBLE_HOSTS_B64` value in `secrets/recovery.sops`.
+3. Point `ansible/hosts` and the tracked inventory at the new IP. Bootstrap
+   as root: from a provider root password, that is `bootstrap.yml
+   --ask-pass`, which creates the deploy and admin accounts with their keys
+   and the server's age key. If the provider gave a root key instead,
+   `restore.sh --root-key <file>` bootstraps with that key. Run Ansible from
+   the server repo root, where its `ansible.cfg` applies the transport
+   settings for a slow or lossy link.
+4. **Re-key the secrets and get the commit onto the deployed branch.** Read
+   `/etc/vps-scaffold/age/key.pub` from the box (as admin in restricted
+   mode), put it in place of the old server key on every rule in `.sops.yaml`
+   except the recovery rule, run `sops updatekeys -y --input-type <dotenv or
+   binary>` on every file under `secrets/` except `recovery.sops` (the loop
+   in docs/03 Step 8 names the type), and commit it signed together with the
+   inventory change. For a real rebuild the commit goes to `main`; for a
+   drill it goes to the drill branch only. The box deploys nothing but the
+   signed tip of its branch, so this comes before the first deploy.
+5. **Make the read-only deploy key** on the new box at
+   `/home/deploy/.ssh/github-deploy` (in restricted mode, as admin with
+   `sudo -u deploy ssh-keygen …`), and register its public half on the
+   repository as a read-only deploy key, because the old box's key died with
+   it. The first site play copies the key to `/etc/vps-scaffold/deploy-key`,
+   so the key must exist before that play.
+6. Run `site-first-run.yml` (full hardening, docs/03). With the release tree
+   on, it installs `vps-release` and copies the deploy key.
+7. **Install the backup units**: `ansible-playbook -i ansible/hosts
+   ansible/backup.yml`. Site-first-run (step 6) has already installed
+   restic, the backup scripts and the units from the SOPS backup set, and
+   the play applies the same role again. The first deploy renders
+   `/etc/restic` from `secrets/backup/`, so `/etc/restic` exists only once
+   step 8 has run. On a drill box the timers are installed and left off.
+8. **The first deploy**: `ssh <host> sudo vps-deploy`, as admin in restricted
+   mode. Root fetches the branch, verifies its signature, exports the release,
+   renders the secrets and `/etc/restic`, and brings the stack up. Confirm
+   the repository is reachable after that: `ssh <host> 'sudo restic …
+   snapshots'`.
+9. Restore app data from restic into the named volumes where an app has a
+   database (`sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh`; the
+   restore-drill unit exercises the same mechanism). TLS certificates
+   re-issue through ACME once DNS points at the box. Alert history that is
+   not backed up (ntfy, for example) starts empty, which is expected.
+10. For a real rebuild, cut DNS over to the new IP. Lower TTLs ahead of time
+    if you want a faster drill number. For a drill, leave DNS on production.
+11. Verify: post-provision smoke test, `audit-all.yml`, and, for a real
+    rebuild, confirm the dead-man's switch and ntfy alerts point at the new
+    host.
 
-   ```bash
-   ssh <host> 'git clone --recurse-submodules <server-repo> /opt/deploy'
-   ```
-
-   On a SOPS server the box renders its own env files at deploy, once the
-   secrets are encrypted to its new server key: read
-   `/etc/vps-scaffold/age/key.pub` from the box, put it in place of the old
-   server key on every rule in `.sops.yaml` except the recovery rule, run
-   `sops updatekeys -y --input-type <dotenv or binary>` on every file under
-   `secrets/` except `recovery.sops` (the loop in docs/03 Step 8 names the
-   type), commit, and get that commit onto `main`.
-
-5. **Configure backups.** On a server whose repo carries
-   `secrets/backup/config.env.sops`, site-first-run has already installed
-   restic, the backup scripts and the units, and the first deploy (step 6)
-   renders `/etc/restic` from `secrets/backup/`, so `/etc/restic` exists only
-   once step 6 has run. A server without a SOPS backup set runs
-   `ansible-playbook -i ansible/hosts ansible/backup.yml`, which installs
-   `/etc/restic/` from the laptop's `backup/config.env` and
-   `backup/services/*.env` (the files decrypted in step 2). Once `/etc/restic`
-   is in place, confirm the repository is reachable:
-   `ssh <host> 'sudo restic … snapshots'`.
-6. Deploy the stack: `ssh <host> ./deploy`.
-7. Restore app data from restic into the named volumes where an app has a
-   database (the backup role's restore path; the restore-drill unit exercises
-   the same mechanism). TLS certs re-issue via ACME; alert history that is not
-   backed up (e.g. ntfy) starts empty — expected.
-8. Cut DNS over to the new IP. Lower TTLs ahead of time if you want a faster
-   drill number.
-9. Verify: post-provision smoke test, `audit-all.yml`, and confirm the
-   dead-man's switch and ntfy alerts point at the NEW host. If the server
-   ran in restricted mode before the loss, this is the point to restore
-   `deploy_restricted_mode`, `deploy_release_tree`, `deploy_verify_signature`
-   and `ansible_user=admin` in the inventory and run `site-quick.yml` as
-   `admin` (docs/05); the first deploy after it moves the checkout to
-   `/opt/deploy-legacy` and serves from a release.
-
-> **Order matters.** The secrets restore (step 4) and backup config (step 5)
-> sit *between* provisioning and deploy — a fresh box has neither the repo nor
-> restic until you place them. Discovered in the 2026-07-06 drill, which is
-> exactly why the drill is mandatory.
+> **Order matters.** The re-key (step 4) must be on the deployed branch and
+> the deploy key (step 5) must exist before the first site play and deploy,
+> because a release-tree box deploys only a signed commit it fetches itself.
+> The 2026-07-06 drill found the original ordering gap, and the 2026-12-06
+> drill found this one.
 
 ### Drills and rebuilds before cutover
 
@@ -172,7 +192,8 @@ box must not back up to production's restic repository or prune it, and its
 apps must not send production's mail, webhooks or alerts. A drill box is in
 the same position for its whole life.
 
-Set these in the rebuild's `ansible/hosts` before site-first-run:
+Set these in the rebuild's inventory before site-first-run (`restore.sh
+--drill` writes them into the drill branch's tracked inventory):
 
 - `vps_drill_box=true` marks the box as a drill box. The site play writes
   `/etc/vps-scaffold/drill-box`, and while that file exists the backup timers

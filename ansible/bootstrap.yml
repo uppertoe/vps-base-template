@@ -20,6 +20,10 @@
   become: true
   vars:
     ansible_user: root
+    # The deploy account is created here, so on a release-tree inventory its
+    # deploy key cannot exist yet; the deploy-user role lets bootstrap go on
+    # without it (docs/15 §9).
+    deploy_bootstrap_play: true
   roles:
     - role: common
     - role: deploy-user

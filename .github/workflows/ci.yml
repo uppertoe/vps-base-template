@@ -170,6 +170,11 @@ jobs:
       - name: Provision preflight tests
         run: bash docker/tests/test-provision-preflight.sh
 
+      # restore.sh refuses to start without --drill or --real; a drill works
+      # on its own branch and leaves main alone (docs/09).
+      - name: Restore mode tests
+        run: bash docker/tests/test-restore-modes.sh
+
       # The box's Python (Ubuntu 24.04) and ansible-core (host_apply_ansible_core_version):
       # 2.21 is the last series that runs on 3.12.
       - name: Set up Python

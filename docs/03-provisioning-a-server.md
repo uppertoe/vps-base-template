@@ -25,8 +25,8 @@ because it decides where the VPS may be hosted (Step 1).
 ## Fast path — `scripts/provision.sh`
 
 Once the checklist passes, `scripts/provision.sh` chains every step below —
-bootstrap → hardening → AWS → secrets to the server's key → deploy key and
-clone → backups → deploy → alerting → recovery set → strict verify — into one
+bootstrap → AWS → secrets to the server's key → deploy key → hardening →
+backups → first deploy → alerting → recovery set → strict verify — into one
 idempotent command:
 
 ```bash
@@ -48,7 +48,8 @@ re-run of the same command carries on from there:
   have pushed it (or merged it, if `main` is protected).
 - It makes a read-only deploy key on the server and stops until the key is
   registered on the GitHub repository. It prints the key and a `gh` command
-  that registers it.
+  that registers it. The first site play copies the key to root's
+  configuration, so this checkpoint comes before hardening.
 
 No plaintext secret is copied to the server: the box renders its own `.env`
 files from `secrets/` at every deploy. Wire the AWS buckets in the same pass
@@ -59,11 +60,14 @@ resolves every site host in `.generated/caddy/route-access.tsv` and refuses
 one that answers with any other address. `--skip-dns-check` is for a
 migration whose DNS still points at the old server.
 
-`provision.sh` assumes the default access model and a checkout at
-`/opt/deploy`: it connects as the inventory's `ansible_user` and runs `sudo`,
-`docker` and `./deploy` through that account. Provision a new server in
-default mode, and switch to restricted mode as the last step (Step 14), once
-the box serves.
+`provision.sh` builds the server straight onto the release tree
+([15-release-tree.md](15-release-tree.md)): root fetches, verifies and
+exports each signed commit, and the box never holds a checkout. The inventory
+therefore sets `deploy_release_tree=true` and `deploy_repo_url` (Step 2), and
+`provision.sh` refuses it otherwise. It connects as the inventory's
+`ansible_user` with the inventory's key, so an inventory in restricted mode
+(`ansible_user=admin`) is provisioned in restricted mode from the start, and
+Step 14 has nothing left to do.
 
 The manual step-by-step below is the reference — what `provision.sh` runs in
 order, and the fallback when a stage needs hand-holding. Every command is run
@@ -132,13 +136,21 @@ Edit it:
 
 ```ini
 [servers]
-myserver ansible_host=YOUR_SERVER_IP provision_data_class=personal
+myserver ansible_host=YOUR_SERVER_IP provision_data_class=personal deploy_release_tree=true deploy_repo_url=git@github.com:yourorg/server-myserver.git
 
 [servers:vars]
 ansible_user=deploy
 ansible_ssh_private_key_file=~/.ssh/id_ed25519
 ansible_python_interpreter=/usr/bin/python3
 ```
+
+`deploy_release_tree` and `deploy_repo_url` put the server on the release
+tree ([15-release-tree.md](15-release-tree.md)), which is how every new
+server deploys. To start in restricted mode as well, set
+`deploy_restricted_mode=true`, `deploy_verify_signature=true` with
+`deploy_allowed_signers`, a separate `deploy_admin_public_key` and
+`ansible_user=admin`; the tracked inventory example
+(`scaffold/ansible/inventory/inventory.example.yml`) shows each one.
 
 `ansible/hosts` is gitignored. On a server that keeps its secrets in SOPS
 ([13-secrets.md](13-secrets.md)) the inventory is also stored encrypted in
@@ -181,7 +193,9 @@ Expected output: a series of green `ok` and yellow `changed` lines. No red
 
 ## Step 5 — Verify deploy user access
 
-Before locking down SSH, confirm you can connect as the deploy user:
+Before locking down SSH, confirm you can connect as the account the plays
+use. In restricted mode that is `admin`, because the deploy account has no
+sudo beyond `vps-deploy`; otherwise it is the deploy user:
 
 ```bash
 ssh deploy@YOUR_SERVER_IP
@@ -203,7 +217,11 @@ If this works, exit and continue. **Do not proceed to step 6 if this fails**
 exit
 ```
 
-## Step 6 — Run the first-run site playbook (as deploy user)
+## Step 6 — Run the first-run site playbook
+
+Before this play, do the first two parts of Step 8: put the re-key commit on
+`main`, and make and register the read-only deploy key. The play copies the
+deploy key to root's configuration and refuses to run without it.
 
 This applies SSH hardening, OS hardening, installs Docker, configures the
 firewall, and enables the slower first-run/compliance tasks.
@@ -267,8 +285,9 @@ ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml --tags docker
 ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml --tags hardening
 ```
 
-## Step 8 — Encrypt the secrets to the server, then clone
+## Step 8 — Encrypt the secrets to the server, make the deploy key, then deploy
 
+The first two parts of this step come before the first site play (Step 6).
 The server keeps its secrets in SOPS ([13-secrets.md](13-secrets.md)): the
 box renders its own `.env` files from `secrets/` at every deploy, so nothing
 is copied to it. Bootstrap (Step 4) created the server's age key. Put its
@@ -294,22 +313,27 @@ The first deploy needs at least `secrets/.env.sops` with `DOMAIN`
 (`printf '%s' example.org | bash scripts/set-app-secret.sh --root DOMAIN`).
 Do not edit `.env` on the box: the next deploy overwrites it.
 
-The site play creates `/opt/deploy` but does not clone into it. The box
-clones the private server repo with a read-only deploy key, made on the box
-at `/home/deploy/.ssh/github-deploy` (the path the release tree later copies,
-`deploy_release_key_source`):
+Root fetches the private server repo with a read-only deploy key. The key
+is made on the box at `/home/deploy/.ssh/github-deploy`
+(`deploy_release_key_source`), and the first site play copies it to
+`/etc/vps-scaffold/deploy-key`. In restricted mode, run these as the admin
+alias with `sudo -u deploy` in front of each command on the box.
 
 ```bash
 ssh myserver 'ssh-keygen -t ed25519 -N "" -C "myserver read-only" -f ~/.ssh/github-deploy'
-ssh myserver 'printf "Host github.com\n  IdentityFile ~/.ssh/github-deploy\n  IdentitiesOnly yes\n" >> ~/.ssh/config'
 ssh myserver 'cat ~/.ssh/github-deploy.pub' | gh repo deploy-key add - --repo yourorg/server-myserver --title "myserver read-only"
-ssh myserver 'git clone --recurse-submodules git@github.com:yourorg/server-myserver.git /opt/deploy'
 ```
 
 Without `gh`, add the key under the repository's **Settings, Deploy keys**
-and leave "Allow write access" unticked. GitHub's host key is pinned in the
-scaffold at `ansible/roles/deploy-user/files/github_known_hosts`; add its line
-to the box's `~/.ssh/known_hosts` rather than accepting the key on first use.
+and leave "Allow write access" unticked.
+
+Once the site play (Step 6) has run, the first deploy fetches `main`,
+verifies it, exports the release, renders `secrets/` and brings the stack up.
+Nothing is cloned onto the box:
+
+```bash
+ssh myserver 'sudo vps-deploy'
+```
 
 ## Step 9 — Backups and off-host logs
 
@@ -446,17 +470,15 @@ Copy [templates/](templates/) into the server repo's `compliance/` directory
 and fill them in — that pack plus the `reports/` bundle is what you hand a
 reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
 
-## Step 14 — Restricted access mode (last)
+## Step 14 — Restricted access mode
 
-The `admin` break-glass account exists from bootstrap. Once the box serves and
-you have verified `ssh admin@host 'sudo -n true && docker ps'`, follow the
-runbook in [05-access-model.md](05-access-model.md): set
-`deploy_restricted_mode=true` with `deploy_release_tree=true` and
-`deploy_verify_signature=true` (the play refuses restricted mode without
-them; read [15-release-tree.md](15-release-tree.md) first) and switch
-`ansible_user=admin`. The release tree copies the deploy key from
-`/home/deploy/.ssh/github-deploy` (Step 8) to root's configuration, so that
-file must exist before the play runs. Restricted mode retires the register's
+Skip this step if the inventory set restricted mode from the start (Step 2).
+Otherwise, the `admin` break-glass account exists from bootstrap and the
+server is already on the release tree. Once the box serves and you have
+verified `ssh admin@host 'sudo -n true && docker ps'`, follow the runbook in
+[05-access-model.md](05-access-model.md): set `deploy_restricted_mode=true`
+with `deploy_verify_signature=true` (the play refuses restricted mode without
+it) and switch `ansible_user=admin`. Restricted mode retires the register's
 biggest exception.
 
 From then on the deploy account can run only `./deploy`. Everything above

@@ -3,18 +3,25 @@
 # provision.sh — one-shot, idempotent, re-runnable full provision of a VPS.
 #
 # Chains the (already idempotent) scaffold plays + setup scripts into a single
-# converging run: preflight -> bootstrap -> hardening -> AWS -> server key
-# into SOPS -> deploy key + clone -> backups -> deploy -> alerting -> recovery
+# converging run: preflight -> bootstrap -> AWS -> server key into SOPS ->
+# deploy key -> hardening -> backups -> first deploy -> alerting -> recovery
 # set -> strict verify. Re-running skips completed stages by inspecting real
 # box/inventory/repo state. For a server that keeps its secrets in SOPS
 # (docs/13-secrets.md); no plaintext secret is copied to the box.
+#
+# The server is built straight onto the release tree (docs/15): root fetches,
+# verifies and exports each signed commit, and the box never holds a
+# checkout. The inventory sets deploy_release_tree and deploy_repo_url, and
+# may set restricted mode from the start (the plays then connect as admin).
 #
 # Prompts: the root credential (bootstrap, only when the provider gave a root
 # password). Two checkpoints stop the run for a person, then a re-run of the
 # same command carries on:
 #   - after bootstrap, the secrets are re-encrypted to the server's new age key
-#     and committed; that commit must be pushed and on main before the deploy.
-#   - the server's read-only deploy key must be registered on GitHub.
+#     and committed; that commit must be pushed and on main before the box
+#     can deploy anything.
+#   - the server's read-only deploy key must be registered on GitHub. The
+#     first site play copies it to root's configuration, so this comes first.
 #
 # Manual bookend (out of scope by design): create the VPS. DNS must point
 # at it before the run: the preflight checks every site host.
@@ -93,12 +100,20 @@ require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl sops age
 ensure_galaxy
 HOST_ALIAS="${HOST_ARG:-$(inv_host_alias)}"
 [[ -n "$HOST_ALIAS" ]] || die "no host found in ansible/hosts"
+# The ssh checks connect as the plays do: the inventory's ansible_user (admin
+# in restricted mode) at the alias's address, with the inventory's key.
+use_inventory_identity
+SSH_TARGET="$(connect_user)@$HOST_ALIAS"
+export SSH_TARGET
 BOX_IP="$(inv_get ansible_host)"
 if is_placeholder "$BOX_IP" || [[ "$BOX_IP" == YOUR_SERVER_IP ]]; then
   gate_fail "ansible/hosts has no ansible_host for $HOST_ALIAS; set it to the VPS's IPv4 address."
 fi
 check_ssh_alias "$HOST_ALIAS"
-git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the box clones the server repo from it. Push the repo to GitHub (private) and add it as origin."
+git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it. Push the repo to GitHub (private) and add it as origin."
+problem="$(release_tree_problem)"
+[[ -z "$problem" ]] || gate_fail "$problem"
+DEPLOY_URL="$(inv_value deploy_repo_url)"
 check_signing
 check_sops_ready
 check_root_settings
@@ -119,7 +134,7 @@ ok "host: $HOST_ALIAS ($BOX_IP)"
 # --- 1/11 bootstrap --------------------------------------------------------
 stage "1/11 Bootstrap (users, deploy helper, server age key)"
 if deploy_reachable; then
-  skip "deploy user reachable with sudo — bootstrap already done"
+  skip "$(connect_user) reachable with sudo — bootstrap already done"
 else
   askpass=()
   if [[ "$FORCE_ASK_PASS" == "1" ]]; then
@@ -134,13 +149,13 @@ else
 fi
 
 # --- 2/11 deploy-access gate ----------------------------------------------
-stage "2/11 Verify deploy access (do not lock out)"
+stage "2/11 Verify access (do not lock out)"
 if deploy_reachable; then
-  ok "deploy has passwordless sudo"
+  ok "$(connect_user) has passwordless sudo"
 elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would verify deploy sudo once the box is bootstrapped"
+  info "[dry-run] would verify $(connect_user)'s sudo once the box is bootstrapped"
 else
-  die "deploy user cannot sudo on $HOST_ALIAS — refusing to harden (would lock you out). Check bootstrap output."
+  die "$(connect_user) cannot sudo on $HOST_ALIAS — refusing to harden (would lock you out). Check bootstrap output."
 fi
 
 # --- 3/11 AWS setup --------------------------------------------------------
@@ -177,23 +192,12 @@ else
   fi
 fi
 
-# --- 4/11 site hardening ---------------------------------------------------
-stage "4/11 Site hardening"
-if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would run site-first-run.yml (box not yet bootstrapped)"
-elif remote_test 'sudo test -f /var/lib/aide/aide.db'; then
-  info "AIDE DB present — applying site-quick.yml"
-  ans scaffold/ansible/site-quick.yml
-else
-  info "first run — applying site-first-run.yml (safe apt upgrade + AIDE init)"
-  ans scaffold/ansible/site-first-run.yml
-fi
-
-# --- 5/11 secrets to the server's key (checkpoint) -------------------------
+# --- 4/11 secrets to the server's key (checkpoint) -------------------------
 # The box renders its own .env files from secrets/ at every deploy, with its
-# own age key, so every secrets file must be encrypted to that key and the
-# commit must be on main before the first deploy. Nothing plaintext is copied.
-stage "5/11 Encrypt the secrets to the server's key"
+# own age key, and deploys only the signed tip of main. So every secrets file
+# must be encrypted to that key and the commit must be on main before the
+# first deploy. Nothing plaintext is copied.
+stage "4/11 Encrypt the secrets to the server's key"
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
   info "[dry-run] would read the server's age key, put it in .sops.yaml, re-encrypt secrets/, commit, and stop until the commit is on main"
 else
@@ -210,21 +214,28 @@ else
   fi
 fi
 
-# --- 6/11 deploy key + /opt/deploy clone -----------------------------------
-stage "6/11 Deploy key + /opt/deploy clone"
-origin="$(git remote get-url origin 2>/dev/null || true)"
-clone_url="$(github_ssh_url "$origin")"
-if [[ -z "$origin" && "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would clone the origin remote, once there is one"
-elif [[ -z "$origin" ]]; then
-  die "no git 'origin' remote — cannot clone /opt/deploy on the box"
-elif [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would make the box's read-only deploy key, stop for a person to register it, then clone $clone_url"
-elif remote_test 'test -d /opt/deploy/.git'; then
-  skip "/opt/deploy is already a clone"
+# --- 5/11 the read-only deploy key (checkpoint) -----------------------------
+# The release tree fetches with a read-only deploy key, which the first site
+# play copies to /etc/vps-scaffold/deploy-key, so the key comes first.
+stage "5/11 Read-only deploy key"
+if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
+elif remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
+  skip "root's deploy key is in place"
 else
-  ensure_deploy_key "$clone_url"
-  run_box "git clone --recurse-submodules $clone_url /opt/deploy"
+  ensure_deploy_key "$DEPLOY_URL"
+fi
+
+# --- 6/11 site hardening (release tree) -----------------------------------
+stage "6/11 Site hardening"
+if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would run site-first-run.yml (box not yet bootstrapped)"
+elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
+  info "AIDE DB present — applying site-quick.yml"
+  ans scaffold/ansible/site-quick.yml
+else
+  info "first run — applying site-first-run.yml (safe apt upgrade + AIDE init)"
+  ans scaffold/ansible/site-first-run.yml
 fi
 
 # --- 7/11 backups ----------------------------------------------------------
@@ -236,8 +247,8 @@ else
 fi
 
 # --- 8/11 deploy the stack -------------------------------------------------
-stage "8/11 Deploy the stack (./deploy renders secrets/ on the box)"
-run_box './deploy'
+stage "8/11 First deploy from the release tree (sudo vps-deploy renders secrets/ on the box)"
+run_box 'sudo -n vps-deploy'
 
 # --- 9/11 ntfy token + rewire ----------------------------------------------
 # The token goes into the inventory and is never printed. docker exec on the
@@ -264,14 +275,15 @@ info "The recovery set is this repository plus the recovery age key: confirm the
 # --- 11/11 verify ----------------------------------------------------------
 stage "11/11 Verify (smoke --strict)"
 if [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would run: scripts/post-provision-smoke-test.sh $HOST_ALIAS --require-backup --strict"
+  info "[dry-run] would run: scripts/post-provision-smoke-test.sh $SSH_TARGET --require-backup --strict${SSH_IDENTITY:+ --identity $SSH_IDENTITY}"
 else
-  bash scripts/post-provision-smoke-test.sh "$HOST_ALIAS" --require-backup --strict
+  bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" --require-backup --strict ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"}
 fi
 
 stage "Done"
 if [[ "$DRY_RUN" == "1" ]]; then
   ok "dry run complete"
 else
-  ok "$HOST_ALIAS provisioned. Push any commits the run made (the recovery set), then switch to restricted mode (docs/03, Step 14)."
+  ok "$HOST_ALIAS provisioned on the release tree. Push any commits the run made (the recovery set)."
+  inv_true deploy_restricted_mode || info "The deploy account still has sudo. Restricted mode is one inventory change away (docs/03, Step 14)."
 fi

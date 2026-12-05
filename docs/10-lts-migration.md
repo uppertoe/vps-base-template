@@ -58,15 +58,17 @@ passing monthly self-test IS the evidence the release runs unattended.
    TTL a day ahead.
 2. Provision a fresh VPS on the new release from the SAME instance repo (new
    IP in the inventory), with the scaffold pointer bumped to the enabled
-   commit. Follow docs/09 in its order, which is what `restore.sh` runs:
-   bootstrap, site-first-run, the `/opt/deploy` clone, the secrets, the
-   backup playbook, and only then `./deploy`. On a SOPS server the new box
-   has a new age key: `restore.sh --from-sops` puts its public key from
+   commit. Follow docs/09 in its order, which is what `restore.sh --real`
+   runs: bootstrap, the re-key on `main`, the read-only deploy key,
+   site-first-run, the backup playbook, and only then the first deploy from
+   the release tree. On a SOPS server the new box has a new age key:
+   `restore.sh --real` puts its public key from
    `/etc/vps-scaffold/age/key.pub` on `.sops.yaml`, runs `sops updatekeys`
    on every file under `secrets/` and commits, and that commit must reach
-   `main` before the first deploy can render anything. A restricted-mode
-   inventory is set back to default mode for the rebuild and restored at the
-   end (docs/09).
+   `main` before the first deploy can render anything. Once it is on `main`,
+   the old box can no longer decrypt a new deploy, so hold changes to the
+   old box from then until cutover. The inventory keeps its access settings,
+   restricted mode included (docs/09).
 3. Data cutover: quiesce writes on the old box → final backup run → restic
    restore into the new box's volumes → verify.
 4. Repoint the dead-man's switch and ntfy subscriptions at the NEW box

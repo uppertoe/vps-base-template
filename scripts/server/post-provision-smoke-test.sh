@@ -16,6 +16,8 @@ Options:
   --skip-backup      Skip backup-related checks entirely
   --strict           Promote monitoring/recovery WARNs to FAILs
                      (alias: --require-monitoring)
+  --identity FILE    Connect with this private key (restore.sh passes the
+                     inventory's key, since a bare IP has no ~/.ssh/config entry)
   -h, --help         Show this help
 EOF
 }
@@ -24,6 +26,7 @@ HOST_ALIAS="myserver"
 REQUIRE_BACKUP=false
 SKIP_BACKUP=false
 STRICT=false
+IDENTITY=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -42,6 +45,11 @@ while [[ $# -gt 0 ]]; do
     --strict|--require-monitoring)
       STRICT=true
       shift
+      ;;
+    --identity)
+      [[ $# -ge 2 && -f "$2" ]] || { echo "--identity needs an existing private key file" >&2; exit 1; }
+      IDENTITY="$2"
+      shift 2
       ;;
     --*)
       echo "Unknown option: $1" >&2
@@ -139,6 +147,7 @@ soft_note() {
 SSH_CONTROL="$(mktemp -u /tmp/pps-ssh.XXXXXX)"
 SSH_OPTS=(-n -o BatchMode=yes -o ConnectTimeout=15
           -o ControlMaster=auto -o ControlPath="$SSH_CONTROL" -o ControlPersist=30s)
+[[ -z "$IDENTITY" ]] || SSH_OPTS+=(-i "$IDENTITY" -o IdentitiesOnly=yes)
 
 cleanup() {
   rm -f /tmp/post-provision-smoke.out /tmp/post-provision-smoke.err

@@ -141,6 +141,15 @@ jobs:
         if: hashFiles('apps/auth/auth.caddy') != ''
         run: bash scaffold/scripts/server/ci-forward-auth-test.sh
 
+      # The renderer checks each snippet on its own; only Caddy can say
+      # whether the assembled routes load. An import of a snippet that no
+      # file defines (error_pages, a guard from a newer gateway catalogue)
+      # passes every check above and then stops Caddy, and every site, on
+      # the box. This loads the committed routes in the pinned Caddy, with
+      # no network and no secrets.
+      - name: Verify Caddy accepts the assembled routes
+        run: bash scaffold/scripts/server/check-caddy-adapt.sh
+
       - name: Log in to GHCR
         if: steps.cfg.outputs.image_provenance == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4

@@ -53,6 +53,12 @@ jobs:
       - name: Card role history tests
         run: bash docker/tests/test-check-card-roles.sh
 
+      # The server CI's Caddy check: the assembled routes run through the
+      # pinned Caddy's adapter, so an import of a snippet no file defines
+      # fails in CI instead of stopping Caddy on the box.
+      - name: Caddy adapt check tests
+        run: bash docker/tests/test-check-caddy-adapt.sh
+
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: sops is the pinned,
       # checksum-verified release the deploy-user role installs (version and

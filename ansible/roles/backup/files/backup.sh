@@ -31,8 +31,10 @@
 #     (log and vps-notify) when the dump's size is this share or more of the
 #     database container's mem_limit; 0 warns whenever the container has a
 #     limit, and "off" disables the check (see check_dump_size)
-#   ALERT_EMAIL, SMTP_HOST, SMTP_PORT, SMTP_TLS, SMTP_USER, SMTP_PASSWORD,
-#   SMTP_FROM, NOTIFY_ON_SUCCESS
+#   ALERT_EMAIL, SMTP_* and NOTIFY_ON_SUCCESS are ignored. Backup alerts go
+#   to ntfy only: a failed run exits non-zero, and the OnFailure=notify@ hook
+#   on backup.service and backup-verify.service sends the push. The failure
+#   summary is written to the journal.
 #
 # PER-SERVICE VARIABLES (services/NAME.env)
 #   SERVICE_NAME      Identifier used in tags and log messages.
@@ -76,7 +78,8 @@
 #
 # EXIT CODES
 #   0   All services backed up successfully.
-#   1   One or more steps failed; failure email sent if ALERT_EMAIL is set.
+#   1   One or more steps failed; the summary is in the journal, and the
+#       unit's OnFailure hook sends the ntfy push.
 #
 # LOCAL TESTING
 #   BACKUP_CONFIG_DIR=./backup/local-test backup/backup.sh --dry-run
@@ -117,7 +120,7 @@ GLOBAL_CONFIG="$CONFIG_DIR/config.env"
 SERVICES_DIR="$CONFIG_DIR/services"
 RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
 
-# Source global config (provides AWS creds, SMTP, retention defaults).
+# Source global config (provides AWS creds and retention defaults).
 # When run via systemd the EnvironmentFile directive also loads these, but
 # sourcing here makes the script self-contained for manual runs.
 if [[ -f "$GLOBAL_CONFIG" ]]; then
@@ -198,65 +201,19 @@ resolve_container_name() {
 }
 
 # ---------------------------------------------------------------------------
-# Notifications (msmtp)
+# Failure summary
 # ---------------------------------------------------------------------------
 
-_setup_msmtp() {
-  local config_file tls
-  config_file="$(mktemp /tmp/msmtprc.XXXXXX)"
-  tls="${SMTP_TLS:-on}"
-
-  {
-    echo "defaults"
-    if [[ "$tls" == "on" ]]; then
-      echo "tls on"
-      echo "tls_starttls on"
-    else
-      echo "tls off"
-      echo "tls_starttls off"
-    fi
-    echo ""
-    echo "account default"
-    echo "host ${SMTP_HOST:-localhost}"
-    echo "port ${SMTP_PORT:-587}"
-    echo "from ${SMTP_FROM:-backup@localhost}"
-    if [[ -n "${SMTP_USER:-}" ]]; then
-      echo "auth plain"
-      echo "user ${SMTP_USER}"
-      echo "password ${SMTP_PASSWORD:-}"
-    else
-      echo "auth off"
-    fi
-  } > "$config_file"
-
-  chmod 600 "$config_file"
-  echo "$config_file"
-}
-
-send_notification() {
-  local subject="$1" body="$2" recipient="${ALERT_EMAIL:-}"
-
-  if [[ -z "$recipient" ]]; then
-    warn "ALERT_EMAIL not set — skipping notification."
-    return 0
-  fi
-
-  if "$DRY_RUN"; then
-    echo "DRY-RUN: send email to $recipient — $subject"
-    return 0
-  fi
-
-  local config_file
-  config_file="$(_setup_msmtp)"
-
-  if printf 'Subject: %s\n\n%s\n' "$subject" "$body" \
-       | msmtp --file="$config_file" "$recipient"; then
-    info "Notification sent to $recipient."
-  else
-    warn "Failed to send notification."
-  fi
-
-  rm -f "$config_file"
+# Backup alerts are ntfy only (owner decision 2026-12-06). The script sends no
+# mail, whatever ALERT_EMAIL or SMTP_* the config still sets: it writes the
+# summary to the journal, and the unit's OnFailure=notify@ hook pushes the
+# failure to ntfy with a pointer to that journal.
+log_failure_summary() {
+  local subject="$1" body="$2" line
+  warn "$subject"
+  while IFS= read -r line; do
+    warn "  $line"
+  done <<<"$body"
 }
 
 RESTIC_LAST_OUTPUT=""
@@ -530,7 +487,7 @@ apply_retention() {
 # Failure trap
 # ---------------------------------------------------------------------------
 
-_NOTIFICATION_SENT=false
+_SUMMARY_LOGGED=false
 RUN_STATE_DIR="$(mktemp -d /tmp/backup-state.XXXXXX)"
 
 cleanup_run_state() {
@@ -599,13 +556,13 @@ on_error() {
 
   warn "Backup failed at line $line_no (exit code $exit_code)."
 
-  if ! "$_NOTIFICATION_SENT"; then
+  if ! "$_SUMMARY_LOGGED"; then
     local body
     body="$(printf \
       'Backup FAILED on %s at %s.\n\nScript: %s\nLine:   %s\nExit:   %s\nMode:   %s\n\nCheck the system journal:\n  journalctl -u %s -n 100' \
       "$(hostname)" "$TIMESTAMP" "$0" "$line_no" "$exit_code" "$journal_unit" "$journal_unit")"
-    send_notification "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
-    _NOTIFICATION_SENT=true
+    log_failure_summary "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
+    _SUMMARY_LOGGED=true
   fi
 }
 
@@ -779,8 +736,9 @@ backup_service() {
     # and the service would report success for months with that path missing
     # (prod-rch-vps: the Authelia user list moved directories in July and was
     # silently absent from its repository until 2026-10-31). Fail the service
-    # so the run's failure path (ntfy / email) carries it. OPTIONAL services
-    # keep restic's lenient behaviour, having already passed the any-exist check.
+    # so the run's failure path (the journal summary and the ntfy push)
+    # carries it. OPTIONAL services keep restic's lenient behaviour, having
+    # already passed the any-exist check.
     if [[ "$OPTIONAL" != "true" ]]; then
       local _p _missing=""
       for _p in "${_paths[@]}"; do
@@ -1082,22 +1040,14 @@ main() {
     warn "================================================================="
     local body
     body="$(build_failure_body "$journal_unit" "${failed_failure_ids[@]}")"
-    _NOTIFICATION_SENT=true
-    send_notification "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
+    _SUMMARY_LOGGED=true
+    log_failure_summary "[BACKUP FAILED] $(hostname) — $TIMESTAMP" "$body"
     exit 1
   fi
 
   info "================================================================="
   info "All services backed up successfully."
   info "================================================================="
-
-  if [[ "${NOTIFY_ON_SUCCESS:-false}" == "true" ]]; then
-    local body
-    body="$(printf \
-      'Backup completed successfully on %s at %s.\n\nServices: %s\nConfig:   %s' \
-      "$(hostname)" "$TIMESTAMP" "${#service_files[@]}" "$CONFIG_DIR")"
-    send_notification "[BACKUP OK] $(hostname) — $TIMESTAMP" "$body"
-  fi
 }
 
 main

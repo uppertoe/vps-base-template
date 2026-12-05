@@ -89,13 +89,38 @@
       - ca-certificates
       - curl
       - gnupg
-      - msmtp
       - python3
     state: present
     update_cache: true
     # The site plays run this role nightly (vps-host-apply); refresh the
     # package lists at most hourly rather than on every run.
     cache_valid_time: 3600
+
+# Backup alerts are ntfy only (2026-12-06). backup.sh no longer sends mail,
+# so msmtp, which this role used to install for it, is removed. Nothing else
+# in the scaffold uses msmtp, and the apps send their own mail from their
+# containers. Both tasks change nothing on a box that never had msmtp.
+- name: Remove msmtp, which the backup scripts no longer use
+  ansible.builtin.apt:
+    name: msmtp
+    state: absent
+
+# backup.sh wrote the SMTP password into a root-only /tmp/msmtprc.XXXXXX for
+# each send and removed it afterwards; a run killed mid-send could leave one.
+- name: Find msmtp configs left in /tmp by earlier backup runs
+  ansible.builtin.find:
+    paths: /tmp
+    patterns: "msmtprc.*"
+    file_type: file
+  register: backup_stale_msmtprc
+
+- name: Remove msmtp configs left in /tmp by earlier backup runs
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ backup_stale_msmtprc.files }}"
+  loop_control:
+    label: "{{ item.path }}"
 
 # ---------------------------------------------------------------------------
 # Install restic

@@ -238,6 +238,20 @@ fi
 # the owner's call, so this never sets drift and never fails the check.
 python3 "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
 
+# Backup alerts are ntfy only (2026-12-06): backup.sh ignores ALERT_EMAIL and
+# SMTP_*, so a backup set that still carries them holds a mail password for
+# nothing. This is a warning, never drift. SOPS keeps a dotenv file's key
+# names in the clear (NAME=ENC[...]), so the names are read with grep and the
+# file is never decrypted; no value is printed.
+backup_sops="$ROOT_DIR/secrets/backup/config.env.sops"
+if [[ -f "$backup_sops" ]]; then
+  retired_keys="$(grep -oE '^[[:space:]]*(export[[:space:]]+)?(ALERT_EMAIL|SMTP_[A-Za-z0-9_]*)=' "$backup_sops" \
+    | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/=$//' | sort -u | paste -sd' ' - || true)"
+  if [[ -n "$retired_keys" ]]; then
+    note "warning: secrets/backup/config.env.sops still sets $retired_keys. The backup scripts ignore these settings, because backup alerts are sent by ntfy only. To remove them, open the file with sops secrets/backup/config.env.sops and delete those lines (UPGRADING.md, 2026-12-06)."
+  fi
+fi
+
 if (( drift )); then
   if (( fix )); then note "fixed; review 'git diff' and commit."; exit 0; fi
   echo "check-server-files: this repo's shared files differ from the scaffold's canonical set." >&2

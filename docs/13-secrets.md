@@ -365,7 +365,7 @@ The secrets that move, in order of value:
 | database passwords | Postgres containers | `POSTGRES_PASSWORD_FILE`, built in |
 | `SESSION_SECRET` | gateway | needs `*_FILE` support (small change, our code) |
 | `GITHUB_APP_PRIVATE_KEY_B64` | cms-auth | needs `*_FILE` support (small change, our code) |
-| SMTP and AWS credentials | gateway, backup | gateway: our code; backup: root-run, reads files already |
+| SMTP and AWS credentials | gateway; backup (AWS only) | gateway: our code; backup: root-run, reads files already |
 | gateway shared secrets | Planka, cms-auth, Caddy | Planka: needs checking; Caddy: needs checking |
 
 Third-party images are converted only where they read files natively. A

@@ -2108,6 +2108,34 @@ else
   fail "one gateway: $sites_n sites but $vars_n vars lines"; cat "$single" >&2
 fi
 
+# Every site serves fingerprinted and ?v= static assets as immutable, so a
+# gated app's warm assets never touch the network or the gateway check.
+hashed_n="$(grep -c -F '    header @scaffold_static_hashed ?Cache-Control "private, max-age=31536000, immutable"' "$single")"
+versioned_n="$(grep -c -F '    header @scaffold_static_versioned ?Cache-Control "private, max-age=31536000, immutable"' "$single")"
+if [[ "$sites_n" -gt 0 && "$hashed_n" == "$sites_n" && "$versioned_n" == "$sites_n" ]]; then
+  pass "static assets: each of the $sites_n site blocks marks fingerprinted and ?v= assets immutable"
+else
+  fail "static assets: $sites_n sites, $hashed_n hashed and $versioned_n versioned cache headers"
+fi
+# The fingerprint pattern itself: a hash or a Hugo processed-image name
+# matches; a plain asset or a document does not.
+hashed_re="$(sed -n 's/^    @scaffold_static_hashed path_regexp //p' "$single" | sed -n 1p)"
+if python3 - "$hashed_re" <<'PY'
+import re, sys
+r = re.compile(sys.argv[1])
+yes = ["/static/app.9f3a1c2b.css", "/js/main.0123456789abcdef.js", "/img/photo_hu_9f3a1c2b4d5e6f70.webp", "/f/font.abcdef12.woff2"]
+no = ["/static/app.css", "/static/app.9f3a1c2.css", "/index.9f3a1c2b.html", "/report.9f3a1c2b", "/img/photo_hu_123.webp"]
+bad = [p for p in yes if not r.search(p)] + [p for p in no if r.search(p)]
+if bad:
+    print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PY
+then
+  pass "static assets: the fingerprint pattern matches hashed names and leaves plain ones alone"
+else
+  fail "static assets: the fingerprint pattern '$hashed_re' misjudges the paths above"
+fi
+
 echo
 if [[ $failures -gt 0 ]]; then
   echo "$failures check(s) failed" >&2

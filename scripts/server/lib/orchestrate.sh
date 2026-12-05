@@ -603,6 +603,8 @@ release_tree_problem() {
   url="$(inv_value deploy_repo_url)"
   if [[ ! "$url" =~ ^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
     echo "deploy_repo_url in the inventory is '${url}'. The box fetches the private server repo with its read-only deploy key, so set the SSH form, git@github.com:<owner>/<repo>.git."
+  elif [[ "$url" == *:yourorg/* || "$url" == *:example-org/* ]]; then
+    echo "deploy_repo_url in the inventory is still the example ('${url}'). Set it to this server repo's SSH URL, git@github.com:<owner>/<repo>.git."
   fi
 }
 

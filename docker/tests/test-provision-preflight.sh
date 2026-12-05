@@ -163,9 +163,12 @@ check_dns localhost 192.0.2.1 "" >/dev/null 2>&1 || true
 sed "s|ansible_ssh_private_key_file: .*|ansible_ssh_private_key_file: $work/id_admin|; s|myserver:|clinic:|" \
   "$here/ansible/inventory/inventory.example.yml" > "$work/rt.yml"
 python3 -I "$here/scripts/server/inventory-to-ini.py" "$work/rt.yml" /dev/null "$repo/ansible/hosts" >/dev/null
+out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+[[ "$out" == *"deploy_repo_url in the inventory is still the example"* ]] && ok_ "the example deploy_repo_url is refused" || bad "the example deploy_repo_url is refused"
+sed -i.bak 's|example-org/myserver|test-org/clinic|' "$repo/ansible/hosts" && rm -f "$repo/ansible/hosts.bak"
 rc=0
 out="$(cd "$repo" && SSH_LOG="$work/ssh-rt.log" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
-[[ "$out" != *"deploy_release_tree=true"* ]] && ok_ "a release-tree inventory passes the release-tree gate" || bad "a release-tree inventory passes the release-tree gate"
+[[ "$out" != *"deploy_release_tree=true"* && "$out" != *"deploy_repo_url in the inventory"* ]] && ok_ "a release-tree inventory passes the release-tree gate" || bad "a release-tree inventory passes the release-tree gate"
 awk '/4\/11 Encrypt the secrets/ { a=NR } /5\/11 Read-only deploy key/ { b=NR } /6\/11 Site hardening/ { c=NR } /8\/11 First deploy/ { d=NR }
      END { exit !(a && b && c && d && a < b && b < c && c < d) }' <<< "$out" \
   && ok_ "provision.sh re-keys and makes the deploy key before the first site play" || bad "provision.sh stage order: $out"

@@ -57,7 +57,7 @@ new_repo() {
   ln -s "$scaffold" "$repo/scaffold"
   : > "$repo/docker-compose.yml"
   : > "$repo/id_admin"
-  sed "s|ansible_ssh_private_key_file: .*|ansible_ssh_private_key_file: $repo/id_admin|; s|\"you@example.org ssh-ed25519 AAAA...\"|\"test@example.org $(cut -d' ' -f1,2 "$work/signing.pub")\"|" \
+  sed "s|example-org/myserver|test-org/clinic|; s|ansible_ssh_private_key_file: .*|ansible_ssh_private_key_file: $repo/id_admin|; s|\"you@example.org ssh-ed25519 AAAA...\"|\"test@example.org $(cut -d' ' -f1,2 "$work/signing.pub")\"|" \
     "$here/ansible/inventory/inventory.example.yml" > "$repo/ansible/inventory.yml"
   git -C "$repo" init -q -b main
   git -C "$repo" config user.email test@example.org

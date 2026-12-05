@@ -142,6 +142,21 @@
     append: true
   when: deploy_allow_direct_docker_for_admin | bool
 
+# Off by default (defaults/main.yml): admin's docker use goes through sudo,
+# which records it. A server built before 2026-12-06 has admin in the group.
+- name: Remove admin user from docker group
+  ansible.builtin.command:
+    cmd: "gpasswd -d {{ deploy_admin_user }} docker"
+  register: deploy_admin_degroup
+  changed_when: deploy_admin_degroup.rc == 0
+  failed_when:
+    - deploy_admin_degroup.rc != 0
+    - "'is not a member' not in (deploy_admin_degroup.stderr ~ deploy_admin_degroup.stdout)"
+    - "'does not exist' not in (deploy_admin_degroup.stderr ~ deploy_admin_degroup.stdout)"
+  when:
+    - not (deploy_allow_direct_docker_for_admin | bool)
+    - deploy_admin_user != deploy_user
+
 # The flip must not run as the account it narrows: the next become would fail
 # mid-play. Site plays run as admin in restricted mode (docs/05). The plays
 # gather facts under become, so ansible_user_id is root; the account that
@@ -568,16 +583,24 @@
     - deploy_docker_config.stat.exists
     - root_docker_auths | length > 0
 
-- name: Install root-owned app-manage and app-logs wrappers
+- name: Install root-owned app-logs wrapper
   ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "/usr/local/sbin/{{ item }}"
+    src: vps-app-logs
+    dest: /usr/local/sbin/vps-app-logs
     owner: root
     group: root
     mode: "0750"
-  loop:
-    - vps-app-manage
-    - vps-app-logs
+
+# vps-app-manage and its sudoers line exist only while an inventory names at
+# least one verb; with none, deploy has no path into it at all.
+- name: Install root-owned app-manage wrapper
+  ansible.builtin.copy:
+    src: vps-app-manage
+    dest: /usr/local/sbin/vps-app-manage
+    owner: root
+    group: root
+    mode: "0750"
+  when: deploy_allowed_app_manage_commands | length > 0
 
 - name: Install app-manage verb allowlist
   ansible.builtin.template:
@@ -586,6 +609,16 @@
     owner: root
     group: root
     mode: "0640"
+  when: deploy_allowed_app_manage_commands | length > 0
+
+- name: Remove the app-manage wrapper and allowlist when no verb is set
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/sbin/vps-app-manage
+    - /etc/vps-scaffold/app-manage.allow
+  when: deploy_allowed_app_manage_commands | length == 0
 
 - name: Install deploy helper to home directory
   ansible.builtin.template:

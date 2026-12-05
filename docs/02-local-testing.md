@@ -24,8 +24,8 @@ CI continuously proves the posture both production servers run. It verifies:
 - The `deploy` user exists with the correct SSH key
 - The deployed SSH key matches the configured `ansible_ssh_private_key_file`
 - `authorized_keys`, sudoers, and the deploy helper script have the expected ownership and permissions
-- Deploy's sudoers is the wrapper-only allowlist (`vps-deploy`, `vps-app-manage`, `vps-app-logs`) and carries no `NOPASSWD:ALL`
-- Deploy is not in the `docker` group; `admin` exists with full sudo and the docker group
+- Deploy's sudoers is the wrapper-only allowlist (`vps-deploy`, `vps-app-logs`, and `vps-app-manage` only when a verb is set) and carries no `NOPASSWD:ALL`
+- Neither deploy nor `admin` is in the `docker` group; `admin` exists with full sudo
 - SSH password authentication is disabled
 - Root SSH login is disabled and SSH is restricted to `deploy` and `admin`
 - Docker and the compose plugin are installed

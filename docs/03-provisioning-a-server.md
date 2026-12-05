@@ -272,14 +272,20 @@ ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml --tags hardeni
 The server keeps its secrets in SOPS ([13-secrets.md](13-secrets.md)): the
 box renders its own `.env` files from `secrets/` at every deploy, so nothing
 is copied to it. Bootstrap (Step 4) created the server's age key. Put its
-public half on the secrets rule in `.sops.yaml`, beside the owner and
-recovery keys, then re-encrypt every file under `secrets/` except
-`recovery.sops` and commit signed:
+public half on every rule in `.sops.yaml` except the recovery rule (the
+general secrets rule, and the `secrets/host/` rule where the repo has one),
+beside the owner and recovery keys. Then re-encrypt every file under
+`secrets/` except `recovery.sops` and commit signed. sops cannot tell a
+file's type from the `.sops` extension, so each call names it: env files are
+`dotenv`, and any other file is a whole file of type `binary`.
 
 ```bash
 ssh myserver 'sudo cat /etc/vps-scaffold/age/key.pub'
 $EDITOR .sops.yaml
-find secrets -name '*.sops' ! -name recovery.sops -exec sops updatekeys -y {} \;
+find secrets -name '*.sops' ! -name recovery.sops | while read -r f; do
+  case "$f" in *.env.sops) t=dotenv ;; *) t=binary ;; esac
+  sops updatekeys -y --input-type "$t" "$f"
+done
 git add .sops.yaml secrets && git commit -m "secrets: encrypt to the server's key"
 git push origin HEAD:main
 ```

@@ -64,8 +64,12 @@ inventory and the restic configuration on the laptop, provisions the box, then
 re-keys every secrets file to the new server's age key and commits; that
 commit has to reach `main` (a pull request, if `main` is protected) before the
 deploy stage can render on the box, and the script stops and says so, then
-resumes from there when re-run. It prompts for the new box's root
-credential, and it is resumable: re-run the same command after any mid-way failure and completed
+resumes from there when re-run. It asks for the new box's root password;
+if the provider gave a root key instead, pass `--root-key <file>`. Every
+connection it makes uses the inventory's `ansible_ssh_private_key_file`, so
+that key must be on the laptop. A dry run works on a fresh clone: it previews
+from `ansible/inventory.yml` without decrypting anything. The script is
+resumable: re-run the same command after any mid-way failure and completed
 stages skip. The annotated manual steps below are the reference, and exactly
 what `restore.sh` executes in order (the "order matters" note is why the
 orchestrator enforces it).
@@ -107,7 +111,9 @@ box has no such file until you create it (step 4).
 3. Point `ansible/hosts` at the new IP. Provision as on first run — from a
    provider root password, that is `bootstrap.yml --ask-pass` (creates the
    users + installs your key), then `site-first-run.yml` over the key (full
-   hardening; see docs/03). Run ansible from the server repo root, where its
+   hardening; see docs/03). If the provider gave a root key instead,
+   `restore.sh --root-key <file>` bootstraps with that key and still installs
+   the inventory's key for the deploy account. Run ansible from the server repo root, where its
    `ansible.cfg` applies the transport settings for a slow or lossy link.
 4. **Populate `/opt/deploy` on the server** (site-first-run creates the
    directory but does not clone the repo). The clone is made as the deploy
@@ -122,10 +128,11 @@ box has no such file until you create it (step 4).
 
    On a SOPS server the box renders its own env files at deploy, once the
    secrets are encrypted to its new server key: read
-   `/etc/vps-scaffold/age/key.pub` from the box, put it on the secrets rule
-   in `.sops.yaml` in place of the old server key, run
-   `sops updatekeys -y` on every file under `secrets/` except
-   `recovery.sops`, commit, and get that commit onto `main`.
+   `/etc/vps-scaffold/age/key.pub` from the box, put it in place of the old
+   server key on every rule in `.sops.yaml` except the recovery rule, run
+   `sops updatekeys -y --input-type <dotenv or binary>` on every file under
+   `secrets/` except `recovery.sops` (the loop in docs/03 Step 8 names the
+   type), commit, and get that commit onto `main`.
 
 5. **Configure backups.** On a server whose repo carries
    `secrets/backup/config.env.sops`, site-first-run has already installed

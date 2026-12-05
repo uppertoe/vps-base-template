@@ -9,7 +9,9 @@
 # still preview every stage; the ssh alias check must notice a missing entry;
 # the DNS check must refuse a host that answers with another address; a
 # dead-man URL on an IP address is recognised; restore.sh reads only the SOPS
-# recovery set and refuses a retired bundle. Needs sops and age-keygen.
+# recovery set, refuses a retired bundle, previews a fresh clone from the
+# tracked inventory, connects with the inventory's key, and bootstraps with a
+# root key when given one. Needs sops, age-keygen and PyYAML.
 # ok and bad always succeed, so 'test && ok || bad' cannot run both.
 # shellcheck disable=SC2015
 set -euo pipefail
@@ -35,6 +37,7 @@ git -C "$repo" config commit.gpgsign false
 # connection fails, as to a box that does not exist yet.
 cat > "$stubs/ssh" <<'EOF'
 #!/usr/bin/env bash
+[[ -z "${SSH_LOG:-}" ]] || printf '%s\n' "$*" >> "$SSH_LOG"
 if [[ "$1" == -G ]]; then
   case "$2" in clinic) echo "hostname 192.0.2.10" ;; *) echo "hostname $2" ;; esac
   exit 0
@@ -98,6 +101,37 @@ for args in "--dry-run --from-sops 192.0.2.20" "--dry-run 192.0.2.20"; do
   [[ "$out" == *"recovery set: SOPS"* && "$out" == *"would build ansible/hosts from ansible/inventory.yml"* && "$out" == *"2/10 Retarget"* ]] \
     && ok_ "restore.sh $args previews the SOPS recovery set" || bad "restore.sh $args previews the SOPS recovery set (rc $rc): $out"
 done
+
+# --- a fresh clone: no ansible/hosts, so the dry run previews from the
+# tracked inventory, connects with its key, and runs to the last stage
+mv "$repo/ansible/hosts" "$work/hosts.saved"
+: > "$work/id_deploy"; echo "ssh-ed25519 AAAAtest deploy" > "$work/id_deploy.pub"; : > "$work/id_root"
+sed "s|ansible_ssh_private_key_file: .*|ansible_ssh_private_key_file: $work/id_deploy|" \
+  "$here/ansible/inventory/inventory.example.yml" > "$repo/ansible/inventory.yml"
+rc=0
+out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"10/10 Verify"* ]] \
+  && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
+[[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
+[[ "$out" == *"would run bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
+[[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
+grep -v '^-G ' "$work/ssh.log" | grep -q -- "-i $work/id_deploy -o IdentitiesOnly=yes" \
+  && ok_ "restore.sh's ssh calls use the inventory key" || bad "restore.sh's ssh calls use the inventory key: $(cat "$work/ssh.log")"
+if grep -v '^-G ' "$work/ssh.log" | grep -qv -- "-i $work/id_deploy"; then bad "every ssh call from restore.sh names the inventory key"; else ok_ "every ssh call from restore.sh names the inventory key"; fi
+
+rc=0
+out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"would run bootstrap.yml as root with $work/id_root"*"installing deploy_user_public_key from the inventory for deploy"* ]] \
+  && ok_ "--root-key bootstraps with the root key and keeps the inventory's deploy key" || bad "--root-key bootstraps with the root key (rc $rc): $out"
+sed -i.bak '/deploy_user_public_key:/d' "$repo/ansible/inventory.yml" && rm -f "$repo/ansible/inventory.yml.bak"
+rc=0
+out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"installing $work/id_deploy.pub for deploy"* ]] \
+  && ok_ "--root-key with no deploy_user_public_key installs the inventory key's public half" || bad "--root-key installs the inventory key's public half (rc $rc): $out"
+rc=0
+out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/missing" 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"--root-key: no file"* ]] && ok_ "--root-key refuses a missing file" || bad "--root-key refuses a missing file (rc $rc): $out"
+mv "$work/hosts.saved" "$repo/ansible/hosts"
 rm -f "$repo/ansible/inventory.yml"
 
 # --- the library checks on their own

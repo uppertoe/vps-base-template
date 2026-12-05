@@ -160,6 +160,23 @@
     - apt-daily-upgrade.service
   notify: Reload systemd
 
+# The unattended upgrade waits while a site play holds the site-play lock
+# (host-apply role, docs/12), up to 4 hours: the play and dpkg would contend
+# for the dpkg lock, and the upgrade's own reboot is scheduled only when it
+# finishes, so it cannot land under a running play. The "-" lets the upgrade
+# run once the wait times out.
+- name: Hold unattended upgrades while a site play runs
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/apt-daily-upgrade.service.d/site-lock.conf
+    content: |
+      # Managed by Ansible (common role)
+      [Service]
+      ExecStartPre=-/usr/bin/flock -w 14400 /run/vps-site-play.lock true
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
 # --- Desktop-era apt hooks ---------------------------------------------------
 # See the role defaults for why. Masking rather than disabling: these units
 # are static (started by hooks and timers, not by an [Install] section), so

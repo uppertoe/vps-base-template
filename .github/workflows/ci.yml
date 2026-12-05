@@ -16,13 +16,36 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The upgrade-notes check compares a pull request with its merge base.
+          fetch-depth: 0
+
+      # Every UPGRADING.md entry says whether a server may apply it by itself
+      # (vps-host-apply reads the line), and a pull request that changes the
+      # host layer must add an entry. See docs/12-applying-scaffold-updates.md.
+      - name: Upgrade notes are classified
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # The Renovate identities whose pull requests move pins only: the
+          # hosted app's, and this fleet's self-hosted runner's app. Matched
+          # on the pull request's author, not its branch name.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          RENOVATE_AUTHORS: "renovate[bot] uppertoe-fleet-bot[bot]"
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_upgrading_notes.py
+          python3 scripts/upgrading-notes.py check UPGRADING.md
+          if [ "$EVENT" = pull_request ]; then
+            python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
+          fi
 
       # Every operational shell script the roles install, plus repo tooling
       # (sh/bash shebangs only — audit-notify is python, checked below).
       - name: Shellcheck role scripts and repo tooling
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' \
+          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' \
             | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
           echo "$files"
           # shellcheck disable=SC2086
@@ -35,6 +58,7 @@ jobs:
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
+          python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -42,6 +66,21 @@ jobs:
       # watch under /run.
       - name: Scaffold invariants
         run: python3 scripts/check-scaffold-invariants.py
+
+      # The host apply's pieces: every timer a role installs is in
+      # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
+      # refuses what an on-box play must not read, and the site-play lock and
+      # vps-host-apply run against the runner's own systemd (as root, with a
+      # stand-in for ansible-playbook).
+      - name: Host apply checks
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_host_expectations.py
+          python3 scripts/tests/test_no_log_secrets.py
+          bash scripts/tests/test-check-inventory.sh
+          bash ansible/roles/host-apply/files/test_vps_site_lock.sh
+          bash ansible/roles/host-apply/files/test_vps_host_apply.sh
 
       - name: Compose-audit control unit checks
         run: python3 ansible/files/compose-audit/test_check_compose_hardening.py

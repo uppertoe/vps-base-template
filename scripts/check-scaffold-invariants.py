@@ -113,6 +113,7 @@ MONITORED = {
     "/var/lib/snapd": "the snaps themselves; state.json and maintenance.json are excluded",
     "/var/spool/cron": "cron persistence",
     "/var/lib/vps-site-applied": "written only by the site plays, which re-baseline AIDE after",
+    "/var/lib/vps-site-applied-repo": "written only by the site plays, beside vps-site-applied, which re-baseline AIDE after",
 }
 seen = {}
 for f in ROLES.rglob("*"):

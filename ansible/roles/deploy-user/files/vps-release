@@ -348,6 +348,12 @@ do_prune() {
   while read -r d; do
     [[ -n "$d" ]] && keep+=("$d")
   done < <(mounted_releases)
+  # A site play running from a release (vps-host-apply runs the play from
+  # /opt/deploy-releases/<commit>) keeps it while it holds the site-play lock.
+  if [[ -x /usr/local/sbin/vps-site-lock ]]; then
+    d="$(/usr/local/sbin/vps-site-lock release-in-use 2>/dev/null || true)"
+    [[ "$d" =~ ^$RELEASES/[0-9a-f]{40}$ ]] && keep+=("$d")
+  fi
   if [[ -f "$HISTORY" ]]; then
     while read -r _ d; do
       (( n >= KEEP )) && break

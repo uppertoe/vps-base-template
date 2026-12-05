@@ -1099,3 +1099,26 @@
       loop:
         - /etc/vps-scaffold/notify.env
         - /etc/vps-scaffold/log-export.env
+
+    # The on-box host apply (docs/12): the pinned Ansible runs, and the lock,
+    # the apply and the conformance launcher are root-owned.
+    - name: Run the pinned ansible-playbook
+      ansible.builtin.command:
+        argv: [/usr/local/lib/vps-ansible/current/bin/ansible-playbook, --version]
+      register: host_apply_version
+      changed_when: false
+
+    - name: Check the host-apply helpers
+      ansible.builtin.stat:
+        path: "/usr/local/sbin/{{ item }}"
+      register: host_apply_helpers
+      loop: [vps-site-lock, vps-host-apply, vps-conformance]
+
+    - name: Assert the pinned Ansible and the helpers are in place
+      ansible.builtin.assert:
+        that:
+          - "'core 2.21' in host_apply_version.stdout"
+          - host_apply_helpers.results | map(attribute='stat.exists') | min
+          - host_apply_helpers.results | map(attribute='stat.pw_name') | unique == ['root']
+          - host_apply_helpers.results | map(attribute='stat.mode') | unique == ['0755']
+        msg: "the host-apply role did not install the pinned Ansible or its helpers"

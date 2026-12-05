@@ -404,13 +404,43 @@ To flip a live host to restricted mode **without locking yourself out**:
    (idempotent in both directions). Update the docs/08 register entry with the
    flip date.
 
+## Where the inventory lives
+
+A server repo keeps its inventory as `ansible/inventory.yml`, tracked in
+git, with every host variable under the host rather than a group (a group
+variable is outranked by the scaffold's playbook `group_vars`). The file
+holds no secrets: the play's secret variables (the ntfy and dead-man tokens,
+the log-export AWS keys and the like) go in `secrets/host/vars.env.sops`,
+one `name=value` line per variable, encrypted with SOPS to the server key,
+the owner key and the recovery key (docs/13). The deploy never renders that
+file; only the play decrypts it, for the length of the run. The example is
+`scaffold/ansible/inventory/inventory.example.yml`.
+
+The same inventory serves both ways of running a play:
+
+- **On the box**, `vps-host-apply` (docs/12) runs the play as root with
+  `-c local` from the deployed release, after `vps-secrets-render
+  --host-vars` has written the secret variables to a root-only file under
+  `/run`, which it removes when the play ends.
+- **From a laptop**, `bash scripts/site-play.sh scaffold/ansible/site-quick.yml`
+  decrypts the secret variables with your own key into a private temporary
+  file and runs the play with `-i ansible/inventory.yml`.
+
+`scripts/check-inventory.sh` runs in the server's CI. It fails when a host
+lacks a variable the site play requires (or its explicit opt-out), when a
+value is a template or lookup, when a secret-shaped variable or value sits in
+the tracked file, and when the secret file sets an `ansible_*` or `vps_*`
+variable. A server whose inventory is still a gitignored `ansible/hosts` on
+a laptop keeps working as before, but cannot apply its own host layer.
+
 One inventory footgun when the plays run on the box itself (`-c local`, the
 sane path for a slow operator link): both `deploy_user_public_key` /
 `deploy_admin_public_key` must be set to LITERAL key strings — their defaults are file lookups of the connection key's
 `.pub` on the controller, which is now the server, where your laptop's key
 files don't exist (and `deploy_user_public_key` manages deploy's
 authorized_keys, so a wrong fallback can swap deploy's key out from under
-you).
+you). The tracked inventory sets both keys literally, and
+`check-inventory.sh` refuses an inventory that does not.
 
 To run a site play on the box **detached** (so a dropped operator link can't
 kill it mid-hardening), start it as a transient **systemd** unit — not

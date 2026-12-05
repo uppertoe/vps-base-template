@@ -707,6 +707,23 @@
   notify: Reload systemd daemon
   when: baseline_enable_aide | bool
 
+# A site play rewrites monitored files and re-baselines afterwards, so the
+# daily check waits while one holds the site-play lock (host-apply role,
+# docs/12), up to 4 hours, and then runs regardless. The "-" keeps a timed-out
+# wait from failing the check; the "+" runs it outside the unit's sandbox.
+- name: Hold the daily AIDE check while a site play runs
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/dailyaidecheck.service.d/site-lock.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening role)
+      [Service]
+      ExecStartPre=-+/usr/bin/flock -w 14400 /run/vps-site-play.lock true
+  notify: Reload systemd daemon
+  when: baseline_enable_aide | bool
+
 # Move the packaged timer out of the working day (see
 # baseline_aide_check_schedule). The empty OnCalendar= clears the package's
 # 01:50 entry so the drop-in replaces it rather than adding a second run.

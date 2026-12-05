@@ -530,6 +530,99 @@ class ResticInstallTests(Base):
         self.assertFalse(os.path.exists(self.restic))
 
 
+class HostVarsTests(Base):
+    """secrets/host/vars.env.sops: never rendered into the tree; --host-vars only."""
+
+    def out_dir(self):
+        d = os.path.join(self.tmp, "run")
+        os.mkdir(d, 0o700)
+        return d
+
+    def host_vars(self, out):
+        return self.run_render("--host-vars", out)
+
+    def test_the_normal_render_leaves_host_vars_alone(self):
+        self.secret("host/vars.env.sops", "notify_deadman_token=t0ken\n")
+        self.secret(".env.sops", "DOMAIN=example.org\n")
+        self.assertEqual(self.run_render(), 0)
+        self.assertFalse(self.exists("host"))
+        self.assertEqual(self.read(".env"), "DOMAIN=example.org\n")
+
+    def test_host_vars_are_written_as_unsafe_yaml_mode_600(self):
+        self.secret("host/vars.env.sops", "# comment\nnotify_deadman_token=t0ken\n\nlog_export_aws_secret_access_key=a=b\"{{ x }}\\\n")
+        self.secret(".env.sops", "DOMAIN=example.org\n")
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 0)
+        with open(out) as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith("#")]
+        self.assertEqual(lines, [
+            'log_export_aws_secret_access_key: !unsafe "a=b\\"{{ x }}\\\\"',
+            'notify_deadman_token: !unsafe "t0ken"',
+        ])
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            class L(yaml.SafeLoader):
+                pass
+            L.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
+            with open(out) as f:
+                self.assertEqual(yaml.load(f, Loader=L)["log_export_aws_secret_access_key"], 'a=b"{{ x }}\\')
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+        self.assertFalse(self.exists(".env"))  # nothing else is rendered
+
+    def test_no_host_vars_file_gives_no_variables(self):
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 0)
+        with open(out) as f:
+            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], [])
+
+    def test_a_non_ascii_value_is_refused(self):
+        self.secret("host/vars.env.sops", "x=caf\u00e9\n")
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 1)
+
+    def test_connection_and_lock_variables_are_refused(self):
+        for line in ("ansible_become_user=root\n", "vps_site_lock_token=x\n", "Bad-Name=x\n", "no_equals\n"):
+            self.secret("host/vars.env.sops", line)
+            out = os.path.join(self.tmp, "o", "vars.json")
+            os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
+            self.assertEqual(self.host_vars(out), 1, line)
+            self.assertFalse(os.path.exists(out), line)
+
+    def test_an_existing_output_is_refused(self):
+        self.secret("host/vars.env.sops", "x=1\n")
+        out = os.path.join(self.out_dir(), "vars.json")
+        open(out, "w").close()
+        self.assertEqual(self.host_vars(out), 1)
+
+    def test_a_link_at_the_output_is_not_followed(self):
+        self.secret("host/vars.env.sops", "x=1\n")
+        d = self.out_dir()
+        victim = os.path.join(self.tmp, "victim")
+        open(victim, "w").close()
+        os.symlink(victim, os.path.join(d, "vars.json"))
+        self.assertEqual(self.host_vars(os.path.join(d, "vars.json")), 1)
+        self.assertEqual(os.path.getsize(victim), 0)
+
+    def test_a_shared_output_directory_is_refused(self):
+        self.secret("host/vars.env.sops", "x=1\n")
+        d = self.out_dir()
+        os.chmod(d, 0o777)
+        self.assertEqual(self.host_vars(os.path.join(d, "vars.json")), 1)
+
+    def test_a_failed_decrypt_writes_nothing_and_shows_no_content(self):
+        self.secret("host/vars.env.sops", "token=FAIL-s3cret\n")
+        out = os.path.join(self.out_dir(), "vars.json")
+        import io, contextlib
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.host_vars(out), 1)
+        self.assertNotIn("s3cret", err.getvalue())
+        self.assertFalse(os.path.exists(out))
+
+
 class RealSopsTests(Base):
     def test_round_trip_with_real_encryption(self):
         os.unlink(self.key)  # replace the stand-in key with a real one

@@ -177,6 +177,11 @@ names the release that `/opt/deploy` now points at, and asks for
 - `scaffold-drift-check` reads the scaffold commit from the current release's
   `.release` file (commit, scaffold commit, time) and compares it with
   upstream through root's scaffold mirror (`vps-release scaffold-behind`).
+- `vps-host-apply` (docs/12) applies the host layer only on the release
+  tree, running `site-quick.yml` from `/opt/deploy-releases/<commit>` with
+  the inventory tracked in that release, so root executes only files from a
+  verified export. `vps-conformance` likewise runs from the deployed
+  release's scaffold.
 - AIDE excludes `/opt/deploy-releases` and `/opt/deploy` on a release-tree
   server, so a deploy no longer forces a whole-host re-baseline. In their
   place `vps-release verify` runs daily (`vps-release-verify.timer`) and

@@ -83,7 +83,12 @@ check and before `docker compose pull`:
 
    Only the env files that the wrapper already locks to `600` may be targets,
    plus the whole files described under "Whole files" below.
-   `secrets/recovery.sops` is never rendered. When the repo carries
+   `secrets/recovery.sops` is never rendered, and neither is anything under
+   `secrets/host/`: `secrets/host/vars.env.sops` holds the site play's
+   secret variables, one Ansible variable per line, and only the play reads
+   it (`vps-secrets-render --host-vars`, docs/05 "Where the inventory
+   lives"). It is encrypted to the server key as well as the owner and
+   recovery keys, because the box runs its own host play. When the repo carries
    `secrets/backup/config.env.sops`, the renderer also installs the rendered
    backup set into `/etc/restic` (root-only, `--restic-dir`) and removes a
    service file there that the repo no longer names, so the reviewed commit

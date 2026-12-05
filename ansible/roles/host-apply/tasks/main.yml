@@ -1,0 +1,250 @@
+---
+# host-apply: the on-box host apply, the site-play lock and the conformance
+# check (docs/12-applying-scaffold-updates.md).
+
+# --- The site-play lock -------------------------------------------------------
+# First, so a later failure in this role never leaves the plays without it.
+- name: Install the site-play lock helper
+  ansible.builtin.copy:
+    src: vps-site-lock
+    dest: /usr/local/sbin/vps-site-lock
+    owner: root
+    group: root
+    mode: "0755"
+
+# --- The pinned Ansible ---------------------------------------------------------
+- name: Install the Python packages the pinned Ansible runs on
+  ansible.builtin.apt:
+    name:
+      - python3-venv
+      - python3-jinja2
+      - python3-yaml
+      - python3-cryptography
+      - python3-packaging
+      - python3-resolvelib
+    state: present
+
+# A new pin set goes into a new directory, and "current" is switched to it
+# only once it is complete. A play running from the previous directory (the
+# on-box apply that is installing this one) keeps its own files.
+- name: Name the directory for this pin set
+  ansible.builtin.set_fact:
+    host_apply_dir: >-
+      /usr/local/lib/vps-ansible/{{ ((host_apply_ansible_core_version ~ host_apply_ansible_core_wheel_sha256
+      ~ (host_apply_collections | to_json)) | hash('sha256'))[:12] }}
+
+- name: Create the pinned Ansible's parent directory
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-ansible
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check whether this pin set is already installed
+  ansible.builtin.stat:
+    path: "{{ host_apply_dir }}/.complete"
+  register: host_apply_complete
+
+- name: Install the pinned Ansible
+  when: not host_apply_complete.stat.exists
+  block:
+    - name: Remove a partial install of this pin set
+      ansible.builtin.file:
+        path: "{{ host_apply_dir }}"
+        state: absent
+
+    - name: Create the venv over the system packages
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -m, venv, --system-site-packages, "{{ host_apply_dir }}"]
+        creates: "{{ host_apply_dir }}/bin/python"
+
+    - name: Create the download directory
+      ansible.builtin.file:
+        path: "{{ host_apply_dir }}/dl"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Download ansible-core (checksum-pinned)
+      ansible.builtin.get_url:
+        url: "https://files.pythonhosted.org/packages/py3/a/ansible-core/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+        dest: "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+        checksum: "sha256:{{ host_apply_ansible_core_wheel_sha256 }}"
+        mode: "0600"
+
+    # The wheel's own dependencies come from Ubuntu's archive (above), so
+    # nothing unpinned is fetched from PyPI.
+    - name: Install ansible-core into the venv
+      ansible.builtin.command:
+        argv:
+          - "{{ host_apply_dir }}/bin/pip"
+          - install
+          - --no-index
+          - --no-deps
+          - --disable-pip-version-check
+          - "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
+      changed_when: true
+
+    - name: Download the collections (checksum-pinned)
+      ansible.builtin.get_url:
+        url: "{{ host_apply_galaxy_artifacts }}/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        dest: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0600"
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+
+    # --no-deps: the collections the site play needs are all listed and
+    # pinned above; nothing else is fetched.
+    - name: Install the collections from the downloaded files
+      ansible.builtin.command:
+        argv:
+          - "{{ host_apply_dir }}/bin/ansible-galaxy"
+          - collection
+          - install
+          - --no-deps
+          - --offline
+          - -p
+          - "{{ host_apply_dir }}/collections"
+          - "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
+      environment:
+        ANSIBLE_HOME: "{{ host_apply_dir }}/.ansible"
+      loop: "{{ host_apply_collections }}"
+      loop_control:
+        label: "{{ item.name }} {{ item.version }}"
+      changed_when: true
+
+    - name: Check the pinned Ansible runs
+      ansible.builtin.command:
+        argv: ["{{ host_apply_dir }}/bin/ansible-playbook", --version]
+      changed_when: false
+
+    - name: Remove the downloads
+      ansible.builtin.file:
+        path: "{{ host_apply_dir }}/dl"
+        state: absent
+
+    - name: Mark this pin set complete
+      ansible.builtin.copy:
+        dest: "{{ host_apply_dir }}/.complete"
+        content: "ansible-core {{ host_apply_ansible_core_version }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Point current at this pin set
+  ansible.builtin.file:
+    src: "{{ host_apply_dir }}"
+    dest: /usr/local/lib/vps-ansible/current
+    state: link
+    force: true
+    owner: root
+    group: root
+
+# Keep the pin set in use and the one this play runs from (if it is a pinned
+# set: an on-box apply runs from one), and remove the rest.
+- name: Find older pin sets
+  ansible.builtin.find:
+    paths: /usr/local/lib/vps-ansible
+    file_type: directory
+    patterns: "????????????"
+  register: host_apply_sets
+
+- name: Remove older pin sets
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ host_apply_sets.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when:
+    - item.path != host_apply_dir
+    - not (ansible_playbook_python | default('')).startswith(item.path ~ '/')
+
+# --- vps-host-apply and vps-conformance ---------------------------------------
+- name: Install vps-host-apply and the conformance launcher
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - vps-host-apply
+    - vps-conformance
+
+# The copy a checkout server runs (vps-conformance runs the deployed
+# release's own copy on the release tree).
+- name: Create the installed conformance copy's directories
+  ansible.builtin.file:
+    path: "/usr/local/lib/vps-conformance/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [scripts/host, ansible]
+
+- name: Install the conformance checker and its expectations
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../{{ item }}"
+    dest: "/usr/local/lib/vps-conformance/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - scripts/host/vps-conformance.py
+    - ansible/host-expectations.tsv
+
+- name: Create the hold directory
+  ansible.builtin.file:
+    path: /etc/vps
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the state directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /var/lib/vps-host-apply
+    - /var/lib/vps-conformance
+
+- name: Write the host-apply settings
+  ansible.builtin.template:
+    src: host-apply.env.j2
+    dest: /etc/vps-scaffold/host-apply.env
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the host-apply and conformance units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-host-apply.service
+    - vps-host-apply.timer
+    - vps-conformance.service
+    - vps-conformance.timer
+  register: host_apply_units
+
+- name: Enable the host-apply and conformance timers
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: "{{ host_apply_units is changed }}"
+  loop:
+    - vps-host-apply.timer
+    - vps-conformance.timer

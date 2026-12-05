@@ -765,11 +765,18 @@ backup_service() {
     if [[ "${SQLITE_SNAPSHOT:-true}" == "true" ]]; then
       _stage="${SQLITE_STAGING_DIR:-/var/lib/vps-backup/sqlite}/${SERVICE_NAME}"
       rm -rf -- "$_stage"
-      mkdir -p "$_stage"
-      chmod 0700 "$(dirname "$_stage")" "$_stage"
+      # Checked by hand: this function runs where errexit is suspended, and an
+      # empty staging path once made the helper copy the databases into the
+      # current directory (2026-12-04: a test run left one inside the repo).
       # The real path: a staging path through a symlink would be restored as
       # a directory in place of the link.
-      _stage="$(cd "$_stage" && pwd -P)"
+      if ! mkdir -p "$_stage" || ! chmod 0700 "$(dirname "$_stage")" "$_stage" \
+         || ! _stage="$(cd "$_stage" && pwd -P)" || [[ -z "$_stage" || "$_stage" == / ]]; then
+        warn "[$SERVICE_NAME] The SQLite staging directory could not be prepared."
+        record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
+          "SQLite staging directory unavailable"
+        return 1
+      fi
       local _dbs
       if ! _dbs="$(SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
         warn "[$SERVICE_NAME] A consistent SQLite copy failed."

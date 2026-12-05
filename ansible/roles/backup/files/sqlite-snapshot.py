@@ -89,7 +89,15 @@ def snapshot(src_path, dest):
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__.strip().splitlines()[-3])
-    stage = os.path.abspath(sys.argv[1])
+    raw = sys.argv[1]
+    # The stage must be a real absolute directory other than /. An empty or
+    # relative stage once resolved to the current directory, and / would make
+    # each copy's destination the live database itself (2026-12-04).
+    if not raw or not os.path.isabs(raw):
+        sys.exit("sqlite-snapshot: the staging directory must be an absolute path")
+    stage = os.path.realpath(raw)
+    if stage == "/" or not os.path.isdir(stage):
+        sys.exit(f"sqlite-snapshot: {raw} is not a usable staging directory")
     patterns = [p for p in os.environ.get("SQLITE_SNAPSHOT_EXCLUDE", "").split(":") if p]
     failed = 0
     for path in sys.argv[2:]:
@@ -98,6 +106,8 @@ def main():
                 continue
             dest = stage + db
             try:
+                if os.path.realpath(dest) == os.path.realpath(db):
+                    raise RuntimeError("the copy's destination is the live database itself")
                 snapshot(db, dest)
                 print(db)
             except Exception as e:  # report every database, then fail

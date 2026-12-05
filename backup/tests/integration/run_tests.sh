@@ -197,6 +197,11 @@ setup() {
 
   RESTIC_REPO_DIR="$(mktemp -d)"
   CONFIG_DIR="$(mktemp -d)"
+  # backup.sh stages SQLite copies under root's /var/lib/vps-backup/sqlite by
+  # default, and now refuses to back up when it cannot prepare that directory;
+  # the tests run as a normal user, so every backup and restore stages here.
+  SQLITE_STAGING_DIR="$(mktemp -d)"
+  export SQLITE_STAGING_DIR
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.
@@ -244,6 +249,7 @@ teardown() {
   docker rm -f "$PG_CONTAINER" 2>/dev/null || true
   [[ -n "$RESTIC_REPO_DIR" ]] && rm -rf "$RESTIC_REPO_DIR"
   [[ -n "$CONFIG_DIR" ]] && rm -rf "$CONFIG_DIR"
+  [[ -n "${SQLITE_STAGING_DIR:-}" ]] && rm -rf "$SQLITE_STAGING_DIR"
   echo "Done."
 }
 
@@ -877,6 +883,10 @@ test_restore_drill_files_only() {
     files_dir="$(mktemp -d)"
   fi
   drill_state="$(mktemp -d)"
+  # The SQLite copy needs a staging directory the test can write; the default
+  # is root's /var/lib/vps-backup/sqlite.
+  local stage
+  stage="$(mktemp -d)"
   echo "drill-marker" > "$files_dir/notes.txt"
   python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/app.db"
 
@@ -886,7 +896,7 @@ RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/drillfiles
 RESTIC_PASSWORD=drill-files-password
 BACKUP_PATHS=${files_dir}
 EOF
-  run_backup --service drillfiles > /dev/null 2>&1
+  SQLITE_STAGING_DIR="$stage" run_backup --service drillfiles > /dev/null 2>&1
 
   # A drill with room: PASS, and the scratch restore is cleared afterwards.
   local exit_code=0
@@ -916,7 +926,7 @@ EOF
   fi
 
   rm -f "$CONFIG_DIR/services/drillfiles.env"
-  rm -rf "$files_dir" "$drill_state"
+  rm -rf "$files_dir" "$drill_state" "$stage"
 }
 
 test_sqlite_consistent_copy() {

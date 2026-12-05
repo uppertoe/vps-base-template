@@ -34,3 +34,6 @@ reports/
 .idea/
 *.swp
 .claude
+# Scratch paths a test run on macOS can create under the working directory
+# (mktemp under /private/tmp mirrored by a relative path); never content.
+/private/

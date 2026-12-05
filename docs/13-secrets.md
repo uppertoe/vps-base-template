@@ -245,6 +245,31 @@ needs only the repo and the recovery key, and the recovery bundle is retired.
 The price is the backup password living in git as ciphertext, under the key-retirement
 rule above.
 
+## A new server
+
+A new server has nothing to adopt: its secrets are encrypted as they are
+written, before the server exists.
+
+1. **Keys.** On the laptop, create the owner key with
+   `age-keygen -o ~/.config/sops/age/keys.txt` and set `SOPS_AGE_KEY_FILE` to
+   that path in the shell profile. Create the recovery key outside the repo,
+   `age-keygen -o "$(mktemp -d)/recovery-key.txt"`, store the whole file in
+   the password manager, note its public key, and delete the file. The owner
+   and recovery keys are the same for every server.
+2. **Recipients.** Put the two public keys in `.sops.yaml` in place of the
+   placeholders. The server's key does not exist yet; `provision.sh` adds it
+   after bootstrap.
+3. **Settings.** Write each value with `set-app-secret.sh`, which takes it
+   on stdin or at an unseen prompt: `--root DOMAIN` first, then each enabled
+   app's settings from its `.env.example`. Generate a secret inside the pipe
+   so that nobody sees it:
+   `openssl rand -hex 32 | bash scripts/set-app-secret.sh auth SESSION_SECRET`.
+   The AWS setup scripts write their keys into `secrets/` the same way.
+4. **The server's key.** `provision.sh` reads the server's public key after
+   bootstrap, puts it on the secrets rule, re-encrypts every file to it and
+   commits, then stops until that commit is on `main`
+   ([03-provisioning-a-server.md](03-provisioning-a-server.md)).
+
 ## Adopting on a server
 
 Plaintext never leaves the server during adoption. Encrypting needs only
@@ -256,7 +281,8 @@ ciphertext travels to the laptop to be committed.
    laptop, `brew install sops age`, then create the owner key with
    `age-keygen -o ~/.config/sops/age/keys.txt` and set
    `SOPS_AGE_KEY_FILE` to that path in the shell profile. Create the recovery
-   key with `age-keygen -o recovery-key.txt`, store the whole file in the
+   key outside the repo with `age-keygen -o "$(mktemp -d)/recovery-key.txt"`,
+   store the whole file in the
    password manager, note its public key, and delete the file. The owner and
    recovery keys are the same for every server.
 2. **Recipients.** Commit `.sops.yaml` at the server repo root:

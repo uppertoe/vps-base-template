@@ -18,6 +18,8 @@ on the box:
 |---|---|---|
 | The app's `.env` | `secrets/apps/<app>/.env.sops` | `apps/<app>/.env` |
 | The app's backup settings | `secrets/backup/services/<app>.env.sops` | `/etc/restic/services/<app>.env` |
+| The root `.env` (`DOMAIN`, shared gateway values) | `secrets/.env.sops` | `.env` |
+| The shared restic settings | `secrets/backup/config.env.sops` | `/etc/restic/config.env` |
 
 Set one value with the helper, on the laptop that holds the owner's age key,
 from the server repo's root:
@@ -26,11 +28,13 @@ from the server repo's root:
 printf '%s' "$TOKEN" | bash scripts/set-app-secret.sh <app> NTFY_TOKEN
 bash scripts/set-app-secret.sh --prompt <app> API_KEY        # typed, not shown
 bash scripts/set-app-secret.sh --backup <app> RESTIC_PASSWORD
+bash scripts/set-app-secret.sh --root DOMAIN                 # the root .env
 ```
 
 The helper reads the value from stdin, replaces the setting if it is already
 there, creates the file with the recipients in `.sops.yaml` if it is not, and
-never prints the value. Commit the file signed and push. The next deploy
+never prints the value. It refuses an app name with no `apps/<app>/` folder,
+because nothing would render that file. Commit the file signed and push. The next deploy
 renders it, and compose recreates the app by itself because its environment
 changed; no restart by hand is needed. A setting that is not secret, such as
 `PUBLIC_URL`, goes in the same file.
@@ -66,13 +70,13 @@ sudo docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' deploy-<app>-
 ## One-off commands
 
 In restricted mode, use the server's admin alias (for example
-`prod-rch-vps-admin`): the deploy account there can run only the deploy
+`myserver-admin`): the deploy account there can run only the deploy
 wrapper. On a server in the default mode, the deploy account runs docker
 itself, so its own alias serves and `sudo` is not needed. Either way, run the
 command in the app's container directly:
 
 ```bash
-ssh prod-rch-vps-admin 'sudo docker exec deploy-<app>-1 <command>'
+ssh myserver-admin 'sudo docker exec deploy-<app>-1 <command>'
 ```
 
 - Never run `docker compose` from `/opt/deploy`. Under the release tree it is
@@ -81,9 +85,13 @@ ssh prod-rch-vps-admin 'sudo docker exec deploy-<app>-1 <command>'
   wrapper's checks.
 - Running the deploy again by hand (`sudo vps-deploy`, or `./deploy` in the
   default mode) recreates every container on the box, not one app's. Ask the
-  platform owner before doing it.
+  person responsible for the server before doing it.
 - Never start a host play (`site-quick.yml`, `backup.yml`) while another is
-  running, and check with the platform owner before starting one at all.
+  running, and check with the person responsible for the server before
+  starting one at all.
+- Never try a run of user names or keys against a server to find the one
+  that works: fail2ban bans the address after a few failures. Ask for the
+  exact alias and key.
 - Keep work on the box short. The link from home is lossy, and a long parse
   on the box has wedged a server before; copy logs to the laptop and analyse
   them there.
@@ -106,11 +114,11 @@ An app that posts to an ntfy topic needs its own write-only user and token:
 
 ```bash
 # The user, with a random password that never leaves the container.
-ssh prod-rch-vps-admin "sudo docker exec deploy-ntfy-1 sh -c 'NTFY_PASSWORD=\$(head -c 24 /dev/urandom | base64) ntfy user add <app>'"
+ssh myserver-admin "sudo docker exec deploy-ntfy-1 sh -c 'NTFY_PASSWORD=\$(head -c 24 /dev/urandom | base64) ntfy user add <app>'"
 # Write-only on the one topic the app posts to.
-ssh prod-rch-vps-admin 'sudo docker exec deploy-ntfy-1 ntfy access <app> <topic> wo'
+ssh myserver-admin 'sudo docker exec deploy-ntfy-1 ntfy access <app> <topic> wo'
 # A token, straight into the app's settings.
-TOKEN=$(ssh prod-rch-vps-admin 'sudo docker exec deploy-ntfy-1 ntfy token add <app>' | grep -o 'tk_[A-Za-z0-9]*')
+TOKEN=$(ssh myserver-admin 'sudo docker exec deploy-ntfy-1 ntfy token add <app>' | grep -o 'tk_[A-Za-z0-9]*')
 printf '%s' "$TOKEN" | bash scripts/set-app-secret.sh <app> NTFY_TOKEN
 unset TOKEN
 ```

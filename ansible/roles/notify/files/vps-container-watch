@@ -12,6 +12,13 @@
 #   - Per-container cooldown so a flapping container doesn't spam.
 #   - A recovery notice when a previously-alerted container comes good.
 #
+# It also reports memory-limit kills. A process killed inside a container
+# that stays up (a database backend, a worker the app restarts) leaves no
+# unhealthy or restarting state behind, so the kernel's oom_kill count in
+# each container's memory.events is compared with the last run, and any rise
+# is sent at once (2026-09-15: a pg_dump killed inside a 256 MiB DB container
+# went unseen until a backup was missing).
+#
 # Tunables from /etc/vps-scaffold/notify.env:
 #   CONTAINER_WATCH_GRACE_SECS    (default 600)
 #   CONTAINER_WATCH_COOLDOWN_SECS (default 21600)
@@ -26,8 +33,40 @@ command -v docker >/dev/null 2>&1 || exit 0
 GRACE="${CONTAINER_WATCH_GRACE_SECS:-600}"
 COOLDOWN="${CONTAINER_WATCH_COOLDOWN_SECS:-21600}"
 STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}"
-mkdir -p "$STATE_DIR/containers"
+CGROUP_ROOT="${VPS_CGROUP_ROOT:-/sys/fs/cgroup}"
+PROC_ROOT="${VPS_PROC_ROOT:-/proc}"
+mkdir -p "$STATE_DIR/containers" "$STATE_DIR/oom"
 now="$(date +%s)"
+
+# --- memory-limit kills ----------------------------------------------------
+# State per container name: "<container id> <oom_kill count>". A recreated
+# container (new id) starts from its own count, so a kill in the old one is
+# not reported twice and a kill in the new one is.
+docker ps --format '{{.ID}} {{.Names}}' 2>/dev/null | while read -r id name; do
+  [ -n "$name" ] || continue
+  pid="$(docker inspect -f '{{.State.Pid}}' "$id" 2>/dev/null)"
+  case "$pid" in ''|0|*[!0-9]*) continue ;; esac
+  cg="$(sed -n 's/^0:://p' "$PROC_ROOT/$pid/cgroup" 2>/dev/null | head -n1)"
+  [ -n "$cg" ] || continue
+  events="$CGROUP_ROOT$cg/memory.events"
+  [ -r "$events" ] || continue
+  kills="$(awk '$1 == "oom_kill" {print $2}' "$events")"
+  case "$kills" in ''|*[!0-9]*) continue ;; esac
+  full_id="$(docker inspect -f '{{.Id}}' "$id" 2>/dev/null || echo "$id")"
+  state_file="$STATE_DIR/oom/${name}.count"
+  prev_id="" prev=0
+  [ -r "$state_file" ] && read -r prev_id prev < "$state_file"
+  [ "$prev_id" = "$full_id" ] || prev=0
+  case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+  if [ "$kills" -gt "$prev" ]; then
+    limit="$(docker inspect -f '{{.HostConfig.Memory}}' "$id" 2>/dev/null)"
+    case "$limit" in ''|0|*[!0-9]*) limit_txt="no mem_limit" ;; *) limit_txt="mem_limit $((limit / 1048576)) MiB" ;; esac
+    vps-notify "Memory limit kill in ${name}" \
+      "The kernel killed $((kills - prev)) process(es) in ${name} for exceeding its memory limit (${limit_txt}; ${kills} since the container started). The container may still look healthy. Read 'journalctl -k --since -1h | grep -i oom' and the app's logs, then reduce what the process holds in memory or raise mem_limit in its compose file within the host's memory tiers." \
+      high warning
+  fi
+  printf '%s %s\n' "$full_id" "$kills" > "$state_file"
+done
 
 # Bad = unhealthy (healthcheck failing), restarting (crash-loop backoff),
 # created (never started -- e.g. the engine refused it mid-upgrade; this is the

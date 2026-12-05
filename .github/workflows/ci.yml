@@ -78,6 +78,13 @@ jobs:
       - name: Image provenance namespace tests
         run: bash docker/tests/test-check-image-provenance.sh
 
+      # The notify role's memory-limit kill report and the ANALYZE after
+      # Postgres crash recovery, with stub docker, /proc and cgroup trees.
+      - name: Notify script tests
+        run: |
+          bash ansible/roles/notify/files/test_vps_container_watch.sh
+          bash ansible/roles/notify/files/test_vps_boot_check.sh
+
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: sops is the pinned,
       # checksum-verified release the deploy-user role installs (version and

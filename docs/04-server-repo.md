@@ -215,6 +215,19 @@ as code, a `handle_errors` block is not a door, and a site without any guard
 is governed by the `public` marker alone. A block that serves without a guard
 and without the marker fails the render with the file and line of the block.
 
+The renderer reads each snippet on its own, so it cannot tell whether a
+snippet that a route imports is defined anywhere. Server CI therefore loads
+the assembled routes in the pinned Caddy, with no network and no secrets,
+and fails if Caddy would refuse them; an import of a snippet that no file
+defines is the usual cause, such as `error_pages` without the site builder
+or `role_gate_person` with an older gateway catalogue. On the box the same
+fault would stop Caddy and every site with it. Run the check locally after
+rendering, with Docker running:
+
+```bash
+bash scaffold/scripts/server/check-caddy-adapt.sh
+```
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server

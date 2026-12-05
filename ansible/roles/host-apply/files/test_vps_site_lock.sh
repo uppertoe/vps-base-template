@@ -43,6 +43,15 @@ rc=0; $L acquire >/dev/null 2>&1 || rc=$?
 [[ $rc -eq 75 ]] && ok || bad "a raw flock holder should block the acquire (rc=$rc)"
 wait
 
+# The release a play runs from is reported for vps-release prune.
+R=/opt/deploy-releases/0123456789abcdef0123456789abcdef01234567
+out="$($L acquire --release "$R")" || bad "acquire with a release"
+[[ "$($L release-in-use)" == "$R" ]] && ok || bad "release-in-use: $($L release-in-use)"
+$L release --force >/dev/null
+[[ -z "$($L release-in-use)" ]] && ok || bad "release-in-use after release"
+rc=0; $L acquire --release /etc >/dev/null 2>&1 || rc=$?
+[[ $rc -ne 0 ]] && ok || bad "a release outside /opt/deploy-releases should be refused"
+
 # A lock left behind times out by itself.
 out="$($L acquire --max-seconds 60)" || bad "acquire with a short limit"
 systemctl show vps-site-play-lock.service -p RuntimeMaxUSec --value | grep -q '1min' && ok || bad "RuntimeMaxSec not set"

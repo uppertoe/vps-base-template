@@ -7,7 +7,9 @@
 # run, so a play from a laptop and the on-box apply can never overlap.
 #
 #   vps-site-lock acquire [--owner TEXT] [--token TOKEN] [--max-seconds N]
-#       Take the lock. Prints "acquired <token>" and exits 0, or exits 75
+#                         [--release /opt/deploy-releases/<commit>]
+#       Take the lock. --release names the release the play runs from, which
+#       vps-release prune keeps while the lock is held. Prints "acquired <token>" and exits 0, or exits 75
 #       naming the holder when another play has it. With --token, a token
 #       that matches the current holder's prints "held <token>" and exits 0:
 #       vps-host-apply holds the lock and passes its token to the plays it
@@ -23,6 +25,12 @@
 # runs each task as a separate process. A play that fails part-way never
 # reaches its release task, so the unit stops by itself after --max-seconds
 # (default 4 h). The token is a coordination nonce, not a secret.
+#
+# Where systemd-logind answers, the holder also takes a block inhibitor on
+# shutdown, so a scheduled reboot (unattended-upgrades' Automatic-Reboot-Time)
+# is refused while a play runs. A root caller without a terminal can still
+# override it; apt-daily-upgrade and the daily AIDE check also wait for the
+# lock before they start (common and baseline-hardening roles).
 set -euo pipefail
 
 LOCK=/run/vps-site-play.lock
@@ -36,10 +44,10 @@ die() { echo "vps-site-lock: $*" >&2; exit "${2:-1}"; }
 
 active() { systemctl is-active --quiet "$UNIT"; }
 
-# owner file: token<TAB>epoch<TAB>owner text
+# owner file: token<TAB>epoch<TAB>owner text<TAB>release
 read_owner() {
   [[ -f "$OWNER" && ! -L "$OWNER" ]] || return 1
-  IFS=$'\t' read -r o_token o_since o_text < "$OWNER" || return 1
+  IFS=$'\t' read -r o_token o_since o_text o_release < "$OWNER" || return 1
   [[ -n "${o_token:-}" ]]
 }
 
@@ -60,24 +68,28 @@ case "$cmd" in
     # then sleep until released or the unit's RuntimeMaxSec.
     token="${1:-}"; [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "hold needs a token"
     text="${VPS_SITE_LOCK_OWNER:-unknown}"
+    release="${VPS_SITE_LOCK_RELEASE:-}"
+    [[ -z "$release" || "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || release=""
     umask 077
     tmp="$(mktemp "$OWNER.XXXXXX")"
-    printf '%s\t%s\t%s\n' "$token" "$(date +%s)" "$text" > "$tmp"
+    printf '%s\t%s\t%s\t%s\n' "$token" "$(date +%s)" "$text" "$release" > "$tmp"
     mv -f "$tmp" "$OWNER"
     exec sleep infinity
     ;;
 
   acquire)
-    text="site play"; want=""; max=14400
+    text="site play"; want=""; max=14400; release=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --owner) text="${2:-}"; shift 2 ;;
+        --release) release="${2:-}"; shift 2 ;;
         --token) want="${2:-}"; shift 2 ;;
         --max-seconds) max="${2:-}"; shift 2 ;;
         *) die "unknown argument $1" ;;
       esac
     done
     [[ "$max" =~ ^[0-9]+$ && "$max" -ge 60 ]] || die "--max-seconds must be a whole number of seconds, at least 60"
+    [[ -z "$release" || "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || die "--release must be /opt/deploy-releases/<commit>"
     # The owner text reaches a file and a message only; keep it to plain characters.
     text="$(printf '%s' "$text" | tr -cd 'A-Za-z0-9 ._:@()/-' | cut -c1-120)"
     if [[ -n "$want" ]] && active && read_owner && [[ "$o_token" == "$want" ]]; then
@@ -91,11 +103,16 @@ case "$cmd" in
     token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
     # The unit name is unique, so two acquires racing here cannot both start
     # one; flock -n then refuses anyone holding the lock without this helper.
+    inhibit=()
+    if command -v systemd-inhibit >/dev/null && systemd-inhibit --list >/dev/null 2>&1; then
+      inhibit=(/usr/bin/systemd-inhibit --what=shutdown --mode=block --who=vps-site-lock --why="a site play is running")
+    fi
     if ! systemd-run --quiet --collect --unit="$UNIT" \
          --description="Site play lock ($text)" \
          --setenv=VPS_SITE_LOCK_OWNER="$text" \
+         --setenv=VPS_SITE_LOCK_RELEASE="$release" \
          -p RuntimeMaxSec="$max" -p ExecStopPost="/bin/rm -f $OWNER" \
-         /usr/bin/flock -n -E 75 "$LOCK" "$SELF" hold "$token" >/dev/null 2>&1; then
+         "${inhibit[@]}" /usr/bin/flock -n -E 75 "$LOCK" "$SELF" hold "$token" >/dev/null 2>&1; then
       die "another site play has the lock: $(describe)" 75
     fi
     for _ in $(seq 1 100); do
@@ -132,6 +149,11 @@ case "$cmd" in
     ;;
 
   status) describe ;;
+
+  release-in-use)
+    # The release a running play was started from, for vps-release prune.
+    if active && read_owner && [[ -n "${o_release:-}" ]]; then echo "$o_release"; fi
+    ;;
 
   *) die "usage: vps-site-lock acquire [--owner TEXT] [--token TOKEN] [--max-seconds N] | release --token TOKEN | release --force | status" 2 ;;
 esac

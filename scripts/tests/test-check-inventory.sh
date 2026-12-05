@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Tests for scripts/server/check-inventory.sh. Run: bash scripts/tests/test-check-inventory.sh
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+CHECK="$ROOT/scripts/server/check-inventory.sh"
+EXAMPLE="$ROOT/ansible/inventory/inventory.example.yml"
+pass=0; fail=0
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+
+repo() {
+  rm -rf "$tmp/r"; mkdir -p "$tmp/r/ansible" "$tmp/r/secrets/host"
+  cp "$EXAMPLE" "$tmp/r/ansible/inventory.yml"
+  printf 'notify_ntfy_token=ENC[AES256_GCM,data:x]\nlog_export_aws_access_key_id=ENC[AES256_GCM,data:x]\nlog_export_aws_secret_access_key=ENC[AES256_GCM,data:x]\nsops_mac=ENC[AES256_GCM,data:x]\n' \
+    > "$tmp/r/secrets/host/vars.env.sops"
+}
+add_host_var() { python3 - "$tmp/r/ansible/inventory.yml" "$1" <<'PY'
+import sys
+p, line = sys.argv[1], sys.argv[2]
+s = open(p).read().replace("          log_export_aws_region: ap-southeast-2", "          log_export_aws_region: ap-southeast-2\n          " + line)
+open(p, "w").write(s)
+PY
+}
+expect() { # expect <rc> <grep pattern or -> <name>
+  local want="$1" pat="$2" name="$3" rc=0 out
+  out="$(SERVER_ROOT="$tmp/r" bash "$CHECK" 2>&1)" || rc=$?
+  if [[ "$rc" -eq "$want" ]] && { [[ "$pat" == - ]] || grep -q -- "$pat" <<<"$out"; }; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL: $name (rc=$rc)"; echo "$out" | sed 's/^/    /'
+  fi
+}
+
+repo; expect 0 OK "the example inventory passes"
+rm -rf "$tmp/r"; mkdir -p "$tmp/r"; expect 0 "no ansible/inventory.yml" "a repo without an inventory passes with a note"
+repo; add_host_var 'notify_deadman_token: abc'; expect 1 "looks like a secret" "a secret-shaped name is refused"
+fake_key="AKIA""ABCDEFGHIJKLMNOP"  # built here, so no key-shaped literal sits in the repo
+repo; add_host_var "x: \"$fake_key\""; expect 1 "AWS access key" "a secret-shaped value is refused"
+repo; add_host_var "x: \"{{ lookup('pipe', 'id') }}\""; expect 1 "template or lookup" "a lookup is refused"
+repo; add_host_var 'y: !unsafe "x"'; expect 1 "not readable YAML" "a YAML tag is refused"
+repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; expect 1 "notify_deadman_url" "a missing required variable is refused"
+repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; add_host_var 'notify_deadman_accept_none: true'; expect 0 OK "an explicit opt-out passes"
+repo; sed -i.bak 's/^\(          deploy_user_public_key:\).*/\1 ""/' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_user_public_key" "the deploy key must be literal"
+repo; sed -i.bak '/deploy_repo_url/d' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_repo_url" "restricted mode on the release tree needs the repo URL"
+repo; printf 'log_export_aws_access_key_id=ENC[x]\nsops_mac=ENC[x]\n' > "$tmp/r/secrets/host/vars.env.sops"; expect 1 "log_export_aws_secret_access_key" "the log export credentials are required"
+repo; printf 'ansible_become=ENC[x]\n' >> "$tmp/r/secrets/host/vars.env.sops"; expect 1 "ansible_\* and vps_\*" "the secret file may not set ansible_*"
+repo; add_host_var 'notify_ntfy_token: x'; expect 1 "set both" "a variable in both places is refused"
+repo; sed -i.bak '/provision_data_class/d' "$tmp/r/ansible/inventory.yml"; expect 1 "provision_data_class" "the data class is required"
+repo; printf 'plugin: script\n' >> "$tmp/r/ansible/inventory.yml"; expect 1 "inventory plugin" "an inventory plugin is refused"
+
+echo "check-inventory tests: $pass passed, $fail failed"
+[[ "$fail" -eq 0 ]]

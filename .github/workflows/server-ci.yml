@@ -120,6 +120,15 @@ jobs:
           PY
           cat "$GITHUB_OUTPUT"
 
+      # The tracked inventory (ansible/inventory.yml) is what the box's own
+      # host apply runs the site play with: every required variable must be
+      # set, every value literal, and no secret may sit in it (secrets go in
+      # secrets/host/vars.env.sops). A repo without one passes with a note.
+      - name: Check the tracked inventory
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          bash scaffold/scripts/server/check-inventory.sh
+
       - name: Run template consistency checks
         run: bash scaffold/scripts/server/check-template-consistency.sh
 

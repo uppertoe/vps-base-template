@@ -4,6 +4,7 @@
 # pattern silently ignored nothing, leaving real inventories committable.
 ansible/inventory/*
 !ansible/inventory/production.example
+!ansible/inventory/inventory.example.yml
 
 # Environment files
 .env

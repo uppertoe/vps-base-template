@@ -73,6 +73,12 @@ fi
   [ -n "$dep" ] && [ "$dep" != "$app" ] && add "Host layer: scaffold ${app:0:7} applied, ${dep:0:7} deployed"
 }
 
+# --- drill-box and backup-off markers (docs/09) -------------------------------
+# Either file means this box makes no scheduled backups. The digest names it
+# every week, so a production box carrying one is noticed.
+[ -e /etc/vps-scaffold/drill-box ] && add "Drill box: /etc/vps-scaffold/drill-box exists, so this box makes no scheduled backups and its containers have no outbound access. If this is a production server, run the site play with vps_drill_box=false."
+[ -e /etc/vps-scaffold/backup-timers-off ] && add "Backups off: /etc/vps-scaffold/backup-timers-off exists, so the backup timers are switched off. If this is a production server, run the site play with backup_timers_enabled=true and vps_drill_box=false."
+
 # --- patching ------------------------------------------------------------------
 [ -f /run/reboot-required ] && add "Reboot required: YES (pending patch-window reboot)"
 [ -f /var/lib/vps-notify/crash-record/reboot-required ] && add "Reboot required: crash record reservation (ramoops) not yet live"

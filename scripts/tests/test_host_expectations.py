@@ -89,5 +89,61 @@ class Table(unittest.TestCase):
                 os.unlink(f.name)
 
 
+class Markers(unittest.TestCase):
+    """A box carrying the drill-box or backup-timers-off file makes no
+    scheduled backups, so the conformance report and the weekly digest name
+    each file that exists (docs/09)."""
+
+    def test_conformance_names_each_marker(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            drill, off = os.path.join(d, "drill-box"), os.path.join(d, "backup-timers-off")
+            saved = dict(conf.MARKERS)
+            try:
+                conf.MARKERS.clear()
+                conf.MARKERS.update({drill: saved["/etc/vps-scaffold/drill-box"],
+                                     off: saved["/etc/vps-scaffold/backup-timers-off"]})
+                base = {"checked": 0, "failed": 0, "inventory": True, "results": []}
+                report = dict(base, markers=[m for m in conf.MARKERS if os.path.exists(m)])
+                self.assertNotIn("exists", conf.human(report))
+                open(drill, "w").close()
+                open(off, "w").close()
+                report = dict(base, markers=[m for m in conf.MARKERS if os.path.exists(m)])
+                text = conf.human(report)
+                self.assertIn(drill + " exists", text)
+                self.assertIn(off + " exists", text)
+            finally:
+                conf.MARKERS.clear()
+                conf.MARKERS.update(saved)
+
+    def test_weekly_digest_names_each_marker(self):
+        import subprocess
+        import tempfile
+        src = open(os.path.join(ROOT, "ansible", "roles", "notify", "files", "vps-log-digest"), encoding="utf-8").read()
+        with tempfile.TemporaryDirectory() as d:
+            etc, stubs = os.path.join(d, "etc"), os.path.join(d, "bin")
+            os.makedirs(etc)
+            os.makedirs(stubs)
+            script = os.path.join(d, "digest")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(src.replace("/etc/vps-scaffold/", etc + "/"))
+            for tool in ("journalctl", "ss", "docker", "vps-notify"):
+                with open(os.path.join(stubs, tool), "w") as f:
+                    f.write("#!/bin/sh\nexit 0\n")
+                os.chmod(os.path.join(stubs, tool), 0o755)
+            env = {"PATH": stubs + ":/usr/bin:/bin", "VPS_NOTIFY_CONF": "/dev/null",
+                   "VPS_NOTIFY_STATE_DIR": os.path.join(d, "state")}
+
+            def run():
+                return subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=60).stdout
+
+            self.assertNotIn("drill-box exists", run())
+            open(os.path.join(etc, "drill-box"), "w").close()
+            open(os.path.join(etc, "backup-timers-off"), "w").close()
+            out = run()
+            self.assertIn(os.path.join(etc, "drill-box") + " exists", out)
+            self.assertIn(os.path.join(etc, "backup-timers-off") + " exists", out)
+
+
 if __name__ == "__main__":
     unittest.main()

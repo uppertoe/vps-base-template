@@ -27,7 +27,7 @@ expect() { # expect <rc> <grep pattern or -> <name>
   if [[ "$rc" -eq "$want" ]] && { [[ "$pat" == - ]] || grep -q -- "$pat" <<<"$out"; }; then
     pass=$((pass + 1))
   else
-    fail=$((fail + 1)); echo "FAIL: $name (rc=$rc)"; echo "$out" | sed 's/^/    /'
+    fail=$((fail + 1)); echo "FAIL: $name (rc=$rc)"; printf '    %s\n' "$out"
   fi
 }
 

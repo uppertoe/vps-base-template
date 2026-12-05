@@ -254,3 +254,12 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   server is provisioned or rebuilt in default mode and switched afterwards
   (docs/03 Step 14, docs/09). The smoke test reports the release tree, the
   signature gate and the wrapper-only sudoers when it connects as admin.
+  The 2026-12-06 rebuild drill set out the order a release-tree rebuild
+  needs. The re-key commit is signed and on the deployed branch before the
+  first deploy, because the box deploys nothing else. The read-only deploy
+  key is at `deploy_release_key_source` before the first site play, because
+  the play copies it to `/etc/vps-scaffold/deploy-key`. The first deploy is
+  then `sudo vps-deploy` run as admin, and the box never holds a checkout. A
+  drill box needs one more thing: its re-key must not reach `main`, or the
+  production server could no longer decrypt its own secrets. The owner has
+  not yet chosen how a drill box receives its re-keyed secrets.

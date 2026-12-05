@@ -182,6 +182,31 @@ PY
   fi
 fi
 
+# The server's Renovate config is its own, but two things in it break the
+# shared files or the update pipeline (check-renovate-config.py says which):
+# a managed workflow that Renovate may edit, and an age requirement on digest
+# updates. Only a managed workflow with an action reference can be bumped, so
+# only those must be listed in ignorePaths.
+renovate_cfg=""
+for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.json .renovaterc .renovaterc.json; do
+  [[ -f "$ROOT_DIR/$c" ]] && { renovate_cfg="$c"; break; }
+done
+if [[ -n "$renovate_cfg" ]]; then
+  managed_args=()
+  while read -r kind path; do
+    [[ "$kind" == exact || "$kind" == ref || "$kind" == optional ]] || continue
+    [[ "$path" == .github/workflows/* ]] || continue
+    [[ "$kind" == optional && ! -f "$ROOT_DIR/$path" ]] && continue
+    grep -qE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*[^[:space:].]' "$CANON/$path" || continue
+    managed_args+=(--managed-workflow "$path")
+  done < "$MANIFEST"
+  if ! renovate_out="$(cd "$ROOT_DIR" && python3 scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"})"; then
+    while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
+    note "  (--fix does not edit the Renovate config; correct it by hand)"
+    drift=1
+  fi
+fi
+
 if (( drift )); then
   if (( fix )); then note "fixed; review 'git diff' and commit."; exit 0; fi
   echo "check-server-files: this repo's shared files differ from the scaffold's canonical set." >&2

@@ -149,7 +149,7 @@ if [[ -f "$cfg" ]]; then
   if ! cfg_errors="$(python3 - "$cfg" <<'PY'
 import re, sys
 booleans = ("gateway_chain", "image_provenance", "secrets_sops")
-known = set(booleans) | {"gateway_ref"}
+known = set(booleans) | {"gateway_ref", "first_party_owners"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
     line = raw.split("#", 1)[0].rstrip()
@@ -170,6 +170,9 @@ for n, raw in enumerate(open(sys.argv[1]), 1):
         errors.append(f"line {n}: '{key}' must be exactly true or false, not '{value}'")
     if key == "gateway_ref" and value and not re.fullmatch(r"[0-9a-f]{40}", value):
         errors.append(f"line {n}: gateway_ref must be a 40-character commit hash, not '{value}'")
+for owner in re.split(r"[\s,]+", values.get("first_party_owners", "").strip()):
+    if owner and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", owner):
+        errors.append(f"first_party_owners holds '{owner}', which is not a GitHub owner name; separate owners with spaces")
 if values.get("gateway_chain") == "true" and not values.get("gateway_ref"):
     errors.append("gateway_chain is true but gateway_ref names no commit; the suite would run from a moving branch")
 print("\n".join(errors))

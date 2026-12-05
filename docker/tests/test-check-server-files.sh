@@ -78,6 +78,18 @@ if out="$(run 2>&1)"; then bad "an unparseable config fails"
 elif grep -q "could not be read as JSON5" <<<"$out" && ! grep -q Traceback <<<"$out"; then ok "an unparseable config fails with a message"
 else bad "an unparseable config fails with a message"; echo "$out"; fi
 
+# .scaffold-server.yml's first_party_owners: owner names only.
+rm -f "$srv/renovate.json5"
+cp "$srv/.scaffold-server.yml" "$srv/cfg.bak"
+printf 'first_party_owners: example-org other-org\n' >> "$srv/.scaffold-server.yml"
+expect_pass "first_party_owners accepts owner names separated by spaces" run
+cp "$srv/cfg.bak" "$srv/.scaffold-server.yml"
+printf 'first_party_owners: example-org/app\n' >> "$srv/.scaffold-server.yml"
+if out="$(run 2>&1)"; then bad "first_party_owners refuses an image path"
+elif grep -q "not a GitHub owner name" <<<"$out"; then ok "first_party_owners refuses an image path"
+else bad "first_party_owners refuses an image path"; echo "$out"; fi
+cp "$srv/cfg.bak" "$srv/.scaffold-server.yml"
+
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"
 

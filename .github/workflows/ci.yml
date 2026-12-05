@@ -73,6 +73,11 @@ jobs:
       - name: Shared-files and Renovate config tests
         run: bash docker/tests/test-check-server-files.sh
 
+      # Which images the provenance check treats as first-party, from
+      # first_party_owners, with a stub docker (no network).
+      - name: Image provenance namespace tests
+        run: bash docker/tests/test-check-image-provenance.sh
+
       # The secrets render step and the server-repo CI guard (docs/13-secrets.md).
       # The real-encryption tests need sops and age-keygen: sops is the pinned,
       # checksum-verified release the deploy-user role installs (version and

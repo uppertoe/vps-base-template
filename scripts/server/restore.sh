@@ -234,7 +234,8 @@ HOST_ALIAS="$(inv_host_alias)"
 [[ -n "$HOST_ALIAS" ]] || die "no host in the decrypted ansible/hosts"
 use_inventory_identity
 run inv_set_hostline ansible_host "$NEW_IP"
-run ssh-keygen -R "$NEW_IP"
+# A laptop with no known_hosts yet has no stale key to clear.
+[[ ! -f "$HOME/.ssh/known_hosts" ]] || run ssh-keygen -R "$NEW_IP"
 problem="$(release_tree_problem)"
 if [[ -n "$problem" ]]; then
   [[ "$DRY_RUN" == "1" ]] || die "$problem Correct ansible/hosts (and the tracked inventory) and re-run."

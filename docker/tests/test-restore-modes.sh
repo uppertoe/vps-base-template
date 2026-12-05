@@ -36,6 +36,9 @@ EOF
 for c in ansible-playbook ansible-galaxy scp sops; do printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/$c"; done
 chmod +x "$stubs"/*
 export PATH="$stubs:$PATH"
+# A home with no ~/.ssh, as on a fresh laptop or a CI runner.
+export HOME="$work/home"
+mkdir -p "$HOME"
 : > "$work/age-key.txt"
 export SOPS_AGE_KEY_FILE="$work/age-key.txt"
 ssh-keygen -q -t ed25519 -N "" -C test -f "$work/signing" >/dev/null

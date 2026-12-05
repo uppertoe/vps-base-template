@@ -548,22 +548,40 @@ class HostVarsTests(Base):
         self.assertFalse(self.exists("host"))
         self.assertEqual(self.read(".env"), "DOMAIN=example.org\n")
 
-    def test_host_vars_are_written_as_json_mode_600(self):
-        import json
-        self.secret("host/vars.env.sops", "# comment\nnotify_deadman_token=t0ken\n\nlog_export_aws_secret_access_key=a=b\n")
+    def test_host_vars_are_written_as_unsafe_yaml_mode_600(self):
+        self.secret("host/vars.env.sops", "# comment\nnotify_deadman_token=t0ken\n\nlog_export_aws_secret_access_key=a=b\"{{ x }}\\\n")
         self.secret(".env.sops", "DOMAIN=example.org\n")
-        out = os.path.join(self.out_dir(), "vars.json")
+        out = os.path.join(self.out_dir(), "vars.yml")
         self.assertEqual(self.host_vars(out), 0)
         with open(out) as f:
-            self.assertEqual(json.load(f), {"notify_deadman_token": "t0ken", "log_export_aws_secret_access_key": "a=b"})
+            lines = [l for l in f.read().splitlines() if not l.startswith("#")]
+        self.assertEqual(lines, [
+            'log_export_aws_secret_access_key: !unsafe "a=b\\"{{ x }}\\\\"',
+            'notify_deadman_token: !unsafe "t0ken"',
+        ])
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            class L(yaml.SafeLoader):
+                pass
+            L.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
+            with open(out) as f:
+                self.assertEqual(yaml.load(f, Loader=L)["log_export_aws_secret_access_key"], 'a=b"{{ x }}\\')
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
         self.assertFalse(self.exists(".env"))  # nothing else is rendered
 
-    def test_no_host_vars_file_gives_an_empty_object(self):
-        out = os.path.join(self.out_dir(), "vars.json")
+    def test_no_host_vars_file_gives_no_variables(self):
+        out = os.path.join(self.out_dir(), "vars.yml")
         self.assertEqual(self.host_vars(out), 0)
         with open(out) as f:
-            self.assertEqual(f.read(), "{}")
+            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], [])
+
+    def test_a_non_ascii_value_is_refused(self):
+        self.secret("host/vars.env.sops", "x=caf\u00e9\n")
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 1)
 
     def test_connection_and_lock_variables_are_refused(self):
         for line in ("ansible_become_user=root\n", "vps_site_lock_token=x\n", "Bad-Name=x\n", "no_equals\n"):

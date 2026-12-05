@@ -38,7 +38,9 @@ if [[ -f secrets/host/vars.env.sops ]]; then
     exit 1
   fi
 fi
-python3 - "$tmp/vars.env" "$tmp/vars.json" <<'PY'
+# The same YAML vps-secrets-render --host-vars writes on the box: each value
+# tagged !unsafe, so Ansible never evaluates Jinja in a secret.
+python3 - "$tmp/vars.env" "$tmp/vars.yml" <<'PY'
 import json, os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
 out = {}
@@ -49,11 +51,14 @@ if os.path.exists(src):
         name, sep, value = line.partition("=")
         if not sep or not re.fullmatch(r"[a-z][a-z0-9_]*", name) or re.match(r"(ansible|vps)_", name):
             sys.exit(f"site-play: secrets/host/vars.env.sops line {n} is not 'name=value' with an allowed variable name")
+        if any(not (" " <= ch <= "~") for ch in value):
+            sys.exit(f"site-play: secrets/host/vars.env.sops line {n}: the value holds a character other than printable ASCII")
         out[name] = value
 fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as f:
-    json.dump(out, f)
+with os.fdopen(fd, "w", encoding="ascii") as f:
+    for k in sorted(out):
+        f.write(f"{k}: !unsafe {json.dumps(out[k])}\n")
 PY
 rm -f "$tmp/vars.env"
 
-ansible-playbook -i ansible/inventory.yml -e "@$tmp/vars.json" "$play" "$@"
+ansible-playbook -i ansible/inventory.yml -e "@$tmp/vars.yml" "$play" "$@"

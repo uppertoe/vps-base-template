@@ -68,6 +68,16 @@ out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run nosuchal
 [[ "$out" == *"has no entry for 'nosuchalias'"* ]] && ok_ "a missing ~/.ssh/config entry is reported" || bad "a missing ~/.ssh/config entry is reported"
 [[ "$out" != *"has no entry for 'clinic'"* ]] || bad "a configured alias is not reported missing"
 
+# --- setup.sh: the same checks as a checklist, and the signing helper
+rc=0
+out="$(cd "$repo" && bash "$here/scripts/server/setup.sh" 2>&1 </dev/null)" || rc=$?
+[[ $rc -eq 3 && "$out" == *"step(s) pending. Next:"* ]] && ok_ "setup.sh reports pending steps and names the next" || bad "setup.sh reports pending steps and names the next (rc $rc)"
+[[ "$out" == *"To do (a person"* ]] && ok_ "setup.sh marks the human checkpoints" || bad "setup.sh marks the human checkpoints"
+rc=0
+out="$(cd "$repo" && bash "$here/scripts/server/setup.sh" signing 2>&1 </dev/null)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"a person at a terminal"* ]] && ok_ "setup.sh signing refuses to run without a person at the terminal" || bad "setup.sh signing refuses to run without a person at the terminal"
+[[ "$(git -C "$repo" config --get commit.gpgsign)" == false ]] && ok_ "a refused signing run changes no git settings" || bad "a refused signing run changes no git settings"
+
 # --- the library checks on their own
 # shellcheck source=/dev/null
 source "$here/scripts/server/lib/orchestrate.sh"

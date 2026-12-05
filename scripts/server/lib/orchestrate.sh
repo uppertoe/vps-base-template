@@ -276,7 +276,7 @@ check_signing() {
     gate_fail "commits here are not signed with an SSH key (commit.gpgsign=${sign:-unset}, gpg.format=${fmt:-unset}). Run: bash scripts/setup.sh signing (a person types the key's passphrase)."
     return
   fi
-  key="${key/#\~/$HOME}"
+  key="${key/#\~/$HOME}"; key="${key%.pub}"
   if [[ -f "$key" ]] && ssh-keygen -y -P '' -f "$key" >/dev/null 2>&1; then
     warn "the signing key $key has no passphrase; anyone who copies the file can sign as you. Add one with: ssh-keygen -p -f $key"
   fi
@@ -306,7 +306,7 @@ check_sops_ready() {
     return
   fi
   mine="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
-  if [[ -n "$mine" ]] && ! grep -q "$mine" .sops.yaml; then
+  if [[ -z "$holders" && -n "$mine" ]] && ! grep -q "$mine" .sops.yaml; then
     gate_fail "this laptop's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
   fi
 }

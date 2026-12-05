@@ -329,11 +329,12 @@ openssl rand -base64 33 | bash scripts/set-app-secret.sh --backup <name> RESTIC_
 ```
 
 Commit `secrets/` signed and push; the deploy installs the set into
-`/etc/restic`. Then install restic and the backup units, and deploy:
+`/etc/restic`. The site play installs restic, the backup scripts and the
+units on any server whose repo carries `secrets/backup/config.env.sops`, so
+run it and then deploy:
 
 ```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
-ansible-playbook -i ansible/hosts ansible/backup.yml
 ssh myserver ./deploy
 ```
 

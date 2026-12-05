@@ -151,6 +151,31 @@ if len(re.findall(r"^\s*IOSchedulingClass=idle\s*$", tasks, re.M)) < 2 or \
     problem(aide_tasks, "the AIDE check and re-baseline drop-ins must both set Nice=19 and "
                         "IOSchedulingClass=idle, so a scan cannot slow the apps")
 
+# --- backup layer in the site plays ---------------------------------------
+# The backup scripts ran only from each server repo's own backup.yml, so the
+# nightly host apply never delivered a fix to them (2026-12-05). Both site
+# plays carry the role, before notify (which wires OnFailure to the units it
+# finds), and only where the server repo keeps its backup set in SOPS.
+for play in ("site-quick.yml", "site-first-run.yml"):
+    path = ROOT / "ansible" / play
+    text = path.read_text()
+    m = re.search(r"^    - role: backup\n((?:      .*\n)+)", text, re.M)
+    if not m:
+        problem(path, "has no backup role; the host layer must install the backup scripts "
+                      "and units so a scaffold change reaches every server (restore it)")
+        continue
+    body = m.group(1)
+    if not re.search(r"^        backup_require_sops_set: true$", body, re.M):
+        problem(path, "runs the backup role without backup_require_sops_set: true, so it would "
+                      "install backups on a server with no SOPS backup set (restore the line)")
+    if '"{{ playbook_dir }}/../../backup"' not in body:
+        problem(path, "the backup role's backup_config_src must be the server repo's backup/ "
+                      '("{{ playbook_dir }}/../../backup")')
+    notify_at = text.find("    - role: notify\n")
+    if notify_at != -1 and notify_at < m.start():
+        problem(path, "runs the backup role after notify, which then misses the backup units "
+                      "when it wires OnFailure alerts; move backup above notify")
+
 # --- audit rules ----------------------------------------------------------
 # A watch on a runtime socket under /run aborts augenrules at boot (the path
 # does not exist yet) and silently drops every later rule, the immutable flag

@@ -47,6 +47,17 @@
       tags: [hardening, baseline]
     - role: firewall
       tags: [firewall]
+    # The backup scripts and units, so a scaffold change to backup reaches
+    # every server with the host layer. Only where the server repo keeps its
+    # backup set in SOPS (secrets/backup/config.env.sops); the deploy renders
+    # that set into /etc/restic, and this role never copies config over it.
+    # playbook_dir is <server repo>/scaffold/ansible, on a laptop and in the
+    # release export alike.
+    - role: backup
+      vars:
+        backup_config_src: "{{ playbook_dir }}/../../backup"
+        backup_require_sops_set: true
+      tags: [backup]
     # notify goes LAST: it detects installed units to wire OnFailure hooks,
     # so every unit-installing role must have run before it.
     - role: log-export

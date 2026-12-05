@@ -9,14 +9,20 @@ It creates or updates:
   - one inline IAM policy scoped to that bucket
   - one access key for the IAM user, if the user has no existing keys
 
-Optionally, it can update backup/config.env locally with the generated AWS
-credentials while preserving the rest of the file.
+The new access key goes straight into the server repo's encrypted restic
+settings, secrets/backup/config.env.sops, through set-app-secret.sh: the
+secret is never printed and never written to a plaintext file. The repo must
+already use SOPS with the owner and recovery keys in .sops.yaml
+(secrets/README.md); the script checks that before it mints a key.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -167,51 +173,49 @@ def create_iam_user(iam, username: str, policy_name: str, policy_doc: dict):
     return access_key["AccessKeyId"], access_key["SecretAccessKey"]
 
 
-def update_env_file(path: Path, updates: dict[str, str], template_path: Path) -> None:
-    if path.exists():
-        lines = path.read_text().splitlines()
-    else:
-        lines = template_path.read_text().splitlines()
-
-    remaining = dict(updates)
-    result: list[str] = []
-
-    for line in lines:
-        replaced = False
-        for key, value in list(remaining.items()):
-            prefix = f"{key}="
-            if line.startswith(prefix):
-                result.append(f"{prefix}{value}")
-                remaining.pop(key)
-                replaced = True
-                break
-        if not replaced:
-            result.append(line)
-
-    if remaining:
-        if result and result[-1] != "":
-            result.append("")
-        for key, value in remaining.items():
-            result.append(f"{key}={value}")
-
-    path.write_text("\n".join(result) + "\n")
+def server_root() -> Path:
+    env = os.environ.get("SERVER_ROOT")
+    return Path(env) if env else Path(__file__).resolve().parents[3]
 
 
-def print_config_snippet(bucket: str, region: str, creds) -> None:
-    section("Copy into backup/config.env")
+def sops_ready(root: Path) -> str | None:
+    """Return why the repo cannot take an encrypted setting yet, or None."""
+    sops_yaml = root / ".sops.yaml"
+    if not sops_yaml.is_file():
+        return (f"{root} has no .sops.yaml. This script writes the key into "
+                "secrets/backup/config.env.sops; set up SOPS first (secrets/README.md).")
+    live = "\n".join(l for l in sops_yaml.read_text().splitlines() if not l.lstrip().startswith("#"))
+    holders = sorted(set(re.findall(r"<[a-z ]*public key>", live)))
+    if holders:
+        return (".sops.yaml still holds placeholder recipients (" + ", ".join(holders) + "). "
+                "Put the owner and recovery public keys in it first (secrets/README.md).")
+    return None
+
+
+def sops_set(root: Path, target: list[str], key: str, value: str) -> None:
+    """Write KEY=value into a SOPS file through set-app-secret.sh (value on stdin)."""
+    helper = Path(__file__).resolve().parent / "set-app-secret.sh"
+    env = dict(os.environ, SERVER_ROOT=str(root))
+    proc = subprocess.run(["bash", str(helper), *target, key], input=value, text=True,
+                          env=env, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"set-app-secret.sh {' '.join(target)} {key} failed: {proc.stderr.strip()}")
+
+
+def print_next_steps(bucket: str, region: str, creds) -> None:
+    section("Settings")
     if creds is None:
-        print("  AWS_ACCESS_KEY_ID=<existing key on IAM user>")
-        print("  AWS_SECRET_ACCESS_KEY=<existing secret on IAM user>")
+        print("  No new access key was made, so secrets/backup/config.env.sops was not changed.")
     else:
-        access_key_id, secret_access_key = creds
-        print(f"  AWS_ACCESS_KEY_ID={access_key_id}")
-        print(f"  AWS_SECRET_ACCESS_KEY={secret_access_key}")
+        print(f"  AWS_ACCESS_KEY_ID={creds[0]}  (the secret key is in secrets/backup/config.env.sops, not shown)")
     print(f"  AWS_DEFAULT_REGION={region}")
 
-    section("Repository examples for backup/services/*.env")
-    print(f"  RESTIC_REPOSITORY=s3:s3.amazonaws.com/{bucket}/backups/myapp-backup")
-    print(f"  RESTIC_REPOSITORY=s3:s3.amazonaws.com/{bucket}/backups/planka-backup")
-    print("  CONTAINER_NAME=<exact container name or compose service/container stem>")
+    section("Each database's backup settings")
+    print("  One file per database, secrets/backup/services/<service>.env.sops, holding:")
+    print(f"    RESTIC_REPOSITORY=s3:s3.amazonaws.com/{bucket}/backups/<service>")
+    print("    CONTAINER_NAME=<exact container name or compose service/container stem>")
+    print("  Generate each repository password without seeing it:")
+    print("    openssl rand -base64 33 | bash scripts/set-app-secret.sh --backup <service> RESTIC_PASSWORD")
 
     section("Important note")
     print("  This helper scopes backup IAM access to the bucket's backups/ prefix only.")
@@ -235,12 +239,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--write-config",
         action="store_true",
-        help="Write AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_DEFAULT_REGION into backup/config.env",
-    )
-    parser.add_argument(
-        "--config-path",
-        default="backup/config.env",
-        help="Path to local backup config file to update",
+        help="Accepted for older commands; the key is always written into secrets/backup/config.env.sops",
     )
     return parser.parse_args(argv)
 
@@ -248,8 +247,10 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     policy_name = args.policy_name or f"{args.iam_user}-policy"
-    config_path = Path(args.config_path)
-    config_example_path = config_path.with_name("config.env.example")
+    root = server_root()
+    not_ready = sops_ready(root)
+    if not_ready:
+        sys.exit(f"Not changed anything in AWS: {not_ready}")
 
     try:
         global boto3, ClientError
@@ -281,27 +282,25 @@ def main(argv=None) -> int:
     except ClientError as exc:
         sys.exit(f"AWS error: {exc}")
 
-    if args.write_config:
-        if creds is None:
-            warn("Skipping backup/config.env update because no new secret access key was created.")
-        else:
-            update_env_file(
-                config_path,
-                {
-                    "AWS_ACCESS_KEY_ID": creds[0],
-                    "AWS_SECRET_ACCESS_KEY": creds[1],
-                    "AWS_DEFAULT_REGION": args.region,
-                },
-                config_example_path,
-            )
-            ok(f"Updated local config file: {config_path}")
+    if creds is None:
+        warn("No new secret access key was created, so the encrypted settings are unchanged.")
+    else:
+        try:
+            for key, value in (("AWS_ACCESS_KEY_ID", creds[0]),
+                               ("AWS_SECRET_ACCESS_KEY", creds[1]),
+                               ("AWS_DEFAULT_REGION", args.region)):
+                sops_set(root, ["--backup-config"], key, value)
+        except RuntimeError as exc:
+            sys.exit(f"{exc}\nThe new access key {creds[0]} could not be saved and its secret is not "
+                     "shown. Delete that key on the IAM user in AWS, fix the cause above, and re-run.")
+        ok("Wrote the key into secrets/backup/config.env.sops (encrypted)")
 
-    print_config_snippet(args.bucket, args.region, creds)
+    print_next_steps(args.bucket, args.region, creds)
 
     section("Manual next steps")
-    print("  1. Copy or review values in backup/config.env")
-    print("  2. Set RESTIC_REPOSITORY and RESTIC_PASSWORD in backup/services/*.env")
-    print("  3. Run: ansible-playbook -i ansible/hosts ansible/backup.yml")
+    print("  1. Commit secrets/backup/ signed and push; the deploy installs it into /etc/restic.")
+    print("  2. Add a secrets/backup/services/<service>.env.sops for each database (above).")
+    print("  3. Run: ansible-playbook -i ansible/hosts ansible/backup.yml (provision.sh does this)")
 
     print(f"\n{GREEN}Done.{RESET}")
     return 0

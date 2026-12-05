@@ -6,32 +6,48 @@
   * a bounce/complaint -> SNS -> Lambda -> ntfy pipeline (push alerts)
   * a configuration set wired as the identity default so all sends emit events
 
-It prints the DNS records to add and the SMTP credentials / .env values. Safe to
-re-run: existing resources are detected and reused (a new SMTP access key is only
-minted with --rotate-smtp-key).
+It prints the DNS records to add and writes the email settings, the SMTP
+credentials among them, straight into the app's encrypted settings
+(secrets/apps/<app>/.env.sops, the gateway's by default) through
+set-app-secret.sh. No secret is printed or written to a plaintext file. Safe to
+re-run: existing resources are detected and reused (a new SMTP access key is
+only minted with --rotate-smtp-key).
 
-Mirrors scripts/aws-backup-setup.py. Requires boto3 and AWS creds:
+The ntfy token the bounce alerts use is read from stdin, never from the
+command line, because a command line is kept in shell history and in the
+server's audit log. Requires boto3 and AWS creds:
     pip install boto3
-    python3 scripts/aws-ses-setup.py \
-      --profile my-admin --region ap-southeast-2 \
-      --domain example.org \
-      --ntfy-url https://ntfy.example.org/alerts \
-      --ntfy-token tk_xxx
+    ssh <admin alias> 'sudo docker exec deploy-ntfy-1 ntfy token add admin' \
+      | grep -o 'tk_[A-Za-z0-9]*' \
+      | python3 scripts/aws-ses-setup.py \
+          --profile my-admin --region ap-southeast-2 \
+          --domain example.org \
+          --ntfy-url https://ntfy.example.org/alerts --ntfy-token-stdin
 
-Production access for sending to arbitrary recipients is account+region level and
-is requested once in the SES console (or reused from another domain in the same
-region). This script does not request it.
+The Lambda posts from AWS, so --ntfy-url must be reachable from the internet
+(apps/ntfy with ntfy.caddy enabled, or a hosted ntfy topic), not the
+loopback address the server's own alerts use.
+
+A new SES account sends only to verified addresses (the "sandbox"), so sign-in
+codes would reach nobody else. Production access is account and region level
+and is requested once in the SES console (Account dashboard, "Request
+production access"); this script reports whether the account has it but
+does not request it.
 """
 import argparse
 import base64
+import getpass
 import hashlib
 import hmac
 import io
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import zipfile
+from pathlib import Path
 
 try:
     import boto3
@@ -55,6 +71,45 @@ def smtp_password(secret_access_key: str, region: str) -> str:
     return base64.b64encode(bytes([0x04]) + sig).decode("utf-8")
 
 
+def server_root() -> Path:
+    env = os.environ.get("SERVER_ROOT")
+    return Path(env) if env else Path(__file__).resolve().parents[3]
+
+
+def sops_not_ready(root: Path, app: str):
+    """Why the app's encrypted settings cannot be written yet, or None."""
+    sops_yaml = root / ".sops.yaml"
+    if not sops_yaml.is_file():
+        return f"{root} has no .sops.yaml; set up SOPS first (secrets/README.md)."
+    live = "\n".join(l for l in sops_yaml.read_text().splitlines() if not l.lstrip().startswith("#"))
+    holders = sorted(set(re.findall(r"<[a-z ]*public key>", live)))
+    if holders:
+        return ".sops.yaml still holds placeholder recipients (" + ", ".join(holders) + ")."
+    if not (root / "apps" / app).is_dir():
+        return f"there is no apps/{app}/ folder in {root}; pass --app with the app that sends the email."
+    return None
+
+
+def sops_set(root: Path, app: str, key: str, value: str) -> None:
+    helper = Path(__file__).resolve().parent / "set-app-secret.sh"
+    proc = subprocess.run(["bash", str(helper), app, key], input=value, text=True,
+                          env=dict(os.environ, SERVER_ROOT=str(root)), capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"set-app-secret.sh {app} {key} failed: {proc.stderr.strip()}")
+
+
+def read_ntfy_token(from_stdin: bool) -> str:
+    if from_stdin:
+        token = sys.stdin.read().strip()
+    elif sys.stdin.isatty():
+        token = getpass.getpass("ntfy token for bounce alerts (not shown): ").strip()
+    else:
+        sys.exit("Pass the ntfy token on stdin with --ntfy-token-stdin, or run in a terminal to type it unseen.")
+    if not token or "\n" in token:
+        sys.exit("The ntfy token is empty or spans several lines; nothing was changed.")
+    return token
+
+
 def zip_lambda() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -69,13 +124,25 @@ def main():
     ap.add_argument("--domain", required=True)
     ap.add_argument("--mail-from-subdomain", default="mail")
     ap.add_argument("--ntfy-url", required=True, help="ntfy topic URL the Lambda posts to")
-    ap.add_argument("--ntfy-token", required=True, help="ntfy write token for that topic")
+    ap.add_argument("--ntfy-token", help=argparse.SUPPRESS)
+    ap.add_argument("--ntfy-token-stdin", action="store_true",
+                    help="read the ntfy write token for that topic from stdin (otherwise typed unseen)")
+    ap.add_argument("--app", default="auth",
+                    help="the app whose encrypted settings get the email values (default: auth)")
     ap.add_argument("--smtp-user", default=None, help="IAM user name (default <domain>-ses-smtp)")
     ap.add_argument("--sns-topic", default=None, help="SNS topic name (default <slug>-ses-events)")
     ap.add_argument("--lambda-name", default=None, help="Lambda name (default <slug>-ses-ntfy)")
     ap.add_argument("--config-set", default=None, help="config set (default <slug>-events)")
     ap.add_argument("--rotate-smtp-key", action="store_true", help="mint a new SMTP access key")
     args = ap.parse_args()
+    if args.ntfy_token:
+        sys.exit("--ntfy-token is refused: a token on the command line is kept in shell history. "
+                 "Pipe it in with --ntfy-token-stdin, or omit both to type it unseen.")
+    root = server_root()
+    not_ready = sops_not_ready(root, args.app)
+    if not_ready:
+        sys.exit(f"Not changed anything in AWS: {not_ready}")
+    ntfy_token = read_ntfy_token(args.ntfy_token_stdin)
 
     slug = args.domain.replace(".", "-")
     smtp_user = args.smtp_user or f"{slug}-ses-smtp"
@@ -144,7 +211,7 @@ def main():
         if e.response["Error"]["Code"] != "EntityAlreadyExists":
             raise
         role_arn = iam.get_role(RoleName=role_name)["Role"]["Arn"]
-    env = {"Variables": {"NTFY_URL": args.ntfy_url, "NTFY_TOKEN": args.ntfy_token}}
+    env = {"Variables": {"NTFY_URL": args.ntfy_url, "NTFY_TOKEN": ntfy_token}}
     code = zip_lambda()
     try:
         fn_arn = lam.create_function(FunctionName=fn_name, Runtime="python3.13", Architectures=["arm64"],
@@ -197,16 +264,44 @@ def main():
     print(f"  MX     {mail_from}  ->  10 feedback-smtp.{args.region}.amazonses.com")
     print(f"  TXT    {mail_from}  ->  \"v=spf1 include:amazonses.com ~all\"")
     print(f"  TXT    _dmarc.{args.domain}  ->  \"v=DMARC1; p=none; rua=mailto:dmarc@{args.domain}\"")
-    print("\n=== apps/auth/.env (email) ===")
-    print("EMAIL_BACKEND=smtp")
-    print(f"EMAIL_FROM=Login <auth@{args.domain}>")
-    print(f"SMTP_HOST=email-smtp.{args.region}.amazonaws.com")
-    print("SMTP_PORT=587")
+    settings = [
+        ("EMAIL_BACKEND", "smtp"),
+        ("EMAIL_FROM", f"Login <auth@{args.domain}>"),
+        ("SMTP_HOST", f"email-smtp.{args.region}.amazonaws.com"),
+        ("SMTP_PORT", "587"),
+    ]
     if smtp_creds:
-        print(f"SMTP_USERNAME={smtp_creds[0]}")
-        print(f"SMTP_PASSWORD={smtp_creds[1]}")
-    else:
-        print("SMTP_USERNAME=<existing key; re-run with --rotate-smtp-key to mint a new one>")
+        settings += [("SMTP_USERNAME", smtp_creds[0]), ("SMTP_PASSWORD", smtp_creds[1])]
+    try:
+        for key, value in settings:
+            sops_set(root, args.app, key, value)
+    except RuntimeError as exc:
+        hint = ""
+        if smtp_creds:
+            hint = (f"\nThe new SMTP key {smtp_creds[0]} could not be saved and its password is not shown. "
+                    f"Delete that key on the IAM user {smtp_user} in AWS, fix the cause above, and re-run "
+                    "with --rotate-smtp-key.")
+        sys.exit(f"{exc}{hint}")
+    print(f"\n=== secrets/apps/{args.app}/.env.sops (encrypted; commit it) ===")
+    for key, value in settings:
+        shown = "(set, not shown)" if key == "SMTP_PASSWORD" else value
+        print(f"  {key}={shown}")
+    if not smtp_creds:
+        print("  SMTP_USERNAME/SMTP_PASSWORD unchanged (an SMTP key already exists; --rotate-smtp-key mints a new one)")
+
+    print("\n=== Sending status ===")
+    try:
+        account = ses.get_account()
+        if account.get("ProductionAccessEnabled"):
+            print(f"  production access: yes ({args.region})")
+        else:
+            print(f"  production access: NO. SES in {args.region} sends only to verified addresses, so")
+            print("  sign-in codes will reach nobody else. Request production access in the SES console")
+            print("  (Account dashboard, 'Request production access') and wait for approval.")
+    except ClientError as e:
+        print(f"  production access: could not be read ({e.response['Error']['Code']})")
+    status = ses.get_email_identity(EmailIdentity=args.domain).get("VerifiedForSendingStatus")
+    print(f"  domain verified for sending: {'yes' if status else 'not yet (add the DNS records above, then re-run)'}")
     print(f"\nBounce/complaint pipeline: {cs_name} -> {topic_name} -> {fn_name} -> ntfy")
     print("Test:  send to bounce@simulator.amazonses.com / complaint@simulator.amazonses.com")
 

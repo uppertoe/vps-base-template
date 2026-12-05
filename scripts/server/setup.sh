@@ -10,6 +10,10 @@
 #   bash scripts/setup.sh signing         set up SSH commit signing for this repo
 #                                         (a person types the key's passphrase)
 #   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
+#   bash scripts/setup.sh gateway-keys [APP] [--new-gateway]
+#                                         generate the sign-in gateway's SESSION_SECRET
+#                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
+#                                         a key already set is left unchanged
 #
 # Exit status: 0 all done, 3 a step is pending, 2 usage.
 # See docs/03-provisioning-a-server.md.
@@ -47,12 +51,73 @@ do_signing() {
   info "  deploy_allowed_signers='[\"$(git config --get user.email || echo you@example.org) $(cut -d' ' -f1,2 "$key.pub")\"]'"
 }
 
+# --- setup.sh gateway-keys ---------------------------------------------------
+# The sign-in gateway needs two keys, each 32 random bytes written as 64 hex
+# characters. SESSION_SECRET signs sessions; DATA_ENCRYPTION_KEY encrypts the
+# TOTP seeds and break-glass tokens the gateway stores. Each comes from its own
+# draw, never one derived from the other, so the two rotate separately. A key
+# already set is never replaced, because a new DATA_ENCRYPTION_KEY makes what
+# the gateway has stored unreadable. Each value goes from openssl to
+# set-app-secret.sh through a pipe: it is never printed, logged or put on a
+# command line.
+GATEWAY_KEYS=(SESSION_SECRET DATA_ENCRYPTION_KEY)
+
+# gateway_keys_set <file>: print the names of the gateway keys that hold a
+# value in <file>, one per line (nothing when the file does not exist yet).
+# Fails when the file cannot be decrypted. Only names leave the pipe.
+gateway_keys_set() {
+  local f="$1" names k
+  [[ -f "$f" ]] || return 0
+  names="$(sops_dotenv "$f" | sed -n 's/^\([A-Z][A-Z0-9_]*\)=..*$/\1/p')" || return 1
+  for k in "${GATEWAY_KEYS[@]}"; do
+    grep -qx "$k" <<< "$names" && printf '%s\n' "$k"
+  done
+  return 0
+}
+
+do_gateway_keys() {
+  local app=auth new_gateway=0 f have key
+  while (($#)); do
+    case "$1" in
+      --new-gateway) new_gateway=1 ;;
+      -*) die "gateway-keys: unknown option $1" ;;
+      *) app="$1" ;;
+    esac
+    shift
+  done
+  [[ "$app" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]] \
+    || die "gateway-keys: '$app' is not a gateway. A gateway's folder is apps/auth/ or apps/auth-<name>/."
+  [[ -d "apps/$app" ]] || die "gateway-keys: there is no apps/$app/ folder in this repo."
+  command -v openssl >/dev/null || die "gateway-keys: openssl is not installed."
+  command -v sops >/dev/null || die "gateway-keys: sops is not installed (macOS: brew install sops age)."
+  f="secrets/apps/$app/.env.sops"
+  have="$(gateway_keys_set "$f")" \
+    || die "$f could not be decrypted on this laptop, so nothing was written. Check that the owner's age key is in place (secrets/README.md)."
+  # A gateway that has already run with SESSION_SECRET alone stored its
+  # secrets under a key derived from SESSION_SECRET. A new key would leave
+  # them unreadable, so a person must say that this gateway has never run.
+  if grep -qx SESSION_SECRET <<< "$have" && ! grep -qx DATA_ENCRYPTION_KEY <<< "$have" && ((new_gateway == 0)); then
+    die "$f has a SESSION_SECRET but no DATA_ENCRYPTION_KEY. If this gateway has already run, the TOTP seeds and break-glass tokens it stored are encrypted under a key derived from SESSION_SECRET, and a new DATA_ENCRYPTION_KEY would make them unreadable; ask the gateway's maintainers how to move them to a key of their own. If this gateway has never run, run this again with --new-gateway."
+  fi
+  for key in "${GATEWAY_KEYS[@]}"; do
+    if grep -qx "$key" <<< "$have"; then
+      ok "$key is already set in $f and has been left unchanged"
+      continue
+    fi
+    openssl rand -hex 32 | SERVER_ROOT="$PWD" bash "$SCRIPT_DIR/set-app-secret.sh" "$app" "$key" >/dev/null \
+      || die "set-app-secret.sh could not write $key to $f; see its message above."
+    ok "$key has been generated and written to $f"
+  done
+  info "Commit $f signed and push. The next deploy gives the keys to the gateway."
+}
+
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
   signing) shift; do_signing "$@"; exit 0 ;;
   seal-inventory)
     require_inventory
     HOST_ALIAS="$(inv_host_alias)"; export HOST_ALIAS; DRY_RUN=0; seal_inventory; exit 0 ;;
+  gateway-keys) shift; require_repo_root; do_gateway_keys "$@"; exit 0 ;;
   "") ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -139,6 +204,18 @@ check_email() {
   fi
 }
 
+check_gateway_keys() {
+  grep -Eq '^[[:space:]]*-[[:space:]]*apps/auth/docker-compose.yml' docker-compose.yml 2>/dev/null || return 0
+  local f=secrets/apps/auth/.env.sops have k missing=()
+  if ! have="$(gateway_keys_set "$f" 2>/dev/null)"; then
+    gate_fail "$f could not be decrypted on this laptop. Check that the owner's age key is in place (secrets/README.md)."
+    return
+  fi
+  for k in "${GATEWAY_KEYS[@]}"; do grep -qx "$k" <<< "$have" || missing+=("$k"); done
+  ((${#missing[@]} == 0)) \
+    || gate_fail "$f has no ${missing[*]}. Run bash scripts/setup.sh gateway-keys, which generates each missing key without showing it, then commit $f signed."
+}
+
 check_dns_step() {
   [[ -f ansible/hosts && -n "$DOMAIN_VALUE" ]] || { gate_fail "DOMAIN and the inventory come first (above)."; return; }
   check_dns "$DOMAIN_VALUE" "$(inv_get ansible_host)" ""
@@ -155,6 +232,7 @@ step "5. The VPS, its data class and the inventory" "a person, then you" check_i
 step "6. The domain" "you" check_root_settings
 step "7. Dead-man monitor, AWS and off-host logs" "a person" check_outside_services
 step "8. Email for sign-in codes" "a person, then you" check_email
+step "   The sign-in gateway's keys" "you: bash scripts/setup.sh gateway-keys" check_gateway_keys
 step "9. DNS for every site" "a person" check_dns_step
 
 printf '\n'

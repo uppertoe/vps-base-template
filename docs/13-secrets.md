@@ -269,6 +269,10 @@ written, before the server exists.
    app's settings from its `.env.example`. Generate a secret inside the pipe
    so that nobody sees it:
    `openssl rand -hex 32 | bash scripts/set-app-secret.sh auth SESSION_SECRET`.
+   For the sign-in gateway, `bash scripts/setup.sh gateway-keys` does this for
+   `SESSION_SECRET` and `DATA_ENCRYPTION_KEY`, each from its own draw, and
+   leaves a key that is already set unchanged, because a new
+   `DATA_ENCRYPTION_KEY` makes the gateway's stored secrets unreadable.
    The AWS setup scripts write their keys into `secrets/` the same way.
 4. **The server's key.** `provision.sh` reads the server's public key after
    bootstrap, puts it on the secrets rule, re-encrypts every file to it and
@@ -363,7 +367,7 @@ The secrets that move, in order of value:
 | Secret | App | Support today |
 |---|---|---|
 | database passwords | Postgres containers | `POSTGRES_PASSWORD_FILE`, built in |
-| `SESSION_SECRET` | gateway | needs `*_FILE` support (small change, our code) |
+| `SESSION_SECRET`, `DATA_ENCRYPTION_KEY` | gateway | needs `*_FILE` support (small change, our code) |
 | `GITHUB_APP_PRIVATE_KEY_B64` | cms-auth | needs `*_FILE` support (small change, our code) |
 | SMTP and AWS credentials | gateway; backup (AWS only) | gateway: our code; backup: root-run, reads files already |
 | gateway shared secrets | Planka, cms-auth, Caddy | Planka: needs checking; Caddy: needs checking |

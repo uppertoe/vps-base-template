@@ -51,14 +51,19 @@ The server repo (from `server-instance-template`) ships the wiring under
 deploy.
 
 1. Configure the gateway's settings (`SESSION_SECRET` and
-   `DATA_ENCRYPTION_KEY`, each from `openssl rand -hex 32`; `ADMIN_EMAILS`;
+   `DATA_ENCRYPTION_KEY`, each from its own `openssl rand -hex 32`;
+   `ADMIN_EMAILS`;
    `TOTP_SETUP_CODE` from `openssl rand -hex 16`, the one-time code with which
    the first administrator sets up an authenticator; and the `EMAIL_*`
    values; `apps/auth/.env.example` lists them all). Who may reach each app is
    set by app roles on the admin pages, not by an email-domain setting. Where they are
    written depends on the server ([13-secrets.md](13-secrets.md)):
-   - On a SOPS server, edit `secrets/apps/auth/.env.sops` with `sops` on your
-     laptop, then commit signed and push. The deploy renders it to
+   - On a SOPS server, `bash scripts/setup.sh gateway-keys` writes
+     `SESSION_SECRET` and `DATA_ENCRYPTION_KEY` into
+     `secrets/apps/auth/.env.sops` without showing them, and leaves a key
+     that is already set unchanged. Write the other settings with
+     `set-app-secret.sh`, or edit the file with `sops` on your laptop, then
+     commit signed and push. The deploy renders it to
      `apps/auth/.env` on the box, and an edit made on the box is overwritten
      by the next deploy.
    - On a server without SOPS, copy `apps/auth/.env.example` to
@@ -454,8 +459,9 @@ show the second gateway's sites as well. The server's operator runs
 
 Copy `apps/auth/docker-compose.yml` and `.env.example` into the new folder,
 rename the service, give it its own data volume and backup entry, and set its
-own `DOMAIN`, `AUTH_PUBLIC_URL`, `COOKIE_DOMAIN`, `SESSION_SECRET` and
-`ADMIN_EMAILS`. A gateway's cookie is scoped to its own domain, so the browser
+own `DOMAIN`, `AUTH_PUBLIC_URL`, `COOKIE_DOMAIN`, `SESSION_SECRET`,
+`DATA_ENCRYPTION_KEY` and `ADMIN_EMAILS`
+(`bash scripts/setup.sh gateway-keys auth-<name>` generates the two keys). A gateway's cookie is scoped to its own domain, so the browser
 never sends one gateway's session to the other's sites.
 
 The renderer refuses:
@@ -531,7 +537,8 @@ cat >> apps/auth/.env <<'EOF'
 EMAIL_BACKEND=log
 COOKIE_INSECURE=true
 EOF
-# set SESSION_SECRET in apps/auth/.env (openssl rand -hex 32), and
+# set SESSION_SECRET and DATA_ENCRYPTION_KEY in apps/auth/.env (each from its
+# own openssl rand -hex 32), and
 # ADMIN_EMAILS / AUTH_PUBLIC_URL / COOKIE_DOMAIN for your local domain.
 
 # Uncomment the apps/auth include in docker-compose.yml, then:

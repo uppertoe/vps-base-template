@@ -19,7 +19,7 @@ browser ─▶ Caddy (app.example.com)
               │                        ├─ signed in, no role → the gateway's "no access" page
               │                        └─ no session    → 302 → auth.example.com/login
               ▼
-           auth.example.com  ── email → 6-digit code → HMAC-signed session cookie (.example.com)
+           auth.example.com  ── email → 6-digit code → session cookie (.example.com)
 ```
 
 - Caddy calls `GET /verify` on every request to a guarded path, naming the
@@ -29,8 +29,13 @@ browser ─▶ Caddy (app.example.com)
   the app. `Remote-Roles` lists the roles the person holds in that app.
 - A request without a session is sent to the login page, and a signed-in
   person who holds no role in the app is shown the gateway's "no access" page.
-- The session is a stateless, HMAC-signed cookie scoped to the parent domain, so
-  one login covers every app subdomain.
+- The session cookie is scoped to the parent domain, so one sign-in covers
+  every app subdomain. The cookie carries only a random token. The gateway
+  keeps each session itself and stores only a hash of its token, so a copy of
+  the gateway's database cannot be used as anyone's session.
+- An administrator can end one session, all of one person's sessions or
+  everyone's on the gateway's Sessions page, and the ending takes effect at
+  once on every app.
 
 Each app declares its roles in its Caddy snippet, and the gateway's admin
 pages decide who holds each one. The guard snippets are in the server repo's
@@ -552,8 +557,10 @@ in its CI.
 - No user enumeration; per-email and per-IP rate limiting.
 - Open-redirect safe (post-login target must be https within the server domain).
 - `Secure`/`HttpOnly`/`SameSite=Lax` cookies, tight CSP, no inline scripts.
-- Stateless sessions can't be revoked before expiry — keep `SESSION_TTL`
-  moderate (default 12h).
+- The gateway keeps every session server-side, so an administrator can end a
+  session at once rather than waiting for it to expire. A session lasts
+  `SESSION_TTL` (default 2h) and is renewed while the person keeps using it,
+  up to `SESSION_MAX_AGE` (default seven days) from sign-in.
 - Pin the image by digest (`repo:tag@sha256:…`), as for every image; the
   server repo's `check-image-pins.sh` fails CI on a tag alone.
 

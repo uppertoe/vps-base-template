@@ -4,14 +4,19 @@ A tiny static admin hub at `admin.<DOMAIN>`: a card grid linking to the
 estate's management surfaces, served by `busybox httpd` behind a role guard
 for the dashboard app. It carries no secrets, no database, and
 trusts no injected headers — it just serves static HTML — so it needs none of
-the shared-secret handshaking that header-trusting apps (e.g. the user portal)
-require.
+the handling that header-trusting apps require.
 
-The shell (`www/index.html`) is **scaffold-owned and domain-agnostic**: it lists
-the platform-standard admin surfaces (the User portal at `users.<DOMAIN>` and
-SSO at `sso.<DOMAIN>`) and derives `<DOMAIN>` from the browser at load, so it
-works unmodified on any deployment. Improvements ship to every server on the
-next scaffold submodule bump.
+The shell (`www/index.html`) is **scaffold-owned and domain-agnostic**: it
+derives `<DOMAIN>` from the browser at load, so it works unmodified on any
+deployment, and improvements ship to every server on the next scaffold
+submodule bump.
+
+The platform's admin pages are now the gateway's, at `auth.<DOMAIN>/admin/`.
+The user portal (`users.<DOMAIN>`) and SSO (Authelia, at `sso.<DOMAIN>`) have
+been retired, and the gateway's admin pages replaced both. The default shell
+still carries cards for the retired pages until its `LINKS` array is updated,
+so a server that enables the dashboard today should copy the shell and set its
+own links, as described under "Customise the links".
 
 This is **opt-in**. Enable it per server by adding the app to the server repo.
 
@@ -77,8 +82,7 @@ This is **opt-in**. Enable it per server by adding the app to the server repo.
    bash scaffold/docker/render-caddy-routes.sh && git add .generated apps/dashboard
    ```
 
-Requires `apps/auth` (for the role guard), `apps/authelia` for the SSO link
-and, for the portal link, `apps/users`.
+Requires `apps/auth`, which provides the role guard and the admin pages.
 
 ## Customise the links
 
@@ -92,10 +96,8 @@ deployment-specific links (extra apps, an ops tool):
 
    ```js
    var LINKS = [
-     { sub: "users",  name: "User portal", icon: "users",
-       desc: "Invite, edit access, offboard SSO users" },
-     { sub: "auth", path: "/admin/", name: "Single sign-on", icon: "lock",
-       desc: "Login wall admin — groups, invite codes & 2FA" },
+     { sub: "auth", path: "/admin/", name: "Access", icon: "lock",
+       desc: "People, roles, invitations and sessions on the gateway" },
      // add your own:
      { sub: "grafana", name: "Grafana", icon: "chart", group: "Observability",
        desc: "Metrics & dashboards" },

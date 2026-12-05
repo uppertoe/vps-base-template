@@ -57,6 +57,11 @@ jobs:
       - name: Route check tests
         run: bash docker/tests/test-check-routes.sh
 
+      # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
+      # failed gate is listed at once and every stage is still previewed.
+      - name: Provision preflight tests
+        run: bash docker/tests/test-provision-preflight.sh
+
       # Break-glass card roles against a base commit: an ordinary role must
       # not become a card role.
       - name: Card role history tests

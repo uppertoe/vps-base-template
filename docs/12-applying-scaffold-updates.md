@@ -22,7 +22,7 @@ are live, and what a role installs waits for the host lane.
 
 ## The host lane
 
-`vps-host-apply.timer` starts `vps-host-apply` each night in the
+`vps-host-apply.timer` starts `vps-host-apply.service` each night in the
 maintenance window. In order, it:
 
 1. exits quietly when the scaffold the last site play applied
@@ -32,20 +32,48 @@ maintenance window. In order, it:
    the repo carries `ansible/inventory.yml`, a site play has run once since
    the host-apply role was installed, and the deployed scaffold descends from
    the applied one;
-3. reads the `UPGRADING.md` entries the deployed scaffold has and the applied
-   one lacks. If any says `Auto-apply: no — <action>`, it sends one **"Host
-   play needs you"** alert naming the actions and stops;
+3. sends one **"Host play needs you"** alert naming the reasons, and stops,
+   when any of these holds:
+   - an `UPGRADING.md` entry the applied scaffold lacks says
+     `Auto-apply: no — <action>`;
+   - the host layer (`ansible/`) changed and no new entry says whether it
+     may be applied unattended;
+   - a changed scaffold file is listed in
+     `ansible/host-apply-needs-person.tsv`: the SSH, PAM, sudoers, account,
+     Docker daemon and firewall settings, each with its reason, because a
+     mistake there can lock everyone out;
+   - `ansible/inventory.yml` or `secrets/host/` changed in the server repo
+     since the commit the last play applied (`/var/lib/vps-site-applied-repo`);
+   - the inventory fails `scripts/check-inventory.sh`;
 4. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
    exists;
-5. takes the site-play lock, decrypts the play's secret variables into a
-   root-only file under `/run`, and runs `site-quick.yml` with `-c local` from
-   `/opt/deploy-releases/<commit>` as the transient unit
-   `vps-host-apply-check` (with `--check`) and then `vps-host-apply-run`,
-   each with memory and CPU limits;
-6. on success, the play records the applied scaffold and re-baselines AIDE
-   as any play does, and `vps-conformance` runs. On failure, one **"Host play
-   failed"** alert carries the failing lines with the secret values removed,
-   and the apply is not retried until a newer scaffold is deployed.
+5. takes the site-play lock, decrypts the play's secret variables into its
+   runtime directory (each value tagged `!unsafe`, so no Jinja in a secret is
+   ever evaluated), checks that `sshd -t` passes, SSH and Docker are up,
+   admin's `sudo -n` works and Caddy answers on 127.0.0.1, and runs
+   `site-quick.yml` with `-c local` from `/opt/deploy-releases/<commit>` as
+   the transient units `vps-host-apply-check` (with `--check`) and then
+   `vps-host-apply-run`, each bound to the service and limited in memory,
+   swap, time and priority. The play's output goes to a root-only log in
+   `/var/lib/vps-host-apply/logs` (the last twenty are kept), never to the
+   journal, which leaves the host; the journal gets the play's recap and
+   systemd's summary, including its memory peak;
+6. after the real run, repeats the checks and sends an urgent **"Host play
+   may have cut off access"** alert if one that passed before fails now;
+   then the play's recorded commits are checked and `vps-conformance` runs;
+7. on a failure, sends one **"Host play failed"** alert with the failing
+   tasks and their messages, secret values replaced. It tries again on the
+   next two nights, then stops until a newer scaffold is deployed or someone
+   runs `--retry`. A failure that looks transient (the dpkg lock, the
+   network, or the check run alone) is retried for up to seven nights.
+
+While a play holds the site-play lock, the unattended upgrade and the daily
+AIDE check wait for it (up to four hours), `vps-release prune` keeps the
+release the play runs from, and a shutdown inhibitor refuses a scheduled
+reboot where logind is available. The unattended upgrade schedules its own
+reboot only when it finishes, so the reboot window cannot fall inside a
+play. The lock is held for twice the play's time limit plus half an hour,
+and the service waits twice the limit plus an hour.
 
 The window, 13:10 UTC (23:10 AEST, 00:10 AEDT), falls after the hourly
 backup's start, clear of the weekly backup verify, the monthly restore drill,
@@ -60,7 +88,8 @@ What to do about each alert, and the commands on the box (as admin):
 | Situation | What to do |
 |---|---|
 | **"Host play needs you"** | Carry out the actions the alert names (they are the entries' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
-| **"Host play failed"** | Read `journalctl -u vps-host-apply-run` (or `-check`), fix the cause, then run `sudo vps-host-apply --retry`. |
+| **"Host play failed"** | Read the newest log in `/var/lib/vps-host-apply/logs`, fix the cause, then run `sudo vps-host-apply --retry`, or wait for the next night's retry. |
+| **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
 | You want to know what will happen | `sudo vps-host-apply --status` prints one sentence; the "Host play due" alerts carry the same sentence. |
 | You want the host layer left alone for a while | `sudo touch /etc/vps/host-auto-apply.hold`, and remove the file afterwards. To turn the apply off for a server, set `host_auto_apply: false` in the inventory and run one play. |
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
@@ -102,13 +131,19 @@ Auto-apply: yes
 Auto-apply: no — <the operator action>
 ```
 
+A change to a path listed in `ansible/host-apply-needs-person.tsv` always
+waits for a person on the box, whatever its entry says. Add a path there,
+with its reason, when a mistake in it could lock people out.
+
 Choose `no` when a person must do anything before the unattended play, or
 instead of it: a new required inventory variable, a server-repo change that
 `check-server-files.sh --fix` does not write, a one-way migration, or a play
 that must run at a particular time. Choose `yes` when the play alone carries
 the change. CI (`scripts/upgrading-notes.py`) refuses an entry without the
-line and a host-layer change without a new entry. Renovate branches, which
-move pins only, are exempt from the new-entry rule.
+line and a host-layer change without a new entry. A pull request opened by
+Renovate (its author is one of the Renovate identities in the CI job), which
+moves pins only, is exempt from the new-entry rule. The box applies the same
+rule again: a host-layer change with no new entry waits for a person.
 
 ## Running the play by hand
 

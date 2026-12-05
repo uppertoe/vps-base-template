@@ -59,7 +59,19 @@ also tags a dated release when CI passes on `main`. See docs/12.
 The site play now carries a new role, `host-apply`, which installs a pinned
 ansible-core in a root-owned venv, the lock helper, the apply and the
 conformance check. Both site plays take the site-play lock first, so a play
-fails to start while another holds it.
+fails to start while another holds it. A laptop checkout whose scaffold
+predates this entry does not take the lock: bump the pointer in every
+checkout you run plays from.
+
+The apply never runs unattended over a change to SSH, PAM, sudoers, the
+accounts, the Docker daemon or the firewall
+(`ansible/host-apply-needs-person.tsv`), over a host-layer change with no
+new upgrade note, or over a change to the inventory or the host secrets; it
+checks SSH, Docker, admin's sudo and Caddy before and after, and keeps the
+play's output out of the journal. While a play holds the lock, the
+unattended upgrade and the daily AIDE check wait for it. The play records
+the server repo commit it applied in `/var/lib/vps-site-applied-repo`, and
+`notify.env` now shell-quotes the ntfy and dead-man tokens.
 
 **Operator actions.**
 

@@ -390,6 +390,50 @@ def network_controls(inspected):
     return out
 
 
+# A healthcheck's start_period is the grace before failures count. On a
+# 1 vCPU host a deploy that recreates several services at once starved
+# planka, narrator, caffeine and neverdrugs past theirs, and `up --wait`
+# marked the deploy failed (2026-09 and 2026-11). A user-facing service
+# whose start_period is missing or under this many seconds is reported as
+# ADVICE: it does not fail the audit, because a compiled app that answers in
+# a second is right to keep it short (the owner's rule: warn about an app's
+# design choices, never gate them).
+START_PERIOD_ADVICE_SECS = 60
+
+
+def _duration_secs(value):
+    """A compose or inspect duration as seconds: '1m30s', '90s', '500ms', or
+    nanoseconds as an integer (docker inspect's StartPeriod). None if unset."""
+    if value in (None, "", 0):
+        return None
+    if isinstance(value, (int, float)):
+        return value / 1e9
+    total, found = 0.0, False
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)", str(value)):
+        found = True
+        total += float(num) * {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3,
+                                "s": 1, "m": 60, "h": 3600}[unit]
+    return total if found else None
+
+
+def start_period_advice(c):
+    """None when the service's healthcheck allows START_PERIOD_ADVICE_SECS or
+    more to start (or it has no healthcheck, which the healthcheck control
+    reports), else a sentence saying what to change."""
+    hc = (c.get("Config") or {}).get("Healthcheck") or {}
+    if not [t for t in (hc.get("Test") or []) if t not in ("", "NONE")]:
+        return None
+    secs = _duration_secs(hc.get("StartPeriod"))
+    if secs is not None and secs >= START_PERIOD_ADVICE_SECS:
+        return None
+    have = "no start_period" if secs is None else f"start_period {secs:g}s"
+    return (f"its healthcheck has {have}. On a 1 vCPU host a deploy that recreates "
+            f"several services can delay start-up past that, and the deploy is then "
+            f"marked failed; set healthcheck.start_period to {START_PERIOD_ADVICE_SECS}s "
+            f"or more unless the app answers its healthcheck within a few seconds "
+            f"of starting")
+
+
 def _mem_bytes(value):
     """A compose memory value as bytes. `docker compose config` normalises
     mem_limit and deploy.resources.limits.memory to a byte count in a string;
@@ -460,7 +504,8 @@ def inspected_from_compose(cfg, project):
                 "Image": str(svc.get("image") or ""),
                 "User": str(svc.get("user") or ""),
                 "Labels": labels,
-                "Healthcheck": {"Test": [str(t) for t in test]},
+                "Healthcheck": {"Test": [str(t) for t in test],
+                                "StartPeriod": hc.get("start_period") or ""},
             },
             "HostConfig": {
                 "Privileged": bool(svc.get("privileged")),
@@ -536,7 +581,7 @@ def main():
             print(f"[FAIL] no containers {where}; nothing was audited")
             return 1
         inspected = {name: json.loads(docker(["inspect", name]))[0] for name in names}
-    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}}
+    report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
     failed = False
     proxy_networks = set()
     for c in inspected.values():
@@ -562,6 +607,12 @@ def main():
             if container_networks(c) & proxy_networks:
                 results.update(evaluate_web(c))
                 controls += WEB_CONTROLS
+                advice = start_period_advice(c)
+                if advice:
+                    report["advice"].setdefault(name, []).append(advice)
+                    print(f"[ADVICE] {name}: {advice}")
+                    if os.environ.get("GITHUB_ACTIONS") == "true":
+                        print(f"::warning title=Short healthcheck start_period ({name})::{advice}")
         if is_db_container(c):
             results.update(evaluate_db(c, proxy_networks))
             controls += DB_CONTROLS

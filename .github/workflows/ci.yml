@@ -189,4 +189,6 @@ jobs:
           sudo apt-get install -y restic
 
       - name: Run backup integration tests
-        run: bash backup/tests/integration/run_tests.sh
+        run: |
+          python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          bash backup/tests/integration/run_tests.sh

@@ -33,6 +33,29 @@ of the actions, once.
 
 ---
 
+## 2026-12-05 — A backup stops when its SQLite staging directory cannot be prepared
+
+Auto-apply: no — run site-quick
+
+`backup.sh` copies each SQLite database into a staging directory
+(`/var/lib/vps-backup/sqlite/<service>` by default) before restic reads it.
+That step ran where errexit is suspended, so when the directory could not be
+created the staging path came out empty, and the copy helper resolved an
+empty path to the current directory. A test run on a laptop left a copy of
+a test database inside the repository that way (#228). Run as root with the
+same failure, the helper's destination would have been the live database
+itself.
+
+`backup.sh` now records a failure for the service ("SQLite staging directory
+unavailable") when the directory cannot be prepared, and
+`sqlite-snapshot.py` refuses an empty, relative or `/` staging directory and
+any copy whose destination is the live database. A healthy server is
+unaffected: root can always create the default directory.
+
+**Operator actions.** Run `site-quick.yml` to install the new scripts.
+
+---
+
 ## 2026-12-04 — A gate for pages that need a person, not a network
 
 The renderer accepts `import role_gate_person "<app>" "<role>"`, the

@@ -1,0 +1,20 @@
+# Scaffold paths whose change the server never applies by itself, whatever the
+# upgrade notes say. vps-host-apply reads this file from the deployed release
+# and compares it with the scaffold files that changed between the applied and
+# the deployed commit (root's scaffold mirror); a match makes the apply wait
+# for a person, with the reason below in the alert. These are the changes that
+# can lock everyone out of the server, so a person should be at a terminal
+# with a second session open when they land.
+#
+# Columns, separated by a tab: a glob over repository paths (fnmatch, where
+# "*" also crosses "/"), then the reason.
+ansible/roles/ssh-hardening/*	SSH daemon settings: a mistake refuses every login
+ansible/group_vars/all.yml	the play-wide SSH, PAM and hardening settings
+ansible/roles/os-hardening/*	PAM, login and kernel settings: a mistake can refuse every login or stop the boot
+ansible/roles/baseline-hardening/tasks/*	PAM faillock and the audit and AIDE configuration: a PAM mistake refuses good passwords and sudo
+ansible/roles/baseline-hardening/defaults/*	PAM faillock and other hardening settings
+ansible/roles/deploy-user/tasks/*	the deploy and admin accounts, their keys and their sudoers
+ansible/roles/deploy-user/defaults/*	the deploy and admin accounts, their keys and their sudoers
+ansible/roles/deploy-user/templates/sudoers*	the deploy account's sudoers
+ansible/roles/docker/*	the Docker daemon: a mistake stops every container
+ansible/roles/firewall/*	the firewall: a mistake can close SSH

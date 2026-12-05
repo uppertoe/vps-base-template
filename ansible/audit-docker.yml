@@ -41,7 +41,7 @@
     # direct docker access, and the deploy account only in the default model.
     docker_bench_trusted_users: >-
       {{
-        ([deploy_admin_user | default('admin')] if (deploy_allow_direct_docker_for_admin | default(true) | bool) else [])
+        ([deploy_admin_user | default('admin')] if (deploy_allow_direct_docker_for_admin | default(false) | bool) else [])
         + ([deploy_user | default('deploy')] if not (deploy_restricted_mode | default(false) | bool) else [])
       }}
 

@@ -45,8 +45,8 @@ layer (`ansible/`) without adding an entry.
 
 Auto-apply: yes
 
-The rebuild drill on 2026-12-06 stopped `restore.sh` in four places, and this
-entry fixes each of them. Nothing on a server changes; the changes are to the
+The rebuild drill on 2026-12-06 stopped `restore.sh` in several places, and
+this entry fixes each of them. Nothing on a server changes; the changes are to the
 laptop scripts and the docs.
 
 - The re-key now puts the new server key on every rule in `.sops.yaml` except
@@ -65,6 +65,10 @@ laptop scripts and the docs.
   inventory sets none.
 - `restore.sh --dry-run` now previews every stage on a fresh clone, reading
   `ansible/inventory.yml` without decrypting anything.
+- `restore.sh` checks for `/etc/restic/config.env` after the first deploy
+  rather than after the backup play. On a SOPS server the backup role leaves
+  `/etc/restic` to the deploy, which renders it from `secrets/backup/`, so a
+  rebuild used to stop at stage 6.
 
 **Operator actions.** None. Anyone who re-keys by hand should use the loop in
 docs/03 Step 8, which names the type for each file.

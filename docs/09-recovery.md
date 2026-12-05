@@ -136,9 +136,10 @@ box has no such file until you create it (step 4).
 
 5. **Configure backups.** On a server whose repo carries
    `secrets/backup/config.env.sops`, site-first-run has already installed
-   restic, the backup scripts and the units, and the first deploy renders
-   `/etc/restic` from `secrets/backup/`. A server without a SOPS backup set
-   runs `ansible-playbook -i ansible/hosts ansible/backup.yml`, which installs
+   restic, the backup scripts and the units, and the first deploy (step 6)
+   renders `/etc/restic` from `secrets/backup/`, so `/etc/restic` exists only
+   once step 6 has run. A server without a SOPS backup set runs
+   `ansible-playbook -i ansible/hosts ansible/backup.yml`, which installs
    `/etc/restic/` from the laptop's `backup/config.env` and
    `backup/services/*.env` (the files decrypted in step 2). Once `/etc/restic`
    is in place, confirm the repository is reachable:

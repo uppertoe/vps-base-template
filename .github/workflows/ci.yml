@@ -35,6 +35,13 @@ jobs:
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
 
+      # Lessons from live faults that a role line fixed: no Requires= or
+      # catch-up on the wrong timers, AIDE exclusions that leave binaries and
+      # config monitored and cover the scaffold's own state, and no audit
+      # watch under /run.
+      - name: Scaffold invariants
+        run: python3 scripts/check-scaffold-invariants.py
+
       - name: Compose-audit control unit checks
         run: python3 ansible/files/compose-audit/test_check_compose_hardening.py
 

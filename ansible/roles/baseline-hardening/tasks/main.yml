@@ -754,6 +754,23 @@
 # trees (see baseline_aide_exclude_paths) so the nightly check tripwires the host
 # and stays quiet through deploys/DB writes. AIDE matches by longest path, so
 # these '!' rules win over the aide.conf.d '/ 0 Full' root rule.
+# An exclusion added to quiet a noisy upgrade must never blind AIDE to
+# binaries or system config (baseline_aide_protected_paths). AIDE reads each
+# exclusion as a regex from the start of the path, as the 'match' test does.
+- name: Refuse AIDE exclusions that cover binaries or system config
+  ansible.builtin.assert:
+    that:
+      - baseline_aide_protected_paths | select('match', item) | list | length == 0
+    fail_msg: >-
+      The AIDE exclusion '{{ item }}' covers
+      {{ baseline_aide_protected_paths | select('match', item) | list | join(', ') }}.
+      Binaries and system config stay monitored; remove or narrow this entry in
+      baseline_aide_exclude_paths (inventory or group_vars), and re-baseline
+      with 'sudo aide-rebaseline' after a noisy upgrade instead.
+    quiet: true
+  loop: "{{ baseline_aide_exclude_paths }}"
+  when: baseline_enable_aide | bool
+
 - name: Exclude volatile container paths from AIDE
   ansible.builtin.blockinfile:
     path: /etc/aide/aide.conf

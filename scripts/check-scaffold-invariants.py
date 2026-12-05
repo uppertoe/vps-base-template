@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""check-scaffold-invariants.py -- lessons from live faults, held by CI.
+
+Each check below guards a fault that reached a production box once. The
+fault's fix was a line in a role; this keeps the line from quietly going.
+Run from the repository root (CI's lint job does):
+
+    python3 scripts/check-scaffold-invariants.py
+
+Exit 1 with one line per problem, each saying what to change.
+"""
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROLES = ROOT / "ansible" / "roles"
+problems = []
+
+
+def problem(path, msg):
+    problems.append(f"{path.relative_to(ROOT) if isinstance(path, pathlib.Path) else path}: {msg}")
+
+
+def uncommented(text):
+    return [(n, line) for n, line in enumerate(text.splitlines(), 1)
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+# --- systemd timers -------------------------------------------------------
+# Requires= in a timer starts the service whenever the timer starts, which is
+# at every boot: every batch job ran at once after each reboot (2026-07-07).
+# Persistent=true on the heavy weekly jobs fired them together with the first
+# backup after an outage and raised a false BACKUP FAILED; a timer whose
+# comment says "No Persistent=true" must keep it that way.
+NO_PERSISTENT = {"backup-verify.timer.j2", "restore-drill.timer.j2", "docker-prune.timer"}
+timers = sorted(p for p in ROLES.rglob("*") if re.search(r"\.timer(\.j2)?$", p.name))
+if not timers:
+    problem("ansible/roles", "no *.timer files found; the timer checks cannot run")
+for t in timers:
+    text = t.read_text()
+    in_timer = False
+    for n, line in uncommented(text):
+        s = line.strip()
+        if s.startswith("["):
+            in_timer = s == "[Timer]"
+        if re.match(r"(Requires|BindsTo)\s*=", s):
+            problem(t, f"line {n}: '{s}' in a timer starts its service at every boot; "
+                       "use Unit= in [Timer] (or nothing) and remove this line")
+        if re.match(r"Persistent\s*=\s*(true|yes|1|on)\b", s, re.I):
+            if t.name in NO_PERSISTENT or re.search(r"No Persistent=true", text):
+                problem(t, f"line {n}: Persistent=true on a timer that must not catch up "
+                           "after downtime (see its comment); remove the line")
+    if not re.search(r"^\[Timer\]", text, re.M):
+        problem(t, "has no [Timer] section")
+
+# --- AIDE exclusions ------------------------------------------------------
+# The exclusion list is a list of regexes AIDE matches from the start of the
+# path. Two lessons: binaries and system config must never be excluded, even
+# when an upgrade makes them noisy; and every state directory the scaffold
+# itself rewrites daily needs an exclusion, because nothing re-baselines
+# between plays any more (2026-11-05: backup stamps tripped the daily check).
+defaults = ROLES / "baseline-hardening" / "defaults" / "main.yml"
+text = defaults.read_text()
+m = re.search(r"^baseline_aide_exclude_paths:\n((?:[ \t]*(?:-.*|#.*)?\n)+)", text, re.M)
+excludes = []
+if not m:
+    problem(defaults, "baseline_aide_exclude_paths not found as a block list")
+else:
+    for line in m.group(1).splitlines():
+        item = re.match(r"\s*-\s*(['\"]?)(.*?)\1\s*(?:#.*)?$", line)
+        if item:
+            excludes.append(item.group(2))
+
+prot = re.search(r"^baseline_aide_protected_paths:\n((?:[ \t]*(?:-.*|#.*)?\n)+)", text, re.M)
+protected = []
+if not prot:
+    problem(defaults, "baseline_aide_protected_paths not found; the role's own assertion needs it")
+else:
+    for line in prot.group(1).splitlines():
+        item = re.match(r"\s*-\s*(['\"]?)(.*?)\1\s*(?:#.*)?$", line)
+        if item:
+            protected.append(item.group(2))
+for must in ("/usr/bin/", "/usr/lib/", "/bin/", "/sbin/", "/lib/", "/boot/", "/etc/", "/var/spool/cron/"):
+    if not any(p.startswith(must) for p in protected):
+        problem(defaults, f"baseline_aide_protected_paths names no path under {must}; "
+                          "keep one canary path in each protected tree")
+
+
+def excluded(path):
+    for e in excludes:
+        try:
+            if re.match(e, path):
+                return e
+        except re.error as exc:
+            problem(defaults, f"exclusion '{e}' is not a valid regex ({exc})")
+    return None
+
+
+for p in protected:
+    hit = excluded(p)
+    if hit:
+        problem(defaults, f"exclusion '{hit}' covers {p}; binaries and system config "
+                          "stay monitored (re-baseline after a noisy upgrade instead), "
+                          "so narrow or remove the exclusion")
+
+# State directories under /var/lib and /var/spool that the roles write. Each
+# is either excluded or named here with the reason it stays monitored.
+MONITORED = {
+    "/var/lib/dpkg": "maintainer scripts run as root; apt's re-baseline legitimises dpkg churn",
+    "/var/lib/polkit-1": "authorisation policy",
+    "/var/lib/systemd": "unit state; only its churny subtrees are excluded",
+    "/var/lib/snapd": "the snaps themselves; state.json and maintenance.json are excluded",
+    "/var/spool/cron": "cron persistence",
+    "/var/lib/vps-site-applied": "written only by the site plays, which re-baseline AIDE after",
+}
+seen = {}
+for f in ROLES.rglob("*"):
+    if not f.is_file() or "/molecule/" in str(f):
+        continue
+    try:
+        body = f.read_text()
+    except UnicodeDecodeError:
+        continue
+    for d in re.findall(r"/var/(?:lib|spool)/[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_]", body):
+        seen.setdefault(d, f)
+for d, f in sorted(seen.items()):
+    if d in MONITORED or excluded(d + "/x") or excluded(d):
+        continue
+    problem(f, f"writes under {d}, which is neither in baseline_aide_exclude_paths "
+               f"({defaults.relative_to(ROOT)}) nor in MONITORED in this script. If the "
+               "scaffold rewrites it between plays, add it to the exclusions; if it should "
+               "stay monitored, add it to MONITORED with the reason")
+
+# --- audit rules ----------------------------------------------------------
+# A watch on a runtime socket under /run aborts augenrules at boot (the path
+# does not exist yet) and silently drops every later rule, the immutable flag
+# included.
+rules = ROLES / "baseline-hardening" / "templates" / "99-vps-scaffold.rules.j2"
+for n, line in uncommented(rules.read_text()):
+    if re.match(r"\s*-w\s+(/var)?/run/", line):
+        problem(rules, f"line {n}: a watch under /run aborts augenrules at boot and drops "
+                       "every later rule; watch the unit file or binary instead")
+
+for p in problems:
+    print(f"check-scaffold-invariants: {p}")
+if problems:
+    sys.exit(1)
+print(f"check-scaffold-invariants: OK ({len(timers)} timers, {len(excludes)} AIDE exclusions, "
+      f"{len(seen)} state directories)")

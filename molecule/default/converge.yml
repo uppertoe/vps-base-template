@@ -30,6 +30,7 @@
   roles:
     - role: common
     - role: deploy-user
+    - role: host-apply
     - role: ssh-hardening
     - role: os-hardening
     - role: baseline-hardening

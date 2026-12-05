@@ -189,7 +189,7 @@
 
 - name: Install the conformance checker and its expectations
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../{{ item }}"
+    src: "{{ role_path }}/../../../{{ item }}"
     dest: "/usr/local/lib/vps-conformance/{{ item }}"
     owner: root
     group: root

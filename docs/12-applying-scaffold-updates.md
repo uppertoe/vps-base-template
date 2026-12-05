@@ -90,7 +90,7 @@ What to do about each alert, and the commands on the box (as admin):
 | **"Host play needs you"** | Carry out the actions the alert names (they are the entries' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
 | **"Host play failed"** | Read the newest log in `/var/lib/vps-host-apply/logs`, fix the cause, then run `sudo vps-host-apply --retry`, or wait for the next night's retry. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
-| You want to know what will happen | `sudo vps-host-apply --status` prints one sentence; the "Host play due" alerts carry the same sentence. |
+| You want to know what will happen | `sudo vps-host-apply --status` prints one sentence, and `--plan` prints one word (`current`, `auto`, `person`, `disabled`, `held` or `failed`); the "Host play due" alerts carry the same sentence. |
 | You want the host layer left alone for a while | `sudo touch /etc/vps/host-auto-apply.hold`, and remove the file afterwards. To turn the apply off for a server, set `host_auto_apply: false` in the inventory and run one play. |
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
 
@@ -98,8 +98,12 @@ Two alerts still say when the host layer is behind:
 
 - **"Host play due"**, sent by `vps-deploy` when a deploy moved the scaffold
   pointer, and repeated weekly by `scaffold-drift-check` while the deployed
-  scaffold differs from the applied one. Each now says whether the server
-  will apply it itself in the window, or why a person must.
+  scaffold differs from the applied one, but only when a person is needed:
+  `vps-host-apply --plan` is anything but `auto` (a note says
+  `Auto-apply: no`, a person-gated file changed, the apply is held, off or
+  has given up, or the server deploys from a checkout). When the server will
+  apply the scaffold itself in the window, both write the status sentence to
+  their journal instead of alerting. The alert says why a person must act.
 - **"Scaffold N commit(s) behind upstream"**, from the same timer, when the
   pointer itself is behind the scaffold's `main`. On a Renovate-managed server
   this clears by itself once the bump merges.

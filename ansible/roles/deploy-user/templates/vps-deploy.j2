@@ -812,23 +812,30 @@ fi
 {% endif %}
 
 # A deploy only ships containers. When it moved the scaffold pointer, the
-# host layer (roles, timers, scripts) is now behind until someone runs a site
-# play -- say so once, here, and let scaffold-drift.timer keep nagging weekly.
+# host layer (roles, timers, scripts) is behind until a site play runs.
+# vps-host-apply decides, from the upgrade notes (upgrading-notes.py plan)
+# and the person-gate list, whether this server applies it itself in its
+# window or needs a person. Only the second is worth an alert, sent once
+# here and repeated weekly by scaffold-drift.timer; the first is logged.
 # /var/lib/vps-site-applied is written by the site plays' post_tasks.
 if [[ "$old_scaffold" != "$new_scaffold" ]]; then
   applied="$(cat /var/lib/vps-site-applied 2>/dev/null || echo none)"
   if [[ "$applied" != "$new_scaffold" ]]; then
-    # vps-host-apply says whether this server applies the host layer itself
-    # in its window or needs a person, and why (docs/12).
+    host_plan=unknown
     host_next="Roles, timers and scripts only change on a play: run site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md)."
     if [[ -x /usr/local/sbin/vps-host-apply ]]; then
+      host_plan="$(/usr/local/sbin/vps-host-apply --plan 2>/dev/null)" || host_plan=unknown
       host_next="$(/usr/local/sbin/vps-host-apply --status 2>/dev/null)" || host_next="Roles, timers and scripts only change on a play: run site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md)."
     fi
-    /usr/local/bin/vps-notify "Host play due: scaffold moved to ${new_scaffold:0:7}" \
+    if [[ "$host_plan" == auto || "$host_plan" == current ]]; then
+      echo "vps-deploy: scaffold moved ${old_scaffold:0:7} -> ${new_scaffold:0:7}; the last site play applied ${applied:0:7}. $host_next"
+    else
+      /usr/local/bin/vps-notify "Host play due: scaffold moved to ${new_scaffold:0:7}" \
 "This deploy pulled scaffold ${old_scaffold:0:7} -> ${new_scaffold:0:7}; the last site play applied ${applied:0:7}.
 $host_next
 scaffold-drift.timer reminds weekly until they match." \
-      default package || true
+        default package || true
+    fi
   fi
 fi
 

@@ -76,6 +76,12 @@ class New(unittest.TestCase):
         self.assertIn("2026-12-05", r.stdout)
         self.assertNotIn("2026-12-04", r.stdout)
 
+    def test_an_unclassified_old_file_still_names_its_entries(self):
+        old = "## 2026-12-04 — One\n\ntext without a line\n"
+        r = self.run_new(old, GOOD)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("2026-12-04", r.stdout)
+
     def test_invalid_new_file_fails(self):
         r = self.run_new("", "## 2026-12-04 — One\n")
         self.assertEqual(r.returncode, 1)

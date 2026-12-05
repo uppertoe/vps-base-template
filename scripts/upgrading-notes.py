@@ -105,6 +105,18 @@ def parse(text: str) -> tuple[list[dict], list[str]]:
     return out, errors
 
 
+def headings(text: str) -> set[str]:
+    """Every dated entry's heading, classified or not: an older file that
+    predates the classification lines still names its entries."""
+    out, in_fence = set(), False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence and ENTRY.match(line):
+            out.add(line[3:].strip())
+    return out
+
+
 def read(path: str) -> str:
     with open(path, encoding="utf-8") as f:
         return f.read()
@@ -121,13 +133,12 @@ def cmd_check(path: str) -> int:
 
 
 def cmd_new(old_path: str, new_path: str) -> int:
-    old, _ = parse(read(old_path)) if old_path != "-" else ([], [])
+    known = headings(read(old_path)) if old_path != "-" else set()
     new, errors = parse(read(new_path))
     if errors:
         for e in errors:
             print(f"upgrading-notes: {new_path}: {e}", file=sys.stderr)
         return 1
-    known = {e["heading"] for e in old}
     print(json.dumps([e for e in new if e["heading"] not in known]))
     return 0
 
@@ -156,8 +167,7 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
         base_text = git("show", f"{mb}:UPGRADING.md")
     except subprocess.CalledProcessError:
         base_text = ""
-    old, _ = parse(base_text)
-    added = {e["heading"] for e in entries} - {e["heading"] for e in old}
+    added = {e["heading"] for e in entries} - headings(base_text)
     if not added:
         print("upgrading-notes: this change reaches servers through the site play, so UPGRADING.md needs a new", file=sys.stderr)
         print("entry with an 'Auto-apply:' line. The host-layer files changed are:", file=sys.stderr)

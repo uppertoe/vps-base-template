@@ -20,6 +20,7 @@ bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
 repo="$(mktemp -d)"
 trap 'rm -rf "$repo"' EXIT
 git -C "$repo" init -q
+mkdir -p "$repo/apps/submissions"
 age-keygen -o "$repo/key.txt" 2>/dev/null
 pub="$(sed -n 's/^# public key: //p' "$repo/key.txt")"
 printf 'creation_rules:\n  - path_regex: ^secrets/.*\\.sops$\n    age: %s\n' "$pub" > "$repo/.sops.yaml"
@@ -49,6 +50,33 @@ out="$(run 'tk_second' submissions NTFY_TOKEN)" && [[ "$out" == *"nothing change
 run 'pw' --backup submissions RESTIC_PASSWORD >/dev/null
 [[ "$(plain secrets/backup/services/submissions.env.sops)" == "RESTIC_PASSWORD=pw" ]] \
   && ok "--backup writes the backup settings file" || bad "--backup writes the backup settings file"
+
+# The root .env, the shared restic settings and the recovery set.
+run 'clinic.example' --root DOMAIN >/dev/null
+[[ "$(plain secrets/.env.sops)" == "DOMAIN=clinic.example" ]] \
+  && ok "--root writes the root .env" || bad "--root writes the root .env"
+run 'AKIAEXAMPLE' --backup-config AWS_ACCESS_KEY_ID >/dev/null
+[[ "$(plain secrets/backup/config.env.sops)" == "AWS_ACCESS_KEY_ID=AKIAEXAMPLE" ]] \
+  && ok "--backup-config writes the shared restic settings" || bad "--backup-config writes the shared restic settings"
+run 'aG9zdHMK' --recovery ANSIBLE_HOSTS_B64 >/dev/null
+[[ "$(plain secrets/recovery.sops)" == "ANSIBLE_HOSTS_B64=aG9zdHMK" ]] \
+  && ok "--recovery writes the recovery set" || bad "--recovery writes the recovery set"
+
+# A name with no app folder renders nowhere, so it is refused, and "root"
+# points at --root.
+out="$(run 'x' root DOMAIN)" && bad "an app with no folder is refused" || ok "an app with no folder is refused"
+[[ "$out" == *"--root DOMAIN"* ]] && ok "the refusal of 'root' names --root" || bad "the refusal of 'root' names --root"
+[[ ! -e "$repo/secrets/apps/root" ]] && ok "a refused app name writes nothing" || bad "a refused app name writes nothing"
+run 'pw' --backup orphan RESTIC_PASSWORD >/dev/null && bad "a new backup service with no app needs --create" || ok "a new backup service with no app needs --create"
+run 'pw' --backup --create orphan RESTIC_PASSWORD >/dev/null && ok "--create allows a new backup service" || bad "--create allows a new backup service"
+run 'x' --root submissions DOMAIN >/dev/null && bad "--root takes one name only" || ok "--root takes one name only"
+
+# A placeholder recipient is refused with a message that names it.
+cp "$repo/.sops.yaml" "$repo/.sops.yaml.real"
+printf 'creation_rules:\n  - path_regex: ^secrets/.*\\.sops$\n    age: <owner public key>,%s\n' "$pub" > "$repo/.sops.yaml"
+out="$(run 'x' submissions OTHER)" && bad "a placeholder recipient is refused" || ok "a placeholder recipient is refused"
+[[ "$out" == *"<owner public key>"* ]] && ok "the refusal names the placeholder" || bad "the refusal names the placeholder"
+mv "$repo/.sops.yaml.real" "$repo/.sops.yaml"
 
 run 'x' submissions lower_case >/dev/null && bad "a lower-case name is refused" || ok "a lower-case name is refused"
 run 'x' ../etc KEY >/dev/null && bad "an app name with a path is refused" || ok "an app name with a path is refused"

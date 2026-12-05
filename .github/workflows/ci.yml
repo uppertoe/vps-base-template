@@ -78,6 +78,9 @@ jobs:
       - name: Image provenance namespace tests
         run: bash docker/tests/test-check-image-provenance.sh
 
+      - name: Image pin check tests
+        run: bash docker/tests/test-check-image-pins.sh
+
       # The notify role's memory-limit kill report and the ANALYZE after
       # Postgres crash recovery, with stub docker, /proc and cgroup trees.
       - name: Notify script tests

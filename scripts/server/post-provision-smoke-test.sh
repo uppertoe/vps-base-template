@@ -213,7 +213,7 @@ check_remote "sshd sets LoginGraceTime to 60" "sudo sshd -T | grep -Fx 'logingra
 check_remote "sshd sets LogLevel to INFO" "sudo sshd -T | grep -Fx 'loglevel INFO' >/dev/null"
 check_remote "SSH banner points at /etc/issue.net" "sudo sshd -T | grep -Fx 'banner /etc/issue.net' >/dev/null"
 check_remote "sshd uses benchmark MACs" "sudo sshd -T | grep -Fx 'macs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com' >/dev/null"
-check_remote "SSH hardening drop-in is locked down" "[[ -f /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf ]] && [[ \$(stat -c '%a' /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf) == '600' ]]"
+check_remote "The never-read SSH drop-in has been removed" "[[ ! -e /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf ]]"
 check_remote "SSH banner file is present" "[[ -f /etc/issue.net ]]"
 check_remote "Root password is locked" "sudo passwd -S root | awk '{print \$2}' | grep -qx 'L'"
 check_remote "fail2ban is active" "sudo systemctl is-active --quiet fail2ban"

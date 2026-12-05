@@ -27,6 +27,10 @@
 #   STOPPED_FAMILY_DAYS (default 14): a snapshot family whose newest snapshot
 #     is older than this has stopped, and its snapshots older than
 #     KEEP_MONTHLY calendar months are forgotten (see expire_stopped_family)
+#   DUMP_MEMORY_WARN_PERCENT (default 50): after each database dump, warn
+#     (log and vps-notify) when the dump's size is this share or more of the
+#     database container's mem_limit; 0 warns whenever the container has a
+#     limit, and "off" disables the check (see check_dump_size)
 #   ALERT_EMAIL, SMTP_HOST, SMTP_PORT, SMTP_TLS, SMTP_USER, SMTP_PASSWORD,
 #   SMTP_FROM, NOTIFY_ON_SUCCESS
 #
@@ -256,6 +260,47 @@ send_notification() {
 }
 
 RESTIC_LAST_OUTPUT=""
+
+# A dump that has grown close to the database container's memory limit is the
+# warning sign before pg_dump is killed inside it: an 800 MB dump was
+# OOM-killed in a 256 MiB container (2026-09-15) and the first anyone knew was
+# a missing backup. Reads the size restic recorded for the stdin file in the
+# snapshot just written; a failure to read it is logged and never fails the
+# backup.
+check_dump_size() {
+  local service="$1" container="$2" snapshot_tag="$3" percent="${DUMP_MEMORY_WARN_PERCENT:-50}"
+  [[ "$percent" == off ]] && return 0
+  [[ "$percent" =~ ^[0-9]+$ ]] || { warn "[$service] DUMP_MEMORY_WARN_PERCENT must be a whole number or off, not '$percent'."; return 0; }
+  local limit size
+  limit="$(docker inspect -f '{{.HostConfig.Memory}}' "$container" 2>/dev/null || true)"
+  [[ "$limit" =~ ^[0-9]+$ ]] && (( limit > 0 )) || return 0
+  size="$(restic ls --json --no-lock latest --tag "$service,$snapshot_tag" 2>/dev/null \
+    | STDIN_NAME="$STDIN_FILENAME" python3 -I -c 'import json, os, sys
+name = "/" + os.environ["STDIN_NAME"].lstrip("/")
+for line in sys.stdin:
+    try:
+        n = json.loads(line)
+    except ValueError:
+        continue
+    if n.get("path") == name and n.get("type") == "file":
+        print(n.get("size", "")); break' 2>/dev/null || true)"
+  if ! [[ "$size" =~ ^[0-9]+$ ]]; then
+    info "[$service] The dump size could not be read from the snapshot."
+    return 0
+  fi
+  local size_mib=$(( size / 1048576 )) limit_mib=$(( limit / 1048576 ))
+  info "[$service] Dump size ${size_mib} MiB; the database container's mem_limit is ${limit_mib} MiB."
+  if (( size * 100 >= limit * percent )); then
+    warn "[$service] The dump (${size_mib} MiB) is ${percent}% or more of the database container's mem_limit (${limit_mib} MiB)."
+    local notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
+    if [[ -x "$notifier" ]] && ! "$DRY_RUN"; then
+      "$notifier" "Database dump nearing its container's memory limit" \
+"The ${service} dump is ${size_mib} MiB and its database container ${container} has a mem_limit of ${limit_mib} MiB. pg_dump can be killed for exceeding the limit before a dump this size completes. Raise mem_limit in that database's compose file within the data tier, or reduce what the database holds (old rows, large payload columns)." \
+        default warning || true
+    fi
+  fi
+  return 0
+}
 
 normalise_error_detail() {
   printf '%s' "$1" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
@@ -719,6 +764,7 @@ backup_service() {
     fi
 
     info "[$SERVICE_NAME] Backup complete."
+    check_dump_size "$SERVICE_NAME" "$RESOLVED_CONTAINER_NAME" "$TIMESTAMP"
   fi
 
   # Back up file paths if configured (separate snapshot, tagged SERVICE_NAME-files).

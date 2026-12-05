@@ -23,6 +23,14 @@
     sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['GSSAPIAuthentication no'] }}"
   when: "'GSSAPIAuthentication no' not in (sshd_custom_options | default([]))"
 
+# Before devsec: its socket-activation switch locks a fresh 24.04 box out
+# (socket-activation.yml says why). Skipped where ssh.socket is masked.
+- name: Move sshd off socket activation safely
+  ansible.builtin.include_tasks: socket-activation.yml
+  when:
+    - ansible_facts.os_family == 'Debian'
+    - ansible_facts.service_mgr | default('') == 'systemd'
+
 - name: Apply SSH hardening via dev-sec.io
   ansible.builtin.include_role:
     name: devsec.hardening.ssh_hardening

@@ -378,8 +378,10 @@ check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet
 check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
 # A receiver on an IP address is usually a monitor on a home or office line,
 # which pages a false outage whenever that line drops. Only the host part is
-# read back, never the URL (a ping URL can carry its token).
-deadman_host="$(remote "sudo sed -n 's#^DEADMAN_URL=[a-z]*://\\([^/?]*\\).*#\\1#p' /etc/vps-scaffold/notify.env" 2>/dev/null | head -1 | sed -E 's/.*@//; /^\[/!s/:[0-9]+$//; s/^\[([^]]*)\].*/\1/' || true)"
+# read back, never the URL (a ping URL can carry its token). notify.env
+# shell-quotes the URL when it holds a character the shell would read
+# (\x27 is GNU sed's single quote).
+deadman_host="$(remote "sudo sed -n 's#^DEADMAN_URL=\x27\\{0,1\\}[a-z]*://\\([^/?\x27]*\\).*#\\1#p' /etc/vps-scaffold/notify.env" 2>/dev/null | head -1 | sed -E 's/.*@//; /^\[/!s/:[0-9]+$//; s/^\[([^]]*)\].*/\1/' || true)"
 if [[ "$deadman_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$deadman_host" == *:*:* ]]; then
   warn "Dead-man receiver is an IP address ($deadman_host): a monitor on a home or office line pages false outages when that line drops; a hosted receiver such as healthchecks.io is recommended (docs/03-provisioning-a-server.md, Step 10)"
 elif [[ -n "$deadman_host" ]]; then

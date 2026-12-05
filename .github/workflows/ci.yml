@@ -165,6 +165,12 @@ jobs:
       - name: Install ansible-core
         run: python -m pip install --quiet ansible-core==2.22.0
 
+      # notify.env and deploy-trigger.env are sourced as shell by root: render
+      # both templates with URLs full of shell metacharacters and check every
+      # value comes back unchanged and runs nothing (needs ansible-playbook).
+      - name: Notify config quoting tests
+        run: bash ansible/roles/notify/files/test_notify_env.sh
+
       - name: Playbook syntax checks
         run: |
           ansible-galaxy collection install -r ansible/requirements.yml >/dev/null

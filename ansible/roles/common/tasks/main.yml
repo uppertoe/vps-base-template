@@ -736,3 +736,42 @@
         path: /etc/systemd/zram-generator.conf
         state: absent
       notify: Reload systemd
+
+# The drill-box marker (docs/09, "Drills and rebuilds before cutover"). A drill
+# box is built from production's repo, so the nightly vps-host-apply reads
+# production's inventory, where vps_drill_box is unset. The marker keeps the
+# box isolated anyway: the backup role keeps its timers off and the firewall
+# role blocks container egress while it exists. Only an explicit
+# vps_drill_box=false removes it; an unset variable leaves it as it is.
+- name: Create the vps-scaffold config directory for the drill-box marker
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when:
+    - vps_drill_box is defined
+    - vps_drill_box | bool
+
+- name: Mark this box as a drill box
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/drill-box
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Written by the site play (vps_drill_box=true). While this file exists,
+      # the backup timers stay off and containers cannot reach the internet.
+      # Remove it with a play that sets vps_drill_box=false (docs/09).
+  when:
+    - vps_drill_box is defined
+    - vps_drill_box | bool
+
+- name: Remove the drill-box marker
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/drill-box
+    state: absent
+  when:
+    - vps_drill_box is defined
+    - not (vps_drill_box | bool)

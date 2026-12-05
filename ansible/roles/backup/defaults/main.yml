@@ -11,6 +11,16 @@ backup_config_src: "{{ playbook_dir }}/../backup"
 # it false and still installs from plaintext backup/ config.
 backup_require_sops_set: false
 
+# Whether the backup, verify (restic check and prune), freshness and
+# restore-drill timers run. Set false on a drill box, or on a rebuild before
+# DNS is cut over to it: the restored config points at production's restic
+# repository, so a timer there would back up to it and prune it. With false,
+# every unit is still installed, and each timer is disabled and stopped.
+# A box whose /etc/vps-scaffold/drill-box exists is treated as false whatever
+# the inventory says (see vps_drill_box in the common role's defaults), so the
+# nightly vps-host-apply, which reads production's inventory, keeps them off.
+backup_timers_enabled: true
+
 # Where config lands on the VPS.
 backup_config_dest: /etc/restic
 

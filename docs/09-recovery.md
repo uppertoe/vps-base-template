@@ -192,6 +192,51 @@ box has no such file until you create it (step 4).
 > restic until you place them. Discovered in the 2026-07-06 drill, which is
 > exactly why the drill is mandatory.
 
+### Drills and rebuilds before cutover
+
+A box rebuilt from production's repository holds production's restic
+configuration and production's env files. Until DNS is cut over to it, the
+box must not back up to production's restic repository or prune it, and its
+apps must not send production's mail, webhooks or alerts. A drill box is in
+the same position for its whole life.
+
+Set these in the rebuild's `ansible/hosts` before site-first-run:
+
+- `vps_drill_box=true` marks the box as a drill box. The site play writes
+  `/etc/vps-scaffold/drill-box`, and while that file exists the backup timers
+  stay off and containers cannot reach the internet. The marker stays on the
+  box, so a later play from production's tracked inventory, including the
+  nightly `vps-host-apply`, leaves both in force.
+- `notify_deadman_url=''` with `notify_deadman_accept_none=true` stops the
+  box pinging production's dead-man check. The ping leaves from the host, not
+  from a container, so the egress block does not stop it, and a drill box
+  pinging production's check would hide a real outage of production.
+
+Two narrower settings do one half each. `backup_timers_enabled=false` keeps
+the backup, verify (`restic check` and prune), freshness and restore-drill
+timers installed but disabled and stopped. `docker_firewall_block_egress=true`
+blocks container egress and changes nothing else.
+
+With the backup timers off, the box makes no scheduled backup, check, prune
+or restore drill, and sends no freshness alert. The backup role records this
+in `/etc/vps-scaffold/backup-timers-off`; `vps-conformance` then does not
+expect the four timers, and the smoke test reports them as switched off
+rather than failing. `/opt/backup/restore.sh` still restores from the
+repository. Do not start `backup.service` by hand on a drill box, because it
+writes to production's repository like any other backup.
+
+With container egress blocked, containers reach other containers on their own
+network and answer connections made to them, and nothing else. The host's own
+traffic is unchanged, so restic still reaches the backup repository and apt
+still updates. Caddy cannot obtain certificates, and an app that calls an
+outside service reports errors; both are expected during a drill. Check the
+sites with the smoke test, or with `curl -k --resolve <host>:443:<new-ip>`.
+
+At the cutover of a real rebuild, run a site play with `vps_drill_box=false`,
+which removes the marker; the backup timers start and containers can reach
+the internet again. Put the real `notify_deadman_url` back in the same play.
+A drill box is destroyed instead, and needs neither step.
+
 ### RTO log
 
 Keep the honest numbers here — they are the answer to "how long would an
@@ -307,7 +352,8 @@ the second-boot verdict above can.
 The same files are in the log bucket within the hour under
 `<host>/<year>/logs-<host>-<stamp>.tar.zst` (`files/var/lib/systemd/pstore/`),
 so the record is readable even if the box is rebuilt. Copy the record off the
-box before analysing it at length; parsing on a 2 GB host has wedged it before.
+box before analysing it at length. Parsing on the box has wedged prod-rch-vps,
+which has 2 GB of memory, and markbot has only 955 MB.
 The record is the newest part of the kernel log, so the panic banner and the
 `Call Trace` sit before the task list that `panic_print` appends, and a
 hung-task panic shows the blocked task twice: once in the watchdog's own report

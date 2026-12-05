@@ -48,3 +48,14 @@ docker_firewall_bridge_interfaces:
 # ready tunnel (2026-11-04 review; RCH's counters on this rule were zero).
 docker_firewall_allowed_outbound_tcp_ports: "{{ firewall_allowed_outbound_tcp_ports | map('string') | reject('equalto', '22') | list }}"
 docker_firewall_allowed_outbound_udp_ports: "{{ firewall_allowed_outbound_udp_ports }}"
+
+# Block all container egress to the internet: a drill box, or a rebuild
+# before DNS is cut over, runs production's env files, so its apps would
+# otherwise send production's mail and webhooks (docs/09, "Drills and
+# rebuilds before cutover"). Containers keep traffic between containers on
+# one bridge, replies to connections made to them, and the published ports.
+# The host's own egress (restic to the backup repository, apt, the dead-man
+# ping) goes through ufw and is not affected. The drill-box marker
+# /etc/vps-scaffold/drill-box (vps_drill_box) turns this on whatever the
+# inventory says.
+docker_firewall_block_egress: false

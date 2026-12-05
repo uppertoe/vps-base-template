@@ -21,10 +21,10 @@
 #   exempt TIMER REASON...   a timer named in ansible/ that is not checked
 #
 # timer                          when                                                   max_age
-backup.timer                     file:/etc/restic/config.env                            2h
-backup-freshness.timer           file:/etc/restic/config.env                            2h
-backup-verify.timer              file:/etc/restic/config.env                            8d
-restore-drill.timer              file:/etc/restic/config.env                            35d
+backup.timer                     file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 2h
+backup-freshness.timer           file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 2h
+backup-verify.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 8d
+restore-drill.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 35d
 log-export.timer                 var:log_export_enabled:true&!var:log_export_accept_none 2h
 vps-deadman.timer                !var:notify_deadman_accept_none                        1h
 auto-deploy.timer                var:deploy_auto_update:false                           26h

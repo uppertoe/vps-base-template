@@ -1122,3 +1122,6 @@
           - host_apply_helpers.results | map(attribute='stat.pw_name') | unique == ['root']
           - host_apply_helpers.results | map(attribute='stat.mode') | unique == ['0755']
         msg: "the host-apply role did not install the pinned Ansible or its helpers"
+
+- name: Container egress block
+  ansible.builtin.import_playbook: verify-container-egress.yml

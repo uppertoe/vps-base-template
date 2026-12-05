@@ -346,10 +346,18 @@ if ! "$SKIP_BACKUP"; then
     check_remote "restore.sh is installed" "sudo test -x /opt/backup/restore.sh"
     check_remote "restic is installed" "restic version >/dev/null"
     check_remote "/etc/restic/config.env is present and locked down" "sudo test -f /etc/restic/config.env && [[ \$(sudo stat -c '%U:%G:%a' /etc/restic/config.env) == 'root:root:600' ]]"
-    check_remote "backup.timer is active" "sudo systemctl is-active --quiet backup.timer"
-    check_remote "backup.timer is enabled" "sudo systemctl is-enabled --quiet backup.timer"
-    check_remote "backup-verify.timer is active" "sudo systemctl is-active --quiet backup-verify.timer"
-    check_remote "backup-verify.timer is enabled" "sudo systemctl is-enabled --quiet backup-verify.timer"
+    # A drill box, or a rebuild before cutover, keeps its backup timers off on
+    # purpose (backup_timers_enabled=false or the drill-box marker; docs/09):
+    # the backup role records that, so say so instead of failing.
+    if remote "sudo test -f /etc/vps-scaffold/backup-timers-off" >/dev/null 2>&1; then
+      warn "The backup timers are switched off on purpose (/etc/vps-scaffold/backup-timers-off): this box makes no scheduled backups until a play runs with backup_timers_enabled=true and vps_drill_box=false (docs/09-recovery.md)"
+      check_remote "backup.timer is installed but disabled" "sudo test -f /etc/systemd/system/backup.timer && ! sudo systemctl is-enabled --quiet backup.timer"
+    else
+      check_remote "backup.timer is active" "sudo systemctl is-active --quiet backup.timer"
+      check_remote "backup.timer is enabled" "sudo systemctl is-enabled --quiet backup.timer"
+      check_remote "backup-verify.timer is active" "sudo systemctl is-active --quiet backup-verify.timer"
+      check_remote "backup-verify.timer is enabled" "sudo systemctl is-enabled --quiet backup-verify.timer"
+    fi
 
     service_count="$(remote "sudo find /etc/restic/services -maxdepth 1 -type f -name '*.env' | wc -l | tr -d ' '" 2>/dev/null || echo 0)"
     if [[ "$service_count" =~ ^[0-9]+$ ]] && (( service_count > 0 )); then

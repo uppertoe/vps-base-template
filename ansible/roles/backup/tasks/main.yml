@@ -15,6 +15,24 @@
 #   - Run `systemctl start backup.service` to trigger a backup immediately.
 # =============================================================================
 
+# Whether the server repo keeps its backup set in SOPS (secrets/backup/). The
+# deploy renders such a set into /etc/restic, so this role installs the
+# scripts and units and never copies config (see "Deploy configuration").
+# The site plays run this role with backup_require_sops_set, so a server with
+# no SOPS set gets no backup layer from them: there is nothing to back up to.
+- name: Check whether the backup set is kept in SOPS
+  ansible.builtin.stat:
+    path: "{{ backup_config_src }}/../secrets/backup/config.env.sops"
+  register: backup_sops_set
+  delegate_to: localhost
+  become: false
+
+- name: Stand aside when the site play finds no backup set in SOPS
+  ansible.builtin.meta: end_role
+  when:
+    - backup_require_sops_set | bool
+    - not backup_sops_set.stat.exists
+
 # ---------------------------------------------------------------------------
 # System dependencies
 # ---------------------------------------------------------------------------
@@ -30,6 +48,9 @@
       - python3
     state: present
     update_cache: true
+    # The site plays run this role nightly (vps-host-apply); refresh the
+    # package lists at most hourly rather than on every run.
+    cache_valid_time: 3600
 
 # ---------------------------------------------------------------------------
 # Install restic
@@ -40,6 +61,8 @@
   register: backup_restic_installed
   changed_when: false
   failed_when: false
+  # Read-only, and the check run of the nightly apply (--check) needs its rc.
+  check_mode: false
 
 - name: Install restic {{ backup_restic_version }}
   when: >-
@@ -72,6 +95,8 @@
     - name: Decompress restic
       ansible.builtin.shell: bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic.tmp
       changed_when: true
+      # A check run downloads nothing, so there is nothing to unpack or install.
+      when: not ansible_check_mode
 
     - name: Install restic binary
       ansible.builtin.copy:
@@ -81,6 +106,7 @@
         owner: root
         group: root
         mode: "0755"
+      when: not ansible_check_mode
 
     - name: Remove temporary restic files
       ansible.builtin.file:
@@ -175,13 +201,6 @@
 # The copies below would then read root-only rendered files as the play's
 # user and fail, or, run from a laptop, overwrite the rendered set with stale
 # plaintext (2026-11-04). Leave the set to the renderer in that case.
-- name: Check whether the backup set is kept in SOPS
-  ansible.builtin.stat:
-    path: "{{ backup_config_src }}/../secrets/backup/config.env.sops"
-  register: backup_sops_set
-  delegate_to: localhost
-  become: false
-
 - name: Deploy global config (config.env)
   ansible.builtin.copy:
     src: "{{ backup_config_src }}/config.env"

@@ -3,6 +3,14 @@
 # The role copies config.env and services/*.env from here to the VPS.
 backup_config_src: "{{ playbook_dir }}/../backup"
 
+# Install the backup layer only when the server repo keeps its backup set in
+# SOPS ({{ backup_config_src }}/../secrets/backup/config.env.sops). The site
+# plays set this, so every play (and the nightly vps-host-apply) keeps
+# /opt/backup and the units current on a server that backs up, and installs
+# nothing on one that does not. A server repo's own ansible/backup.yml leaves
+# it false and still installs from plaintext backup/ config.
+backup_require_sops_set: false
+
 # Where config lands on the VPS.
 backup_config_dest: /etc/restic
 

@@ -33,7 +33,7 @@ out="$(cd "$repo" && source "$scaffold/scripts/server/lib/orchestrate.sh" && rec
   || bad "recovery_set_from_sops with a tracked inventory: $out"
 hosts="$repo/ansible/hosts"
 [[ "$out" != *tk_secret123* && "$out" != *s3cr3t* ]] && ok "no secret is printed" || bad "a secret was printed"
-[[ "$(stat -f %Lp "$hosts" 2>/dev/null || stat -c %a "$hosts")" == 600 ]] && ok "ansible/hosts is 0600" || bad "ansible/hosts is not 0600"
+[[ "$(stat -c %a "$hosts" 2>/dev/null || stat -f %Lp "$hosts")" == 600 ]] && ok "ansible/hosts is 0600" || bad "ansible/hosts is not 0600"
 
 inv_get() { (cd "$repo" && source "$scaffold/scripts/server/lib/orchestrate.sh" && inv_get "$1"); }
 [[ "$(cd "$repo" && source "$scaffold/scripts/server/lib/orchestrate.sh" && inv_host_alias)" == myserver ]] \

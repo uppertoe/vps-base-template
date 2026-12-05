@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Every timer named under ansible/ is in ansible/host-expectations.tsv or
+exempt there, and the table parses. Run: python3 scripts/tests/test_host_expectations.py"""
+
+import importlib.util
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+spec = importlib.util.spec_from_file_location("conf", os.path.join(ROOT, "scripts", "host", "vps-conformance.py"))
+conf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(conf)
+TABLE = os.path.join(ROOT, "ansible", "host-expectations.tsv")
+TIMER = re.compile(r"[A-Za-z0-9_@.-]+\.timer\b")
+
+
+def timers_named_in_ansible():
+    found = {}
+    for top, _, files in os.walk(os.path.join(ROOT, "ansible")):
+        for name in files:
+            path = os.path.join(top, name)
+            if path == TABLE or "/molecule/" in path:
+                continue
+            if name.endswith(".timer") or name.endswith(".timer.j2"):
+                found.setdefault(name[: -len(".j2")] if name.endswith(".j2") else name, path)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+            except (UnicodeDecodeError, OSError):
+                continue
+            for t in TIMER.findall(text):
+                found.setdefault(t, path)
+    return found
+
+
+class Table(unittest.TestCase):
+    def test_parses(self):
+        rows, exempt = conf.load_table(TABLE)
+        self.assertTrue(rows)
+        names = [r["timer"] for r in rows] + list(exempt)
+        self.assertEqual(len(names), len(set(names)), "a timer is listed twice")
+
+    def test_every_timer_is_listed_or_exempt(self):
+        rows, exempt = conf.load_table(TABLE)
+        listed = {r["timer"] for r in rows} | set(exempt)
+        missing = {t: p for t, p in timers_named_in_ansible().items() if t not in listed}
+        self.assertEqual(missing, {}, "add each timer to ansible/host-expectations.tsv, or exempt it with a reason")
+
+    def test_conditions(self):
+        inv = {"a": True, "b": "", "c": "x"}
+        self.assertTrue(conf.holds("var:a", inv, False))
+        self.assertFalse(conf.holds("var:b", inv, False))
+        self.assertTrue(conf.holds("var:c", inv, False))
+        self.assertTrue(conf.holds("var:missing:true", inv, False))
+        self.assertFalse(conf.holds("var:missing", inv, False))
+        self.assertTrue(conf.holds("!var:missing", inv, False))
+        self.assertIsNone(conf.holds("var:a", None, False))
+        self.assertTrue(conf.holds("release-tree", None, True))
+        self.assertTrue(conf.holds("always", None, False))
+
+    def test_bad_rows_are_refused(self):
+        import tempfile
+        for line in ("x.timer always", "x.timer sometimes 2h", "x.timer always 2 weeks", "exempt x.timer"):
+            with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False) as f:
+                f.write(line + "\n")
+            try:
+                with self.assertRaises(ValueError, msg=line):
+                    conf.load_table(f.name)
+            finally:
+                os.unlink(f.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

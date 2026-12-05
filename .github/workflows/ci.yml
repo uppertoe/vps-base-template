@@ -54,7 +54,7 @@ jobs:
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
-          python3 -m py_compile scripts/upgrading-notes.py
+          python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -63,12 +63,14 @@ jobs:
       - name: Scaffold invariants
         run: python3 scripts/check-scaffold-invariants.py
 
-      # The host apply's pieces that run without a host: the tracked-inventory
-      # check, and the site-play lock against the runner's own systemd.
+      # The host apply's pieces that run without a host: every timer a role
+      # installs is in ansible/host-expectations.tsv (or exempt), and the
+      # tracked-inventory check refuses what an on-box play must not read.
       - name: Host apply checks
         run: |
           set -euo pipefail
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_host_expectations.py
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
 

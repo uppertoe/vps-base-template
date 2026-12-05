@@ -1,6 +1,6 @@
 ---
-# host-apply: the on-box host apply and the site-play lock
-# (docs/12-applying-scaffold-updates.md).
+# host-apply: the on-box host apply, the site-play lock and the conformance
+# check (docs/12-applying-scaffold-updates.md).
 
 # --- The site-play lock -------------------------------------------------------
 # First, so a later failure in this role never leaves the plays without it.
@@ -164,14 +164,39 @@
     - item.path != host_apply_dir
     - not (ansible_playbook_python | default('')).startswith(item.path ~ '/')
 
-# --- vps-host-apply ---------------------------------------
-- name: Install vps-host-apply
+# --- vps-host-apply and vps-conformance ---------------------------------------
+- name: Install vps-host-apply and the conformance launcher
   ansible.builtin.copy:
-    src: vps-host-apply
-    dest: /usr/local/sbin/vps-host-apply
+    src: "{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
     owner: root
     group: root
     mode: "0755"
+  loop:
+    - vps-host-apply
+    - vps-conformance
+
+# The copy a checkout server runs (vps-conformance runs the deployed
+# release's own copy on the release tree).
+- name: Create the installed conformance copy's directories
+  ansible.builtin.file:
+    path: "/usr/local/lib/vps-conformance/{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [scripts/host, ansible]
+
+- name: Install the conformance checker and its expectations
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../{{ item }}"
+    dest: "/usr/local/lib/vps-conformance/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - scripts/host/vps-conformance.py
+    - ansible/host-expectations.tsv
 
 - name: Create the hold directory
   ansible.builtin.file:
@@ -190,6 +215,7 @@
     mode: "0700"
   loop:
     - /var/lib/vps-host-apply
+    - /var/lib/vps-conformance
 
 - name: Write the host-apply settings
   ansible.builtin.template:
@@ -199,7 +225,7 @@
     group: root
     mode: "0644"
 
-- name: Install the host-apply units
+- name: Install the host-apply and conformance units
   ansible.builtin.template:
     src: "{{ item }}.j2"
     dest: "/etc/systemd/system/{{ item }}"
@@ -209,11 +235,16 @@
   loop:
     - vps-host-apply.service
     - vps-host-apply.timer
+    - vps-conformance.service
+    - vps-conformance.timer
   register: host_apply_units
 
-- name: Enable the host-apply timer
+- name: Enable the host-apply and conformance timers
   ansible.builtin.systemd:
-    name: vps-host-apply.timer
+    name: "{{ item }}"
     enabled: true
     state: started
     daemon_reload: "{{ host_apply_units is changed }}"
+  loop:
+    - vps-host-apply.timer
+    - vps-conformance.timer

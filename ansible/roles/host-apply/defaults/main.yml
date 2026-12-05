@@ -26,6 +26,10 @@ host_apply_memory_high: 640M
 host_apply_memory_max: 900M
 host_apply_runtime_max: 3h
 
+# The conformance check (vps-conformance): weekly, before the Monday digest
+# (08:05), and after each host apply.
+host_conformance_schedule: "Mon *-*-* 07:35:00"
+
 # The Ansible the box runs the play with: ansible-core in a root-owned venv
 # over Ubuntu's own Jinja2, PyYAML, cryptography, packaging and resolvelib,
 # and the collections the site play uses. Every artefact is pinned by

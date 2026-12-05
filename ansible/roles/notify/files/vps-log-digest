@@ -63,6 +63,16 @@ if [ -d /var/lib/vps-backup/success ]; then
   [ "$n" -gt 0 ] && add "Backups: ${n} services; the least recent, ${oldest}, last succeeded $((oldest_age / 60)) min ago"
 fi
 
+# --- conformance (vps-conformance, run weekly before this digest) ------------
+if [ -r /var/lib/vps-conformance/summary ]; then
+  add "$(head -c 300 /var/lib/vps-conformance/summary | head -1)"
+fi
+[ -r /var/lib/vps-site-applied ] && [ -L /opt/deploy ] && {
+  dep="$(sed -n 's/^scaffold=//p' /opt/deploy/.release 2>/dev/null | head -1)"
+  app="$(head -c 64 /var/lib/vps-site-applied | tr -d '[:space:]')"
+  [ -n "$dep" ] && [ "$dep" != "$app" ] && add "Host layer: scaffold ${app:0:7} applied, ${dep:0:7} deployed"
+}
+
 # --- patching ------------------------------------------------------------------
 [ -f /run/reboot-required ] && add "Reboot required: YES (pending patch-window reboot)"
 [ -f /var/lib/vps-notify/crash-record/reboot-required ] && add "Reboot required: crash record reservation (ramoops) not yet live"

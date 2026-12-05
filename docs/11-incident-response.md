@@ -162,8 +162,7 @@ Before cutover:
    files to it, and that commit must be on `main` before the first deploy.
    Treat the old server's age key as exposed: git history still holds
    ciphertext it can open, which is why every value is rotated rather than
-   re-encrypted (docs/13). On a bundle server, re-run
-   `make-recovery-bundle.sh` as `admin` once the rotation is done.
+   re-encrypted (docs/13).
 2. Rotate SSH keys and GitHub credentials if the vector is unclear.
 3. Repoint the dead-man's switch and ntfy at the new box before DNS cutover.
 4. Close the vector: the fix lands as a PR (scaffold or instance), with the

@@ -26,7 +26,6 @@ exact    scripts/ci-forward-auth-test.sh
 exact    scripts/check-digest-freshness.sh
 exact    scripts/check-update-pipeline.sh
 exact    scripts/check-image-provenance.sh
-exact    scripts/make-recovery-bundle.sh
 exact    scripts/post-provision-smoke-test.sh
 exact    scripts/provision.sh
 exact    scripts/setup.sh
@@ -46,3 +45,4 @@ block    .gitignore
 seed     .scaffold-server.yml
 optional .github/codeql/codeql-config.yml
 retired  .github/workflows/renovate-merge-ping.yml
+retired  scripts/make-recovery-bundle.sh

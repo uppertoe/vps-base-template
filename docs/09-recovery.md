@@ -28,33 +28,9 @@ a pet with no vet.
    drift from the repository. `post-provision-smoke-test.sh` confirms the set
    is in SOPS and that `/etc/restic` matches it.
 
-   A server that has not adopted SOPS packages the same set into an encrypted
-   **recovery bundle** instead. Create and refresh it with:
-
-   ```bash
-   ssh -t <host> 'cd /opt/deploy && sudo scripts/make-recovery-bundle.sh'
-   ```
-
-   **Run it on the server, with sudo** — that is the only place holding the
-   full current set. The live `apps/*/.env` may have been edited only on the
-   box, and the restic secrets live in **`/etc/restic/` (root-only), not in the
-   deploy checkout** — a laptop-made or non-sudo bundle silently omits the
-   restic password, the one irreplaceable secret. On a restricted-mode server
-   the deploy account cannot run the script through `sudo`, so run it through
-   the admin alias and copy the file from admin's home:
-   `ssh -t <admin-alias> 'cd /opt/deploy && sudo scripts/make-recovery-bundle.sh'`.
-   The script refuses to write a
-   bundle that captured no `RESTIC_PASSWORD` rather than hand you a confident
-   dud; `DRY_RUN=1` previews the file list first. Store the encrypted bundle
-   somewhere that survives your laptop (a password-manager attachment, a cloud
-   drive) and store the passphrase **with it** — split across two places and
-   losing either loses everything. Re-run after any credential rotation — a
-   stale bundle is a quiet failure. A successful run drops a
-   `/opt/deploy/.recovery-bundle-last` marker; `post-provision-smoke-test.sh
-   --strict` reports the bundle **missing** or **stale** (a captured secret
-   newer than the last bundle) so the gap surfaces at the next evidence pass
-   rather than during an outage. On a SOPS server the script does nothing and
-   says why. Step 12 of the provisioning runbook (docs/03) covers both cases.
+   The encrypted recovery bundle of earlier releases is retired
+   (2026-12-06): every server keeps its recovery set in SOPS, and
+   `restore.sh` reads nothing else.
 3. **Out-of-band access** — the DNS registrar login, the VPS provider login,
    and the GitHub account. These live in the password manager, not on the box.
 
@@ -78,21 +54,18 @@ which automates steps 1–9 below (everything except creating the VPS and cuttin
 DNS). From a fresh `git clone --recurse-submodules` of the server repo:
 
 ```bash
-scripts/restore.sh --from-sops <new-ip>                       # SOPS server: repo + owner/recovery key
+scripts/restore.sh --from-sops <new-ip>                       # repo + owner/recovery key
 scripts/restore.sh --dry-run --from-sops <new-ip>             # preview
-scripts/restore.sh <recovery-bundle.enc> <new-ip>             # bundle server
-scripts/restore.sh --list <recovery-bundle.enc>               # inspect bundle
 ```
 
-The SOPS path needs `sops` and the owner or recovery age key in
+It needs `sops` and the owner or recovery age key in
 `SOPS_AGE_KEY_FILE` (default `~/.config/sops/age/keys.txt`). It decrypts the
 inventory and the restic configuration on the laptop, provisions the box, then
 re-keys every secrets file to the new server's age key and commits; that
 commit has to reach `main` (a pull request, if `main` is protected) before the
 deploy stage can render on the box, and the script stops and says so, then
-resumes from there when re-run. The bundle path prompts for the passphrase
-instead. Both prompt for the new box's root credential, and both are
-resumable: re-run the same command after any mid-way failure and completed
+resumes from there when re-run. It prompts for the new box's root
+credential, and it is resumable: re-run the same command after any mid-way failure and completed
 stages skip. The annotated manual steps below are the reference, and exactly
 what `restore.sh` executes in order (the "order matters" note is why the
 orchestrator enforces it).
@@ -131,12 +104,6 @@ box has no such file until you create it (step 4).
    done
    ```
 
-   On a bundle server, decrypt the bundle over the clone instead:
-
-   ```bash
-   openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in <bundle> | tar -xzv
-   ```
-
 3. Point `ansible/hosts` at the new IP. Provision as on first run — from a
    provider root password, that is `bootstrap.yml --ask-pass` (creates the
    users + installs your key), then `site-first-run.yml` over the key (full
@@ -158,10 +125,7 @@ box has no such file until you create it (step 4).
    `/etc/vps-scaffold/age/key.pub` from the box, put it on the secrets rule
    in `.sops.yaml` in place of the old server key, run
    `sops updatekeys -y` on every file under `secrets/` except
-   `recovery.sops`, commit, and get that commit onto `main`. On a bundle
-   server place the not-in-git secrets from the decrypted bundle instead:
-   `.env`, `apps/*/.env`, `backup/config.env`, `backup/services/*.env` (scp
-   to `/tmp`, then `install -o deploy -g deploy -m 600` into `/opt/deploy`).
+   `recovery.sops`, commit, and get that commit onto `main`.
 
 5. **Configure backups**: `ansible-playbook -i ansible/hosts ansible/backup.yml`
    — this is a separate play, NOT part of site-first-run; it installs restic
@@ -323,10 +287,8 @@ record takes several slots, newest first.
 
 - **Provider/region loss** — rebuild at another provider; nothing in the
   repo is provider-specific beyond the inventory IP.
-- **Laptop loss** — on a SOPS server the recovery key is in the password
-  manager and the repository is on GitHub, so a new laptop needs only those
-  two; on a bundle server the bundle is offsite and the passphrase is in the
-  password manager.
+- **Laptop loss** — the recovery key is in the password manager and the
+  repository is on GitHub, so a new laptop needs only those two.
 - **Compromise** — same rebuild, but rotate every credential in the recovery set
   first and restore data from a snapshot predating the incident. Caveat: the
   backup bucket is **versioned, not Object-Locked** (restic prune needs delete

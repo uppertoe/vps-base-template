@@ -278,6 +278,34 @@ check_soft "earlyoom has not failed to find a process to kill since boot (if it 
 check_soft "The panic guard is armed (kernel.panic > 0 and kernel.hung_task_panic = 1; if it stays disarmed, read /var/lib/vps-notify/panic-guard/strikes and the PANIC_GUARD_* settings in /etc/vps-scaffold/notify.env)" \
   "sudo grep -qE '^PANIC_GUARD_ENABLED=\"?0' /etc/vps-scaffold/notify.env 2>/dev/null && exit 0; [[ \$(sysctl -n kernel.panic) -gt 0 ]] && { sudo grep -qE '^PANIC_GUARD_ON_HUNG_TASK=\"?0' /etc/vps-scaffold/notify.env 2>/dev/null || [[ \$(sysctl -n kernel.hung_task_panic) == 1 ]]; }"
 
+header "Containers"
+# A file a deploy hook created as root, bind-mounted into a container that
+# runs as uid 1000, could not be read, and sign-in went down on every site
+# (2026-09). For each running container with a numeric user, every bind
+# source must be readable by that uid and gid (and a directory searchable),
+# with the container's extra groups. A container whose user is a name, or
+# root, is not checked.
+bind_check='
+command -v setpriv >/dev/null || { echo "setpriv is missing (util-linux)"; exit 1; }
+bad=0
+for id in $(sudo docker ps -q); do
+  info="$(sudo docker inspect --format "{{.Name}}|{{.Config.User}}|{{join .HostConfig.GroupAdd \",\"}}|{{range .Mounts}}{{if eq .Type \"bind\"}}{{.Source}} {{end}}{{end}}" "$id")"
+  IFS="|" read -r name user groups sources <<<"$info"
+  [[ "$user" =~ ^[0-9]+(:[0-9]+)?$ ]] || continue
+  uid="${user%%:*}"; gid="${user#*:}"; [[ "$user" == *:* ]] || gid="$uid"
+  [[ "$uid" == 0 ]] && continue
+  grp=(--clear-groups); [[ "$groups" =~ ^[0-9,]+$ ]] && grp=(--groups "$groups")
+  for src in $sources; do
+    sudo test -e "$src" || continue
+    if sudo test -d "$src"; then t=(test -r "$src" -a -x "$src"); else t=(test -r "$src"); fi
+    if ! sudo setpriv --reuid="$uid" --regid="$gid" "${grp[@]}" "${t[@]}" 2>/dev/null; then
+      echo "${name#/} (uid $uid) cannot read $src ($(sudo stat -c "%U:%G %a" "$src"))"; bad=1
+    fi
+  done
+done
+exit $bad'
+check_soft "Each container can read its bind mounts as its own user (if not, give the source the container's uid or gid, or make it group- or world-readable, in the app's deploy.sh or the repo)" "$bind_check"
+
 header "Auth"
 # The sign-in gateway (apps/auth, docs/07) protects administrators with a
 # second step at the admin door: an authenticator code, or an admin passkey

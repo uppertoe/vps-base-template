@@ -114,6 +114,11 @@ jobs:
       - name: Shared-files and Renovate config tests
         run: bash docker/tests/test-check-server-files.sh
 
+      # Which named volumes count as backed up, exempt or not backed up, and
+      # that the coverage check only ever warns.
+      - name: Backup coverage check tests
+        run: bash docker/tests/test-check-backup-coverage.sh
+
       # Which images the provenance check treats as first-party, from
       # first_party_owners, with a stub docker (no network).
       - name: Image provenance namespace tests

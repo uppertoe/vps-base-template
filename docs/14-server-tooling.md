@@ -56,6 +56,45 @@ checkout), never through the server's `scripts/` shims. The shims exist for
 operators at the keyboard; in CI they are files the drift check compares, and
 a shim edited in the pull request must not be what runs the drift check.
 
+## Backup coverage
+
+`check-server-files.sh` also lists the named volumes that the apps declare,
+and warns about each volume that no backup service covers. The warning never
+fails the check. In a pull request, GitHub shows each warning as an
+annotation on the app's compose file.
+
+A volume is covered when a backup service's `BACKUP_PATHS` names the
+volume's directory (`/var/lib/docker/volumes/deploy_<volume>/_data`, or a
+path inside it), or when a database service's `CONTAINER_NAME` is the
+container that mounts the volume. CI holds no key for the SOPS files, so in
+CI a service named after the app covers all of that app's volumes. On your
+laptop, sops decrypts the service files in memory and the check reads the
+paths themselves, so it also reports a volume that the app's own service
+leaves out. Set `BACKUP_COVERAGE_NO_DECRYPT=1` to skip the decryption.
+
+If a volume holds nothing that needs keeping, such as a cache or files
+rebuilt from git, list it in `backup/exempt-volumes.txt` with the reason:
+
+```
+# volume        reason
+myapp_cache     a cache that myapp fills again on start
+sites_www       the published sites, rebuilt from git on start
+```
+
+Each line names one volume as the app's compose file names it, followed by
+the reason. The check warns about a line without a reason, and about a line
+for a volume that no app declares.
+
+To list every volume with its status, run:
+
+```bash
+python3 scaffold/scripts/server/check-backup-coverage.py --report
+```
+
+The check reads only the apps' compose files, so Caddy's volumes are not
+listed. `caddy_data` holds the certificates, which Caddy requests again after
+a rebuild.
+
 ## How a server's CI chooses what to run
 
 The shared CI reads `.scaffold-server.yml` in the server repo:

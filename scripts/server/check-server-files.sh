@@ -232,6 +232,12 @@ if [[ -n "$renovate_cfg" ]]; then
   fi
 fi
 
+# An app's named volume that no backup service covers, and that
+# backup/exempt-volumes.txt does not exempt with a reason, is reported as a
+# warning (docs/14 "Backup coverage"). Whether a volume is worth keeping is
+# the owner's call, so this never sets drift and never fails the check.
+python3 "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
+
 if (( drift )); then
   if (( fix )); then note "fixed; review 'git diff' and commit."; exit 0; fi
   echo "check-server-files: this repo's shared files differ from the scaffold's canonical set." >&2

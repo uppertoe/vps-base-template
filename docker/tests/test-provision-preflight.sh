@@ -125,6 +125,7 @@ if [[ -f "$work/ssh.log" ]] && grep -qv '^-G ' "$work/ssh.log"; then bad "a dry 
 (
   # shellcheck source=/dev/null
   source "$here/scripts/server/lib/orchestrate.sh"
+  # shellcheck disable=SC2034  # HOST_ALIAS is read by the library
   INVENTORY_FILE="$work/rt-identity" HOST_ALIAS=clinic
   printf '[servers]\nclinic ansible_host=192.0.2.20 ansible_ssh_private_key_file=%s\n' "$work/id_deploy" > "$INVENTORY_FILE"
   export INVENTORY_FILE

@@ -257,6 +257,14 @@ already has several hosts, and SOPS covers them from one owner key.
 Claims in this register are tied to scans, not intent — record verification
 events here:
 
+- **2026-12-06** — The live-state checks now fail closed (docs/06): an outside
+  review found that a missing `auditctl`, an unreadable sysctl or a failed
+  Python step could count as a pass, and that audit rules were compared by
+  count only. The second rebuild drill found that `DisableForwarding` was set
+  only with the CIS Level 2 audit rules; every server now has it. On the
+  RackNerd test server, the provider's installer had left an inert
+  `sshd_config.d` drop-in allowing root and password logins; the
+  hardening now removes such drop-ins and the live-state check reports one.
 - **2026-12-06** — A fresh Lima build (`make cis-scan`, aarch64) showed that
   the eleven `error` results came from oscap's missing SCE helper, not from
   UFW or the sweeps; with the helper installed every rule evaluates (the

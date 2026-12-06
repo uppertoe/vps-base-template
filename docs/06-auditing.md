@@ -153,18 +153,35 @@ fresh 24.04 image can do this; the role's comments say why), the
 scan reboots the VM and runs the play again, once, as an operator would.
 
 After the scan, `scripts/cis/live-state.sh` checks what is in force rather
-than what the files say: the loaded audit rules match the rules on disk and
-are locked (`enabled 2`), every sysctl in `/etc/sysctl.d` is what the running
-kernel holds, `sshd -T` shows the SSH policy, a throwaway user's correct
-password succeeds and four wrong ones lock the account, a console login
-session opens and closes and `su` accepts the password, cron has run a job
-without a credential failure, the message of the day is static and names no
-OS, UFW is active with deny in, out and routed and accepts none of the
-traffic the firewall role removes, and every AppArmor profile is in enforce
-mode. The scan also signs in over SSH as admin and as deploy with the run's
-own keys and runs their sudo. A failed check also fails the run. The
-post-provision smoke test runs the same checks on a server, without the
-throwaway user and the SSH sign-ins.
+than what the files say. The loaded audit rules are the rules on disk,
+compared rule by rule after normalising both forms, and are locked
+(`enabled 2`); every sysctl in `/etc/sysctl.d` is what the running kernel
+holds; `sshd -T` shows the SSH policy, both for an unnamed connection and for
+deploy and admin (`sshd -T -C user=…`), so a `Match` block cannot relax it
+for them; a throwaway user's correct password succeeds and four wrong ones
+lock the account; a console login session opens and closes and `su` accepts
+the password; cron has run a job without a credential failure; the message
+of the day is static and names no OS; UFW is active with deny in, out and
+routed and accepts none of the traffic the firewall role removes; and every
+AppArmor profile is in enforce mode.
+
+On the VM only, the scan also signs in over SSH as admin and as deploy with
+the run's own keys and runs their sudo, checks that SSH offers no password
+method, and checks that root is refused even with a key that root's own
+`authorized_keys` accepts. A failed check fails the run. The post-provision
+smoke test runs the same checks on a server, without the throwaway user and
+the SSH sign-ins.
+
+The checks fail closed. A check that cannot reach a result (a missing tool,
+a command that fails, output that cannot be parsed, a sysctl the kernel does
+not show) reports FAIL, never PASS. What the audit check expects follows the
+server's own policy, which baseline-hardening writes to
+`/etc/vps-scaffold/host-policy.env` from the inventory: without the CIS
+Level 2 audit rules (`baseline_cis_l2_audit_rules: false`) it expects the
+base set, loaded and enabled, and says so; with auditd off
+(`os_auditd_enabled: false`) it expects no auditd. Without the file it
+expects the full locked set. `scripts/cis/test_live_state.sh`, run in CI,
+gives each check something it cannot evaluate and checks that it fails.
 
 Lima and python3 are the only requirements (`brew install lima`). The report,
 the scan results and each step's log are written to `reports/cis-scan-<time>/`.

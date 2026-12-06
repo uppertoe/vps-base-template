@@ -3,20 +3,23 @@
 # Variables are set in group_vars/all.yml and passed through automatically.
 # See: https://github.com/dev-sec/ansible-collection-hardening/blob/master/roles/ssh_hardening/README.md
 
-# CIS L2 (sshd_disable_forwarding): devsec writes a self-contained
-# /etc/ssh/sshd_config with NO `Include sshd_config.d/*.conf`, so a drop-in there
-# is never read. Inject DisableForwarding via devsec's own sshd_custom_options
-# (rendered into the real sshd_config) BEFORE the role runs. set_fact outranks the
-# role default so it reliably takes effect. DisableForwarding overrides
-# AllowTcp/Agent/X11/StreamLocal forwarding in one directive.
-- name: Append DisableForwarding to sshd_custom_options for CIS L2
+# CIS sshd_disable_forwarding (v2.0.0 5.1.8): devsec writes a self-contained
+# /etc/ssh/sshd_config with NO `Include sshd_config.d/*.conf`, so a drop-in
+# there is never read. Inject DisableForwarding via devsec's own
+# sshd_custom_options (rendered into the real sshd_config) BEFORE the role
+# runs. set_fact outranks the role default so it reliably takes effect.
+# DisableForwarding overrides TCP, agent, X11 and stream-local forwarding in
+# one directive. Every server gets it: until 2026-12-06 it followed
+# baseline_cis_l2_audit_rules, so a server without the CIS L2 audit rules
+# (markbot) allowed stream-local forwarding. Nothing uses forwarding: site
+# plays and the deploy wrapper run commands, and the deploy key pulls from
+# GitHub outbound.
+- name: Append DisableForwarding to sshd_custom_options
   tags:
     - cis:sshd_disable_forwarding
   ansible.builtin.set_fact:
     sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['DisableForwarding yes'] }}"
-  when:
-    - baseline_cis_l2_audit_rules | default(false) | bool
-    - "'DisableForwarding yes' not in (sshd_custom_options | default([]))"
+  when: "'DisableForwarding yes' not in (sshd_custom_options | default([]))"
 
 # CIS sshd_disable_gssapi_auth wants the directive EXPLICIT in sshd_config;
 # devsec disables GSSAPI by default but omits the line entirely.

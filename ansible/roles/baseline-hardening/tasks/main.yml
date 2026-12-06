@@ -1405,6 +1405,29 @@
           ProcessSizeMax=0
           Storage=none
 
+# The live-state checks (scripts/cis/live-state.sh) read what this server's
+# inventory asks of auditd, so that a server without the CIS L2 audit rules is
+# held to the base set rather than failed, or passed, by guesswork.
+- name: Create the vps-scaffold config directory for the audit policy
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Record the audit policy for the live-state checks
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/host-policy.env
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (baseline-hardening): what the inventory asks of
+      # auditd, read by the live-state checks.
+      VPS_AUDITD={{ 'on' if os_auditd_enabled | bool else 'off' }}
+      VPS_CIS_L2_AUDIT_RULES={{ 'on' if (os_auditd_enabled | bool and baseline_cis_l2_audit_rules | bool) else 'off' }}
+
 - name: Ensure modprobe.d directory exists
   ansible.builtin.file:
     path: /etc/modprobe.d
@@ -1460,6 +1483,32 @@
   ansible.builtin.file:
     path: /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf
     state: absent
+
+# RackNerd's installer writes /etc/ssh/sshd_config.d/99-ctrl.conf
+# (PermitRootLogin yes, PasswordAuthentication yes), and cloud-init writes
+# 50-cloud-init.conf (PasswordAuthentication yes). devsec's sshd_config has no
+# Include, so neither is read and `sshd -T` shows the policy; but a file that
+# would open root and password logins, should an Include ever return, is a
+# trap, and ComplianceAsCode's sshd rules read the directory and fail on it
+# (found on a fresh RackNerd box, 2026-12-06). Such files are removed.
+- name: Find SSH drop-ins that would allow root or password logins
+  ansible.builtin.shell: |
+    set -o pipefail
+    grep -lisE '^[[:space:]]*(PermitRootLogin[[:space:]]+(yes|without-password|prohibit-password|forced-commands-only)|PasswordAuthentication[[:space:]]+yes|KbdInteractiveAuthentication[[:space:]]+yes|ChallengeResponseAuthentication[[:space:]]+yes|PermitEmptyPasswords[[:space:]]+yes)' \
+      /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
+  args:
+    executable: /bin/bash
+  register: baseline_weak_sshd_dropins
+  changed_when: false
+  check_mode: false
+
+- name: Remove SSH drop-ins that would allow root or password logins
+  tags:
+    - cis:sshd_disable_root_login
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ baseline_weak_sshd_dropins.stdout_lines }}"
 
 - name: Normalize SSH server drop-in ownership and permissions
   tags:

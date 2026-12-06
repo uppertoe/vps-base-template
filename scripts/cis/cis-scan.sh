@@ -157,7 +157,34 @@ login_check admin 'id -un && sudo -n true' | tee -a "$OUT/live-state.txt"
 # The wrapper waits for apt and for a server repo the VM does not have, so it
 # is stopped after 20 seconds; reaching it is what the check needs.
 login_check deploy 'id -un; timeout 20 sudo -n /usr/local/sbin/vps-deploy' | tee -a "$OUT/live-state.txt"
-grep -q '^FAIL ssh-' "$OUT/live-state.txt" && live=1
+# A real authentication test, possible only on a throwaway VM: SSH offers no
+# password method to admin, and root is refused even with a key that root's
+# own authorized_keys accepts (added for the test and removed after it).
+auth_check() {
+  local out rc=0
+  out=$(ssh -F "$HOME/.lima/$VM/ssh.config" -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR \
+        -o IdentitiesOnly=yes -o PubkeyAuthentication=no \
+        -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=0 \
+        -o ConnectTimeout=30 -l admin "lima-$VM" true </dev/null 2>&1) || rc=$?
+  if [[ $rc != 0 && $out == *"Permission denied (publickey)"* ]]; then
+    echo "PASS ssh-password: SSH refuses a password and offers only public keys"
+  else
+    echo "FAIL ssh-password: rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' ')"
+  fi
+  rc=0
+  # shellcheck disable=SC2016  # expands in the guest
+  guest bash -c 'install -d -m 0700 /root/.ssh; cp -a /root/.ssh/authorized_keys /root/.ssh/authorized_keys.cis-scan 2>/dev/null; cat >>/root/.ssh/authorized_keys' <"$WORK/admin.pub"
+  out=$(ssh -F "$HOME/.lima/$VM/ssh.config" -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR \
+        -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 -i "$WORK/admin" -l root "lima-$VM" true 2>&1) || rc=$?
+  guest bash -c 'if [ -e /root/.ssh/authorized_keys.cis-scan ]; then mv /root/.ssh/authorized_keys.cis-scan /root/.ssh/authorized_keys; else rm -f /root/.ssh/authorized_keys; fi'
+  if [[ $rc != 0 && $out == *"Permission denied"* ]]; then
+    echo "PASS ssh-root: SSH refuses root, even with a key root's authorized_keys accepts"
+  else
+    echo "FAIL ssh-root: rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' ')"
+  fi
+}
+auth_check | tee -a "$OUT/live-state.txt"
+grep -qE '^FAIL (ssh-|auth)' "$OUT/live-state.txt" && live=1
 
 log "comparing with ansible/cis/expected-results.tsv ($ARCH)"
 python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/results.xml" | tee "$OUT/summary.txt"

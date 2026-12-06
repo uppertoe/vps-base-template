@@ -1,0 +1,34 @@
+# The witness: an ordinary kit-style app, with the app template's section 5
+# block, that keeps a marker database in its volume and a secret in its
+# .env, and answers each request with the identity headers it received.
+services:
+  witness:
+    image: backbar-containment-probe:local
+    pull_policy: never
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: ./.env
+        required: false
+    command: ["/probe", "serve", "--witness"]
+    volumes:
+      - witness_data:/data
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "/probe", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  witness_data:

@@ -264,6 +264,13 @@ admin.
 image-age check alerts when no first-party image can be read, which is
 usually the first sign that the token has expired.
 
+Renew the token before it expires. While root holds a login for `ghcr.io`
+that GitHub refuses, Docker sends it with every request to `ghcr.io`, so
+the server cannot pull even a public image from there, the scaffold's own
+sign-in gateway included. The drill box showed this on 2026-12-06: with a
+dummy login in place, a public `ghcr.io` image was refused while images from
+Docker Hub pulled normally.
+
 ## Guards
 
 - **CI (built):** `scaffold/docker/check-secrets-encrypted.sh` fails if a

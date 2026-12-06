@@ -67,6 +67,21 @@ components:
       - Per-server exceptions, each with its reason, in the server repo's compose-audit exceptions file
     external: []
 
+  - name: App containment
+    standard: NIST SP 800-190, section 4, tested by what a hostile app can and cannot do, with the CIS Docker Benchmark item each probe tests
+    register: none
+    evidence:
+      - scripts/containment/run.sh
+      - scripts/containment/expected.tsv
+      - scripts/containment/README.md
+    ci:
+      - The hostile probe's unit tests and its build for both architectures, and the comparison of results with the expected results
+    box: []
+    person:
+      - make containment on a fresh virtual machine, which deploys the hostile test app beside ordinary apps and fails on any probe that is not denied
+      - The open findings, each with its proposed fix, in scripts/containment/README.md
+    external: []
+
   - name: Sign-in gateway
     standard: OWASP ASVS 5.0.0, Level 2 and Level 3 where the gateway's register says so; NIST SP 800-63B-4 mapping; FIDO2
     register: asvs-register

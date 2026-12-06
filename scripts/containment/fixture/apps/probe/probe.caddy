@@ -1,0 +1,4 @@
+# The hostile app's own site, gated like any staff app.
+probe.{$DOMAIN} {
+	import role "probe" "user" probe:8080
+}

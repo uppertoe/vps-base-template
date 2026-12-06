@@ -6,11 +6,18 @@
 #
 # make cis-scan-update does the same and first rewrites the expected results
 # for this machine's architecture from the scan.
+#
+# make containment: build a fresh VM the same way, deploy a deliberately
+# hostile test app beside ordinary apps, and check that every probe is
+# denied (scripts/containment/README.md). Exits non-zero on any finding.
 
-.PHONY: cis-scan cis-scan-update
+.PHONY: cis-scan cis-scan-update containment
 
 cis-scan:
 	bash scripts/cis/cis-scan.sh
 
 cis-scan-update:
 	bash scripts/cis/cis-scan.sh --update-expected
+
+containment:
+	bash scripts/containment/run.sh --lima

@@ -402,6 +402,24 @@ container-security workflow scans the images with Trivy. KICS and Dockle run
 only in the scaffold's own `compliance-audits.yml`, against the scaffold's
 compose files.
 
+## Compromised-app containment — make containment
+
+The section 5 controls say how each container is configured. `make
+containment` checks how the platform behaves when an app misbehaves. It
+builds a fresh VM as `make cis-scan` does, deploys a deliberately hostile
+test app beside ordinary apps, and runs a probe for each thing a compromised
+app must not be able to do: read another app's data or secrets, reach other
+apps or the host, gain privilege, forge an identity through Caddy, exhaust
+the host's resources, or alter backups, the release tree or the logs. The
+command fails when any probe is allowed or inconclusive. Run it after a
+change to the firewall, the Docker role, the compose rules or the gateway's
+snippets. [scripts/containment/README.md](../scripts/containment/README.md)
+describes each probe, the results and the open findings.
+
+```bash
+make containment
+```
+
 ---
 
 ## Image CVEs — audit-vuln (Trivy) and the daily vuln-scan timer

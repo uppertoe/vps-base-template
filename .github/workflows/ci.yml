@@ -45,7 +45,7 @@ jobs:
       - name: Shellcheck role scripts and repo tooling
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' \
+          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' 'scripts/containment/*.sh' \
             | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
           echo "$files"
           # shellcheck disable=SC2086
@@ -63,6 +63,7 @@ jobs:
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
           python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py scripts/cis/cis-results.py scripts/cis/test_cis_results.py
           python3 -m py_compile ansible/roles/trim/files/vps-trim scripts/trim/role-packages.py scripts/trim/test_trim.py
+          python3 -m py_compile scripts/containment/containment.py scripts/containment/test_containment.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -227,6 +228,20 @@ jobs:
       # (docs/08, "Least functionality: the trim").
       - name: Trim checks
         run: python3 scripts/trim/test_trim.py
+
+      # The containment suite's own parts (scripts/containment/README.md):
+      # the hostile probe's unit tests for Linux, its build for both
+      # architectures, and the comparison with expected.tsv. The suite itself
+      # runs on a throwaway VM (make containment), not on the runner.
+      - name: Containment suite checks
+        run: |
+          set -euo pipefail
+          python3 scripts/containment/test_containment.py
+          cd scripts/containment/probe
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o /dev/null .; done
 
       # notify.env and deploy-trigger.env are sourced as shell by root: render
       # both templates with URLs full of shell metacharacters and check every

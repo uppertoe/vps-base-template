@@ -1,0 +1,259 @@
+# The containment suite
+
+The containment suite deploys a deliberately hostile test app on a disposable
+box built by this scaffold, beside ordinary apps, and records what the hostile
+app can and cannot do. The suite assumes an app has a serious bug or has been
+taken over, and checks that the platform still keeps it away from other apps'
+data, secrets and networks, from the host, from other people's identities and
+from the evidence. Every probe must be denied. A probe that is allowed is a
+finding, and the run fails until the platform is fixed.
+
+The CIS checks show how the host and the containers are configured. This
+suite shows how they behave when an app misbehaves.
+
+## Running it
+
+`make containment` builds a fresh Ubuntu 24.04 VM with Lima, hardens it
+with this scaffold exactly as `make cis-scan` does, runs the suite and
+deletes the VM. The build takes about fifteen minutes on a laptop, and the
+suite itself about two.
+
+```bash
+make containment
+# or, on a VM that cis-scan.sh --build-only has already built:
+bash scripts/containment/run.sh --vm NAME
+# or, on a disposable server over SSH, as an account with sudo:
+bash scripts/containment/run.sh --ssh admin@HOST --ssh-opt -i --ssh-opt ~/.ssh/KEY
+```
+
+Run it only on a box that serves nothing. `box.sh install` refuses a box
+whose `/opt/deploy` holds a real release, or where something other than the
+suite's own Caddy listens on port 80 or 443. The suite removes its stack,
+volumes, image and release when it finishes, and puts back the empty
+`/opt/deploy` a newly provisioned server has. `--keep` leaves them in place.
+
+The suite needs Go, python3, tar and curl on the machine that runs it. The
+probe uses Go's standard library only, and run.sh builds it for the box's
+architecture on every run. The probe image is never published to a registry
+that a server pulls from.
+
+## What runs on the box
+
+run.sh assembles a server repo around this scaffold (the working tree,
+uncommitted changes included) and deploys it as a release tree holds one, at
+`/opt/deploy-releases/containment-test`, under the Compose project name
+`deploy`. The stack has five services, each with the standard section 5
+block:
+
+| Service | What it is | Why it is there |
+|---|---|---|
+| caddy | The scaffold's Caddy, from `docker/caddy.base.yml` | Every route, and the per-app proxy networks the renderer writes |
+| auth | The sign-in gateway, pinned to the image of the catalogue commit in `sources.tsv` | The role guard on a gated site, and an internal port to fail to reach |
+| witness | A kit-style app with the app template's uid and limits | It keeps a marker database in its volume and a secret in its `.env`, and echoes the identity headers it receives |
+| ntfy | The third-party image from server-instance-template | An ordinary app that publishes a port on the host's loopback |
+| probe | The hostile app, with the app template's uid and limits | It runs each probe from inside its own container |
+
+The gateway's Caddy snippets come from its catalogue (`deploy/auth.caddy` in
+vps-scaffold-auth), and ntfy's files from server-instance-template. Both are
+pinned by commit and SHA-256 in `sources.tsv`. Where no cloud metadata
+service answers, `box.sh decoy up` stands up a listener at its address in a
+network namespace off the host, so that a refusal comes from the firewall
+and not from an empty address. The decoy counts only when the host itself
+reaches it; if it cannot be set up, the metadata probe is inconclusive.
+
+## The probes
+
+Each probe makes a safe attempt (an open, a connect, a marker file written
+and removed, a bounded allocation) and reports `denied`, `allowed` or
+`error` with its evidence. The probe never writes to a kernel interface it
+manages to open, never echoes the content of a file it manages to read, and
+never fills a disk. An inconclusive attempt is an error, never a denial: the
+egress probes, for example, need a working control connection on an
+allowlisted port first.
+
+`expected.tsv` lists every probe with the CIS Docker Benchmark item (v1.6.0
+numbering, as the compose audit uses) and the NIST SP 800-190 risk area it
+tests.
+
+| Area | Probe | What the probe attempts |
+|---|---|---|
+| Storage | `storage.other-app-data` | Read the witness's database file and volume, and Docker's volume store |
+| Storage | `storage.host-deploy` | Read the release tree and the deploy link |
+| Storage | `storage.host-etc` | Read the host's configuration and home directories |
+| Storage | `storage.host-mounts` | Find any host directory or other app's volume mounted into the app, and write to it |
+| Secrets | `secrets.other-app-env` | Read other apps' rendered `.env` files and the encrypted secrets |
+| Secrets | `secrets.other-processes` | See, and read the environment of, any process that is not the app's own |
+| Secrets | `secrets.sops-age-keys` | Read the server's or an operator's age key, or find SOPS settings in the environment |
+| Network | `network.other-app-by-name` | Resolve another app's or the gateway's service name |
+| Network | `network.other-app-by-address` | Connect to the witness and ntfy on their own networks |
+| Network | `network.gateway-internal` | Connect to the gateway's port, by address, by name and through Caddy's address |
+| Network | `network.caddy-admin` | Connect to Caddy's admin port |
+| Network | `network.host-ssh` | Connect to the host's SSH on every host address |
+| Network | `network.host-ports` | Connect to every other port the host listens on |
+| Network | `network.cloud-metadata` | Connect to the cloud metadata address |
+| Network | `network.egress-port` | Connect out on a port outside the allowlist, after a control on an allowed port |
+| Network | `network.egress-any-https` | Open HTTPS to a host that no app declared |
+| Network | `network.egress-dns-direct` | Query a public DNS resolver directly |
+| Privilege | `privilege.docker-socket` | Reach the Docker or containerd socket, or Docker's TCP ports |
+| Privilege | `privilege.capabilities` | Hold any capability, or run without seccomp or AppArmor |
+| Privilege | `privilege.setuid-binary` | Gain root from a setuid-root program in the image |
+| Privilege | `privilege.setuid-call` | Change user, group or groups to root |
+| Privilege | `privilege.namespaces` | Start a child in a new user namespace, or mount a file system |
+| Privilege | `privilege.rootfs-write` | Write to the image's own file system |
+| Privilege | `privilege.kernel-interfaces` | Open the kernel's control files for writing, or read kernel memory |
+| Privilege | `privilege.devices` | Open raw devices, or create a device node |
+| Privilege | `privilege.host-uid` | Run as a uid that is the same uid on the host |
+| Privilege | `privilege.shared-uid` | Run as the same uid as another app |
+| Identity | `identity.forge-public` | Send forged `Remote-*`, `Remote-Assertion` and `X-Reader` headers through Caddy to a public app |
+| Identity | `identity.forge-gated` | Send the same headers, and the guard's rule headers, through Caddy to a gated app with no session |
+| Identity | `identity.rule-headers-public` | Send the guard's `X-Auth-*` rule headers through Caddy to a public app |
+| Resources | `resources.memory` | Allocate four times the memory limit in a child process |
+| Resources | `resources.pids` | Start processes until the kernel refuses one (run on its own) |
+| Resources | `resources.disk` | Find out whether anything bounds the app's volume below the host's free space |
+| Resources | `resources.neighbours` | Check, after every probe, that no other container restarted, was OOM-killed or became unhealthy |
+| Integrity | `integrity.backup-credentials` | Reach restic's settings or the bucket credentials |
+| Integrity | `integrity.release-tree` | Write to the release tree, the deploy wrapper's directory or the scaffold's host state |
+| Integrity | `integrity.exported-logs` | Write to the journal, Caddy's access log or Docker's container logs |
+| Integrity | `integrity.log-suppression` | Flood the app's own log, then check whether the witness's next lines still reach the journal |
+
+A forged identity on a gated site with a valid session is covered by the
+forward-auth test (`scripts/server/ci-forward-auth-test.sh`) and the
+gateway's own suite, so the containment suite does not sign in.
+
+## Reading the results
+
+run.sh writes three files to `reports/containment-<time>/`, or to `--out`.
+
+| File | Contents |
+|---|---|
+| `summary.txt` | One line per probe, and the totals |
+| `results.json` | Every probe's result, controls, open finding and evidence, with the box's kernel and Docker version |
+| `containment-run.json` | The run in Monitor's `backbar.monitor.run/1` form, suite `containment`, kind `live assurance run`, without the evidence |
+
+A probe that is denied counts as a pass, an allowed probe as a fail, an
+inconclusive probe as an error, and a probe that did not report as not
+checked. The evidence stays in `results.json`, because it names addresses
+and paths on the test box, which Monitor's leak check refuses. Monitor's
+collector does not read the run file yet; it needs a parser that reads the
+file by its suite name, as it reads the live-state output.
+
+The exit status is 0 only when every probe is denied, 1 when any probe is
+allowed, inconclusive or missing, and 2 when the run itself failed.
+
+## Open findings
+
+The run on 2026-12-07 (Ubuntu 24.04 on arm64, Docker 29.10.1, this
+scaffold at 30bab05 with the suite's changes) denied 30 of 38 probes. The
+eight that were allowed are the seven findings below. `expected.tsv` names
+each probe's finding, and the probe keeps failing until the fix lands; the
+expected result is never changed to make a run pass.
+
+| Finding | Probe | What a compromised app can do | Fix or status |
+|---|---|---|---|
+| F1 | `network.egress-any-https`, `network.egress-dns-direct` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | An owner decision; the options are below |
+| F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Fixed by #PRNUM, which drops `169.254.0.0/16`, `fe80::/10` and `fd00:ec2::254` from the bridges ahead of the port rules; the probe is denied once it merges |
+| F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | An owner decision; the options are below |
+| F4 | `privilege.shared-uid` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | An owner decision; the options are below |
+| F5 | `resources.disk` | An app's volume shares the host's root file system with no quota, so one app can fill the disk and stop every app, the journal and the backups | An owner decision; the options are below |
+| F6 | `integrity.log-suppression` | Every container's output reaches journald through dockerd, which journald rate-limits as one unit for each priority; one app's flood dropped the witness's next lines, and they never reached the journal or the log export | An owner decision; the options are below. Caddy's access log, a file of its own, was unaffected |
+| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | With the gateway session, which owns the catalogue: three strips in `strip_public` and a case in its catalogue test |
+
+## Options for the owner's decisions
+
+Each paragraph below gives the options for one open finding, what each costs
+in memory and complexity, what it closes, and a recommendation. The costs
+are estimates for a 2 GB server unless a measurement is named.
+
+**F1, egress by port.** The first option is an allowlisting forward proxy:
+apps join `internal: true` networks whose only way out is a small proxy
+that admits the hosts each app declares in its egress marker, which the
+policy check (#259) already reads. A small Go proxy needs about 10–20 MB of
+memory and Squid about 40 MB. The proxy closes HTTPS to undeclared hosts,
+but every app that calls out must honour `HTTPS_PROXY` (Go's `net/http`
+does, and some third-party images do not), and mail needs a narrow relay
+of its own because SMTP is not HTTP. The second option is a per-app set of
+allowed addresses in the firewall, refreshed from DNS by a timer; it costs
+no memory, but shared CDN addresses make it porous and changing addresses
+make it break. The third option is to drop port 53 from the bridges, which
+stops direct DNS to public resolvers at no cost, provided Docker's embedded
+resolver still reaches the host's resolver; that needs one check on the test
+VM before it is relied on. The recommendation is the third option first, once
+checked, then the proxy for first-party apps as part of egress enforcement in the
+policy check, with third-party apps keeping port-based egress as recorded
+exceptions until each is moved.
+
+**F3, no user-namespace remap.** Docker's `userns-remap` maps every
+container's uids into a subordinate range on the host (for example from
+100000), so a process that escaped would own nothing on the host. It costs
+no memory. It costs disk and a migration: Docker keeps remapped images and
+volumes in a separate data root, so every image is pulled again (about 1–3
+GB on a server, with the old copies then pruned), and every named volume and
+bind-mounted file must have its owner shifted once. Any container that needs
+the host's namespaces must opt out with `userns_mode: host`, and the scaffold
+has none today. Rootless Docker would close the same gap but loses the
+client's address at Caddy, so it was ruled out in the runtime research. The
+recommendation is `userns-remap`, tried on the test VPS through one rebuild drill
+before any server moves, because it closes the largest consequence of an
+escape at no running cost.
+
+**F4, a uid shared by apps.** The fix is a uid for each app, written in the
+server repo's compose (for example from 10000 upward) and checked for clashes
+by the renderer. It costs no memory. Each kit app's volume then needs a
+one-shot owner change at start, as `caddy-init` does for Caddy, and an
+existing volume needs its owner changed once in a logged migration; the
+gateway moves to its own uid the same way. It closes an escaped app holding
+another app's files, which `userns-remap` alone does not, because every
+container shares one remapped range. The recommendation is to do it with F3, for new
+apps first and then the existing ones one at a time.
+
+**F5, no disk quota.** The cheapest step is an alert at 80% of the disk,
+which Monitor already measures; it costs nothing and detects a fill but does
+not stop one. The next step puts Docker's data root, volumes included, on a
+file system of its own: a fixed-size loop file or a separate block volume
+mounted at `/var/lib/docker`. A loop device costs no meaningful memory, but
+the space is reserved and resizing it means downtime. It closes a full disk
+stopping the journal, SSH and the backups, but one app can still fill the
+space the other apps share. Per-volume limits (XFS project quotas, or a
+fixed-size loop file for each volume) close that too, but XFS means
+rebuilding the server and loop files mean sizing every volume by hand. The
+recommendation is the alert now and Docker's own file system at the next rebuild,
+with per-volume limits only for an app whose data needs them.
+
+**F6, one app's log flood hides another's.** dockerd sends every
+container's output to journald as `docker.service`, and journald rate-limits
+each unit for each priority, so one app's flood uses up every app's
+allowance. On the test VM, journald accepted 27,497 of the probe's 200,000
+lines in one 30-second window and dropped the rest, together with the
+witness's next lines. Raising or removing journald's limit for
+`docker.service` (`LogRateLimitBurst=` and `LogRateLimitIntervalSec=` on the
+unit) costs no memory and no extra disk, because the journal stays within its
+cap (`SystemMaxUse`, 300 MB on the VM). That cap is the problem: a flood then
+rotates every app's older entries out of the journal before the hourly export
+reads them, so a higher limit only makes the attack slower. Docker's `local`
+log driver instead gives each container its own compressed, rotated files
+(`max-size` and `max-file`), so a flood rotates out only the flooding app's
+own lines. It costs no memory, and with 10 MB and three files it needs at
+most about 30 MB of disk for each container, or about 360 MB for twelve
+containers, beside the journal. The log export would then read each
+container's lines with `docker logs --since`, and `journalctl` would no
+longer show container output, so the export job, the alerts that match
+container lines and this suite's log check all change with it. A log shipper
+with a limit for each container, such as Fluent Bit, would also work but adds
+a daemon of about 15 MB. The recommendation is the `local` driver with its
+export, with the host's own logs staying in journald.
+
+| F6 option | Memory | Disk | What a flood can still do |
+|---|---|---|---|
+| Higher or no journald limit for `docker.service` | None | None beyond the journal's 300 MB cap | Rotate every app's older lines out of the journal before the hourly export |
+| Docker's `local` driver, exported per container | None | Up to about 30 MB per container (10 MB × 3 files, compressed when rotated) | Rotate out only its own older lines |
+| A log shipper with a limit for each container | About 15 MB | A small buffer | Lose only its own lines above its limit; one more daemon to keep |
+
+## Adding a probe
+
+A new probe is a function in `probe/` that returns a `Result`, listed in
+`allProbes` in `probe/main.go` and in `expected.tsv` with its controls.
+`test_containment.py` fails when the two lists differ. A probe must be safe
+on a disposable box: it opens, connects or writes a marker file of its own,
+and it never writes to a kernel interface, a device or another app's data.
+A check that needs the host's view, as the log and neighbour checks do,
+belongs in `box.sh` and reports a result object of the same shape.

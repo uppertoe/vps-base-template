@@ -8,7 +8,7 @@
 # `make cis-scan` runs it. docs/06, "Checking a hardening change", says when.
 #
 #   scripts/cis/cis-scan.sh [--keep] [--update-expected] [--no-v2] [--trim-apply]
-#                           [--image-verify]
+#                           [--image-verify] [--build-only]
 #
 #   --keep             leave the VM running afterwards (it is deleted otherwise)
 #   --update-expected  rewrite ansible/cis/expected-results.tsv (and -v2.tsv)
@@ -17,6 +17,8 @@
 #   --trim-apply       build with trim_apply: true, as provision.sh does
 #   --image-verify     run image-verify.yml in full mode on the stock image
 #                      before bootstrap, as provision.sh does on a new server
+#   --build-only       build and harden the VM, then stop before the scan and
+#                      leave it running (scripts/containment/run.sh uses it)
 #
 # Needs Lima (limactl) and python3. The VM has one vCPU and 2 GiB, like the
 # smallest server, and nothing from this machine is mounted into it: the
@@ -28,7 +30,7 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-KEEP=0 UPDATE=0 V2=1 TRIM_APPLY=false IMAGE_VERIFY=0
+KEEP=0 UPDATE=0 V2=1 TRIM_APPLY=false IMAGE_VERIFY=0 BUILD_ONLY=0
 for a in "$@"; do
   case $a in
     --keep) KEEP=1 ;;
@@ -36,6 +38,7 @@ for a in "$@"; do
     --no-v2) V2=0 ;;
     --trim-apply) TRIM_APPLY=true ;;
     --image-verify) IMAGE_VERIFY=1 ;;
+    --build-only) BUILD_ONLY=1 KEEP=1 ;;
     -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cis-scan: unknown option $a" >&2; exit 2 ;;
   esac
@@ -144,6 +147,10 @@ fi
 # effect only from the next boot, as on a new server.
 modules 3
 step reboot-2 limactl restart "$VM"
+if [[ $BUILD_ONLY == 1 ]]; then
+  log "the VM $VM is built and hardened (--build-only): limactl shell $VM; limactl delete -f $VM when done"
+  exit 0
+fi
 step scan guest bash /root/vps-base-template/scripts/cis/vm-apply.sh scan
 for f in results.xml report.html openscap-source.json; do limactl copy "$VM:/home/lima/$f" "$OUT/$f" >/dev/null; done
 

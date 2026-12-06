@@ -27,6 +27,13 @@ iptables -A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED 
 {% for iface in docker_firewall_bridge_interfaces %}
 iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -o {{ iface }} -j RETURN
 {% endfor %}
+# Link-local and cloud metadata addresses: never reachable from a container,
+# whatever the port (docker_firewall_blocked_destinations_v4).
+{% for iface in docker_firewall_bridge_interfaces %}
+{% for dest in docker_firewall_blocked_destinations_v4 %}
+iptables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -d {{ dest }} -j DROP
+{% endfor %}
+{% endfor %}
 {% for iface in docker_firewall_bridge_interfaces %}
 {% if not firewall_container_egress_blocked %}
 {% for port in docker_firewall_allowed_outbound_tcp_ports %}
@@ -53,6 +60,11 @@ if command -v ip6tables >/dev/null 2>&1 && ip6tables -S DOCKER-USER >/dev/null 2
   ip6tables -A VPS-SCAFFOLD-DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
 {% for iface in docker_firewall_bridge_interfaces %}
   ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -o {{ iface }} -j RETURN
+{% endfor %}
+{% for iface in docker_firewall_bridge_interfaces %}
+{% for dest in docker_firewall_blocked_destinations_v6 %}
+  ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i {{ iface }} -d {{ dest }} -j DROP
+{% endfor %}
 {% endfor %}
 {% for iface in docker_firewall_bridge_interfaces %}
 {% if not firewall_container_egress_blocked %}

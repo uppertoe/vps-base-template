@@ -347,6 +347,18 @@ container, and the members networks join containers to containers. `make
 cis-scan` proves it from two containers, and the live-state checks report a
 server without the rule.
 
+No container may reach a link-local address or a cloud metadata address, on
+any port. Until 2026-12-07 the outbound allowlist's port 80 let any container
+reach 169.254.169.254, where most cloud providers serve an instance's metadata
+and often its credentials. RackNerd serves nothing there, but a server moved
+to a cloud host would have exposed it. The containment suite found it
+(scripts/containment, finding F2). The Docker-aware chain now drops traffic
+from the bridges to `169.254.0.0/16`, and over IPv6 to `fe80::/10` and AWS's
+`fd00:ec2::254`, ahead of the port rules
+(`docker_firewall_blocked_destinations_v4`, `_v6`). Traffic between
+containers on one bridge is accepted before this rule and is not affected.
+The live-state checks report a server without it.
+
 SSH has no rate limit in UFW. fail2ban bans an address after repeated failed
 sign-ins, and SSH accepts keys only. `ufw limit` would refuse an address
 that opens six or more connections within 30 seconds, which a site play from

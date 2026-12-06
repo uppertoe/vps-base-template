@@ -56,6 +56,10 @@ from pathlib import Path
 
 # restic names these files by the SHA-256 of their content.
 CONTENT_ADDRESSED = ("data/", "index/", "snapshots/", "keys/")
+# The only names a restic repository holds. Anything else under the prefix
+# (a key with "..", a stray file) is never copied: the box's own key can write
+# any key under backups/, and --to-dir must not write outside its directory.
+RESTIC_NAME = re.compile(r"^(config|(keys|index|snapshots|locks)/[0-9a-f]{64}|data/[0-9a-f]{2}/[0-9a-f]{64})$")
 SKIPPED = ("locks/",)
 REPO_DIRS = ("data", "index", "keys", "locks", "snapshots")
 AWS_HOST = re.compile(r"^s3([.-][a-z0-9-]+)*\.amazonaws\.com$")
@@ -147,7 +151,12 @@ def choose(events, repo: Repo, at: datetime) -> list[Pick]:
     picks = []
     for key, evs in events.items():
         rel = repo.rel(key)
-        if not rel or rel.endswith("/") or rel.startswith(SKIPPED):
+        if not RESTIC_NAME.match(rel):
+            if rel and not rel.endswith("/"):
+                print(f"restic-versions: ignored {key!r}, which is not a restic repository file",
+                      file=sys.stderr)
+            continue
+        if rel.startswith(SKIPPED):
             continue
         for kind, when, latest, version_id, size in evs:
             if when <= at:
@@ -193,8 +202,11 @@ def to_dir(s3, repo: Repo, picks: list[Pick], dest: Path, min_free_mb: int) -> N
                       f"keeping {min_free_mb} MB spare")
     for d in REPO_DIRS:
         (dest / d).mkdir(exist_ok=True)
+    root = dest.resolve()
     for p in picks:
         target = dest / p.rel
+        if not RESTIC_NAME.match(p.rel) or not target.resolve().is_relative_to(root):
+            raise Refused(f"{p.rel!r} would land outside {dest}")
         target.parent.mkdir(parents=True, exist_ok=True)
         body = s3.get_object(Bucket=repo.bucket, Key=repo.key(p.rel), VersionId=p.version_id)["Body"]
         h = hashlib.sha256()

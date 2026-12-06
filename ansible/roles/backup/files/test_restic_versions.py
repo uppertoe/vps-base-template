@@ -69,24 +69,34 @@ check(not rv.Repo(None, "b", "x").overlaps(rv.Repo(None, "c", "x")), "another bu
 repo = rv.Repo(None, "b", "p")
 events = {
     "p/config": [("put", t(1), True, "c1", 10)],
-    "p/keys/k": [("put", t(1), True, "k1", 10)],
+    "p/keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": [("put", t(1), True, "k1", 10)],
     # written at 2, pruned at 5
-    "p/data/aa/x": [("delete", t(5), True, "m1", 0), ("put", t(2), False, "x1", 100)],
+    "p/data/aa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": [("delete", t(5), True, "m1", 0), ("put", t(2), False, "x1", 100)],
     # written at 2, overwritten at 6
-    "p/data/bb/y": [("put", t(6), True, "y2", 9), ("put", t(2), False, "y1", 100)],
+    "p/data/bb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": [("put", t(6), True, "y2", 9), ("put", t(2), False, "y1", 100)],
     # written after the chosen time
-    "p/snapshots/z": [("put", t(8), True, "z1", 5)],
-    "p/locks/l": [("put", t(2), False, "l1", 1)],
+    "p/snapshots/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd": [("put", t(8), True, "z1", 5)],
+    "p/locks/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": [("put", t(2), False, "l1", 1)],
     # a put and a delete marker in the same second: the latest one wins
-    "p/index/i": [("delete", t(3), True, "m2", 0), ("put", t(3), False, "i1", 4)],
+    "p/index/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff": [("delete", t(3), True, "m2", 0), ("put", t(3), False, "i1", 4)],
 }
 for evs in events.values():
     evs.sort(key=lambda e: (e[1], e[2]), reverse=True)
 picks = {p.rel: p for p in rv.choose(events, repo, t(4))}
-check(set(picks) == {"config", "keys/k", "data/aa/x", "data/bb/y"}, f"view at t4 holds the right keys: {sorted(picks)}")
-check(picks["data/aa/x"].version_id == "x1" and not picks["data/aa/x"].current, "a pruned pack comes from its noncurrent version")
-check(picks["data/bb/y"].version_id == "y1", "an overwritten pack comes from the version before the overwrite")
-check("locks/l" not in picks, "lock files are never copied")
+K, X, Y = "keys/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "data/aa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "data/bb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+check(set(picks) == {"config", K, X, Y}, f"view at t4 holds the right keys: {sorted(picks)}")
+check(picks[X].version_id == "x1" and not picks[X].current, "a pruned pack comes from its noncurrent version")
+check(picks[Y].version_id == "y1", "an overwritten pack comes from the version before the overwrite")
+check(not any(r.startswith("locks/") for r in picks), "lock files are never copied")
+evil = dict(events)
+evil["p/../../etc/cron.d/x"] = [("put", t(1), True, "v1", 1)]
+evil["p/data/aa/../../../../tmp/x"] = [("put", t(1), True, "v2", 1)]
+evil["p/README"] = [("put", t(1), True, "v3", 1)]
+import contextlib
+with contextlib.redirect_stderr(io.StringIO()) as err:
+    picked = {p.rel for p in rv.choose(evil, repo, t(4))}
+check(picked == set(picks) and err.getvalue().count("ignored") == 3,
+      "keys that are not restic files, '..' included, are never picked")
 check("noncurrent=2" in rv.summary(list(picks.values())), "summary counts the noncurrent versions")
 try:
     rv.sane(rv.choose(events, repo, t(0)), t(0))

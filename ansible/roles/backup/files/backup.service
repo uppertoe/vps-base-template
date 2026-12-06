@@ -15,11 +15,18 @@ Type=oneshot
 # Per-service configs are sourced by the script itself.
 EnvironmentFile=/etc/restic/config.env
 
+# One heavy operation at a time (vps-heavy-lock, docs/12): wait up to 25 min
+# for a deploy, a site play, AIDE or the restore drill, then skip this hour's
+# run without failing it. backup-freshness alerts if runs keep being skipped.
+# "+" runs the wait with full privileges; a host whose host layer predates
+# the helper runs the backup as before.
+ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the hourly backup" --wait 1500 --max-seconds 1800 --on-timeout skip'
 ExecStart=/opt/backup/backup.sh
 
-# Kill after 30 minutes to prevent a hung pg_dump blocking the next run.
-# Restic uploads are resumable; no partial state is left in the repository.
-TimeoutStartSec=30min
+# Kill a hung pg_dump before the next run: the 25-min wait above plus the
+# 30 min a backup may take. Restic uploads are resumable; no partial state is
+# left in the repository.
+TimeoutStartSec=55min
 
 # Resource guardrails (cgroup v2): under contention, yield CPU and disk to the
 # app tier (Caddy + containers run at the default weight of 100) and cap memory

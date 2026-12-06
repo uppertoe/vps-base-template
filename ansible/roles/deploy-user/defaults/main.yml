@@ -149,3 +149,8 @@ deploy_repo_url: ""
 # Where the read-only deploy key sits today; copied once to
 # /etc/vps-scaffold/deploy-key (root, 0600).
 deploy_release_key_source: "/home/{{ deploy_user }}/.ssh/github-deploy"
+
+# How long a deploy waits for the heavy-operation lock (vps-heavy-lock,
+# docs/12) while a site play, a backup, the restore drill or AIDE holds it.
+# When the wait runs out the deploy changes nothing and sends one ntfy alert.
+deploy_heavy_lock_wait_sec: 2700

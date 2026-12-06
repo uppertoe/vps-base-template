@@ -1,0 +1,19 @@
+# backup-version-drill.timer — Quarterly object-version drill.
+#
+# No Persistent=true on purpose: a drill missed because the box was down can
+# wait for the next quarter rather than land in the timer storm after boot.
+#
+# Installed by the backup Ansible role.
+
+[Unit]
+Description=Backup object-version drill — {{ backup_version_drill_schedule }} schedule
+# NO Requires=<service> here: timers.target starts every timer at boot, and
+# Requires= would run the drill on every boot. Unit= below is the only link.
+
+[Timer]
+OnCalendar={{ backup_version_drill_schedule }}
+RandomizedDelaySec=1800
+Unit=backup-version-drill.service
+
+[Install]
+WantedBy=timers.target

@@ -4,7 +4,7 @@
 - name: Read each backup timer's state
   ansible.builtin.systemd_service:
     name: "{{ item }}"
-  loop: [backup.timer, backup-verify.timer, restore-drill.timer]
+  loop: [backup.timer, backup-verify.timer, restore-drill.timer, backup-version-drill.timer]
   register: backup_off_enabled
   changed_when: false
   failed_when: false
@@ -12,7 +12,7 @@
 - name: Read each backup timer's activity
   ansible.builtin.systemd_service:
     name: "{{ item }}"
-  loop: [backup.timer, backup-verify.timer, restore-drill.timer]
+  loop: [backup.timer, backup-verify.timer, restore-drill.timer, backup-version-drill.timer]
   register: backup_off_active
   changed_when: false
   failed_when: false
@@ -24,6 +24,7 @@
     - /etc/systemd/system/backup.timer
     - /etc/systemd/system/backup-verify.timer
     - /etc/systemd/system/restore-drill.timer
+    - /etc/systemd/system/backup-version-drill.timer
     - /etc/vps-scaffold/backup-timers-off
   register: backup_off_files
 

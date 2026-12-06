@@ -1,0 +1,92 @@
+package plan
+
+import (
+	"strings"
+	"testing"
+)
+
+const oldCfg = `{"services":{
+ "web":{"image":"web@sha256:01","user":"65532:65532","read_only":true,"cap_drop":["ALL"],"mem_limit":"134217728","pids_limit":128,
+   "volumes":[{"type":"bind","source":"/opt/deploy-releases/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/apps/web/conf","target":"/conf","read_only":true},{"type":"volume","source":"web_data","target":"/data"}],
+   "networks":{"web_proxy":null},"environment":{"PUBLIC_URL":"https://web","TOKEN":"s3cret"},
+   "labels":{"vps-scaffold.deploy.strategy":"blue-green"}},
+ "gone":{"image":"x"}}}`
+
+const newCfg = `{"services":{
+ "web":{"image":"web@sha256:02","user":"65532:65532","read_only":true,"cap_drop":["ALL"],"cap_add":["NET_BIND_SERVICE"],"mem_limit":"268435456","pids_limit":128,
+   "volumes":[{"type":"bind","source":"/opt/deploy-releases/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/apps/web/conf","target":"/conf","read_only":true},{"type":"volume","source":"web_data","target":"/data"}],
+   "networks":{"web_proxy":null,"web_db":null},"environment":{"PUBLIC_URL":"https://web","TOKEN":"n3w","NEW":"1"},
+   "labels":{"vps-scaffold.deploy.strategy":"blue-green","vps-scaffold.deploy.migration":"compatible"}},
+ "fresh":{"image":"y"}}}`
+
+func build(t *testing.T, in Inputs) *Plan {
+	t.Helper()
+	o, err := Parse([]byte(oldCfg), "/opt/deploy-releases/"+strings.Repeat("a", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := Parse([]byte(newCfg), "/opt/deploy-releases/"+strings.Repeat("b", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Build(o, n, in)
+}
+
+func TestDiffNamesEverythingAndNoValues(t *testing.T) {
+	p := build(t, Inputs{From: "a", To: "b", ChangedPaths: []string{"apps/web/conf/site.toml", "apps/x/deploy.sh"},
+		OldRoutes: []string{"web.{$DOMAIN} public /"}, NewRoutes: []string{"web.{$DOMAIN} groups staff"}})
+	w := p.Service("web")
+	if w.Strategy != BlueGreen || w.Change != "changed" {
+		t.Fatalf("web %+v", w)
+	}
+	if w.Image.To != "web@sha256:02" || w.MemLimit.To != "268435456" || strings.Join(w.CapAddAdded, ",") != "NET_BIND_SERVICE" {
+		t.Fatalf("web %+v", w)
+	}
+	if strings.Join(w.NetworksAdded, ",") != "web_db" || strings.Join(w.EnvAdded, ",") != "NEW" || strings.Join(w.EnvChanged, ",") != "TOKEN" {
+		t.Fatalf("web %+v", w)
+	}
+	if len(w.MountsAdded)+len(w.MountsRemoved) != 0 {
+		t.Fatalf("the same repo file in two releases is the same mount: %+v", w)
+	}
+	if strings.Join(w.MountedFiles, ",") != "apps/web/conf" || w.Migration != "compatible" {
+		t.Fatalf("web %+v", w)
+	}
+	if p.Service("gone").Strategy != Remove || p.Service("fresh").Strategy != Create {
+		t.Fatalf("plan %+v", p.Services)
+	}
+	if strings.Join(p.HooksChanged, ",") != "apps/x/deploy.sh" || strings.Join(p.RoutesAdded, ",") != "web.{$DOMAIN} groups staff" || strings.Join(p.RoutesRemove, ",") != "web.{$DOMAIN} public /" {
+		t.Fatalf("plan %+v", p)
+	}
+	txt := p.Text()
+	for _, v := range []string{"s3cret", "n3w", "https://web"} {
+		if strings.Contains(txt, v) {
+			t.Fatalf("the plan text shows a value (%s):\n%s", v, txt)
+		}
+	}
+	if !strings.Contains(txt, "settings changed: TOKEN") || !strings.Contains(txt, "route added") {
+		t.Fatalf("text:\n%s", txt)
+	}
+}
+
+func TestFirstSwitchRecreatesEverything(t *testing.T) {
+	p := build(t, Inputs{FirstSwitch: true})
+	if s := p.Service("web"); s.Strategy != Recreate || !strings.Contains(s.Reason, "first deploy") {
+		t.Fatalf("web %+v", s)
+	}
+}
+
+func TestChangedNetworkForcesStopFirst(t *testing.T) {
+	p := build(t, Inputs{ChangedNetworks: map[string]bool{"web_db": true}})
+	if s := p.Service("web"); s.Strategy != StopFirst || !s.OnChangedNetwork {
+		t.Fatalf("web %+v", s)
+	}
+}
+
+func TestUnchangedReleaseIsUnchanged(t *testing.T) {
+	o, _ := Parse([]byte(oldCfg), "/opt/deploy-releases/"+strings.Repeat("a", 40))
+	o2, _ := Parse([]byte(strings.ReplaceAll(oldCfg, strings.Repeat("a", 40), strings.Repeat("c", 40))), "/opt/deploy-releases/"+strings.Repeat("c", 40))
+	p := Build(o, o2, Inputs{})
+	if s := p.Service("web"); s.Strategy != Unchanged {
+		t.Fatalf("moving to a new release directory alone is not a change: %+v", s)
+	}
+}

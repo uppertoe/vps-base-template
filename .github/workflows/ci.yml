@@ -425,6 +425,26 @@ jobs:
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
             bash /t/test_vps_release.sh
 
+  deploy-engine:
+    name: Deploy Engine
+    # vps-deployd (docs/19): formatting, vet, the unit tests and the crash
+    # tests (each kills a real process at every durable step), all with the
+    # pinned toolchain; then the reproducible build of both architectures,
+    # which must match the committed deployd/SHA256SUMS byte for byte.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format, vet and test
+        run: |
+          docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+      - name: Reproducible build matches SHA256SUMS
+        run: bash deployd/build.sh
+
   molecule-default:
     name: Molecule Default
     runs-on: ubuntu-latest

@@ -23,6 +23,9 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   [[ "$(/usr/local/sbin/vps-release held)" == "$remote_head" ]] && exit 0
   rc=0; /usr/local/sbin/vps-deploy --auto || rc=$?
   [[ $rc -eq 3 ]] && exit 0
+  # 75: the deploy waited for the heavy-operation lock and changed nothing;
+  # vps-deploy has sent its own alert, so the unit does not fail into a second.
+  [[ $rc -eq 75 ]] && exit 0
   [[ $rc -eq 0 ]] || exit "$rc"
   mgit() {
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
@@ -62,7 +65,11 @@ if [[ "$local_head" == "$remote_head" ]]; then
   exit 0
 fi
 
-/usr/local/sbin/vps-deploy
+rc=0; /usr/local/sbin/vps-deploy || rc=$?
+# 75: the deploy waited for the heavy-operation lock and changed nothing, and
+# has sent its own alert.
+[[ $rc -eq 75 ]] && exit 0
+[[ $rc -eq 0 ]] || exit "$rc"
 
 # Tell the operator WHAT changed, not just that something did: commit
 # subjects carry the story (Renovate bumps name the image, scaffold bumps

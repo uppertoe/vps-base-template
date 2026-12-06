@@ -12,6 +12,16 @@
     group: root
     mode: "0755"
 
+# The heavy-operation lock the site-play lock is part of: deploys, backups,
+# the restore drill and AIDE take it too (docs/12, "The heavy-operation lock").
+- name: Install the heavy-operation lock helper
+  ansible.builtin.copy:
+    src: vps-heavy-lock
+    dest: /usr/local/sbin/vps-heavy-lock
+    owner: root
+    group: root
+    mode: "0755"
+
 # --- The pinned Ansible ---------------------------------------------------------
 - name: Install the Python packages the pinned Ansible runs on
   ansible.builtin.apt:

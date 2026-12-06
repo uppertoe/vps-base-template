@@ -7,10 +7,12 @@
 # run, so a play from a laptop and the on-box apply can never overlap.
 #
 #   vps-site-lock acquire [--owner TEXT] [--token TOKEN] [--max-seconds N]
-#                         [--release /opt/deploy-releases/<commit>]
+#                         [--wait SECONDS] [--release /opt/deploy-releases/<commit>]
 #       Take the lock. --release names the release the play runs from, which
 #       vps-release prune keeps while the lock is held. Prints "acquired <token>" and exits 0, or exits 75
-#       naming the holder when another play has it. With --token, a token
+#       naming the holder when another play has it. A shorter job holding the
+#       heavy-operation lock (a deploy, a backup, AIDE) is waited for, up to
+#       --wait seconds (default 1800), and then the acquire exits 75 too. With --token, a token
 #       that matches the current holder's prints "held <token>" and exits 0:
 #       vps-host-apply holds the lock and passes its token to the plays it
 #       starts, so they run inside its hold.
@@ -20,7 +22,9 @@
 #   vps-site-lock status
 #       Print the holder, or "free".
 #
-# The lock is an flock on /run/vps-site-play.lock, held by a transient unit
+# The lock is the heavy-operation lock (vps-heavy-lock): an flock on
+# /run/vps-heavy.lock, which deploys, backups and AIDE also take. A site play
+# holds it through a transient unit
 # (vps-site-play-lock.service) so it outlives the task that took it; Ansible
 # runs each task as a separate process. A play that fails part-way never
 # reaches its release task, so the unit stops by itself after --max-seconds
@@ -33,7 +37,7 @@
 # lock before they start (common and baseline-hardening roles).
 set -euo pipefail
 
-LOCK=/run/vps-site-play.lock
+LOCK=/run/vps-heavy.lock
 OWNER=/run/vps-site-play.owner
 UNIT=vps-site-play-lock.service
 SELF=/usr/local/sbin/vps-site-lock
@@ -78,9 +82,10 @@ case "$cmd" in
     ;;
 
   acquire)
-    text="site play"; want=""; max=14400; release=""
+    text="site play"; want=""; max=14400; release=""; wait=1800
     while [[ $# -gt 0 ]]; do
       case "$1" in
+        --wait) wait="${2:-}"; shift 2 ;;
         --owner) text="${2:-}"; shift 2 ;;
         --release) release="${2:-}"; shift 2 ;;
         --token) want="${2:-}"; shift 2 ;;
@@ -89,6 +94,7 @@ case "$cmd" in
       esac
     done
     [[ "$max" =~ ^[0-9]+$ && "$max" -ge 60 ]] || die "--max-seconds must be a whole number of seconds, at least 60"
+    [[ "$wait" =~ ^[0-9]+$ ]] || die "--wait must be a whole number of seconds"
     [[ -z "$release" || "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || die "--release must be /opt/deploy-releases/<commit>"
     # The owner text reaches a file and a message only; keep it to plain characters.
     text="$(printf '%s' "$text" | tr -cd 'A-Za-z0-9 ._:@()/-' | cut -c1-120)"
@@ -102,7 +108,8 @@ case "$cmd" in
     systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
     token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
     # The unit name is unique, so two acquires racing here cannot both start
-    # one; flock -n then refuses anyone holding the lock without this helper.
+    # one. flock then waits up to --wait for a shorter heavy job (a deploy, a
+    # backup, AIDE) that holds the lock through vps-heavy-lock.
     inhibit=()
     if command -v systemd-inhibit >/dev/null && systemd-inhibit --list >/dev/null 2>&1; then
       inhibit=(/usr/bin/systemd-inhibit --what=shutdown --mode=block --who=vps-site-lock --why="a site play is running")
@@ -111,22 +118,24 @@ case "$cmd" in
          --description="Site play lock ($text)" \
          --setenv=VPS_SITE_LOCK_OWNER="$text" \
          --setenv=VPS_SITE_LOCK_RELEASE="$release" \
-         -p RuntimeMaxSec="$max" -p ExecStopPost="/bin/rm -f $OWNER" \
-         "${inhibit[@]}" /usr/bin/flock -n -E 75 "$LOCK" "$SELF" hold "$token" >/dev/null 2>&1; then
+         -p RuntimeMaxSec="$((max + wait))" -p ExecStopPost="/bin/rm -f $OWNER" \
+         "${inhibit[@]}" /usr/bin/flock -w "$wait" -E 75 "$LOCK" "$SELF" hold "$token" >/dev/null 2>&1; then
       die "another site play has the lock: $(describe)" 75
     fi
-    for _ in $(seq 1 100); do
+    deadline=$(( $(date +%s) + wait + 10 ))
+    while :; do
       if read_owner && [[ "$o_token" == "$token" ]] && active; then
         echo "acquired $token"
         exit 0
       fi
       if ! active; then
-        die "another process holds $LOCK without this helper" 75
+        die "another job held $LOCK for longer than $wait seconds: $(/usr/local/sbin/vps-heavy-lock status 2>/dev/null || echo unknown)" 75
       fi
-      sleep 0.1
+      [[ $(date +%s) -lt $deadline ]] || break
+      sleep 0.2
     done
     systemctl stop "$UNIT" >/dev/null 2>&1 || true
-    die "the lock holder did not start within 10 seconds"
+    die "the lock holder did not start within $((wait + 10)) seconds" 75
     ;;
 
   release)
@@ -155,5 +164,5 @@ case "$cmd" in
     if active && read_owner && [[ -n "${o_release:-}" ]]; then echo "$o_release"; fi
     ;;
 
-  *) die "usage: vps-site-lock acquire [--owner TEXT] [--token TOKEN] [--max-seconds N] | release --token TOKEN | release --force | status" 2 ;;
+  *) die "usage: vps-site-lock acquire [--owner TEXT] [--token TOKEN] [--max-seconds N] [--wait SECONDS] | release --token TOKEN | release --force | status" 2 ;;
 esac

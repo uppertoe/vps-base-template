@@ -920,11 +920,13 @@
   notify: Reload systemd daemon
   when: baseline_enable_aide | bool
 
-# A site play rewrites monitored files and re-baselines afterwards, so the
-# daily check waits while one holds the site-play lock (host-apply role,
-# docs/12), up to 4 hours, and then runs regardless. The "-" keeps a timed-out
-# wait from failing the check; the "+" runs it outside the unit's sandbox.
-- name: Hold the daily AIDE check while a site play runs
+# The daily check takes the heavy-operation lock (vps-heavy-lock, docs/12)
+# for its whole run: a site play rewrites monitored files, and a deploy or a
+# backup under the check would miss its deadline on the single vCPU. It waits
+# up to 4 hours and then runs regardless, as it does where the helper is not
+# installed yet; the "+" runs the wait outside the unit's sandbox. The
+# start timeout is set because the wait counts towards it.
+- name: Hold the daily AIDE check for the heavy-operation lock
   ansible.builtin.copy:
     dest: /etc/systemd/system/dailyaidecheck.service.d/site-lock.conf
     owner: root
@@ -933,7 +935,8 @@
     content: |
       # Managed by Ansible (baseline-hardening role)
       [Service]
-      ExecStartPre=-+/usr/bin/flock -w 14400 /run/vps-site-play.lock true
+      ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the daily AIDE check" --wait 14400 --max-seconds 10800 --on-timeout proceed'
+      TimeoutStartSec=8h
   notify: Reload systemd daemon
   when: baseline_enable_aide | bool
 
@@ -1186,6 +1189,9 @@
         After=dailyaidecheck.service
         [Service]
         Type=oneshot
+        # The heavy-operation lock (vps-heavy-lock, docs/12) for the whole
+        # re-baseline, waiting up to 4 hours and then running regardless.
+        ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the AIDE re-baseline" --wait 14400 --max-seconds 10800 --on-timeout proceed'
         ExecStart=/usr/local/bin/aide-rebaseline
         Nice=19
         CPUSchedulingPolicy=idle

@@ -45,7 +45,7 @@ jobs:
       - name: Shellcheck role scripts and repo tooling
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' \
+          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' \
             | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
           echo "$files"
           # shellcheck disable=SC2086
@@ -222,7 +222,8 @@ jobs:
           ansible-playbook --syntax-check \
             ansible/bootstrap.yml ansible/site-first-run.yml ansible/site-quick.yml \
             ansible/audit-all.yml ansible/audit-openscap.yml ansible/audit-docker.yml \
-            ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml
+            ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
+            ansible/image-verify.yml
 
   deploy-wrapper:
     name: Deploy Wrapper

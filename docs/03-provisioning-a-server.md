@@ -26,7 +26,7 @@ because it decides where the VPS may be hosted (Step 1).
 ## Fast path — `scripts/provision.sh`
 
 Once the checklist passes, `scripts/provision.sh` chains every step below —
-bootstrap → AWS → secrets to the server's key → deploy key → hardening →
+image verification and bootstrap → AWS → secrets to the server's key → deploy key → hardening →
 backups → first deploy → alerting → recovery set → strict verify — into one
 idempotent command:
 
@@ -40,8 +40,11 @@ The preflight checks everything at once and lists every gate that fails, and
 the box over SSH where it can, so that its plan matches the box.
 
 The run prompts for the root credential on the first bootstrap only, and only
-if the provider gave a root password. The new server is trimmed in the site
-play (docs/08, "Least functionality: the trim"). It stops twice for a person,
+if the provider gave a root password. The image is verified in the same call
+(Step 4), so the password is asked for once. If the verification report has a
+finding, the run stops before bootstrap; read the report, then re-run with
+`--image-findings-reviewed`. The new server is trimmed in the site play
+(docs/08, "Least functionality: the trim"). It stops twice for a person,
 and a re-run of the same command carries on from there:
 
 - After bootstrap it puts the server's age key into `.sops.yaml`,
@@ -220,21 +223,35 @@ If you haven't already:
 ansible-galaxy collection install -r scaffold/ansible/requirements.yml
 ```
 
-## Step 4 — Run the bootstrap playbook (once, as root)
+## Step 4 — Verify the image, then run the bootstrap playbook (once, as root)
 
-This creates the `deploy` and `admin` users and installs base packages.
-Connects as root.
+The image is verified first, before anything is built on it. Image
+verification keeps only Ubuntu's official APT sources and keys, reinstalls
+every package from the archive and checks it, lists anything the image added,
+and gives the server new SSH host keys and a new machine-id, which it pins in
+your `known_hosts` ([08-security-model.md](08-security-model.md), "Image
+verification"). Both plays connect as root:
 
 ```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/bootstrap.yml
+ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml \
+  -e ansible_user=root -e image_verify_mode=full
 ```
+
+The report is written to `reports/image-verify-<host>-<date>/report.txt`. If
+it has a line starting with FLAG, the run stops before bootstrap. Once each
+finding is understood, run the same command again with
+`-e image_verify_findings_reviewed=true`; the reinstall is not repeated.
+
+Bootstrap then creates the `deploy` and `admin` users and installs base
+packages.
 
 Expected output: a series of green `ok` and yellow `changed` lines. No red
 `failed` lines.
 
 > **If your provider gave you a root password instead of SSH key access:**
 > ```bash
-> ansible-playbook -i ansible/hosts scaffold/ansible/bootstrap.yml --ask-pass
+> ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml \
+>   -e ansible_user=root -e image_verify_mode=full --ask-pass
 > ```
 > You'll be prompted for the root password.
 

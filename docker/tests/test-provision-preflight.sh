@@ -60,6 +60,8 @@ done
 [[ "$out" == *"11/11 Verify"* && "$out" == *"would run: scripts/post-provision-smoke-test.sh"* ]] \
   && ok_ "--dry-run previews every stage past the gates" || bad "--dry-run previews every stage past the gates"
 [[ "$out" == *"Dry run:"*"gate(s) would stop a real run"* ]] && ok_ "--dry-run ends with the list of gates" || bad "--dry-run ends with the list of gates"
+[[ "$out" == *"image-verify.yml scaffold/ansible/bootstrap.yml -e ansible_user=root -e image_verify_mode=full"* ]] \
+  && ok_ "--dry-run verifies the image in the same call as bootstrap" || bad "--dry-run verifies the image in the same call as bootstrap"
 [[ "$out" == *"site-first-run.yml -e trim_apply=true"* ]] \
   && ok_ "--dry-run applies the trim on the new server" || bad "--dry-run applies the trim on the new server"
 
@@ -116,7 +118,7 @@ out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.tx
 [[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"11/11 Verify"* ]] \
   && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
-[[ "$out" == *"would run bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
+[[ "$out" == *"would run image-verify.yml (full) and bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
 # Before bootstrap the deploy account does not exist, so every sign-in would
 # be a failure that fail2ban counts once bootstrap starts it (drill 2). A
@@ -139,7 +141,7 @@ grep -q -- "-i $work/id_deploy -o IdentitiesOnly=yes" "$work/ssh-id.log" \
 
 rc=0
 out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
-[[ $rc -eq 0 && "$out" == *"would run bootstrap.yml as root with $work/id_root"*"installing deploy_user_public_key from the inventory for deploy"* ]] \
+[[ $rc -eq 0 && "$out" == *"would run image-verify.yml (full) and bootstrap.yml as root with $work/id_root"*"installing deploy_user_public_key from the inventory for deploy"* ]] \
   && ok_ "--root-key bootstraps with the root key and keeps the inventory's deploy key" || bad "--root-key bootstraps with the root key (rc $rc): $out"
 sed -i.bak '/deploy_user_public_key:/d' "$repo/ansible/inventory.yml" && rm -f "$repo/ansible/inventory.yml.bak"
 rc=0

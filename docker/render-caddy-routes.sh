@@ -13,6 +13,9 @@
 #                    joins every <app>_proxy network, each app joins only its
 #                    own. Apps never share a proxy network, so a compromised app
 #                    cannot reach another app's backend or forge Remote-* headers.
+#                    An app whose snippet carries "# scaffold-signed-identity
+#                    -- <why>" is also given its gateway's signing-keys.pub,
+#                    read-only at /etc/vps-auth/signing-keys.pub.
 #   route-access.tsv -- each site's access rules, one "host<TAB>kind<TAB>value"
 #                    line each: a roles row, "<app> <role>", for each role
 #                    guard ("import role", an "import auth_gate_role" written
@@ -683,6 +686,97 @@ member_gateway_of() {
   return 1
 }
 
+# --- apps that verify the gateway's signed identity ---------------------------
+# Such an app carries a
+#   # scaffold-signed-identity -- <why>
+# line in one of its snippets (the text after " -- " is the app's own and is
+# not read here). Its web service is given the public key set of the gateway
+# of its own sites, apps/<gateway>/signing-keys.pub, read-only at
+# /etc/vps-auth/signing-keys.pub, where vps-app-kit reads it
+# (GATEWAY_SIGNING_KEYS_FILE). The mount is written into networks.yml in the
+# long syntax with create_host_path false, so that a missing file fails the
+# compose up instead of Docker creating an empty directory in its place. The
+# file must exist and list at least one key before the bundle is rendered,
+# and vps-release and check-server-files refuse a commit without it.
+signed_key_path=/etc/vps-auth/signing-keys.pub
+signed_apps=()
+signed_gateways=()
+signed_bad=0
+for app in "${enabled_apps[@]+"${enabled_apps[@]}"}"; do
+  marked=0
+  for snippet in "$repo_root/apps/$app/"*.caddy; do
+    [[ -f "$snippet" ]] || continue
+    lineno=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      lineno=$((lineno + 1))
+      [[ "$line" =~ ^[[:space:]]*#[[:space:]]*scaffold-signed-identity ]] || continue
+      rest="${line#*scaffold-signed-identity}"
+      if [[ -n "$rest" && ! "$rest" =~ ^[[:space:]]+--([[:space:]].*)?$ && ! "$rest" =~ ^[[:space:]]*$ ]]; then
+        echo "ERROR: $snippet:$lineno: app \"$app\": the scaffold-signed-identity marker takes no value; write it as \"# scaffold-signed-identity -- <why>\", and the gateway is the one that guards the app's sites" >&2
+        signed_bad=1
+        continue
+      fi
+      if [[ "$app" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]]; then
+        echo "ERROR: $snippet:$lineno: apps/$app is a gateway, which signs the assertion and mounts its own signing-keys.pub; the scaffold-signed-identity marker belongs to the apps that verify it" >&2
+        signed_bad=1
+        continue
+      fi
+      marked=1
+    done < "$snippet"
+  done
+  compose_file="$repo_root/apps/$app/docker-compose.yml"
+  own_mount=0
+  if grep -Eq "^[^#]*${signed_key_path}" "$compose_file"; then own_mount=1; fi
+  if [[ $marked -eq 0 ]]; then
+    if [[ $own_mount -eq 1 && ! "$app" =~ ^auth(-[a-z0-9][a-z0-9-]*)?$ ]]; then
+      echo "WARNING: apps/$app/docker-compose.yml mounts $signed_key_path itself. The renderer mounts the gateway's key set for an app whose snippet carries \"# scaffold-signed-identity -- <why>\"; add that marker and remove the app's own mount (docs/07-auth.md, \"Signed identity\")." >&2
+    fi
+    continue
+  fi
+  if [[ $own_mount -eq 1 ]]; then
+    echo "WARNING: apps/$app/docker-compose.yml mounts $signed_key_path itself, and the renderer already mounts the gateway's key set there for this app. Remove the app's own mount." >&2
+  fi
+  g="$(app_gateway "$app")"
+  if [[ -z "$g" ]]; then
+    echo "ERROR: apps/$app verifies the gateway's signed identity (scaffold-signed-identity), but its sites belong to two gateways; give each gateway's sites an app of their own" >&2
+    signed_bad=1
+    continue
+  fi
+  if ! is_enabled "$g"; then
+    echo "ERROR: apps/$app verifies the signed identity of the gateway apps/$g (scaffold-signed-identity), but apps/$g is not enabled in docker-compose.yml" >&2
+    signed_bad=1
+    continue
+  fi
+  keys="$repo_root/apps/$g/signing-keys.pub"
+  if [[ -L "$keys" ]]; then
+    echo "ERROR: apps/$g/signing-keys.pub is a symbolic link. The key set that apps/$app verifies against must be a file committed in apps/$g/." >&2
+    signed_bad=1
+  elif [[ -d "$keys" ]]; then
+    echo "ERROR: apps/$g/signing-keys.pub is a directory, which Docker creates when a compose file mounts a file that does not exist. Remove the directory with rm -r apps/$g/signing-keys.pub, then add the gateway's public key set there (docs/07-auth.md, \"Signed identity\")." >&2
+    signed_bad=1
+  elif [[ ! -f "$keys" ]]; then
+    echo "ERROR: apps/$app verifies the signed identity of the gateway apps/$g (scaffold-signed-identity), but this repo has no apps/$g/signing-keys.pub. Generate the gateway's signing key and commit its public line in apps/$g/signing-keys.pub (docs/07-auth.md, \"Signed identity\"), or remove the marker from apps/$app's snippet." >&2
+    signed_bad=1
+  elif ! grep -Eq '^[[:space:]]*[^#[:space:]]' "$keys"; then
+    echo "ERROR: apps/$g/signing-keys.pub lists no key, so apps/$app could not verify any assertion from the gateway apps/$g. Add the gateway's public key line to the file (docs/07-auth.md, \"Signed identity\")." >&2
+    signed_bad=1
+  else
+    signed_apps+=("$app")
+    signed_gateways+=("$g")
+  fi
+done
+if [[ $signed_bad -ne 0 ]]; then
+  exit 1
+fi
+# signed_gateway_of <app>: the gateway whose key set the app verifies against.
+signed_gateway_of() {
+  local i
+  for i in "${!signed_apps[@]}"; do
+    [[ "${signed_apps[$i]}" == "$1" ]] && { printf '%s' "${signed_gateways[$i]}"; return 0; }
+  done
+  return 1
+}
+
 # --- app-roles.tsv: the manifest of every site guarded by app roles ---------
 # Rendered before anything else is written, so a refusal there leaves the
 # bundle as it was, as a refusal by the lint and the members check above does.
@@ -756,6 +850,10 @@ is_members_app() {
     printf '# An app that reads group members also shares an internal <app>_members\n'
     printf '# network with the gateway alone.\n'
   fi
+  if [[ ${#signed_apps[@]} -gt 0 ]]; then
+    printf '# An app that verifies the gateway'\''s signed identity is given that\n'
+    printf '# gateway'\''s signing-keys.pub, read-only; a missing file fails the start.\n'
+  fi
   if [[ ${#enabled_apps[@]} -eq 0 ]]; then
     printf 'services: {}\n'
   else
@@ -786,6 +884,17 @@ is_members_app() {
       printf '      - %s_proxy\n' "$app"
       if is_members_app "$app"; then
         printf '      - %s_members\n' "$app"
+      fi
+      if g="$(signed_gateway_of "$app")"; then
+        # The long syntax, so that a missing key set fails the compose up;
+        # the short syntax would have Docker create an empty directory.
+        printf '    volumes:\n'
+        printf '      - type: bind\n'
+        printf '        source: ../../apps/%s/signing-keys.pub\n' "$g"
+        printf '        target: %s\n' "$signed_key_path"
+        printf '        read_only: true\n'
+        printf '        bind:\n'
+        printf '          create_host_path: false\n'
       fi
     done
     printf 'networks:\n'

@@ -252,6 +252,30 @@ if [[ -f "$backup_sops" ]]; then
   fi
 fi
 
+# An app that verifies the gateway's signed identity is given the gateway's
+# public key set by a mount in .generated/caddy/networks.yml, which the
+# renderer writes with create_host_path false: a missing file would fail the
+# deploy's compose up. Refuse it here first, naming the gateway and the fix.
+# The key set is the gateway's own and is never written by --fix.
+nets="$ROOT_DIR/.generated/caddy/networks.yml"
+key_drift=0
+if [[ -f "$nets" ]]; then
+  while IFS=$'\t' read -r app src; do
+    [[ -n "$src" ]] || continue
+    gw="${src#apps/}"; gw="${gw%%/*}"
+    if [[ -L "$ROOT_DIR/$src" || ! -f "$ROOT_DIR/$src" ]]; then
+      note "missing: $src. apps/$app verifies the signed identity of the gateway apps/$gw, and its deploy would fail without the gateway's public key set. Commit the gateway's public key line in $src (docs/07-auth.md, \"Signed identity\"), or remove the scaffold-signed-identity marker from apps/$app's snippet and render again."; drift=1; key_drift=1
+    elif ! grep -Eq '^[[:space:]]*[^#[:space:]]' "$ROOT_DIR/$src"; then
+      note "empty: $src lists no key, so apps/$app could not verify any assertion from the gateway apps/$gw. Add the gateway's public key line (docs/07-auth.md, \"Signed identity\")."; drift=1; key_drift=1
+    fi
+  done < <(awk '
+    /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { svc = $1; sub(/:$/, "", svc) }
+    /^[[:space:]]+source:[[:space:]]+\.\.\/\.\.\/apps\/[^\/]+\/signing-keys\.pub[[:space:]]*$/ {
+      src = $2; sub(/^\.\.\/\.\.\//, "", src); print svc "\t" src
+    }' "$nets")
+  if (( key_drift )); then note "  (--fix does not write a gateway's key set; commit it by hand)"; fi
+fi
+
 if (( drift )); then
   if (( fix )); then note "fixed; review 'git diff' and commit."; exit 0; fi
   echo "check-server-files: this repo's shared files differ from the scaffold's canonical set." >&2

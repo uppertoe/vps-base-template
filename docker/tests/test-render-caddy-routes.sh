@@ -58,8 +58,14 @@
 #    own apps alone. Every refusal has a case, and on a server with one
 #    gateway each site asks auth:8080, once.
 #
-# Go is needed for part 1 (it is on every GitHub-hosted runner); the test
-# fails plainly if it is missing rather than pretending to pass.
+# 6. Signed identity. An app whose snippet carries a scaffold-signed-identity
+#    marker is given its gateway's signing-keys.pub, read-only, by a mount
+#    in networks.yml that fails a compose up when the file is missing. Every
+#    refusal has a case, and a real compose up proves the failure.
+#
+# Go is needed for part 1 and Docker for part 6 (both are on every
+# GitHub-hosted runner); the test fails plainly if either is missing rather
+# than pretending to pass.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -2106,6 +2112,162 @@ if [[ "$sites_n" -gt 0 && "$sites_n" == "$vars_n" ]] && ! grep -v -x '    vars s
   pass "one gateway: each of the $sites_n site blocks asks auth:8080, once"
 else
   fail "one gateway: $sites_n sites but $vars_n vars lines"; cat "$single" >&2
+fi
+
+# --- 6. the gateway's key set for apps that verify signed identity ------------
+# An app whose snippet carries "# scaffold-signed-identity -- <why>" is given
+# the signing-keys.pub of the gateway of its own sites, read-only at
+# /etc/vps-auth/signing-keys.pub, in the long syntax with create_host_path
+# false; an app without the marker is given nothing. With a second gateway,
+# each app is given its own gateway's key set. A missing, empty or
+# directory key set, a marker with a value, a marker on a gateway and a
+# gateway that is not enabled are refused, and an app that also mounts the
+# file itself is warned about. The compose case then proves that the rendered
+# mount fails a compose up when the file is missing, instead of Docker
+# creating a directory in its place, and gives the container the file when it
+# is present.
+signed_key_line='kid1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+# key_mount <networks.yml> <service>: the volumes of that service, one line.
+key_mount() {
+  awk -v want="  $2:" '$0 == want { f = 1; next } /^  [^ ]/ || /^[^ ]/ { f = 0 }
+    f { sub(/^[[:space:]]+/, ""); printf " %s", $0 } END { printf " " }' "$1"
+}
+signed_mount_auth=' volumes: - type: bind source: ../../apps/auth/signing-keys.pub target: /etc/vps-auth/signing-keys.pub read_only: true bind: create_host_path: false '
+members_fixture "$work/signed" yes
+sed -i.bak '1i\
+# scaffold-signed-identity -- checks Remote-Assertion on every gated request
+' "$work/signed/apps/rota/rota.caddy" && rm -f "$work/signed/apps/rota/rota.caddy.bak"
+printf '# The gateway public key set.\n%s\n' "$signed_key_line" > "$work/signed/apps/auth/signing-keys.pub"
+if bash "$renderer" "$work/signed" "$work/signed-out" >/dev/null 2>"$work/signed.err"; then
+  nets="$work/signed-out/networks.yml"
+  if [[ "$(key_mount "$nets" rota)" == " networks: - rota_proxy$signed_mount_auth" ]] \
+     && ! grep -q signing-keys <<<"$(key_mount "$nets" cases)" \
+     && ! grep -q signing-keys <<<"$(key_mount "$nets" auth)" \
+     && [[ "$(grep -c 'source: ' "$nets")" == 1 ]]; then
+    pass "signed identity: the marked app is given apps/auth's key set read-only, in the long syntax; the others are given nothing"
+  else
+    fail "signed identity: the mount is not as expected:"; cat "$nets" >&2
+  fi
+  if [[ -s "$work/signed.err" ]]; then
+    fail "signed identity: the renderer warned on a clean fixture: $(cat "$work/signed.err")"
+  else
+    pass "signed identity: a clean fixture renders without a warning"
+  fi
+else
+  fail "renderer refused the signed-identity fixture: $(cat "$work/signed.err")"
+fi
+
+# A second gateway: each marked app is given its own gateway's key set.
+gw_fixture "$work/gw-signed"
+for a in pstonn markbot; do
+  sed -i.bak '1i\
+# scaffold-signed-identity -- checks Remote-Assertion
+' "$work/gw-signed/apps/$a/$a.caddy" && rm -f "$work/gw-signed/apps/$a/$a.caddy.bak"
+done
+printf '%s\n' "$signed_key_line" > "$work/gw-signed/apps/auth/signing-keys.pub"
+printf '%s\n' "$signed_key_line" > "$work/gw-signed/apps/auth-markbot/signing-keys.pub"
+if bash "$renderer" "$work/gw-signed" "$work/gw-signed-out" >/dev/null 2>"$work/gw-signed.err"; then
+  nets="$work/gw-signed-out/networks.yml"
+  if grep -q 'source: ../../apps/auth/signing-keys.pub' <<<"$(key_mount "$nets" pstonn)" \
+     && grep -q 'source: ../../apps/auth-markbot/signing-keys.pub' <<<"$(key_mount "$nets" markbot)" \
+     && ! grep -q 'signing-keys' <<<"$(key_mount "$nets" auth-markbot)"; then
+    pass "signed identity: with a second gateway, each app is given the key set of its own gateway"
+  else
+    fail "signed identity: the second gateway's mounts are not as expected:"; cat "$nets" >&2
+  fi
+else
+  fail "renderer refused the two-gateway signed fixture: $(cat "$work/gw-signed.err")"
+fi
+
+# signed_refused <name> <grep pattern> <command editing the fixture at $root>
+signed_refused() {
+  local name="$1" want="$2" root="$work/signed-$1" rc=0
+  rm -rf "$root"
+  cp -R "$work/gw-signed" "$root"
+  eval "$3"
+  bash "$renderer" "$root" "$root-out" >/dev/null 2>"$root.err" || rc=$?
+  if [[ $rc -ne 0 ]] && grep -qF -- "$want" "$root.err"; then
+    pass "signed identity: $name is refused"
+  else
+    fail "signed identity: $name should be refused with '$want'; rc=$rc stderr:"; cat "$root.err" >&2
+  fi
+}
+# Each edit is run by eval inside signed_refused, against that case's $root.
+# shellcheck disable=SC2016
+{
+signed_refused missing-key-file 'apps/markbot verifies the signed identity of the gateway apps/auth-markbot (scaffold-signed-identity), but this repo has no apps/auth-markbot/signing-keys.pub' \
+  'rm "$root/apps/auth-markbot/signing-keys.pub"'
+signed_refused empty-key-file 'apps/auth/signing-keys.pub lists no key' \
+  'printf "# no key yet\n\n" > "$root/apps/auth/signing-keys.pub"'
+signed_refused key-file-is-a-directory 'apps/auth/signing-keys.pub is a directory' \
+  'rm "$root/apps/auth/signing-keys.pub"; mkdir "$root/apps/auth/signing-keys.pub"'
+signed_refused marker-with-a-value 'the scaffold-signed-identity marker takes no value' \
+  'sed -i.bak "s/^# scaffold-signed-identity --.*/# scaffold-signed-identity: auth/" "$root/apps/pstonn/pstonn.caddy"'
+signed_refused marker-on-a-gateway 'apps/auth-markbot is a gateway' \
+  'sed -i.bak "1i\\
+# scaffold-signed-identity -- the gateway itself
+" "$root/apps/auth-markbot/auth-markbot.caddy"'
+signed_refused gateway-not-enabled 'but apps/auth-markbot is not enabled' \
+  'sed -i.bak "/auth-markbot/d" "$root/docker-compose.yml"; sed -i.bak "/scaffold-members/d" "$root/apps/markbot/markbot.caddy"; printf "# scaffold-signed-identity -- checks Remote-Assertion\n# scaffold-lint: public -- the student pages\nmark-bot.org {\n\treverse_proxy markbot:8000 {\n\t\timport strip_public\n\t}\n}\n" > "$root/apps/markbot/markbot.caddy"'
+}
+
+# An app that mounts the key set itself is warned about, and still renders.
+rm -rf "$work/signed-own"; cp -R "$work/gw-signed" "$work/signed-own"
+printf '    volumes:\n      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro\n' >> "$work/signed-own/apps/pstonn/docker-compose.yml"
+printf 'services:\n  other:\n    image: example/other\n    volumes:\n      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro\n' > "$work/signed-own/apps/other.yml"
+if bash "$renderer" "$work/signed-own" "$work/signed-own-out" >/dev/null 2>"$work/signed-own.err" \
+   && grep -qF 'WARNING: apps/pstonn/docker-compose.yml mounts /etc/vps-auth/signing-keys.pub itself, and the renderer already mounts' "$work/signed-own.err"; then
+  pass "signed identity: an app that also mounts the key set itself is warned about and still renders"
+else
+  fail "signed identity: no warning for an app's own mount: $(cat "$work/signed-own.err")"
+fi
+
+# The compose case. The rendered networks.yml is included as a server repo
+# includes it, and the app runs the pinned Caddy image from caddy.base.yml.
+# Docker is needed (it is on every GitHub-hosted runner); the test fails
+# plainly if it is missing rather than pretending to pass.
+if ! docker info >/dev/null 2>&1; then
+  fail "signed identity: the compose case needs a running Docker"
+else
+  caddy_image="$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(caddy:[^[:space:]]*@sha256:[0-9a-f]*\).*/\1/p' "$docker_dir/caddy.base.yml" | sed -n 1p)"
+  croot="$work/signed-compose"
+  mkdir -p "$croot/apps/auth" "$croot/apps/rota"
+  printf 'include:\n  - base.yml\n  - .generated/caddy/networks.yml\n  - apps/auth/docker-compose.yml\n  - apps/rota/docker-compose.yml\n' > "$croot/docker-compose.yml"
+  printf 'services:\n  caddy:\n    image: %s\n    command: ["true"]\n' "$caddy_image" > "$croot/base.yml"
+  printf 'services:\n  auth:\n    image: %s\n    command: ["true"]\n' "$caddy_image" > "$croot/apps/auth/docker-compose.yml"
+  printf 'services:\n  rota:\n    image: %s\n    command: ["cat", "/etc/vps-auth/signing-keys.pub"]\n' "$caddy_image" > "$croot/apps/rota/docker-compose.yml"
+  for a in auth rota; do
+    # shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+    printf '# scaffold-lint: public -- a test fixture\n%s.{$DOMAIN} {\n\treverse_proxy %s:8080 {\n\t\timport strip_public\n\t}\n}\n' "$a" "$a" > "$croot/apps/$a/$a.caddy"
+  done
+  sed -i.bak '1i\
+# scaffold-signed-identity -- checks Remote-Assertion
+' "$croot/apps/rota/rota.caddy" && rm -f "$croot/apps/rota/rota.caddy.bak"
+  printf '%s\n' "$signed_key_line" > "$croot/apps/auth/signing-keys.pub"
+  project="keymount-test-$$"
+  if ! bash "$renderer" "$croot" >/dev/null 2>"$croot.err"; then
+    fail "signed identity: the compose fixture did not render: $(cat "$croot.err")"
+  else
+    if got="$(cd "$croot" && docker compose -p "$project" run --rm --no-deps rota 2>"$croot.run.err")" \
+       && [[ "$(printf '%s' "$got" | tr -d '\r')" == "$signed_key_line" ]]; then
+      pass "signed identity: compose gives the app the gateway's key set"
+    else
+      fail "signed identity: the app did not read the key set (got '$got'): $(cat "$croot.run.err")"
+    fi
+    # The key set goes missing after the render, as a deleted file would.
+    rm "$croot/apps/auth/signing-keys.pub"
+    if (cd "$croot" && docker compose -p "$project" up --no-deps --no-start rota >/dev/null 2>"$croot.up.err" \
+        && docker compose -p "$project" start rota >/dev/null 2>>"$croot.up.err"); then
+      fail "signed identity: compose started the app without the key set"
+    elif [[ -e "$croot/apps/auth/signing-keys.pub" ]]; then
+      fail "signed identity: Docker created apps/auth/signing-keys.pub ($(file -b "$croot/apps/auth/signing-keys.pub" 2>/dev/null || echo present)) instead of failing"
+    elif grep -q 'does not exist' "$croot.up.err"; then
+      pass "signed identity: without the key set, compose fails and creates no directory in its place"
+    else
+      fail "signed identity: compose failed for another reason: $(cat "$croot.up.err")"
+    fi
+    (cd "$croot" && docker compose -p "$project" down --remove-orphans >/dev/null 2>&1) || true
+  fi
 fi
 
 # Every site serves fingerprinted and ?v= static assets as immutable, so a

@@ -33,6 +33,51 @@
     - backup_require_sops_set | bool
     - not backup_sops_set.stat.exists
 
+# A drill box, or a rebuild before DNS is cut over to it, holds production's
+# restic configuration; its timers would back up to production's repository
+# and prune it. backup_timers_enabled false, or the box-local drill marker,
+# keeps every backup timer installed but disabled and stopped (docs/09).
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: backup_drill_marker
+
+- name: Decide whether the backup timers run
+  ansible.builtin.set_fact:
+    backup_timers_run: >-
+      {{ (backup_timers_enabled | bool)
+         and not ((vps_drill_box | bool) if vps_drill_box is defined else backup_drill_marker.stat.exists) }}
+
+# The record that the timers are off on purpose: vps-conformance
+# (ansible/host-expectations.tsv) and the smoke test read it, so a drill box
+# reports its timers as switched off rather than failing.
+- name: Create the vps-scaffold config directory for the timers-off record
+  ansible.builtin.file:
+    path: /etc/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when: not (backup_timers_run | bool)
+
+- name: Record that the backup timers are off on purpose
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/backup-timers-off
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Written by the backup role: backup_timers_enabled is false, or this
+      # is a drill box (/etc/vps-scaffold/drill-box). Every backup timer is
+      # installed, disabled and stopped (docs/09).
+  when: not (backup_timers_run | bool)
+
+- name: Remove the timers-off record when the backup timers run
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/backup-timers-off
+    state: absent
+  when: backup_timers_run | bool
+
 # ---------------------------------------------------------------------------
 # System dependencies
 # ---------------------------------------------------------------------------
@@ -256,14 +301,12 @@
     mode: "0644"
   notify: Reload systemd
 
-- name: Enable and start backup timer
+- name: Enable and start backup.timer, or disable and stop it on a drill box
   ansible.builtin.systemd:
     name: backup.timer
-    enabled: true
-    state: started
+    enabled: "{{ backup_timers_run }}"
+    state: "{{ 'started' if backup_timers_run else 'stopped' }}"
     daemon_reload: true
-  tags:
-    - molecule-notest
 
 - name: Install backup-verify.service
   ansible.builtin.copy:
@@ -283,14 +326,12 @@
     mode: "0644"
   notify: Reload systemd
 
-- name: Enable and start backup verify timer
+- name: Enable and start backup-verify.timer, or disable and stop it on a drill box
   ansible.builtin.systemd:
     name: backup-verify.timer
-    enabled: true
-    state: started
+    enabled: "{{ backup_timers_run }}"
+    state: "{{ 'started' if backup_timers_run else 'stopped' }}"
     daemon_reload: true
-  tags:
-    - molecule-notest
 
 # A backup that silently stops (a timer that no longer fires, a run that
 # hangs) raises no failure of its own; this hourly check notices it
@@ -334,14 +375,12 @@
     label: "{{ item.name }}"
   notify: Reload systemd
 
-- name: Enable the backup freshness timer
+- name: Enable the backup freshness timer, or disable and stop it on a drill box
   ansible.builtin.systemd:
     name: backup-freshness.timer
-    enabled: true
-    state: started
+    enabled: "{{ backup_timers_run }}"
+    state: "{{ 'started' if backup_timers_run else 'stopped' }}"
     daemon_reload: true
-  tags:
-    - molecule-notest
 
 - name: Install restore-drill.service
   ansible.builtin.copy:
@@ -369,18 +408,16 @@
     daemon_reload: true
   when:
     - backup_restore_drill_enabled | bool
+    - backup_timers_run | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
 
-- name: Disable restore drill timer when turned off
+- name: Disable restore drill timer when turned off or on a drill box
   ansible.builtin.systemd:
     name: restore-drill.timer
     enabled: false
     state: stopped
   when:
-    - not (backup_restore_drill_enabled | bool)
-    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - not (backup_restore_drill_enabled | bool) or not (backup_timers_run | bool)
   failed_when: false
-  tags:
-    - molecule-notest

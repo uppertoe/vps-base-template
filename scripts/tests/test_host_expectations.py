@@ -60,6 +60,23 @@ class Table(unittest.TestCase):
         self.assertTrue(conf.holds("release-tree", None, True))
         self.assertTrue(conf.holds("always", None, False))
 
+    def test_backup_timers_stand_down_on_a_drill_box(self):
+        # backup_timers_enabled=false or the drill-box marker makes the backup
+        # role write /etc/vps-scaffold/backup-timers-off; the four backup
+        # timers are then not expected to run (docs/09).
+        import tempfile
+        rows, _ = conf.load_table(TABLE)
+        backup = {r["timer"]: r for r in rows if r["timer"] in
+                  ("backup.timer", "backup-freshness.timer", "backup-verify.timer", "restore-drill.timer")}
+        self.assertEqual(len(backup), 4)
+        with tempfile.TemporaryDirectory() as d:
+            for name, r in backup.items():
+                when = r["when"] if isinstance(r["when"], str) else "&".join(r["when"])
+                self.assertIn("!file:/etc/vps-scaffold/backup-timers-off", when, name)
+            self.assertTrue(conf.holds("file:" + d, {}, False))
+            self.assertFalse(conf.holds("!file:" + d, {}, False))
+            self.assertTrue(conf.holds("!file:" + d + "/absent", {}, False))
+
     def test_bad_rows_are_refused(self):
         import tempfile
         for line in ("x.timer always", "x.timer sometimes 2h", "x.timer always 2 weeks", "exempt x.timer"):

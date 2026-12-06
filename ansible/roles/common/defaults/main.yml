@@ -108,3 +108,11 @@ common_packages:
   - htop
   - vim
   - ufw
+
+# vps_drill_box (inventory host variable, deliberately not defined here):
+#   true   the site play writes /etc/vps-scaffold/drill-box, and while that
+#          file exists the backup timers stay off and containers have no
+#          internet egress (docs/09, "Drills and rebuilds before cutover");
+#   false  the site play removes the file;
+#   unset  the file is left as it is, which is what the nightly
+#          vps-host-apply sees on a drill box built from production's repo.

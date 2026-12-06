@@ -8,7 +8,8 @@
 # network and no server. --dry-run must report every failed gate at once and
 # still preview every stage; the ssh alias check must notice a missing entry;
 # the DNS check must refuse a host that answers with another address; a
-# dead-man URL on an IP address is recognised. Needs sops and age-keygen.
+# dead-man URL on an IP address is recognised; restore.sh reads only the SOPS
+# recovery set and refuses a retired bundle. Needs sops and age-keygen.
 # ok and bad always succeed, so 'test && ok || bad' cannot run both.
 # shellcheck disable=SC2015
 set -euo pipefail
@@ -77,6 +78,27 @@ rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/setup.sh" signing 2>&1 </dev/null)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"a person at a terminal"* ]] && ok_ "setup.sh signing refuses to run without a person at the terminal" || bad "setup.sh signing refuses to run without a person at the terminal"
 [[ "$(git -C "$repo" config --get commit.gpgsign)" == false ]] && ok_ "a refused signing run changes no git settings" || bad "a refused signing run changes no git settings"
+
+# --- restore.sh: the SOPS recovery set is the only source
+rc=0
+out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --dry-run 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"needs ansible/inventory.yml"* ]] && ok_ "restore.sh refuses a repo with no recovery set" || bad "restore.sh refuses a repo with no recovery set (rc $rc): $out"
+rc=0
+out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --dry-run old-bundle.tar.gz.enc 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"recovery bundle"* && "$out" != *"passphrase"* ]] && ok_ "restore.sh refuses a bundle argument and says the bundle is retired" || bad "restore.sh refuses a bundle argument (rc $rc): $out"
+rc=0
+out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --list old-bundle.tar.gz.enc 2>&1)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"retired"* ]] && ok_ "restore.sh --list says the bundle is retired" || bad "restore.sh --list says the bundle is retired (rc $rc): $out"
+cp "$here/ansible/inventory/inventory.example.yml" "$repo/ansible/inventory.yml"
+: > "$work/age-key.txt"
+for args in "--dry-run --from-sops 192.0.2.20" "--dry-run 192.0.2.20"; do
+  rc=0
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" $args 2>&1)" || rc=$?
+  [[ "$out" == *"recovery set: SOPS"* && "$out" == *"would build ansible/hosts from ansible/inventory.yml"* && "$out" == *"2/10 Retarget"* ]] \
+    && ok_ "restore.sh $args previews the SOPS recovery set" || bad "restore.sh $args previews the SOPS recovery set (rc $rc): $out"
+done
+rm -f "$repo/ansible/inventory.yml"
 
 # --- the library checks on their own
 # shellcheck source=/dev/null

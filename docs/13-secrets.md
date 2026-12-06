@@ -231,9 +231,9 @@ CI check accepts exactly that document, with age as its only key source.
    - move the inventory (`ansible/hosts`) into `secrets/recovery.sops` and
      the restic configuration into `secrets/backup/` (Decision 2); the
      recovery bundle and its smoke-test check then retire themselves
-     (done 2026-11-03: the smoke test, `provision.sh`,
-     `make-recovery-bundle.sh` and `restore.sh --from-sops` all recognise a
-     repo that carries `secrets/recovery.sops`);
+     (done 2026-11-03; the bundle script, `restore.sh`'s bundle mode and the
+     smoke test's bundle check were removed from the scaffold on
+     2026-12-06);
    - retire the env-files backup once the drill has passed.
 
 **Decision 2 (made 2026-11-02, layout settled 2026-11-03): the restic

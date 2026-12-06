@@ -43,9 +43,8 @@ the bootstrap play as root once to create the deploy and admin accounts,
 then the full hardening play, sets up the backup and log buckets, places the
 repository and its settings, installs the backup configuration, deploys the
 stack, wires the alerts and the outside monitor, and finishes with a strict
-smoke test. It asks for at most two things: the provider's root password on
-the first run, and, on a server without SOPS, the passphrase for the
-recovery bundle. Creating the machine and pointing the DNS at it are left
+smoke test. It asks for one thing: the provider's root password on the
+first run. Creating the machine and pointing the DNS at it are left
 to a person.
 
 A new server is brought up in the simpler access model. Once it serves and

@@ -7,26 +7,23 @@
 # restic -> deploy -> restore data. Resumable: re-run the same command after a
 # mid-way failure; completed stages skip.
 #
-# Two sources for the recovery set (docs/09, docs/13):
-#   --from-sops   the repo keeps it in SOPS: the tracked ansible/inventory.yml
-#                 with secrets/host/ (or, on an older repo, secrets/recovery.sops)
-#                 and secrets/backup/ (restic). Needs sops and the owner or
-#                 recovery age key in SOPS_AGE_KEY_FILE. After the box is
-#                 hardened, the secrets are re-keyed to its new server key and
-#                 that commit must reach main before the deploy stage.
-#   <bundle.enc>  the older encrypted tarball from make-recovery-bundle.sh.
+# The recovery set is in the repo, in SOPS (docs/09, docs/13): the tracked
+# ansible/inventory.yml with secrets/host/ (or, on an older repo,
+# secrets/recovery.sops) and secrets/backup/ (restic). Needs sops and the
+# owner or recovery age key in SOPS_AGE_KEY_FILE. After the box is hardened,
+# the secrets are re-keyed to its new server key and that commit must reach
+# main before the deploy stage. The older encrypted recovery bundle is retired
+# (2026-12-06); every server keeps its recovery set in SOPS.
 #
-# Prompts: the bundle passphrase (bundle mode, stage 1) and the root credential
-# (bootstrap, stage 3; --ask-pass).
+# Prompt: the root credential (bootstrap, stage 3; --ask-pass).
 #
 # Manual bookend: cut DNS over to the new IP (stage 9 prints the instruction).
 #
 # Usage:
-#   scripts/restore.sh [--dry-run] [--force-data] --from-sops <new-ip>
-#   scripts/restore.sh [--dry-run] [--force-data] <recovery-bundle.enc> <new-ip>
-#     --list        list the bundle contents and exit (no decrypt to disk)
+#   scripts/restore.sh [--dry-run] [--force-data] [--from-sops] <new-ip>
 #     --dry-run     print what would run; mutate nothing
 #     --force-data  re-run the data restore even if already done this rebuild
+#     --from-sops   accepted for older instructions; SOPS is the only source
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,37 +34,24 @@ cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
 
-DRY_RUN=0 FORCE_DATA=0 LIST_ONLY=0 FROM_SOPS=0
-BUNDLE="" NEW_IP=""
+DRY_RUN=0 FORCE_DATA=0
+NEW_IP=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;
     --force-data) FORCE_DATA=1 ;;
-    --list) LIST_ONLY=1 ;;
-    --from-sops) FROM_SOPS=1 ;;
+    --from-sops) ;;
+    --list) die "--list read a recovery bundle, which is retired; the recovery set is in secrets/ (scaffold/docs/09-recovery.md)" ;;
     --*) die "unknown option: $1 (see --help)" ;;
-    *) if [[ "$FROM_SOPS" == "1" && -z "$NEW_IP" ]]; then NEW_IP="$1"; elif [[ -z "$BUNDLE" ]]; then BUNDLE="$1"; elif [[ -z "$NEW_IP" ]]; then NEW_IP="$1"; else die "unexpected arg: $1"; fi ;;
+    *) if [[ -z "$NEW_IP" ]]; then NEW_IP="$1"; else die "unexpected arg: $1 (restore.sh takes only the new box IP; the recovery bundle is retired, see scaffold/docs/09-recovery.md)"; fi ;;
   esac
   shift
 done
 export DRY_RUN
 
-DEC_OPTS=(enc -d -aes-256-cbc -pbkdf2 -iter 600000)
-
-if [[ "$LIST_ONLY" == "1" ]]; then
-  [[ -f "$BUNDLE" ]] || die "bundle not found: $BUNDLE"
-  openssl "${DEC_OPTS[@]}" -in "$BUNDLE" | tar -tz
-  exit 0
-fi
-
-if [[ "$FROM_SOPS" == "1" ]]; then
-  [[ -z "$BUNDLE" ]] || die "--from-sops takes only the new box IP, not a bundle"
-  [[ -f secrets/recovery.sops || -f ansible/inventory.yml ]] || die "--from-sops needs ansible/inventory.yml (with secrets/host/) or secrets/recovery.sops in this repo"
-else
-  [[ -f "$BUNDLE" ]] || die "recovery bundle not found: $BUNDLE"
-fi
-[[ "$NEW_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the last arg must be the new box IP (got: '${NEW_IP:-}')"
+[[ "$NEW_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the argument must be the new box IP (got: '${NEW_IP:-}'); a recovery bundle is no longer read (scaffold/docs/09-recovery.md)"
+[[ -f secrets/recovery.sops || -f ansible/inventory.yml ]] || die "restore.sh needs ansible/inventory.yml (with secrets/host/) or secrets/recovery.sops in this repo"
 
 on_exit() {
   local rc=$?
@@ -80,37 +64,25 @@ trap on_exit EXIT
 # --- 0/10 preflight --------------------------------------------------------
 stage "0/10 Preflight"
 require_repo_root
-require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl tar
-if [[ "$FROM_SOPS" == "1" ]]; then
-  require_cmd sops base64
-  [[ -f "${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}" ]] \
-    || die "no age key at ${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}; put the owner or recovery key there (or set SOPS_AGE_KEY_FILE)"
-fi
+require_cmd ansible-playbook ansible-galaxy ssh scp git python3 tar sops base64
+[[ -f "${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}" ]] \
+  || die "no age key at ${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}; put the owner or recovery key there (or set SOPS_AGE_KEY_FILE)"
 ensure_galaxy
-if [[ "$FROM_SOPS" == "1" ]]; then ok "recovery set: SOPS (secrets/)  ->  new box: $NEW_IP"; else ok "bundle: $BUNDLE  ->  new box: $NEW_IP"; fi
+ok "recovery set: SOPS (secrets/)  ->  new box: $NEW_IP"
 
-# --- 1/10 the recovery set (prompt #1 in bundle mode) ----------------------
+# --- 1/10 the recovery set -------------------------------------------------
 stage "1/10 Recover the inventory and restic configuration"
 if [[ -f .restore-decrypted ]]; then
   skip "recovery set already placed this rebuild (.restore-decrypted)"
 elif [[ "$DRY_RUN" == "1" ]]; then
-  if [[ "$FROM_SOPS" == "1" ]]; then
-    if [[ -f ansible/inventory.yml ]]; then
-      info "[dry-run] would build ansible/hosts from ansible/inventory.yml and secrets/host/vars.env.sops (rebuild settings), and decrypt secrets/backup/*.sops into backup/"
-    else
-      info "[dry-run] would decrypt secrets/recovery.sops into ansible/hosts and secrets/backup/*.sops into backup/"
-    fi
+  if [[ -f ansible/inventory.yml ]]; then
+    info "[dry-run] would build ansible/hosts from ansible/inventory.yml and secrets/host/vars.env.sops (rebuild settings), and decrypt secrets/backup/*.sops into backup/"
   else
-    info "[dry-run] would decrypt $BUNDLE (passphrase prompt) and lay secrets over the checkout"
+    info "[dry-run] would decrypt secrets/recovery.sops into ansible/hosts and secrets/backup/*.sops into backup/"
   fi
-elif [[ "$FROM_SOPS" == "1" ]]; then
+else
   recovery_set_from_sops
   : > .restore-decrypted
-else
-  info "decrypting — you will be prompted for the bundle passphrase..."
-  openssl "${DEC_OPTS[@]}" -in "$BUNDLE" | tar -xzv
-  : > .restore-decrypted
-  ok "restored ansible/hosts, .env, apps/*/.env, backup/* over the checkout"
 fi
 
 # --- 2/10 point inventory at the new IP -----------------------------------
@@ -167,22 +139,18 @@ else
   ensure_deploy_key "$clone_url"
   run_box "git clone --recurse-submodules $clone_url /opt/deploy"
 fi
-if [[ "$FROM_SOPS" == "1" ]]; then
-  # The box renders its own env files from secrets/ at deploy, once they are
-  # encrypted to its new server key; that commit has to be on main first.
-  if [[ "$DRY_RUN" == "1" ]]; then
-    info "[dry-run] would re-key secrets/ to the new server key, commit, and wait for that commit on main"
-  else
-    rekey_secrets_to_box
-    if ! secrets_on_main "$SERVER_AGE_PUB"; then
-      warn "the re-key commit is not on main yet. Push it (a PR if main is protected), merge, then re-run this same command; the stages so far skip."
-      warn "  git push origin HEAD:restore/rekey-$NEW_IP"
-      exit 2
-    fi
-    ok "the re-key commit is on main; the deploy stage can render on the box"
-  fi
+# The box renders its own env files from secrets/ at deploy, once they are
+# encrypted to its new server key; that commit has to be on main first.
+if [[ "$DRY_RUN" == "1" ]]; then
+  info "[dry-run] would re-key secrets/ to the new server key, commit, and wait for that commit on main"
 else
-  install_all_secrets_remote
+  rekey_secrets_to_box
+  if ! secrets_on_main "$SERVER_AGE_PUB"; then
+    warn "the re-key commit is not on main yet. Push it (a PR if main is protected), merge, then re-run this same command; the stages so far skip."
+    warn "  git push origin HEAD:restore/rekey-$NEW_IP"
+    exit 2
+  fi
+  ok "the re-key commit is on main; the deploy stage can render on the box"
 fi
 
 # --- 6/10 backups (restic) -------------------------------------------------

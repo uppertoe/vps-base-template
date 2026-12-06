@@ -10,7 +10,7 @@ carries a tooling fix to every server; nothing is patched per repo.
 
 | In the scaffold | In each server repo |
 |---|---|
-| `scripts/server/*.sh`, `*.py`, `lib/` : the checks and operator scripts (image pins, template consistency, compose smoke test, forward-auth test, digest freshness, update pipeline, recovery bundle for servers without SOPS, setup, provision, restore, `set-app-secret.sh` for one SOPS setting, the AWS setup helpers) | `scripts/<same name>` : a five-line shim that sets `SERVER_ROOT` and runs the scaffold's copy, so `bash scripts/check-image-pins.sh` works unchanged |
+| `scripts/server/*.sh`, `*.py`, `lib/` : the checks and operator scripts (image pins, template consistency, compose smoke test, forward-auth test, digest freshness, update pipeline, setup, provision, restore, `set-app-secret.sh` for one SOPS setting, the AWS setup helpers) | `scripts/<same name>` : a five-line shim that sets `SERVER_ROOT` and runs the scaffold's copy, so `bash scripts/check-image-pins.sh` works unchanged |
 | `.github/workflows/server-ci.yml`, `server-container-security.yml`, `server-secret-scan.yml` : reusable workflows holding the jobs | `.github/workflows/ci.yml`, `container-security.yml`, `secret-scan.yml` : the triggers only, each calling the scaffold's workflow at the commit the submodule is at |
 | `server-files/` : the canonical copy of every server-side file above, plus `deploy-ping.yml`, `renovate-automerge.yml`, `digest-freshness.yml`, `maintenance-day.yml`, the optional `codeql.yml`, `scorecard.yml` and `update-pipeline-freshness.yml`, `ansible.cfg`, `Caddyfile.local`, `docker-compose.override.yml.example`, and the `.gitignore` block | the same files, byte for byte |
 | `server-files/MANIFEST` : which files, and how closely each must match | `.scaffold-server.yml` : this server's choices |
@@ -39,8 +39,8 @@ own) and `retired` (a file the scaffold used to ship: it must be absent, and
 
 Three things the check holds that `--fix` cannot write, because they are the
 server's own text. The `.gitignore` must still ignore the secret paths the
-canonical block exists for (`.env`, an app's `.env`, `backup/config.env`, a
-recovery bundle, the compose override, `ansible/hosts`) once the server's own
+canonical block exists for (`.env`, an app's `.env`, `backup/config.env`, an
+old recovery bundle, the compose override, `ansible/hosts`) once the server's own
 lines below the block have been read; a later `!.env` is reported and must be
 removed by hand. A workflow under `.github/workflows/` that the manifest does
 not name is listed, with any write permission it asks for, and is refused if

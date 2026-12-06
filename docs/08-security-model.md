@@ -217,7 +217,8 @@ events here:
   gate is in force on prod-rch-vps and the MCH server; on those hosts the
   docker-group and `sudo_require_authentication` exceptions no longer apply
   to the deploy account. Secrets are SOPS files rendered at deploy on both,
-  and the recovery bundle is retired there.
+  and the recovery bundle is retired there (and from the scaffold on
+  2026-12-06).
 - **2026-07-03** — AIDE exceptions narrowed (blanket `/var/lib` removed),
   pre-re-baseline recording added, deploy root-equivalence closure
   (`deploy_restricted_mode`) implemented; restricted posture proven by

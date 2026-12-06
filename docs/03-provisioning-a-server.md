@@ -483,8 +483,9 @@ from the inventory.
 
 Renovate bumps the `scaffold` pointer in the server repo and the automatic
 deploy ships the compose and Caddy parts; the host layer (roles, timers,
-scripts) changes only when you run a site play, and the "Host play due"
-alert says when one is waiting. The runbook is
+scripts) changes on a site play, which a release-tree server runs itself
+each night unless an upgrade note needs a person; the "Host play due" alert
+says when a person is needed. The runbook is
 [12-applying-scaffold-updates.md](12-applying-scaffold-updates.md); the
 **per-change operator actions** live in [../UPGRADING.md](../UPGRADING.md) —
 read every entry newer than your current pointer before re-running the site

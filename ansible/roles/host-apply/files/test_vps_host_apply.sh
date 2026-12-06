@@ -179,6 +179,7 @@ journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -q
 # 1. A classified-yes change: check run, real run, records both commits.
 reset; release_for "$c2" "$r2"; applied "$c1" "$r1"
 [[ "$($HA --status)" == *"apply the host layer itself in the test window"* ]] && ok || bad "status before an automatic apply: $($HA --status)"
+[[ "$($HA --plan)" == auto ]] && ok || bad "plan before an automatic apply: $($HA --plan)"
 run
 [[ "$(cat /var/lib/vps-site-applied)" == "$c2" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && ok || bad "the applied commits were not recorded"
 [[ "$(plays)" -eq 2 ]] && grep -q -- '--check' "$PLAYLOG" && ok || bad "expected a check run and a real run"
@@ -193,6 +194,7 @@ ls /var/lib/vps-host-apply/logs/*-run.log >/dev/null 2>&1 && [[ "$(stat -c %a /v
 # 2. Nothing to do: quiet.
 reset; run
 [[ ! -s "$NOTES" && ! -s "$PLAYLOG" ]] && ok || bad "a current host should be quiet"
+[[ "$($HA --plan)" == current ]] && ok || bad "plan on a current host: $($HA --plan)"
 
 # 3. An Auto-apply: no entry: one alert naming the action, no play, no repeat.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"
@@ -204,6 +206,7 @@ grep -q "Host play needs you" "$NOTES" && grep -q "rotate the widget key" "$NOTE
 # 4. A host-layer change with no new note needs a person.
 reset; release_for "$c4" "$r2"; applied "$c3" "$r2"
 [[ "$($HA --status)" == *"no new upgrade note"* ]] && ok || bad "a silent host change should need a person: $($HA --status)"
+[[ "$($HA --plan)" == person ]] && ok || bad "plan for a silent host change: $($HA --plan)"
 
 # 5. A listed path (SSH) needs a person whatever the notes say.
 reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
@@ -217,6 +220,7 @@ run --notes-done
 
 # 7. A hold stops even a --notes-done run.
 reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/host-auto-apply.hold
+[[ "$($HA --plan)" == held ]] && ok || bad "plan while held: $($HA --plan)"
 run --notes-done
 [[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran despite the hold"
 
@@ -253,6 +257,7 @@ reset; release_for "$c1" "$r2"; applied "$c2" "$r2"
 [[ "$($HA --status)" == *"does not descend"* ]] && ok || bad "a rollback should need a person: $($HA --status)"
 rm -f /opt/deploy; mkdir -p /opt/deploy
 [[ "$($HA --status)" == *"checkout"* ]] && ok || bad "a checkout server should need a person"
+[[ "$($HA --plan)" == person ]] && ok || bad "plan on a checkout server: $($HA --plan)"
 rmdir /opt/deploy
 
 echo "vps-host-apply tests: $pass passed, $fail failed"

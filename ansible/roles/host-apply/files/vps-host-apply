@@ -7,6 +7,11 @@
 #
 #   vps-host-apply              apply if it may, else say why (the timer's run)
 #   vps-host-apply --status     print one sentence on what will happen, and exit
+#   vps-host-apply --plan       print one word, and exit: current (nothing to
+#                               apply), auto (this server applies it itself),
+#                               or person, disabled, held, failed (a person
+#                               is needed). vps-deploy and the weekly drift
+#                               check alert only when it is not auto/current.
 #   vps-host-apply --retry      run again on a scaffold whose apply gave up
 #   vps-host-apply --notes-done run although a person was asked to act first,
 #                               once that person has done so
@@ -77,9 +82,10 @@ mode=run; retry=0; notes_done=0
 for a in "$@"; do
   case "$a" in
     --status) mode=status ;;
+    --plan) mode=plan ;;
     --retry) retry=1 ;;
     --notes-done) notes_done=1 ;;
-    *) echo "usage: vps-host-apply [--status | --retry | --notes-done]" >&2; exit 2 ;;
+    *) echo "usage: vps-host-apply [--status | --plan | --retry | --notes-done]" >&2; exit 2 ;;
   esac
 done
 [[ "$(id -u)" -eq 0 ]] || { echo "vps-host-apply: must run as root" >&2; exit 1; }
@@ -148,12 +154,13 @@ fi
 
 if [[ -n "$deployed" && "$applied" == "$deployed" ]]; then
   [[ "$mode" == status ]] && echo "The host layer matches the deployed scaffold (${deployed:0:7})."
+  [[ "$mode" == plan ]] && echo current
   exit 0
 fi
 
 # The runtime directory (RuntimeDirectory=vps-host-apply, root 0700, removed
-# by systemd when the service stops) holds the secret variables; --status,
-# run from a shell, uses a private directory of its own.
+# by systemd when the service stops) holds the secret variables; --status and
+# --plan, run from a shell, use a private directory of their own.
 token=""
 if [[ -n "${RUNTIME_DIRECTORY:-}" ]]; then
   workdir="$RUNTIME_DIRECTORY/work"
@@ -222,6 +229,10 @@ if [[ -z "$plan" ]]; then
   fi
 fi
 
+if [[ "$mode" == plan ]]; then
+  echo "$plan"
+  exit 0
+fi
 if [[ "$mode" == status ]]; then
   case "$plan" in
     auto) echo "This server will apply the host layer itself in $WINDOW." ;;

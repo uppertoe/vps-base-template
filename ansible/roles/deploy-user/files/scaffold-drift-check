@@ -26,12 +26,23 @@ next_step() {
 if [[ -L /opt/deploy ]]; then
   # Release tree (docs/15-release-tree.md): the scaffold commit is recorded in
   # the release, and upstream is read through root's scaffold mirror.
+  # The reminder is for a person: when vps-host-apply will apply the
+  # deployed scaffold itself (its --plan, the same decision its timer
+  # makes), the gap is logged, not alerted.
   checked_out="$(sed -n 's/^scaffold=//p' /opt/deploy/.release)"
   applied="$(cat /var/lib/vps-site-applied 2>/dev/null || echo none)"
   if [[ "$applied" != "$checked_out" ]]; then
-    /usr/local/bin/vps-notify "Host play due: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied" \
-      "$(next_step)" \
-      default package || true
+    plan=unknown
+    if [[ -x /usr/local/sbin/vps-host-apply ]]; then
+      plan="$(/usr/local/sbin/vps-host-apply --plan 2>/dev/null)" || plan=unknown
+    fi
+    if [[ "$plan" == auto || "$plan" == current ]]; then
+      echo "scaffold-drift-check: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied. $(next_step)"
+    else
+      /usr/local/bin/vps-notify "Host play due: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied" \
+        "$(next_step)" \
+        default package || true
+    fi
   fi
   behind="$(/usr/local/sbin/vps-release scaffold-behind)"
   [[ "$behind" -eq 0 ]] && exit 0

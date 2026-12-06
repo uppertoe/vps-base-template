@@ -609,7 +609,7 @@ EOF
 
 # Uncomment the apps/auth include in docker-compose.yml, then:
 docker compose up -d --build
-docker compose exec caddy caddy trust    # trust the local CA once
+docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock    # trust the local CA once
 
 # Add a dummy app guarded by role (apps/demo/demo.caddy with
 # `import role "demo" "user" demo:3000`), give yourself the demo app's User

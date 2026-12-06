@@ -8,3 +8,7 @@
 # expected results, and list the rules whose result changed (docs/06).
 openscap_ssg_version: "0.1.83"
 openscap_ssg_archive_sha256: "9537dee6d6a8e64d4869a5d6b3acb2ed0a2748230ac671c9800bc9304621fd03"
+# The CIS benchmark version that release's Ubuntu 24.04 profiles implement
+# (its controls/cis_ubuntu2404.yml). docs/08 states the same version for the
+# host OS, and CI (scripts/cis/rule-map.py check) fails while the two differ.
+openscap_cis_benchmark_version: "1.0.0"

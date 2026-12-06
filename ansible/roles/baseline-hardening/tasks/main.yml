@@ -570,7 +570,8 @@
     # CIS Level 2: SSG-derived audit ruleset (time/identity/perm/access/export/
     # delete/modules/MAC/logins/session/privileged + immutable -e 2). These are
     # the exact SSG rule files captured from a remediated host, so the OVAL checks
-    # pass. privileged.rules audits every setuid/setgid binary execution.
+    # pass. privileged.rules, with the host's own additions below, audits
+    # every setuid/setgid binary execution.
     # Changing them after the immutable flag loads needs a reboot to reload.
     # Deployed only when the host opts in with baseline_cis_l2_audit_rules, as
     # group_vars and docs/08 describe; until 2026-11-04 the task ran ungated, so
@@ -608,6 +609,27 @@
              + (query('file', *query('fileglob', 'cis-l2-audit.d/*.rules')) | join('\n')
                 | regex_findall('-F path=(\S+)') | unique) }}
       register: baseline_audit_rule_paths
+      changed_when: false
+      check_mode: false
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
+    # The CIS rule asks for every setuid and setgid binary to be audited, on
+    # every filesystem that allows them; ComplianceAsCode's check walks the
+    # same mounts. privileged.rules names an x86 server's set, so the binaries
+    # this host has beyond those get a rule of their own (audit_rules_add_setuid).
+    # A binary that a later package adds is covered from the next play, and
+    # its rule loads at the next reboot, because the ruleset is locked.
+    - name: List this host's setuid and setgid binaries for the audit rules
+      ansible.builtin.shell: |
+        set -o pipefail
+        nodev=$(awk '/nodev/ { print $2 }' /proc/filesystems | paste -sd,)
+        findmnt -n -l -k -it "$nodev" -o TARGET,OPTIONS | grep -Pv 'noexec|nosuid|^/proc($|/)' | awk '{ print $1 }' \
+          | while IFS= read -r mnt; do find "$mnt" -xdev -type f -perm /6000 2>/dev/null; done | sort -u
+      args:
+        executable: /bin/bash
+      register: baseline_audit_setuid
       changed_when: false
       check_mode: false
       when:
@@ -677,7 +699,8 @@
           {{ lookup('file', item, rstrip=False)
              | audit_rules_for_host(baseline_audit_syscalls.stdout_lines[0].split()[1:],
                                     baseline_audit_syscalls.stdout_lines[1].split()[1:],
-                                    baseline_audit_rule_paths.stdout_lines) }}
+                                    baseline_audit_rule_paths.stdout_lines)
+             | audit_rules_add_setuid(baseline_audit_setuid.stdout_lines if (item | basename) == 'privileged.rules' else []) }}
         dest: "/etc/audit/rules.d/{{ item | basename }}"
         owner: root
         group: root

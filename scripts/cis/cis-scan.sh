@@ -56,9 +56,12 @@ step start limactl start "$VM"
 ARCH=$(guest uname -m)
 
 # The working tree as git sees it, uncommitted changes included, so a change
-# can be scanned before it is committed. Ignored files are left out.
+# can be scanned before it is committed. Ignored files are left out, and so
+# are macOS's AppleDouble (._*) files (COPYFILE_DISABLE). The guest unpacks it
+# as root-owned files: kept as this machine's uid, they would be files owned
+# by no user on the VM, which the CIS sweep no_files_unowned_by_user reports.
 git -C "$REPO" ls-files -z --cached --others --exclude-standard \
-  | (cd "$REPO" && tar --null -T - -czf "$WORK/scaffold.tgz")
+  | (cd "$REPO" && COPYFILE_DISABLE=1 tar --null -T - -czf "$WORK/scaffold.tgz")
 ssh-keygen -q -t ed25519 -N '' -C cis-scan-deploy -f "$WORK/deploy"
 ssh-keygen -q -t ed25519 -N '' -C cis-scan-admin -f "$WORK/admin"
 cat >"$WORK/vars.yml" <<EOF
@@ -78,17 +81,22 @@ log_export_accept_none: true
 EOF
 limactl copy "$WORK/scaffold.tgz" "$WORK/vars.yml" "$VM:/tmp/" >/dev/null
 guest bash -c 'set -e; rm -rf /root/vps-base-template; mkdir -m 0700 /root/vps-base-template
-  tar --warning=no-unknown-keyword -xzf /tmp/scaffold.tgz -C /root/vps-base-template; install -m 0600 /tmp/vars.yml /root/cis-scan-vars.yml
+  tar --warning=no-unknown-keyword --no-same-owner -xzf /tmp/scaffold.tgz -C /root/vps-base-template; install -m 0600 /tmp/vars.yml /root/cis-scan-vars.yml
   rm -f /tmp/scaffold.tgz /tmp/vars.yml'
 
 # Bring the image up to date first, as a provider's image would be, and boot
-# the new kernel. Lima's arm64 image keeps zram in linux-modules-extra.
+# the new kernel. Lima's arm64 image keeps zram in linux-modules-extra, which
+# it does not install; every kernel on the VM gets its extra modules, before
+# each reboot, because the play's own upgrade can bring a newer kernel.
 step upgrade guest bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get full-upgrade -y -qq'
-step reboot-1 limactl restart "$VM"
-if [[ $ARCH == aarch64 ]]; then
+modules() {
+  [[ $ARCH == aarch64 ]] || return 0
   # shellcheck disable=SC2016  # expands in the guest
-  step modules guest bash -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)"'
-fi
+  step "modules-$1" guest bash -c 'export DEBIAN_FRONTEND=noninteractive
+    for v in /boot/vmlinuz-*; do k=${v#/boot/vmlinuz-}; dpkg -s "linux-modules-extra-$k" >/dev/null 2>&1 || apt-get install -y -qq "linux-modules-extra-$k"; done'
+}
+step reboot-1 limactl restart "$VM"
+modules 1
 step toolchain guest bash /root/vps-base-template/scripts/cis/vm-apply.sh toolchain
 step bootstrap guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play bootstrap
 # On a fresh 24.04 image the SSH socket switch can find that systemd has
@@ -97,6 +105,7 @@ step bootstrap guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play b
 if ! guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-first-run >>"$OUT/site-first-run.log" 2>&1; then
   if grep -q 'reboot the server (ssh.service is enabled and the socket disabled)' "$OUT/site-first-run.log"; then
     log "site-first-run asked for a reboot after the SSH socket switch; rebooting and running it again"
+    modules 2
     step reboot-ssh limactl restart "$VM"
     step site-first-run-2 guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-first-run
   else
@@ -105,6 +114,7 @@ if ! guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-first-
 fi
 # Kernel arguments, the immutable audit rules and the tmpfs mounts take
 # effect only from the next boot, as on a new server.
+modules 3
 step reboot-2 limactl restart "$VM"
 step scan guest bash /root/vps-base-template/scripts/cis/vm-apply.sh scan
 for f in results.xml report.html openscap-source.json; do limactl copy "$VM:/home/lima/$f" "$OUT/$f" >/dev/null; done

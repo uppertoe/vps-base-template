@@ -8,7 +8,8 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PARTS = ["scripts/cis/rule-map.py", "ansible/cis", "ansible/roles", "ansible/files/openscap", "docs/08-security-model.md"]
+PARTS = ["scripts/cis/rule-map.py", "ansible/cis", "ansible/roles", "ansible/files/openscap", "ansible/audit-openscap.yml",
+         "docs/08-security-model.md"]
 
 
 def copy() -> str:
@@ -60,6 +61,19 @@ CASES = [
      lambda d: edit(d, "ansible/files/openscap/ssg-ubuntu2404-tailoring.xml",
                     'content_rule_grub2_password" selected="false"/>\n', ""),
      "differs from the map"),
+    ("a hand edit dropping the tailoring's profile value",
+     lambda d: edit(d, "ansible/files/openscap/ssg-ubuntu2404-tailoring.xml",
+                    'content_value_var_network_filtering_service" selector="ufw"/>\n', ""),
+     "differs from the map"),
+    ("docs/08 stating a host level the scans do not use",
+     lambda d: edit(d, "docs/08-security-model.md", "**Level 2 – Server** (v1.0.0)", "**Level 1 – Server** (v1.0.0)"),
+     "docs/08 states Level 1 for the host OS"),
+    ("docs/08 stating a benchmark version the pin does not implement",
+     lambda d: edit(d, "docs/08-security-model.md", "**Level 2 – Server** (v1.0.0)", "**Level 2 – Server** (v2.0.0)"),
+     "docs/08 states v2.0.0 for the host OS"),
+    ("the weekly scan defaulting to another level",
+     lambda d: edit(d, "ansible/roles/notify/files/vps-cis-scan", "cis_level2_server_cloud_vps}", "cis_level1_server_cloud_vps}"),
+     "vps-cis-scan's default profile scans Level 1"),
     ("a hand edit to docs/08's generated section",
      lambda d: edit(d, "docs/08-security-model.md", "Rules: `grub2_password`", "Rules: `grub2_password_x`"),
      "exceptions section differs from the map"),

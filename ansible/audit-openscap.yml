@@ -177,6 +177,17 @@
         state: directory
         mode: "0750"
 
+    # oscap unpacks the SCE check scripts into /tmp, which is noexec here,
+    # and runs them through a helper Ubuntu's package does not ship; without
+    # it every SCE rule reports "error" (files/openscap/oscap-run-sce-script).
+    - name: Install the SCE helper oscap needs
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/files/openscap/oscap-run-sce-script"
+        dest: /usr/local/bin/oscap-run-sce-script
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Copy OpenSCAP tailoring file to server
       ansible.builtin.copy:
         src: "{{ openscap_tailoring_file }}"

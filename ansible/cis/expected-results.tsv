@@ -99,7 +99,7 @@ audit_rules_mac_modification_etc_apparmor	pass	any
 audit_rules_mac_modification_etc_apparmor_d	pass	any
 audit_rules_media_export	pass	any
 audit_rules_networkconfig_modification	pass	any
-audit_rules_privileged_commands	error	any
+audit_rules_privileged_commands	pass	any
 audit_rules_privileged_commands_kmod	pass	any
 audit_rules_privileged_commands_usermod	pass	any
 audit_rules_session_events	pass	any
@@ -131,7 +131,7 @@ auditd_data_retention_max_log_file_action	pass	any
 banner_etc_issue_cis	pass	any
 banner_etc_issue_net_cis	pass	any
 banner_etc_motd_cis	pass	any
-check_ufw_active	error	any
+check_ufw_active	pass	any
 chronyd_configure_pool_and_server	notapplicable	any
 chronyd_run_as_chrony_user	notapplicable	any
 dconf_gnome_banner_enabled	notapplicable	any
@@ -278,8 +278,8 @@ file_permissions_sshd_config	pass	any
 file_permissions_sshd_drop_in_config	pass	any
 file_permissions_sshd_private_key	pass	any
 file_permissions_sshd_pub_key	pass	any
-file_permissions_unauthorized_world_writable	error	any
-file_permissions_ungroupowned	error	any
+file_permissions_unauthorized_world_writable	pass	any
+file_permissions_ungroupowned	pass	any
 file_permissions_var_log_apt	pass	any
 file_permissions_var_log_audit	pass	any
 file_permissions_var_log_auth	pass	any
@@ -345,7 +345,7 @@ nftables_ensure_default_deny_policy	notapplicable	any
 no_dirs_unowned_by_root	pass	any
 no_empty_passwords_etc_shadow	pass	any
 no_empty_passwords_unix	pass	any
-no_files_unowned_by_user	error	any
+no_files_unowned_by_user	pass	any
 no_forward_files	pass	any
 no_invalid_shell_accounts_unlocked	pass	any
 no_netrc_files	pass	any
@@ -399,6 +399,7 @@ package_tftp-server_removed	pass	any
 package_timesyncd_installed	pass	any
 package_tnftp_removed	pass	any
 package_ufw_installed	pass	any
+package_ufw_removed	pass	any
 package_vsftpd_removed	pass	any
 package_xinetd_removed	pass	any
 package_xorg-x11-server-common_removed	pass	any
@@ -428,6 +429,7 @@ service_httpd_disabled	pass	any
 service_named_disabled	pass	any
 service_nfs_disabled	pass	any
 service_nftables_disabled	pass	any
+service_nftables_enabled	pass	any
 service_nginx_disabled	pass	any
 service_rpcbind_disabled	pass	any
 service_rsyncd_disabled	pass	any	A Lima VM differs here; see expected-lima.tsv.
@@ -450,13 +452,11 @@ set_ip6tables_default_rule	notapplicable	any
 set_iptables_default_rule	notapplicable	any
 set_ipv6_loopback_traffic	notapplicable	any
 set_loopback_traffic	notapplicable	any
-set_nftables_base_chain	error	any
-set_nftables_loopback_traffic	error	any
-set_nftables_table	error	any
+set_nftables_base_chain	pass	any
 set_password_hashing_algorithm_logindefs	pass	any
 set_password_hashing_algorithm_systemauth	pass	any
-set_ufw_default_rule	error	any
-set_ufw_loopback_traffic	error	any
+set_ufw_default_rule	pass	any
+set_ufw_loopback_traffic	pass	any
 socket_systemd-journal-remote_disabled	pass	any
 sshd_disable_empty_passwords	pass	any
 sshd_disable_forwarding	pass	any
@@ -508,6 +508,6 @@ sysctl_net_ipv6_conf_default_accept_redirects	pass	any
 sysctl_net_ipv6_conf_default_accept_source_route	pass	any
 systemd_journal_upload_server_tls	notapplicable	any
 systemd_journal_upload_url	notapplicable	any
-ufw_rules_for_open_ports	error	any
+ufw_rules_for_open_ports	pass	any
 use_pam_wheel_group_for_su	pass	any
 wireless_disable_interfaces	pass	any

@@ -93,7 +93,9 @@ At your hosting provider:
 2. Choose the region the table above allows. If the data class is `health`,
    choose a provider and plan whose disk is encrypted at rest, and keep the
    provider's statement of it for the hosting record.
-3. Choose the size: 2 GB of memory is the smallest the scaffold is tuned for.
+3. Choose the size from the apps the server will run. The scaffold itself
+   runs in 1 GB of memory, and markbot serves its apps on 955 MB. A server
+   with several database-backed apps needs more: prod-rch-vps runs on 2 GB.
 4. **Paste your SSH public key** when prompted — this is how you'll connect:
    ```bash
    cat ~/.ssh/id_ed25519.pub

@@ -58,9 +58,20 @@ jobs:
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
+          python3 -m py_compile scripts/server/verify-log-chain.py
           python3 -m py_compile scripts/server/inventory-to-ini.py
           python3 -m py_compile scripts/server/sops-server-key.py
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
+
+      # The off-box check of the log export's hash chain, against moto: a
+      # replaced, deleted or unlisted archive, an edited line and a
+      # consistently rewritten chain are each caught.
+      - name: Log chain verifier tests
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/moto-venv
+          /tmp/moto-venv/bin/pip install --quiet 'moto==5.2.6' boto3
+          REQUIRE_MOTO=1 /tmp/moto-venv/bin/python docker/tests/test_verify_log_chain.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and

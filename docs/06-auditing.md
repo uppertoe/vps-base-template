@@ -337,6 +337,30 @@ ssh <admin-alias> 'sudo cat /var/lib/backup-drill/latest.txt'
 
 ---
 
+## Exported logs that have not been altered — verify-log-chain.py
+
+The log export ships the box's logs to the Object-Locked log bucket every
+hour and records each archive's SHA-256 in a hash chain (`hash-chain.log`).
+`scripts/server/verify-log-chain.py` checks that chain from your laptop with
+an administrator profile, since the box's own key can only write. It reports
+whether every link follows from the one before, whether the chain and the
+bucket name the same archives, whether the last 35 days' archives still hash
+to what the chain recorded, and whether earlier versions of the chain file
+are each the start of the current one. A failure means the logs or their
+record have been changed since they left the box. Run it once a quarter, and
+before relying on the logs in an incident (docs/11 §3).
+
+```bash
+python3 scaffold/scripts/server/verify-log-chain.py --profile <admin-profile> \
+  --s3-uri <log_export_s3_uri> --host <hostname -s>
+```
+
+`--all` hashes every archive rather than the last 35 days', and
+`--every-version` compares every kept version of the chain file rather than
+a sample.
+
+---
+
 ## Manual cross-reference sources
 
 If you want to read the controls rather than just run them:

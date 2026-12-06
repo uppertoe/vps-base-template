@@ -562,6 +562,9 @@ rekey_secrets_to_box() {
     git add .sops.yaml secrets ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"}
     local msg="secrets: encrypt to the server's age key ($HOST_ALIAS)"
     [[ -z "${REKEY_COMMIT_MESSAGE:-}" ]] || msg="$REKEY_COMMIT_MESSAGE"
+    # The re-key changes only recipients, and the run deploys it itself, so
+    # CI and the push-to-deploy ping have nothing to do.
+    [[ "$msg" == *"[skip ci]"* ]] || msg="$msg [skip ci]"
     git commit -q -m "$msg" \
       || die "git commit failed; is commit signing set up? (bash scripts/setup.sh signing)"
     ok "committed the re-key"
@@ -655,33 +658,50 @@ deploy_cmd() {
   if [[ "$(connect_user)" == deploy ]]; then printf %s "$1"; else printf 'sudo -n -u deploy -H bash -c %q' "$1"; fi
 }
 
+# deploy_key_path — the deploy key's path on the box: the inventory's
+# deploy_release_key_source (the deploy-user role copies the key from there),
+# or the role's default. It must be a file in the deploy account's home,
+# because the key is made as that account. Fails for anything else.
+deploy_key_path() {
+  local k
+  k="$(inv_value deploy_release_key_source)"
+  k="${k//\{\{ deploy_user \}\}/deploy}"; k="${k//\{\{deploy_user\}\}/deploy}"
+  [[ -n "$k" ]] || k=/home/deploy/.ssh/github-deploy
+  [[ "$k" =~ ^/home/deploy/[A-Za-z0-9._/-]+$ && "$k" != *..* && "$k" != */ ]] || return 1
+  printf %s "$k"
+}
+
 # ensure_deploy_key <ssh-url> — the release tree fetches the server repo with
-# a read-only deploy key. The key is made in the deploy account's home
-# (~deploy/.ssh/github-deploy, deploy_release_key_source), and the first site
-# play copies it to /etc/vps-scaffold/deploy-key, so it must exist before
-# that play. Make the key if missing, pin GitHub's host key, and test access.
-# When GitHub does not accept the key yet, print its public half and stop: a
-# person registers it.
+# a read-only deploy key. The key is made in the deploy account's home, at
+# deploy_release_key_source (default ~deploy/.ssh/github-deploy; markbot uses
+# its own name), and the first site play copies it to
+# /etc/vps-scaffold/deploy-key, so it must exist before that play. Make the
+# key if missing, pin GitHub's host key, and test access with that key
+# itself. When GitHub does not accept the key yet, print its public half and
+# stop: a person registers it.
 ensure_deploy_key() {
-  local url="$1" kh
+  local url="$1" kh key qk
   [[ "$url" == git@github.com:* ]] || die "the repo URL '$url' is not a GitHub SSH URL; the release tree needs git@github.com:<owner>/<repo>.git"
+  key="$(deploy_key_path)" || die "deploy_release_key_source in the inventory is '$(inv_value deploy_release_key_source)'. It must be a file in the deploy account's home, such as /home/deploy/.ssh/github-deploy."
+  qk="$(printf %q "$key")"
+  local test_cmd="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes' git ls-remote $url HEAD"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    if remote_test "$(deploy_cmd "git ls-remote $url HEAD")"; then ok "the box can read $url"; else info "[dry-run] would make ~deploy/.ssh/github-deploy on the box and stop for a person to register it as a read-only deploy key"; fi
+    if remote_test "$(deploy_cmd "$test_cmd")"; then ok "the box can read $url with $key"; else info "[dry-run] would make $key on the box and stop for a person to register it as a read-only deploy key"; fi
     return 0
   fi
   kh="$(dirname "${BASH_SOURCE[0]}")/../../../ansible/roles/deploy-user/files/github_known_hosts"
   [[ -f "$kh" ]] || die "GitHub's pinned host key is missing ($kh)"
   ssh "${_SSH_OPTS[@]}" "$(_target)" "$(deploy_cmd 'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/known_hosts; while IFS= read -r l; do case "$l" in github.com\ *) grep -qxF "$l" ~/.ssh/known_hosts || printf "%s\n" "$l" >> ~/.ssh/known_hosts;; esac; done')" < "$kh"
-  ssh_box "$(deploy_cmd 'umask 077; test -f ~/.ssh/github-deploy || ssh-keygen -q -t ed25519 -N "" -C "deploy@$(hostname) read-only" -f ~/.ssh/github-deploy; grep -q "^Host github.com" ~/.ssh/config 2>/dev/null || printf "Host github.com\n  IdentityFile ~/.ssh/github-deploy\n  IdentitiesOnly yes\n" >> ~/.ssh/config')" >/dev/null
-  if remote_test "$(deploy_cmd "git ls-remote $url HEAD")"; then
-    ok "the box can read $url with its deploy key"
+  ssh_box "$(deploy_cmd "umask 077; mkdir -p \"\$(dirname $qk)\"; test -f $qk || ssh-keygen -q -t ed25519 -N '' -C \"deploy@\$(hostname) read-only\" -f $qk; grep -q '^Host github.com' ~/.ssh/config 2>/dev/null || printf 'Host github.com\n  IdentityFile %s\n  IdentitiesOnly yes\n' $qk >> ~/.ssh/config")" >/dev/null
+  if remote_test "$(deploy_cmd "$test_cmd")"; then
+    ok "the box can read $url with its deploy key ($key)"
     return 0
   fi
   local pubkey repo
-  pubkey="$(ssh_box "$(deploy_cmd 'cat ~/.ssh/github-deploy.pub')")"
+  pubkey="$(ssh_box "$(deploy_cmd "cat $qk.pub")")"
   repo="${url#git@github.com:}"; repo="${repo%.git}"
   printf '\n%sCHECKPOINT (a person):%s register the server'"'"'s deploy key on GitHub, read-only.\n' "$_C_YELLOW" "$_C_RESET"
-  info "Repository $repo, Settings, Deploy keys, Add deploy key; leave 'Allow write access' unticked. The key:"
+  info "Repository $repo, Settings, Deploy keys, Add deploy key; leave 'Allow write access' unticked. The key ($key):"
   info "  $pubkey"
   info "Or, with the GitHub CLI signed in as a repository admin:"
   info "  gh repo deploy-key add - --repo $repo --title '$HOST_ALIAS read-only' <<< '$pubkey'"

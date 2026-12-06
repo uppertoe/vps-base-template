@@ -112,6 +112,23 @@ a drill cannot carry on as a real rebuild, or the other way round. Delete
 `ansible/hosts` once the box serves, because it holds the host secrets in
 plain text.
 
+Two options help a drill. `--stop-before-deploy` stops after the site play
+and the backup units, before the first deploy starts any app, and reports
+whether the drill box is cut off from production: the drill-box marker, no
+deploy trigger, log export, dead-man heartbeat or backup timer running, and
+container egress blocked. Re-run the same command without the option to
+carry on. `--scaffold <commit>` drills a scaffold commit that `main` does not
+pin yet, such as an unmerged pull request's: `restore.sh` checks the commit
+out in the submodule, runs that commit's own `restore.sh`, and carries the
+submodule pointer in the drill commit, so the box exports the scaffold under
+test. The commit must be on a branch of the scaffold's origin, because the
+box fetches it from there, and the option is refused for `--real`.
+
+The re-key commit is marked `[skip ci]`: it changes only recipients, and
+`restore.sh` deploys it itself. The deploy key follows
+`deploy_release_key_source` when the inventory sets it (markbot's is
+`gh-deploy`), and must be a file in the deploy account's home.
+
 After a drill, destroy the drill box at the provider, delete the drill branch
 (`git push origin --delete drill/<date>`), and remove the drill box's deploy
 key from the repository's deploy keys. `restore.sh` prints these steps at the

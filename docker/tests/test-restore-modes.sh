@@ -223,6 +223,43 @@ rc=0; out="$(restore "$repo" "$reg_scaffold" --drill --dry-run 192.0.2.20)" || r
 [[ "$out" == *"args=--no-decrypt ."* && "$out" == *"11/11 Verify"* ]] \
   && ok "a dry run reports the missing login without decrypting and carries on" || bad "a dry run and the registry check (rc $rc): $out"
 
+# --- --scaffold: drill an unmerged scaffold commit -------------------------------
+rc=0; out="$(restore "$work/registry" "$reg_scaffold" --real --scaffold abc1234 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"--scaffold is for a drill only"* ]] && ok "--scaffold is refused for a real rebuild" || bad "--scaffold with --real (rc $rc): $out"
+rc=0; out="$(restore "$work/registry" "$reg_scaffold" --drill --scaffold 'main;x' 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"takes a commit id"* ]] && ok "--scaffold refuses anything but a commit id" || bad "--scaffold with a bad value (rc $rc): $out"
+# A scaffold that is a real git checkout with an origin, with a pull
+# request's commit on a branch and a stray commit on none.
+src="$work/scaffold-git"
+cp -R "$drill_scaffold" "$src"
+git -C "$src" init -q -b main && git -C "$src" add -A && git -C "$src" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q -m base
+git init -q --bare "$src.origin.git" && git -C "$src" remote add origin "$src.origin.git" && git -C "$src" push -q origin main
+git -C "$src" switch -q -c pr && echo "# the change under test" >> "$src/scripts/server/restore.sh" \
+  && git -C "$src" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q -am "an unmerged change" && git -C "$src" push -q origin pr
+pr_sha="$(git -C "$src" rev-parse pr)"
+git -C "$src" switch -q main
+repo="$work/scaffdrill"; new_repo "$repo" "$drill_scaffold"
+rm "$repo/scaffold"; git -C "$work" clone -q "$src.origin.git" "$repo/scaffold"
+git -C "$repo" add scaffold 2>/dev/null && git -C "$repo" commit -q -m "the scaffold as a checkout" && git -C "$repo" push -q origin main
+git -C "$repo/scaffold" switch -q --detach
+git -C "$repo/scaffold" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q --allow-empty -m stray
+stray="$(git -C "$repo/scaffold" rev-parse HEAD)"; git -C "$repo/scaffold" switch -q --detach origin/main
+rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "$stray" 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"is on no branch of the scaffold's origin"* ]] && ok "--scaffold refuses a commit the box could not fetch" || bad "--scaffold with a stray commit (rc $rc): $out"
+rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "$pr_sha" 192.0.2.20)" || rc=$?
+[[ "$out" == *"running that commit's restore.sh"* && "$(git -C "$repo/scaffold" rev-parse HEAD)" == "$pr_sha" ]] \
+  && ok "--scaffold checks the commit out and runs its own restore.sh" || bad "--scaffold switch (rc $rc): $out"
+[[ "$out" == *"3/11 Bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
+  && ok "a --scaffold drill runs on to the re-key" || bad "a --scaffold drill runs on (rc $rc): $out"
+grep -q "^scaffold=$pr_sha\$" "$repo/.restore-decrypted" && ok "the marker records the scaffold under test" || bad "the marker records the scaffold: $(cat "$repo/.restore-decrypted")"
+rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "${stray:0:12}" 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"began with --scaffold $pr_sha"* ]] && ok "a re-run cannot switch to another scaffold" || bad "a re-run with another scaffold (rc $rc): $out"
+
+# --- --stop-before-deploy ------------------------------------------------------------
+rc=0; out="$(cd "$work/plain" && SERVER_ROOT="$work/plain" bash "$drill_scaffold/scripts/server/restore.sh" --drill --dry-run --stop-before-deploy 192.0.2.20 2>&1)" || rc=$?
+[[ "$out" == *"Stopped before the first deploy"* && "$out" != *"8/11 First deploy"* ]] \
+  && ok "--stop-before-deploy stops before the first deploy" || bad "--stop-before-deploy (rc $rc): $out"
+
 # --- a signing key outside deploy_allowed_signers is refused before anything runs
 repo="$work/signer"; new_repo "$repo" "$here"
 ssh-keygen -q -t ed25519 -N "" -C other -f "$work/other" >/dev/null

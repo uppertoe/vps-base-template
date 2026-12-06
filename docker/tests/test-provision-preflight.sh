@@ -160,6 +160,16 @@ source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
 deadman_is_ip_literal "https://hc-ping.com/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+# The deploy key's path follows deploy_release_key_source (markbot's is gh-deploy).
+for case in "|/home/deploy/.ssh/github-deploy" \
+            "/home/deploy/.ssh/gh-deploy|/home/deploy/.ssh/gh-deploy" \
+            "'/home/{{deploy_user}}/.ssh/gh-deploy'|/home/deploy/.ssh/gh-deploy" \
+            "/root/.ssh/key|" "/home/deploy/../root/k|" "/home/deploy/.ssh/a;b|"; do
+  src="${case%%|*}" want="${case#*|}"
+  printf '[servers]\nclinic ansible_host=192.0.2.10\n[servers:vars]\n%s\n' "${src:+deploy_release_key_source=$src}" > "$work/key-inv"
+  got="$(INVENTORY_FILE="$work/key-inv" deploy_key_path 2>/dev/null || true)"
+  [[ "$got" == "$want" ]] && ok_ "deploy_release_key_source '${src:-unset}' gives '${want:-a refusal}'" || bad "deploy_release_key_source '$src' gave '$got', not '$want'"
+done
 
 cd "$repo"
 # shellcheck disable=SC2016  # {$DOMAIN} is Caddy's placeholder, written literally

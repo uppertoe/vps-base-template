@@ -151,6 +151,36 @@ if len(re.findall(r"^\s*IOSchedulingClass=idle\s*$", tasks, re.M)) < 2 or \
     problem(aide_tasks, "the AIDE check and re-baseline drop-ins must both set Nice=19 and "
                         "IOSchedulingClass=idle, so a scan cannot slow the apps")
 
+# --- one Ansible for CI and the box ----------------------------------------
+# CI ran ansible-core 2.22 with collections floating at ">=", while the box
+# applies the play unattended with 2.21 and checksum-pinned collections, so a
+# green run did not show that the nightly apply would work. CI's ansible-core
+# and ansible/requirements.yml must equal the box's pins.
+ha_defaults = ROLES / "host-apply" / "defaults" / "main.yml"
+ha = ha_defaults.read_text()
+m = re.search(r'^host_apply_ansible_core_version:\s*"([^"]+)"', ha, re.M)
+box_core = m.group(1) if m else None
+box_colls = dict(re.findall(r'^\s*- name:\s*(\S+)\s*\n\s*version:\s*"([^"]+)"', ha, re.M))
+if not box_core or not box_colls:
+    problem(ha_defaults, "host_apply_ansible_core_version or host_apply_collections not found; "
+                         "the CI pin check cannot run")
+for wf in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+    for n, line in enumerate(wf.read_text().splitlines(), 1):
+        for v in re.findall(r"ansible-core==([0-9][^\s\"']*)", line):
+            if v != box_core:
+                problem(wf, f"line {n}: ansible-core=={v}, but the box runs {box_core} "
+                            f"({ha_defaults.relative_to(ROOT)}); pin CI to the box's version")
+req = ROOT / "ansible" / "requirements.yml"
+req_colls = dict(re.findall(r'^\s*- name:\s*(\S+)\s*\n\s*version:\s*"([^"]+)"', req.read_text(), re.M))
+for name, version in box_colls.items():
+    if req_colls.get(name) != version:
+        problem(req, f"{name} is {req_colls.get(name, 'missing')!r}, but the box runs {version} "
+                     f"({ha_defaults.relative_to(ROOT)}); pin it to the box's version")
+for name in req_colls:
+    if name not in box_colls and name != "community.docker":
+        problem(req, f"{name} is not installed on the box (host_apply_collections); add it there "
+                     "with its checksum, or remove it here")
+
 # --- audit rules ----------------------------------------------------------
 # A watch on a runtime socket under /run aborts augenrules at boot (the path
 # does not exist yet) and silently drops every later rule, the immutable flag

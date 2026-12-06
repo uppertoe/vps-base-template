@@ -578,7 +578,7 @@ scripts/provision.sh myserver
 ```bash
 cp docker-compose.override.yml.example docker-compose.override.yml
 docker compose up -d
-docker compose exec caddy caddy trust   # once per machine
+docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock   # once per machine
 ```
 
 ## Optional: in-browser editing of static sites

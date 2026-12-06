@@ -76,6 +76,11 @@ def cis_fields() -> dict[str, str]:
             if line.startswith("#") or not line.strip():
                 continue
             cols = line.rstrip("\n").split("\t")
+            # v2:<number> rows stand for CIS v2.0.0 recommendations no
+            # ComplianceAsCode rule covers; they are not rules the profile
+            # selects, so they stay out of these counts.
+            if cols[0].startswith("v2:"):
+                continue
             status = next((c for c in cols[1:3] if c in CIS_STATUSES), None)
             if status is None:
                 raise MatrixError(f"rule-map.tsv: no known status in the row for {cols[0]}")

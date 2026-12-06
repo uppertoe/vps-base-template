@@ -18,6 +18,7 @@
     - cis:package_audit_installed
     - cis:package_pam_pwquality_installed
     - cisv2:6.1.2.8
+    - cisv2:6.1.2.7
   ansible.builtin.apt:
     # acl provides chacl and setfacl, whose use the CIS audit rules record
     # (privileged.rules names them by path). Canonical's server image does not
@@ -491,6 +492,7 @@
   tags:
     - cisv2:6.1.1.1.6
     - cisv2:6.1.1.1.7
+    - cisv2:6.1.1.1.5
   ansible.builtin.copy:
     dest: /etc/systemd/journald.conf.d/99-vps-scaffold-retention.conf
     owner: root
@@ -651,6 +653,8 @@
     # A binary that a later package adds is covered from the next play, and
     # its rule loads at the next reboot, because the ruleset is locked.
     - name: List this host's setuid and setgid binaries for the audit rules
+      tags:
+        - cisv2:7.1.13
       ansible.builtin.shell: |
         set -o pipefail
         nodev=$(awk '/nodev/ { print $2 }' /proc/filesystems | paste -sd,)
@@ -1425,6 +1429,7 @@
     - cisv2:1.1.1.9
     - cisv2:3.2.1
     - cisv2:3.2.2
+    - cisv2:1.1.1.11
   ansible.builtin.copy:
     dest: "/etc/modprobe.d/{{ item }}.conf"
     owner: root

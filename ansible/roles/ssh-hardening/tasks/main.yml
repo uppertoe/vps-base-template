@@ -55,6 +55,7 @@
     - cis:sshd_use_strong_ciphers
     - cis:sshd_use_strong_kex
     - cis:sshd_use_strong_macs
+    - cisv2:5.1.23
   ansible.builtin.include_role:
     name: devsec.hardening.ssh_hardening
 

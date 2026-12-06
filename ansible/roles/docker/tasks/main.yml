@@ -33,7 +33,9 @@
       {{ ansible_facts['distribution_release'] }} stable
     filename: docker
     state: present
-  tags: molecule-notest
+  tags:
+    - molecule-notest
+    - cisv2:1.2.1.1
 
 # Docker CE comes from Docker's own apt origin ("Docker"), which Ubuntu's
 # stock 50unattended-upgrades does not list, so engine/containerd security

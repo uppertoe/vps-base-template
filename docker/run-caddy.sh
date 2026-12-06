@@ -54,8 +54,14 @@ awk -v globals="$mounted_globals" -v sites="$mounted_sites" '
 [ -f "$mounted_globals" ] || : > "$mounted_globals"
 [ -f "$mounted_sites" ] || : > "$mounted_sites"
 
+# The admin API listens only on a unix socket, never on a TCP port: mode
+# 0600, on the tmpfs caddy.base.yml mounts at /run/caddy-admin, owned by
+# Caddy's own uid. The healthcheck asks it with curl, and the deploy engine
+# reaches it from the host as root through /proc/<pid>/root
+# (docs/19-deploy-engine.md, "Caddy's admin API"). Nothing else can.
 {
   printf '{\n'
+  printf '\tadmin unix//run/caddy-admin/admin.sock|0600\n'
   if [ -n "${ACME_EMAIL:-}" ]; then
     printf '\temail %s\n' "$ACME_EMAIL"
   fi

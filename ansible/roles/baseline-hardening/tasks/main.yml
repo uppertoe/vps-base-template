@@ -43,47 +43,69 @@
           root_unlock_time = {{ baseline_faillock_root_unlock_time | default(60) }}
           {% endif %}
 
-    # pam_faillock goes into common-auth and common-account through
-    # pam-auth-update, which works out pam_unix's success= jump itself.
-    # os-hardening (devsec) writes these two profiles on a VPS; it is skipped
-    # in containers, so the same profiles are written here only when absent.
-    # Run before nullok is removed: pam-auth-update leaves a locally
-    # modified file alone.
-    - name: Add the pam_faillock profiles where os-hardening has not
+    # This role is the only writer of the PAM stack (os-hardening switches
+    # devsec's PAM tasks off). pam_faillock goes into common-auth and
+    # common-account through two pam-auth-update profiles, which work out
+    # pam_unix's success= jump themselves; every parameter lives in
+    # faillock.conf above. The profiles keep devsec's file names, so a server
+    # that had devsec's copies has them replaced rather than doubled. Their
+    # control words are the CIS benchmark's (5.3.2.2), as ansible-lockdown
+    # UBUNTU24-CIS 1.9.0 writes them (MIT; templates/usr/share/pam-configs/
+    # faillock.j2 and faillock_notify.j2): "requisite" preauth stops a locked
+    # account before pam_unix, and "[default=die]" authfail ends the stack on
+    # a wrong password.
+    - name: Write the pam_faillock profiles
       ansible.builtin.copy:
         dest: "/usr/share/pam-configs/{{ item.name }}"
         content: "{{ item.content }}"
+        owner: root
+        group: root
         mode: "0644"
-        force: false
       loop:
         - name: faillock
           content: |
-            Name: faillock boilerplate
+            Name: Lock an account after repeated failures (vps-scaffold)
             Default: yes
             Priority: 1024
             Auth-Type: Primary
             Auth:
-              required           pam_faillock.so preauth
+              requisite          pam_faillock.so preauth
             Account-Type: Primary
             Account:
               required           pam_faillock.so
         - name: faillock_authfail
           content: |
-            Name: faillock lockout after failed attempts enforcement
+            Name: Record a failed password for pam_faillock (vps-scaffold)
             Default: yes
             Priority: 0
             Auth-Type: Primary
             Auth:
-              required           pam_faillock.so authfail
+              [default=die]      pam_faillock.so authfail
       loop_control:
         label: "{{ item.name }}"
       register: baseline_faillock_profiles
 
-    - name: Apply the pam_faillock profiles
-      ansible.builtin.command: pam-auth-update --package
+    - name: Check the shape of the pam_faillock lines in the stack
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
+        stdin: "{{ baseline_pam_faillock_shape_check }}"
+      register: baseline_pam_faillock_shape
+      changed_when: false
+      failed_when: false
+
+    # The edits below (pwquality, pwhistory, no_pass_expiry) count as local
+    # changes to pam-auth-update, which then refuses to rewrite the files with
+    # --package alone. --force regenerates all four common-* files from the
+    # profiles, dropping any hand-made pam_faillock lines (an earlier version
+    # of this role added some, and on servers with devsec's profiles as well
+    # they made pam_unix's success= jump land on pam_deny). The regeneration
+    # also brings back Ubuntu's nullok; the tasks that follow, in the same
+    # run, remove it again and put the other edits back.
+    - name: Regenerate the PAM stack from the profiles
+      ansible.builtin.command: pam-auth-update --package --force
       environment:
         DEBIAN_FRONTEND: noninteractive
-      when: baseline_faillock_profiles is changed
+      when: baseline_faillock_profiles is changed or baseline_pam_faillock_shape.rc != 0
       changed_when: true
 
     - name: Remove nullok from pam_unix auth rules
@@ -95,41 +117,21 @@
         - /etc/pam.d/common-auth
         - /etc/pam.d/common-password
 
-    # This role once added its own faillock lines by hand. Where os-hardening's
-    # pam-auth-update lines were also present, the role's lines sat between
-    # pam_unix and the target of its success=2 jump, so a correct password
-    # landed on pam_deny: every password login and every cron job's
-    # credentials were refused. Each old line is removed only where another
-    # line does the same job, so a server whose only faillock lines are the
-    # old ones (journal watch) keeps them; there the jump is already right.
-    # silent and audit now live in faillock.conf above.
-    - name: Read the auth and account stacks
-      ansible.builtin.slurp:
-        src: "/etc/pam.d/{{ item }}"
-      loop: [common-auth, common-account]
-      register: baseline_pam_stacks
-
-    - name: Remove the scaffold's old pam_faillock lines where they are duplicates
+    # Taken over from devsec's PAM tasks. Every account signs in with a key;
+    # without this, an expired (locked) password would make pam_unix demand a
+    # new password at an SSH key login, which nobody can give.
+    - name: Let key logins through when an account's password has expired
       ansible.builtin.lineinfile:
-        path: "/etc/pam.d/{{ item.file }}"
-        regexp: "{{ item.old }}"
-        state: absent
-      loop:
-        - file: common-auth
-          old: '^auth required pam_faillock\.so preauth silent audit$'
-          any: '^auth\s.*pam_faillock\.so\s+preauth'
-        - file: common-auth
-          old: '^auth \[default=die\] pam_faillock\.so authfail audit$'
-          any: '^auth\s.*pam_faillock\.so\s+authfail'
-        - file: common-account
-          old: '^account required pam_faillock\.so$'
-          any: '^account\s.*pam_faillock\.so'
-      loop_control:
-        label: "{{ item.old }}"
-      when: >-
-        (baseline_pam_stacks.results
-         | selectattr('item', 'equalto', item.file) | first).content | b64decode
-        | regex_findall(item.any, multiline=True) | length > 1
+        path: /etc/pam.d/common-account
+        backrefs: true
+        regexp: '^(account\s.*pam_unix\.so(?!.*no_pass_expiry).*)$'
+        line: '\1 no_pass_expiry'
+
+    - name: Check that pam_faillock sits around pam_unix in the stack
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
+        stdin: "{{ baseline_pam_faillock_shape_check }}"
+      changed_when: false
 
     - name: Check that a correct password in the auth stack reaches pam_permit
       ansible.builtin.command:

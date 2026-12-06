@@ -31,6 +31,11 @@
     # Docker hosts. IPv6 forwarding stays 0 — container networking is v4-only.
     sysctl_overwrite:
       net.ipv4.ip_forward: 1
+    # baseline-hardening owns the PAM stack and faillock.conf. devsec's PAM
+    # tasks wrote their own faillock profiles and faillock.conf on every run,
+    # in a form the CIS checks fail, and baseline-hardening then wrote its
+    # own over them, so each play changed both files twice.
+    os_pam_enabled: false
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 # devsec only manages mounts whose path already IS a mountpoint (plus a

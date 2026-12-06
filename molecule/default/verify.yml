@@ -550,11 +550,20 @@
         src: /etc/pam.d/common-auth
       register: common_auth_raw
 
+    - name: Read common-account
+      ansible.builtin.slurp:
+        src: /etc/pam.d/common-account
+      register: common_account_raw
+
+    # The forms the CIS checks (accounts_passwords_pam_faillock_*) look for.
     - name: Assert common-auth enables pam_faillock without inline parameters
       ansible.builtin.assert:
         that:
-          - "'pam_faillock.so preauth' in (common_auth_raw.content | b64decode)"
-          - "(common_auth_raw.content | b64decode).count('pam_faillock.so authfail') == 1"
+          - (common_auth_raw.content | b64decode) is search('(?m)^auth\\s+requisite\\s+pam_faillock\\.so\\s+preauth\\s*$')
+          - (common_auth_raw.content | b64decode) is search('(?m)^auth\\s+\\[default=die\\]\\s+pam_faillock\\.so\\s+authfail\\s*$')
+          - (common_auth_raw.content | b64decode) | regex_findall('(?m)^auth\\s.*pam_faillock\\.so') | length == 2
+          - (common_account_raw.content | b64decode) | regex_findall('(?m)^account\\s+required\\s+pam_faillock\\.so\\s*$') | length == 1
+          - (common_account_raw.content | b64decode) is search('(?m)^account\\s.*pam_unix\\.so.*\\bno_pass_expiry\\b')
           - "'deny=' not in (common_auth_raw.content | b64decode)"
           - "'unlock_time=' not in (common_auth_raw.content | b64decode)"
           - "'fail_interval=' not in (common_auth_raw.content | b64decode)"
@@ -601,6 +610,32 @@
         that:
           - pam_faillock_tally.stdout_lines | select('search', ' V$') | list | length == 1
         msg: "faillock did not record the wrong password"
+
+    - name: Sign in with wrong passwords until the account locks
+      ansible.builtin.shell: echo 'wrong' | pamtester login pamprobe authenticate
+      register: pam_wrong_more
+      changed_when: false
+      failed_when: pam_wrong_more.rc == 0
+      loop: "{{ range(1, baseline_faillock_deny | int) | list }}"
+
+    - name: Sign in with the correct password while locked
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      register: pam_locked
+      changed_when: false
+      failed_when: pam_locked.rc == 0
+
+    - name: Unlock the account
+      ansible.builtin.command: faillock --user pamprobe --reset
+      changed_when: true
+
+    - name: Sign in with the correct password once unlocked
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      changed_when: false
+
+    - name: Check the account stack as sudo and cron run it
+      ansible.builtin.command: "pamtester {{ item }} pamprobe acct_mgmt"
+      changed_when: false
+      loop: [sudo, cron]
 
     - name: Remove the throwaway user
       ansible.builtin.user:

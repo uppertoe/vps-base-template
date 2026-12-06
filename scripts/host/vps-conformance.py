@@ -44,6 +44,13 @@ UNIT = re.compile(r"^[A-Za-z0-9_.@-]+\.timer$")
 AGE = re.compile(r"^(\d+)(min|h|d)$")
 COND = re.compile(r"^(!?)(?:(always)|(release-tree)|var:([a-z_][a-z0-9_]*)(?::(true|false))?|file:(/[^\s&]*))$")
 FALSY = {"", "false", "no", "off", "0", "none"}
+# Files whose presence means the box makes no scheduled backups (docs/09,
+# "Drills and rebuilds before cutover"). The report names each one that
+# exists, so a production box carrying one is noticed.
+MARKERS = {
+    "/etc/vps-scaffold/drill-box": "this box is set up as a drill box: it makes no scheduled backups and its containers have no outbound access",
+    "/etc/vps-scaffold/backup-timers-off": "the backup timers are switched off",
+}
 
 
 def parse_age(text: str) -> int | None:
@@ -235,6 +242,7 @@ def check(scaffold: str, release: str | None) -> dict:
         "checked": len(results),
         "failed": len(failures),
         "inventory": inv is not None,
+        "markers": [m for m in MARKERS if os.path.exists(m)],
         "results": results,
         "time": int(now),
     }
@@ -246,6 +254,8 @@ def human(report: dict) -> str:
         mark = "ok  " if r["status"] == "ok" else "FAIL"
         lines.append(f"{mark} {r['timer']}: {r['detail']}" if r["detail"] else f"{mark} {r['timer']}")
     lines.append("")
+    for m in report.get("markers", []):
+        lines.append(f"{m} exists, so {MARKERS[m]}. If this is a production server, run the site play with vps_drill_box=false and backup_timers_enabled=true.")
     if not report["inventory"]:
         lines.append("The tracked inventory could not be read, so a timer whose condition is an inventory variable was checked only if installed.")
     lines.append(summary(report))

@@ -276,6 +276,8 @@
   register: common_pro_apt_news
   changed_when: false
   failed_when: false
+  # Read-only: a dry run (--check) reads the real setting too.
+  check_mode: false
   when:
     - common_disable_pro_apt_hooks | bool
     - common_pro_client.stat.exists
@@ -513,6 +515,8 @@
     cmd: swapon --show=NAME --noheadings
   register: common_active_swaps
   changed_when: false
+  # Read-only: a dry run (--check) sees the real swap devices too.
+  check_mode: false
   when:
     - host_swapfile_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

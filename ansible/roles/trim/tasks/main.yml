@@ -40,6 +40,7 @@
         owner: root
         group: root
         mode: "0644"
+      register: trim_manifest_copy
 
     - name: Check the manifest against its recorded SHA-256
       ansible.builtin.stat:
@@ -47,12 +48,15 @@
         checksum_algorithm: sha256
       register: trim_manifest_stat
 
+    # A dry run (--check) that would install a new manifest has written
+    # nothing, so the file on disk is still the old one.
     - name: Refuse a manifest that does not match
       ansible.builtin.assert:
         that: trim_manifest_stat.stat.checksum == trim_manifests[trim_arch].sha256
         fail_msg: >-
           The installed manifest does not match trim_manifests.{{ trim_arch }}.sha256.
           Run scripts/trim/update-manifest.sh rather than editing either by hand.
+      when: not (ansible_check_mode and trim_manifest_copy is changed)
 
     - name: Install vps-trim
       ansible.builtin.copy:

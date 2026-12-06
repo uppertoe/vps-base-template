@@ -45,6 +45,8 @@
     executable: /bin/bash
   register: baseline_installed_unneeded_packages
   changed_when: false
+  # Read-only: a dry run (--check) reads the real list too.
+  check_mode: false
 
 - name: Remove packages we do not need on a minimal VPS
   tags:
@@ -133,6 +135,8 @@
       register: baseline_pam_faillock_shape
       changed_when: false
       failed_when: false
+      # Read-only: a dry run (--check) reads the real shape too.
+      check_mode: false
 
     # The edits below (pwquality, pwhistory, no_pass_expiry) count as local
     # changes to pam-auth-update, which then refuses to rewrite the files with
@@ -771,6 +775,8 @@
         cmd: find /etc/audit/rules.d -type f -perm /0177
       register: baseline_lax_audit_rules
       changed_when: false
+      # Read-only: a dry run (--check) lists the real files too.
+      check_mode: false
       when: os_auditd_enabled | bool
 
     - name: Restrict audit rules files to 0600

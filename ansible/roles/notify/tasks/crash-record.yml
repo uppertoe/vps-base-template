@@ -120,7 +120,12 @@
       register: notify_crash_record_pick
       changed_when: false
       failed_when: false
+      # Read-only, so a dry run (--check) chooses from the real memory map.
+      check_mode: false
 
+    # In a dry run only "no region" (exit 3) refuses: the script may not be
+    # installed yet (the copy above writes nothing in --check), and the real
+    # run reports anything else.
     - name: Refuse when no suitable RAM region exists
       ansible.builtin.fail:
         msg: >-
@@ -128,7 +133,9 @@
           {{ notify_crash_record_pick.stderr | default('') | trim }}.
           Set notify_crash_record_enabled: false to provision without a crash record,
           or lower notify_crash_record_size_mib.
-      when: notify_crash_record_pick.rc != 0
+      when:
+        - notify_crash_record_pick.rc != 0
+        - not ansible_check_mode or notify_crash_record_pick.rc == 3
 
     - name: Set the crash record facts
       ansible.builtin.set_fact:
@@ -242,6 +249,8 @@
           changed_when: false
           failed_when: false
 
+        # The read-back checks what this pass wrote. A dry run (--check)
+        # writes nothing and skips the read, so it has nothing to assert.
         - name: Assert the module options name the chosen region
           ansible.builtin.assert:
             that:
@@ -250,6 +259,7 @@
             msg: >-
               /etc/modprobe.d/vps-scaffold-ramoops.conf does not carry
               mem_address={{ notify_crash_record_addr }} mem_size={{ notify_crash_record_mem_size_hex }}.
+          when: not ansible_check_mode
 
         # The $ in memmap=nn$ss must reach the kernel. The fragment is sourced by
         # grub-mkconfig (a shell), which turns \\\$ inside double quotes into \$;
@@ -298,6 +308,7 @@
           changed_when: false
           failed_when: false
 
+        # As above: a dry run neither regenerates grub.cfg nor reads it back.
         - name: Assert GRUB kept the memmap= reservation quoted for the kernel
           ansible.builtin.assert:
             that:
@@ -308,6 +319,7 @@
               {{ notify_crash_record_memmap }} that GRUB needs to pass
               memmap={{ notify_crash_record_size_mib | int }}M${{ notify_crash_record_addr }}
               to the kernel.
+          when: not ansible_check_mode
 
         # Handlers fire even after a failed play (force_handlers), so the
         # pending-reboot alert is raised only once everything above has passed.
@@ -343,12 +355,16 @@
           changed_when: false
           failed_when: false
 
+        # In a dry run (--check) a failure above still fails the play, but
+        # the backout wrote and read nothing, so the message says only that.
         - name: Fail the play because the reservation was backed out
           ansible.builtin.fail:
             msg: >-
               The crash record reservation could not be written and verified
               ({{ ansible_failed_task.name | default('unknown task') }}:
-              {{ ansible_failed_result.msg | default('no message') }}). It has
+              {{ ansible_failed_result.msg | default('no message') }}).
+              {% if ansible_check_mode %}This was a dry run (--check), so
+              nothing was written or backed out.{% else %}It has
               been backed out: the GRUB fragment and the ramoops module options
               were removed and grub.cfg was regenerated
               ({{ 'update-grub succeeded' if (notify_crash_record_backout_grub.rc | default(1)) == 0
@@ -357,7 +373,7 @@
               {{ notify_crash_record_backout_check.stdout | default('?') | trim }} line(s) with memmap=
               {{ '(clean; the next reboot is unaffected)' if (notify_crash_record_backout_check.rc | default(0)) == 1
                  else '(NOT clean: inspect the linux lines in grub.cfg before any reboot)' }}.
-              No reboot has been scheduled.
+              No reboot has been scheduled.{% endif %}
 
     - name: Enable systemd-pstore and the crash record boot check
       ansible.builtin.systemd:

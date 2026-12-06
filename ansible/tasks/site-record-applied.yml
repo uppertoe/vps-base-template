@@ -41,6 +41,8 @@
   register: site_applied_commit_target
   changed_when: false
   failed_when: false
+  # Read-only: a dry run (--check) reads the real commit too.
+  check_mode: false
   when: site_applied_commit == 'unknown'
   tags: [always]
 

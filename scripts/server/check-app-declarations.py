@@ -407,7 +407,8 @@ def main():
         apps_here = sorted({owner_of[s] for s in svcs if s in owner_of})
         app = next((s for s in svcs if s in markers), apps_here[0] if apps_here else svcs[0])
         mk = markers.get(app) or no_markers()
-        first_party = ref.startswith("ghcr.io/") and (not owners or ref.split("/")[1] in owners)
+        parts = ref.split("/")
+        first_party = len(parts) > 2 and parts[0] == "ghcr.io" and (not owners or parts[1].lower() in owners)
         refuse, warn = [], []
         if not ref or not IMAGE_RE.match(ref) or "${" in ref:
             # Never handed to docker: a reference could otherwise be read as an option.

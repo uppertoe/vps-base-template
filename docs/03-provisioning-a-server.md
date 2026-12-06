@@ -528,6 +528,26 @@ when this server's network does not: a monitor on a home or office line
 pages a false outage whenever that line drops, and the smoke test warns
 when the URL is an IP address.
 
+Where you run more than one server, each server can also watch the others.
+List the other servers in the inventory as `notify_peers`, and every five
+minutes `vps-peer-probe` checks that each one answers over HTTPS, that its
+certificates have at least 14 days left, that its sign-in page answers, and
+that a protected route sends a visitor to sign in rather than serving the
+page. A failing check alerts through this server's ntfy after two failed
+runs in a row, once, and again when the check passes. If the probe cannot
+reach `notify_peer_control_url` either, the fault is most likely this
+server's own connection, and the run counts nothing.
+
+```yaml
+notify_peers:
+  - name: mch
+    url: https://mch-anaesthesia.org/
+    signin_url: https://auth.mch-anaesthesia.org/login
+    protected_url: https://handbook.mch-anaesthesia.org/
+```
+
+Commit the inventory and push it, and the server applies the setting by itself.
+
 ## Step 11 — Auth tier (if any app needs a login wall)
 
 Uncomment the `apps/auth` include, write the gateway's settings into

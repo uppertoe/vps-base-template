@@ -34,8 +34,8 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
 - **OpenSCAP + ComplianceAsCode/SSG** is the standard way to get an
   auditor-recognised, SCAP/XCCDF CIS report for free. **Note:** Ubuntu's
   `ssg-debderived` package ships datastreams only up to `ubuntu2204`, so the audit
-  always resolves the **upstream** ComplianceAsCode release for 24.04 (handled
-  automatically by `audit-openscap.yml`). SSG currently ships the CIS Ubuntu 24.04
+  uses one pinned **upstream** ComplianceAsCode release for 24.04 (0.1.83, checked
+  by SHA-256 before use; `openscap_ssg_version` in `audit-openscap.yml`). SSG currently ships the CIS Ubuntu 24.04
   **v1.0.0** profiles; the CIS catalogue itself has since moved to v2.0.0. Our
   reports therefore measure against **v1.0.0** — defensible, but state it in any
   audit record.
@@ -68,7 +68,6 @@ tailoring file in lock-step.
 |-------------|----------|--------------|
 | `mount_option_var_{nodev,nosuid}`, `mount_option_var_log_{nodev,noexec,nosuid}`, `mount_option_var_log_audit_{nodev,noexec,nosuid}`, `mount_option_home_{nodev,nosuid}` | Separate-partition mount options | A single-disk cloud image has no dedicated `/var`, `/var/log`, `/var/log/audit`, `/home` filesystems; these options cannot be set without repartitioning. CIS's own benchmark text accepts the cloud-resize caveat. |
 | `grub2_password`, `grub2_uefi_password` | Bootloader password | No physical/console access on a managed hypervisor; recovery is via the provider console/rebuild. A GRUB password risks locking out provider rescue. |
-| `aide_build_database` | AIDE database check | Upstream content bug, not a control gap: the OVAL greps for AIDE 0.17's `database=file:` directive, but Ubuntu 24.04 ships AIDE 0.18.6 which renamed it `database_in=` — unpassable regardless of host state (verified live 2026-07-05). The control itself is met: 34MB database, journalled `aide-rebaseline` pre-checks, daily check timer. Deselected in both profiles; re-select when ComplianceAsCode fixes the regex. |
 | `package_nftables_installed`, `service_nftables_disabled`, `set_nftables_base_chain` | Standalone nftables setup | The scaffold's firewall is UFW (an nftables frontend — live nft ruleset active and persistent) with Docker-aware `DOCKER-USER` filtering. The benchmark's standalone-nftables path conflicts with that architecture; same rationale as the L2 `package_ufw_removed` family. Deselected 2026-07-04. |
 
 > **Satisfied, not excepted** (kept selected and driven to *pass* by the roles):
@@ -148,9 +147,10 @@ The L2 profile lives in the same tailoring file as L1
 two `grub2_*` rules). Audit the host with:
 
 ```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml
 ```
+
+The tailored Level 2 profile is the play's default.
 
 ### File integrity (AIDE) — deliberate churn exceptions
 
@@ -312,7 +312,7 @@ autotailor \
 ```
 
 The list above is not complete. The current tailoring file also deselects
-`aide_build_database`, the standalone-nftables rules
+the standalone-nftables rules
 (`package_nftables_installed`, `service_nftables_disabled`,
 `set_nftables_base_chain`), `sysctl_net_ipv4_ip_forward` and
 `package_ufw_removed` in the L1 profile, and regenerating from the list above

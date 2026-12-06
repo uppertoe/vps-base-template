@@ -442,6 +442,18 @@
           - ssh_banner_file.stat.mode == '0644'
         msg: "SSH banner file is missing or has unexpected permissions"
 
+    - name: Read the console banner
+      ansible.builtin.slurp:
+        src: /etc/issue
+      register: console_banner_raw
+
+    - name: Assert the console banner names no release
+      ansible.builtin.assert:
+        that:
+          - (console_banner_raw.content | b64decode | trim) | length > 0
+          - (console_banner_raw.content | b64decode) is not search('(?i)ubuntu|\\\\[vrms]')
+        msg: "/etc/issue still names the operating system or its release"
+
     # devsec writes sshd_config without an Include, so a drop-in under
     # sshd_config.d is never read; the scaffold's old MACs drop-in is removed
     # and the MACs are asserted on the effective configuration (sshd -T).

@@ -45,6 +45,18 @@
       Authorized uses only. Activity may be monitored and reported.
   notify: Restart ssh
 
+# The console's banner. Ubuntu's names the release ("Ubuntu 24.04.5 LTS"),
+# which CIS 1.7.5 forbids; ComplianceAsCode 0.1.83 and later check for it
+# (banner_etc_issue_cis).
+- name: Install the console login banner
+  ansible.builtin.copy:
+    dest: /etc/issue
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Authorized uses only. Activity may be monitored and reported.
+
 # NOTE: devsec writes a self-contained /etc/ssh/sshd_config with NO
 # `Include /etc/ssh/sshd_config.d/*.conf`, so drop-in files there are never read.
 # CIS L2 `DisableForwarding yes` is therefore injected via devsec's own

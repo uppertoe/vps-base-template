@@ -229,6 +229,7 @@ check_remote "SSH banner points at /etc/issue.net" "sudo sshd -T | grep -Fx 'ban
 check_remote "sshd uses benchmark MACs" "sudo sshd -T | grep -Fx 'macs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com' >/dev/null"
 check_remote "The never-read SSH drop-in has been removed" "[[ ! -e /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf ]]"
 check_remote "SSH banner file is present" "[[ -f /etc/issue.net ]]"
+check_remote "console banner names no release" "[[ -s /etc/issue ]] && ! grep -qiE 'ubuntu|\\\\[vrms]' /etc/issue"
 check_remote "Root password is locked" "sudo passwd -S root | awk '{print \$2}' | grep -qx 'L'"
 check_remote "fail2ban is active" "sudo systemctl is-active --quiet fail2ban"
 check_remote "fail2ban is enabled" "sudo systemctl is-enabled --quiet fail2ban"

@@ -93,57 +93,46 @@ directory in either layout.
 Open
 `report.html` in a browser for a readable pass/fail view of every CIS rule.
 
-The playbook defaults to `openscap_content_source=auto`:
-- use the distro-packaged datastream when there is an exact match
-- otherwise resolve the latest upstream ComplianceAsCode release archive,
-  extract the matching datastream, and cache its URL/checksum metadata in
-  `reports/openscap-source.json`
+The playbook scans with one pinned ComplianceAsCode release, set by
+`openscap_ssg_version` and `openscap_ssg_archive_sha256` in
+`ansible/audit-openscap.yml`. The server downloads the release from the
+project's GitHub page and refuses it unless the SHA-256 matches the pin, so
+every audit of every server uses the same rules. Ubuntu's `ssg-debderived`
+package carries no 24.04 datastream; `-e openscap_content_source=package`
+selects it on a release that has one. Each run writes the release it used to
+`reports/openscap-source.json`.
 
-Once that metadata file exists, later runs reuse it so the audit stays
-reproducible unless you deliberately refresh it.
-
-If you want to bypass packaged content and force the cached upstream path
-immediately:
-
-```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e "openscap_content_source=upstream"
-```
-
-To deliberately refresh the pinned upstream source metadata:
-
-```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e "openscap_refresh_upstream_content=true"
-```
-
-That keeps the default path conservative while still giving you a reproducible,
-first-run-discovered upstream fallback when packaged content is behind.
+Moving the pin is a pull request of its own. Take the new version and its
+SHA-256 from the release page (the `.zip` asset's digest, which also matches
+the release's `.sha512` file), run the scan against a test box with both the
+old and the new release, and record in the pull request which rules changed
+result. A rule that changes is not always a change in the server: newer
+content often fixes a check.
 
 ### Profiles
 
-The playbook defaults to **CIS Level 1 Server** — the practical baseline for
-servers. Level 2 is stricter and appropriate for high-security environments.
+The playbook defaults to the tailored **CIS Level 2 Server** profile, the
+scaffold's target, using the same tailoring as every other run.
 
 | Profile | Use case |
 |---------|----------|
-| `cis_level1_server` | Recommended baseline (default) |
-| `cis_level2_server` | High-security environments |
+| `cis_level2_server` | The scaffold's target (default) |
+| `cis_level1_server` | The practical baseline, also measured in CI |
 | `stig` | US government / DISA compliance |
 
 Tailoring is on by default, and a tailored scan uses
-`openscap_tailoring_profile`, so to measure Level 2 pass the tailored L2
+`openscap_tailoring_profile`, so to measure Level 1 pass the tailored L1
 profile:
 
 ```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 ```
 
 `openscap_profile` takes effect only when `openscap_tailoring_file` is set to
 an empty string, which scans against the untailored benchmark and reports the
 accepted exceptions as failures. Overriding `openscap_profile` alone changes
-nothing, and the report it produces is still Level 1.
+nothing, and the report it produces is still the tailored Level 2 one.
 
 ### Interpreting failures
 
@@ -365,9 +354,9 @@ docker-bench, the compose audit, and the Trivy scan.
 ```bash
 ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml
 
-# L2 measurement run
+# Level 1 run
 ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml \
-  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 ```
 
 Run it before a review or attestation; `reports/<...>-<date>/` plus the

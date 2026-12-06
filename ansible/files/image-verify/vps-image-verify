@@ -225,7 +225,7 @@ check_unowned() {
   [[ ! -e /etc/ld.so.preload ]] || flag "/etc/ld.so.preload exists: $(head -c 300 /etc/ld.so.preload)"
   for f in /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* /var/spool/cron/crontabs/*; do
     [[ -f $f ]] || continue
-    owned "$f" || flag "scheduled job from no package: $f"
+    owned "$f" || local_file "scheduled job from no package: $f"
   done
   while read -r m; do
     f=$(modinfo -n "$m" 2>/dev/null) || continue
@@ -244,6 +244,8 @@ identity_record() {
   note "machine-id $(cat /etc/machine-id 2>/dev/null)"
   local k
   for k in /etc/ssh/ssh_host_*_key.pub; do [[ -f $k ]] && note "host key $(ssh-keygen -lf "$k")"; done
+  # OpenSSH 9.6 no longer loads DSA keys; a leftover one is the image's.
+  [[ ! -e /etc/ssh/ssh_host_dsa_key ]] || note "an obsolete DSA host key is on disk (/etc/ssh/ssh_host_dsa_key); sshd does not load it, and full mode removes it"
 }
 
 report() {
@@ -352,6 +354,9 @@ case $MODE in
   identity)
     [[ -d $OUT/identity/etc/ssh ]] || { echo "vps-image-verify: nothing staged in $OUT/identity; run prepare first" >&2; exit 2; }
     [[ ! -f $OUT/identity-done ]] || { echo "vps-image-verify: identity already replaced"; exit 0; }
+    # Every host key the image brought goes, including types the new set
+    # does not have (RackNerd's image carries an obsolete DSA key).
+    rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
     install -m 0600 -o root -g root "$OUT"/identity/etc/ssh/ssh_host_*_key /etc/ssh/
     install -m 0644 -o root -g root "$OUT"/identity/etc/ssh/ssh_host_*_key.pub /etc/ssh/
     rm -rf "$OUT/identity"

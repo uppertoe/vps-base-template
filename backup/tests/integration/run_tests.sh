@@ -15,6 +15,8 @@
 #   - Post-restore verification passes on good data
 #   - Rollback: original database is recovered after a failed restore
 #   - Partial failure: one bad service does not abort the others
+#   - A failed or successful run sends no mail, even with ALERT_EMAIL and
+#     SMTP_* set, and logs the failure summary
 #   - OPTIONAL=true service skips a stopped container gracefully
 #   - --list shows snapshots for a service
 #   - BACKUP_PATHS: files are backed up and restored alongside the database
@@ -631,6 +633,48 @@ EOF
   else
     fail "partial failure: testapp was NOT backed up"
   fi
+}
+
+test_failure_sends_no_mail() {
+  header "test_failure_sends_no_mail"
+  # The fixture config still sets ALERT_EMAIL, SMTP_* and NOTIFY_ON_SUCCESS,
+  # as a server may until its operator removes them. Mail commands on PATH
+  # record any call; backup.sh must make none, on failure or on success, and
+  # must log the failure summary for the journal instead.
+  local shim_dir output exit_code=0 ok_output ok_exit=0 cmd
+  shim_dir="$(mktemp -d)"
+  for cmd in msmtp sendmail mail; do
+    printf '#!/bin/sh\necho "%s" >> "%s/mail-calls"\n' "$cmd" "$shim_dir" > "$shim_dir/$cmd"
+    chmod +x "$shim_dir/$cmd"
+  done
+  cat > "$CONFIG_DIR/services/aaa-bad.env" <<EOF
+SERVICE_NAME=
+CONTAINER_NAME=nonexistent-container
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/bad
+RESTIC_PASSWORD=test-password
+DB_NAME=nonexistent
+DB_USER=${PG_USER}
+DB_PASSWORD=${PG_PASSWORD}
+STDIN_FILENAME=bad.sql
+EOF
+  output="$(PATH="$shim_dir:$PATH" run_backup 2>&1)" || exit_code=$?
+  rm -f "$CONFIG_DIR/services/aaa-bad.env"
+  ok_output="$(PATH="$shim_dir:$PATH" run_backup --service testapp 2>&1)" || ok_exit=$?
+
+  if [[ "$exit_code" -eq 0 ]]; then
+    fail "no_mail: a failed run should exit non-zero"
+  elif [[ "$ok_exit" -ne 0 ]]; then
+    fail "no_mail: the successful run failed (exit $ok_exit)"
+  elif [[ -s "$shim_dir/mail-calls" ]]; then
+    fail "no_mail: a mail command was called: $(tr '\n' ' ' < "$shim_dir/mail-calls")"
+  elif ! grep -q "\[BACKUP FAILED\]" <<<"$output"; then
+    fail "no_mail: the failure summary was not logged"
+  elif grep -qi "notification\|ops@example.invalid\|not-a-real-password" <<<"$output$ok_output"; then
+    fail "no_mail: the output mentions a notification, the address or the password"
+  else
+    pass "no_mail: no mail is sent with ALERT_EMAIL and SMTP_* set, and the failure summary is logged"
+  fi
+  rm -rf "$shim_dir"
 }
 
 test_optional_service_skips_stopped_container() {
@@ -1280,6 +1324,7 @@ test_verify_passes
 test_restore_rollback_on_failure
 test_restore_live_db_with_active_session_fails_cleanly
 test_partial_failure_continues
+test_failure_sends_no_mail
 test_optional_service_skips_stopped_container
 test_list_snapshots
 test_backup_paths

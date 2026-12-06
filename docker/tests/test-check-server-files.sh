@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for scripts/server/check-server-files.sh's Renovate checks and for
-# check-renovate-config.py, against a throwaway server repo whose scaffold is
+# Tests for scripts/server/check-server-files.sh's Renovate checks, its
+# retired backup-mail warning, and check-renovate-config.py, against a throwaway server repo whose scaffold is
 # a git copy of this checkout's server-files and scripts.
 set -euo pipefail
 
@@ -89,6 +89,35 @@ if out="$(run 2>&1)"; then bad "first_party_owners refuses an image path"
 elif grep -q "not a GitHub owner name" <<<"$out"; then ok "first_party_owners refuses an image path"
 else bad "first_party_owners refuses an image path"; echo "$out"; fi
 cp "$srv/cfg.bak" "$srv/.scaffold-server.yml"
+
+# A backup set that still names ALERT_EMAIL or an SMTP_ key is warned about,
+# by key name only, and the check still passes. The values stand in for SOPS
+# ciphertext and must never be printed.
+mkdir -p "$srv/secrets/backup"
+cat > "$srv/secrets/backup/config.env.sops" <<'EOF'
+AWS_ACCESS_KEY_ID=ENC[AES256_GCM,data:aaaa,type:str]
+ALERT_EMAIL=ENC[AES256_GCM,data:alertcipher,type:str]
+SMTP_HOST=ENC[AES256_GCM,data:hostcipher,type:str]
+SMTP_PASSWORD=ENC[AES256_GCM,data:passwordcipher,type:str]
+sops_version=3.9.0
+EOF
+if ! out="$(run 2>&1)"; then bad "retired backup mail keys warn without failing"; echo "$out"
+elif ! grep -q "warning: secrets/backup/config.env.sops still sets ALERT_EMAIL SMTP_HOST SMTP_PASSWORD\." <<<"$out"; then
+  bad "the warning names each retired key"; echo "$out"
+elif grep -qE "cipher|ENC\[" <<<"$out"; then bad "the warning prints no value"; echo "$out"
+elif grep -q "AWS_ACCESS_KEY_ID" <<<"$out"; then bad "the warning names only the retired keys"; echo "$out"
+else ok "retired backup mail keys are named in a warning, without values, and the check passes"; fi
+
+# A backup set without them, and one that only mentions them in a comment
+# or a longer name, is not warned about.
+cat > "$srv/secrets/backup/config.env.sops" <<'EOF'
+AWS_ACCESS_KEY_ID=ENC[AES256_GCM,data:aaaa,type:str]
+#ENC[AES256_GCM,data:commentcipher,type:str]
+NOT_SMTP_HOST=ENC[AES256_GCM,data:bbbb,type:str]
+EOF
+if out="$(run 2>&1)" && ! grep -q "warning: secrets/backup" <<<"$out"; then ok "a backup set without the retired keys is not warned about"
+else bad "a backup set without the retired keys is not warned about"; echo "$out"; fi
+rm -rf "$srv/secrets"
 
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"

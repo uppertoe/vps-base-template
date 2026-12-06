@@ -73,6 +73,37 @@
         msg: "/etc/restic/services/testapp.env missing or world-readable"
 
     # -------------------------------------------------------------------------
+    # No mail path: backup alerts are ntfy only
+    # -------------------------------------------------------------------------
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Look for the msmtp config prepare.yml left in /tmp
+      ansible.builtin.stat:
+        path: /tmp/msmtprc.AbC123
+      register: stale_msmtprc
+
+    - name: Assert msmtp and its stale config are gone
+      ansible.builtin.assert:
+        that:
+          - "'msmtp' not in ansible_facts.packages"
+          - not stale_msmtprc.stat.exists
+        msg: "the backup role should remove msmtp and any msmtp config left in /tmp"
+
+    - name: Read the installed backup.sh for any mail command
+      ansible.builtin.command: grep -cE '(^|[^_])(msmtp|sendmail)' /opt/backup/backup.sh
+      register: backup_mail_refs
+      changed_when: false
+      failed_when: backup_mail_refs.rc > 1
+
+    - name: Assert backup.sh calls no mail command
+      ansible.builtin.assert:
+        that: backup_mail_refs.stdout | int == 0
+        msg: "/opt/backup/backup.sh still refers to msmtp or sendmail"
+
+    # -------------------------------------------------------------------------
     # Systemd units
     # -------------------------------------------------------------------------
 

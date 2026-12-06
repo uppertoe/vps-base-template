@@ -346,6 +346,14 @@ if ! "$SKIP_BACKUP"; then
     check_remote "restore.sh is installed" "sudo test -x /opt/backup/restore.sh"
     check_remote "restic is installed" "restic version >/dev/null"
     check_remote "/etc/restic/config.env is present and locked down" "sudo test -f /etc/restic/config.env && [[ \$(sudo stat -c '%U:%G:%a' /etc/restic/config.env) == 'root:root:600' ]]"
+    # Backup alerts are ntfy only (2026-12-06), and backup.sh ignores
+    # ALERT_EMAIL and SMTP_*. Read only the key names, never the values.
+    retired_mail_keys="$(remote "sudo grep -oE '^[[:space:]]*(export[[:space:]]+)?(ALERT_EMAIL|SMTP_[A-Za-z0-9_]*)=' /etc/restic/config.env 2>/dev/null | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/=\$//' | sort -u | paste -sd' ' -" 2>/dev/null || true)"
+    if [[ -n "$retired_mail_keys" ]]; then
+      warn "/etc/restic/config.env still sets $retired_mail_keys, which the backup scripts ignore. Delete those lines from secrets/backup/config.env.sops and push; the next deploy installs the file without them (UPGRADING.md, 2026-12-06)"
+    else
+      pass "/etc/restic/config.env sets no retired mail settings"
+    fi
     # A drill box, or a rebuild before cutover, keeps its backup timers off on
     # purpose (backup_timers_enabled=false or the drill-box marker; docs/09):
     # the backup role records that, so say so instead of failing.

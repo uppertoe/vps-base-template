@@ -6,6 +6,9 @@
 #   1. No SOPS set in the server repo: the role installs nothing.
 #   2. A SOPS set: the role installs the scripts and units and copies no
 #      config, even with a plaintext backup/config.env beside it.
+#
+# Last, it leaves msmtp installed and an msmtp config in /tmp, as an older
+# backup role and backup.sh did, so verify.yml can check converge removes them.
 
 - name: Site play, server repo without a SOPS backup set
   hosts: all
@@ -73,3 +76,21 @@
           - backup_sops.results[:5] | rejectattr('stat.exists') | list | length == 0
           - not backup_sops.results[5].stat.exists
         msg: "with a SOPS set the role must install the units and leave /etc/restic/config.env to the deploy"
+
+- name: Leave msmtp and a stale msmtp config, as an older backup role did
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Install msmtp
+      ansible.builtin.apt:
+        name: msmtp
+        state: present
+
+    - name: Leave an msmtp config in /tmp
+      ansible.builtin.copy:
+        dest: /tmp/msmtprc.AbC123
+        content: "account default\n"
+        owner: root
+        group: root
+        mode: "0600"

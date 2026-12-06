@@ -11,7 +11,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 
-# Load global backup config (AWS creds, SMTP, retention).
+# Load global backup config (AWS creds, retention).
 # Per-service configs are sourced by the script itself.
 EnvironmentFile=/etc/restic/config.env
 

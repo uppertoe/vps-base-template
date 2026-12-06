@@ -5,6 +5,9 @@
 # Sourced, not executed. The sourcing script must `set -euo pipefail` and set:
 #   HOST_ALIAS   inventory host alias (also the ~/.ssh/config alias)
 #   DRY_RUN      "1" to print mutating commands instead of running them (default 0)
+# and may set:
+#   INVENTORY_FILE  the INI inventory to read (default ansible/hosts); restore.sh
+#                   --dry-run points it at a preview built from the tracked one
 #
 # Design rules:
 #   - Read-only guards (ssh_box/remote_test/inv_get) ALWAYS execute, even under
@@ -52,7 +55,7 @@ require_repo_root() {
 }
 
 require_inventory() {
-  [[ -f ansible/hosts ]] \
+  [[ -f "${INVENTORY_FILE:-ansible/hosts}" ]] \
     || die "ansible/hosts not found — cp ansible/hosts.example ansible/hosts and set your host + IP."
 }
 
@@ -71,7 +74,7 @@ ensure_galaxy() {
 ans() {
   local play="$1"; shift
   run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg \
-    ansible-playbook -i ansible/hosts -l "$HOST_ALIAS" "$play" "$@"
+    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@"
 }
 
 # --- ssh -------------------------------------------------------------------
@@ -81,6 +84,29 @@ ans() {
 # All use accept-new host keys so a rebuilt box never triggers an interactive
 # yes/no prompt (which would breach the two-prompt budget).
 _SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10)
+
+# use_inventory_identity — add the inventory's ansible_ssh_private_key_file to
+# every ssh call here, as Ansible uses it. restore.sh connects to a bare IP,
+# which no ~/.ssh/config entry names, so without it ssh would offer only the
+# default keys and the checks would read a reachable box as unreachable.
+# Sets SSH_IDENTITY to the key path (empty when the inventory names none).
+# Call it directly, never in $( ), or the options are lost with the subshell.
+use_inventory_identity() {
+  local k
+  k="$(inv_get ansible_ssh_private_key_file)"
+  k="${k#\'}"; k="${k%\'}"; k="${k#\"}"; k="${k%\"}"
+  [[ -n "$k" ]] || return 0
+  [[ "$k" == \~/* ]] && k="$HOME/${k#\~/}"
+  if [[ ! -f "$k" ]]; then
+    local msg="ansible/hosts names ansible_ssh_private_key_file=$k, which is not on this laptop. Put the deploy key there (bootstrap installs its public half for the deploy account) or correct the inventory."
+    [[ "${DRY_RUN:-0}" == "1" ]] && { warn "$msg"; return 0; }
+    die "$msg"
+  fi
+  _SSH_OPTS+=(-i "$k" -o IdentitiesOnly=yes)
+  SSH_IDENTITY="$k"
+}
+# shellcheck disable=SC2034  # read by restore.sh
+SSH_IDENTITY=""
 
 # The ssh destination. Defaults to HOST_ALIAS (~/.ssh/config). restore.sh sets
 # SSH_TARGET to <user>@<new-ip> because a rebuilt box has no matching alias yet.
@@ -119,7 +145,7 @@ inv_host_alias() {
     /^\[servers\]/   { inhdr=1; next }
     /^\[/            { inhdr=0; next }
     inhdr && NF>0    { print $1; exit }
-  ' ansible/hosts
+  ' "${INVENTORY_FILE:-ansible/hosts}"
 }
 
 # inv_get <key> — value of a host-line token OR a [servers:vars] line. Empty if
@@ -133,7 +159,7 @@ inv_get() {
         if (index($i, k"=") == 1) { print substr($i, length(k)+2); exit }
       }
     }
-  ' ansible/hosts
+  ' "${INVENTORY_FILE:-ansible/hosts}"
 }
 
 # inv_set_hostline <key> <value> — replace-or-append a key=value token on the
@@ -152,7 +178,7 @@ inv_set_hostline() {
       done=1; print; next
     }
     { print }
-  ' ansible/hosts > "$tmp" && mv "$tmp" ansible/hosts
+  ' "${INVENTORY_FILE:-ansible/hosts}" > "$tmp" && mv "$tmp" "${INVENTORY_FILE:-ansible/hosts}"
 }
 
 # is_placeholder <value> — true for empty or example/stub values that mean
@@ -370,6 +396,16 @@ PY
 sops_dotenv() {  # sops_dotenv <file>  — decrypt one dotenv file to stdout
   sops --decrypt --input-type dotenv --output-type dotenv "$1"
 }
+# sops_file_type <file> — the sops store a secrets file uses (docs/13): an
+# env file (*.env.sops) and recovery.sops are dotenv; any other file is a
+# whole file, encrypted with sops' binary type. sops cannot tell from the
+# .sops extension, so every sops call on these files names the type.
+sops_file_type() {
+  case "$1" in
+    *.env.sops|*/recovery.sops|recovery.sops) printf dotenv ;;
+    *) printf binary ;;
+  esac
+}
 # Write ansible/hosts (and, for a repo that still carries the /etc/restic
 # tarball of the earlier layout, backup/) from secrets/recovery.sops, then
 # render secrets/backup/*.sops into backup/ so ansible/backup.yml can install
@@ -422,14 +458,16 @@ recovery_set_from_sops() {
   (( n == 0 )) || ok "rendered $n restic file(s) from secrets/backup/ into backup/ (0600)"
   [[ -f backup/config.env ]] || warn "no backup/config.env: ansible/backup.yml will have nothing to install; the restic repository password must come from somewhere"
 }
-# Put the server's age key on the secrets rule in .sops.yaml and re-encrypt
-# every secrets file to it (updatekeys needs the owner or recovery key), then
-# commit. Used by provision.sh for a new server and by restore.sh for a
-# rebuilt one. The rule may carry a "<server public key>" placeholder, no
-# server key yet (a new repo; the owner and recovery keys only), or the old
-# server's key (a rebuild): the server key is the one on the general rule
-# that the recovery rule does not carry. The commit must reach main before
-# the box can render: the deploy pulls main (secrets_on_main checks that).
+# Put the server's age key on every secrets rule in .sops.yaml except the
+# recovery rule (the general rule and, on newer repos, the secrets/host/ rule)
+# and re-encrypt every secrets file to it (updatekeys needs the owner or
+# recovery key), then commit. Used by provision.sh for a new server and by
+# restore.sh for a rebuilt one. scripts/server/sops-server-key.py edits
+# .sops.yaml: a rule may carry a "<server public key>" placeholder, no server
+# key yet, or the old server's key (a rebuild), which is the key on a secrets
+# rule that the recovery rule does not carry. The commit must reach main
+# before the box can render: the deploy pulls main (secrets_on_main checks
+# that).
 SERVER_AGE_PUB=""
 read_server_age_pub() {
   SERVER_AGE_PUB="$(ssh_box 'sudo cat /etc/vps-scaffold/age/key.pub' 2>/dev/null | tr -d '[:space:]')"
@@ -440,58 +478,21 @@ rekey_secrets_to_box() {
   read_server_age_pub || die "could not read the server's age key (/etc/vps-scaffold/age/key.pub); bootstrap creates it, so has bootstrap run?"
   pub="$SERVER_AGE_PUB"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    if grep -q "$pub" .sops.yaml; then info "[dry-run] .sops.yaml already names the server key $pub"; else info "[dry-run] would put the server key $pub on the secrets rule in .sops.yaml"; fi
-    info "[dry-run] would run 'sops updatekeys -y' on every secrets file except recovery.sops and commit"
+    if grep -q "$pub" .sops.yaml; then info "[dry-run] .sops.yaml already names the server key $pub"; else info "[dry-run] would put the server key $pub on every secrets rule in .sops.yaml except the recovery rule"; fi
+    info "[dry-run] would run 'sops updatekeys' on every secrets file except recovery.sops and commit"
     return 0
   fi
   local result
-  result="$(python3 -I - "$pub" <<'PY'
-import re, sys
-pub = sys.argv[1]
-text = open(".sops.yaml").read()
-if pub in text:
-    print("present"); sys.exit(0)
-# Rule boundaries: each "- path_regex:" line starts a rule.
-starts = [m.start() for m in re.finditer(r"(?m)^\s*-\s+path_regex:", text)] + [len(text)]
-rules = [(starts[i], starts[i + 1]) for i in range(len(starts) - 1)]
-def head(r): return text[r[0]:r[1]].split("\n", 1)[0]
-general = [r for r in rules if "recovery" not in head(r)]
-recovery = [r for r in rules if "recovery" in head(r)]
-if len(general) != 1:
-    print("error: expected one general secrets rule in .sops.yaml"); sys.exit(0)
-g0, g1 = general[0]
-seg = text[g0:g1]
-rec_keys = set()
-for r in recovery:
-    rec_keys |= set(re.findall(r"age1[0-9a-z]+", text[r[0]:r[1]]))
-if "<server public key>" in seg:
-    seg = seg.replace("<server public key>", pub, 1); how = "placeholder"
-else:
-    keys = re.findall(r"age1[0-9a-z]+", seg)
-    server = [k for k in keys if k not in rec_keys]
-    if len(server) == 1:
-        seg = seg.replace(server[0], pub); how = "replaced"
-    elif not server and keys:
-        k = keys[0]
-        i = seg.index(k)
-        line_start = seg.rfind("\n", 0, i) + 1
-        indent = seg[line_start:i]
-        sep = ",\n" + indent if indent.strip() == "" else ","
-        seg = seg[:i] + pub + sep + seg[i:]; how = "added"
-    else:
-        print("error: cannot tell which key on the secrets rule is the server's"); sys.exit(0)
-open(".sops.yaml", "w").write(text[:g0] + seg + text[g1:])
-print(how)
-PY
-)"
+  result="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/../sops-server-key.py" .sops.yaml "$pub")"
   case "$result" in
-    present) ok ".sops.yaml already names the server key" ;;
-    placeholder|added|replaced) ok ".sops.yaml: server key $pub ($result)" ;;
-    *) die "${result#error: }; add $pub to the secrets rule by hand, run 'sops updatekeys -y' on every secrets file except recovery.sops, commit, and re-run" ;;
+    present) ok ".sops.yaml already names the server key on every secrets rule" ;;
+    error:*) die "${result#error: }; add $pub to every secrets rule except the recovery rule by hand, run sops updatekeys on every secrets file except recovery.sops, commit, and re-run" ;;
+    *) ok ".sops.yaml: server key $pub on every secrets rule ($result)" ;;
   esac
   local f n=0
   while IFS= read -r f; do
-    sops updatekeys -y "$f" >/dev/null 2>&1 || die "sops updatekeys failed on $f (does this laptop's age key decrypt it?)"
+    sops updatekeys -y --input-type "$(sops_file_type "$f")" "$f" >/dev/null 2>&1 \
+      || die "sops updatekeys failed on $f (does this laptop's age key decrypt it?)"
     n=$((n+1))
   done < <(find secrets -type f -name '*.sops' ! -name recovery.sops 2>/dev/null | sort)
   ok "re-encrypted $n secrets file(s) to the server key"

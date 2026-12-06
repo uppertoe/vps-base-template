@@ -277,6 +277,24 @@ Two network assertions ride along with the §5 checks:
 - **Database tier separation** (ISM-1269/1270/1271) — database containers
   publish no host ports and sit off all Caddy-reachable networks.
 
+## Host firewall
+
+UFW denies incoming, outgoing and routed traffic by default and allows SSH,
+HTTP and HTTPS in, and a short list of ports out. UFW's shipped rules files
+also accept some traffic ahead of those rules. Since 2026-12-06 the firewall
+role comments out the parts a single-homed server does not need: mDNS and
+UPnP multicast discovery, and the ICMPv6 types that only a router, a
+multicast router, a mobile-IPv6 node or SEND uses
+(`firewall_ufw_drop_default_lines`, each with its reason). ICMP errors, echo,
+DHCP replies, neighbour discovery, router advertisements and multicast
+listener queries stay, because IPv4 and IPv6 need them. The live-state checks
+report a server whose loaded rules still accept the removed traffic.
+
+SSH has no rate limit in UFW. fail2ban bans an address after repeated failed
+sign-ins, and SSH accepts keys only. `ufw limit` would refuse an address
+that opens six or more connections within 30 seconds, which a site play from
+a laptop does, so it is not used.
+
 ## Container egress policy
 
 The host's outbound policy is default-deny with a port allowlist, and

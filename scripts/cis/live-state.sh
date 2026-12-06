@@ -15,6 +15,9 @@
 #             password reaches pam_permit; cron ran a job in the last two
 #             hours and logged no credential failure in the last day
 #   apparmor  AppArmor is on and every loaded profile is in enforce mode
+#   firewall  UFW is active with deny in, out and routed, and the loaded rules
+#             accept no mDNS or UPnP multicast and none of the ICMPv6 types
+#             the firewall role removes
 #
 # --pam-probe also signs in as a throwaway user (created and removed here,
 # with pamtester installed if missing): a correct password succeeds, enough
@@ -148,6 +151,21 @@ if [[ $PROBE == 1 ]]; then
   userdel -r "$u" >/dev/null 2>&1
   if [[ $r1/$r2/$r3 == yes/yes/yes ]]; then pass pam-probe "a correct password succeeds, $deny wrong ones lock the account, a reset unlocks it"
   else fail pam-probe "correct=$r1 locked-after-$deny=$r2 after-reset=$r3"; fi
+fi
+
+# --- firewall ------------------------------------------------------------------
+if command -v ufw >/dev/null; then
+  st=$(ufw status verbose 2>/dev/null)
+  rules=$( { iptables -S 2>/dev/null; ip6tables -S 2>/dev/null; } | grep -E '^-A ufw6?-before-(input|output) ')
+  probs=()
+  grep -q '^Status: active' <<<"$st" || probs+=("ufw is not active")
+  grep -q '^Default: deny (incoming), deny (outgoing), deny (routed)' <<<"$st" \
+    || probs+=("defaults: $(grep '^Default:' <<<"$st")")
+  grep -qE -- '--dport (5353|1900) ' <<<"$rules" && probs+=("mDNS or UPnP multicast is accepted")
+  grep -qE -- '-A ufw6-before-input .*--icmpv6-type (133|router-solicitation|131|132|141|142|143|144|145|146|147|148|149|151|152|153) ' \
+    <<<"$rules" && probs+=("an ICMPv6 type the firewall role removes is accepted inbound")
+  if (( ${#probs[@]} == 0 )); then pass firewall "ufw active, deny in/out/routed, no multicast discovery or surplus ICMPv6 accepted"
+  else fail firewall "$(IFS=';'; echo "${probs[*]}")"; fi
 fi
 
 # --- apparmor ------------------------------------------------------------------

@@ -57,29 +57,84 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
 ## Exceptions register
 
 These are the controls we **accept as not applicable or intentional trade-offs**,
-with the rationale. The OS exceptions are encoded in the OpenSCAP tailoring file
-(`ansible/files/openscap/ssg-ubuntu2404-tailoring.xml`) so they show as
-`notselected` in the report rather than as failures. Keep this table and the
-tailoring file in lock-step.
+with the rationale.
 
-### Host OS (deselected in the tailoring file)
+### The CIS rule map
 
-| SSG rule(s) | CIS area | Why accepted |
-|-------------|----------|--------------|
-| `mount_option_var_{nodev,nosuid}`, `mount_option_var_log_{nodev,noexec,nosuid}`, `mount_option_var_log_audit_{nodev,noexec,nosuid}`, `mount_option_home_{nodev,nosuid}` | Separate-partition mount options | A single-disk cloud image has no dedicated `/var`, `/var/log`, `/var/log/audit`, `/home` filesystems; these options cannot be set without repartitioning. CIS's own benchmark text accepts the cloud-resize caveat. |
-| `grub2_password`, `grub2_uefi_password` | Bootloader password | No physical/console access on a managed hypervisor; recovery is via the provider console/rebuild. A GRUB password risks locking out provider rescue. |
-| `package_nftables_installed`, `service_nftables_disabled`, `set_nftables_base_chain` | Standalone nftables setup | The scaffold's firewall is UFW (an nftables frontend — live nft ruleset active and persistent) with Docker-aware `DOCKER-USER` filtering. The benchmark's standalone-nftables path conflicts with that architecture; same rationale as the L2 `package_ufw_removed` family. Deselected 2026-07-04. |
+`ansible/cis/rule-map.tsv` records how the scaffold answers every rule the CIS
+Ubuntu 24.04 Level 2 Server profile selects, in the pinned ComplianceAsCode
+release (`ansible/cis/profile-rules.tsv`). Each rule has one of five statuses.
+
+- **implemented**: a task in the named role does it, and that task carries the
+  tag `cis:<rule>`, so `grep -rn cis:<rule> ansible/roles` finds it.
+- **default**: Ubuntu 24.04 meets the rule as installed, and no task changes it.
+- **excepted**: the tailoring deselects the rule, for the reason in the section
+  below that the map names.
+- **notapplicable**: the scanner finds the rule does not apply to these servers,
+  with the reason in the map.
+- **open**: a known gap, left selected so that the scan keeps reporting it until
+  it is fixed or excepted.
+
+CI (`scripts/cis/rule-map.py check`) fails on a selected rule missing from the
+map, on a `cis:` tag naming a rule the map does not list or does not mark
+implemented, on an implemented rule with no tagged task in its role, and when the
+tailoring file or the sections below differ from what the map produces. The
+tailoring file (`ansible/files/openscap/ssg-ubuntu2404-tailoring.xml`) and the
+sections below are generated: change the map, then run
+`python3 scripts/cis/rule-map.py write`. When the ComplianceAsCode pin moves,
+first run `python3 scripts/cis/rule-map.py profile <datastream>` to refresh the
+profile list, and add or remove map rows until the check passes.
+
+The Level 1 profile in the tailoring deselects the same rules, where Level 1
+selects them.
+
+### Host OS: the rules the tailoring deselects
+
+<!-- cis-exceptions:begin (generated from ansible/cis/rule-map.tsv by scripts/cis/rule-map.py write; edit the map, not this section) -->
+
+#### Availability over halting on a full audit disk
+
+The benchmark asks auditd to halt the server or drop to single-user mode when the audit disk fills. On a remote server with no console, that takes every site down and locks us out. auditd suspends logging and writes to syslog instead; the logs are rotated, the disk is watched, and the alert goes to ntfy.
+
+Rules: `auditd_data_disk_error_action` (Level 2 only), `auditd_data_disk_full_action` (Level 2 only), `auditd_data_retention_admin_space_left_action` (Level 2 only), `auditd_data_retention_space_left_action` (Level 2 only).
+
+#### Console-less server
+
+A GRUB password protects against someone at the physical console. A rented server has no console of ours; recovery goes through the provider's console or a rebuild, and a GRUB password would lock that recovery out.
+
+Rules: `grub2_password`, `grub2_uefi_password`.
+
+#### Docker host requirements
+
+Docker's overlay2 storage driver needs the overlay module, and published container ports need IPv4 forwarding. Disabling either stops every container. IPv6 forwarding stays off.
+
+Rules: `kernel_module_overlayfs_disabled` (Level 2 only), `sysctl_net_ipv4_ip_forward`.
+
+#### Passwordless sudo for the deploy path
+
+In restricted mode (docs/05) the deploy account may run only the root-owned deploy wrapper through sudo without a password, and the app-manage helper where app-manage verbs are configured; and the admin account uses sudo for site plays and break-glass work. Both sign in with keys only, there is one operator, and auditd records every sudo call and change to the sudoers files.
+
+Rules: `sudo_require_authentication` (Level 2 only).
+
+#### Single-disk cloud image
+
+A cloud server has one root filesystem, and a separate partition for `/home`, `/var`, `/var/log`, `/var/log/audit` or `/var/tmp` would need the image rebuilt and repartitioned. The benchmark accepts this for cloud images. `/tmp` and `/var/tmp` are size-capped tmpfs mounts with nodev, nosuid and noexec, so their rules pass.
+
+Rules: `partition_for_home` (Level 2 only), `partition_for_var` (Level 2 only), `partition_for_var_log` (Level 2 only), `partition_for_var_log_audit` (Level 2 only), `partition_for_var_tmp` (Level 2 only).
+
+#### The firewall is UFW
+
+The firewall is UFW, which writes its rules through nftables, with Docker-aware filtering in the DOCKER-USER chain. The benchmark offers UFW, nftables or iptables as alternatives; these rules belong to the stand-alone nftables path, and "remove UFW" would remove the firewall the server uses.
+
+Rules: `nftables_rules_permanent`, `package_ufw_removed`, `service_nftables_enabled`.
+
+<!-- cis-exceptions:end -->
 
 > **Satisfied, not excepted** (kept selected and driven to *pass* by the roles):
-> `account_disable_post_pw_expiration` (INACTIVE=30), `file_permissions_home_directories`
-> (0750 on deploy/admin homes), `aide_disable_silentreports`, explicit
-> `GSSAPIAuthentication no`, and a `containerd.sock` auditd watch — closed
-> 2026-07-04 from the CI rule-level review. Previously noted:
-> `/tmp` and `/var/tmp` are size-capped tmpfs (`os-hardening` role) → satisfies
-> `partition_for_tmp` + `mount_option_tmp_*` / `mount_option_var_tmp_*`; `/dev/shm`
-> is hardened by devsec defaults; `usb-storage` is blacklisted by
-> `baseline-hardening`; AIDE is installed, initialised, and its packaged
-> `dailyaidecheck.timer` enabled.
+> `/tmp` and `/var/tmp` are size-capped tmpfs mounts (`os-hardening`), which
+> satisfies `partition_for_tmp` and the `mount_option_tmp_*` and
+> `mount_option_var_tmp_*` rules; the full CIS L2 audit ruleset is loaded and
+> locked (`-e 2`); and AIDE is installed, initialised and checked daily.
 
 ### Scanner `error` results (adjudicated, kept selected)
 
@@ -91,8 +146,9 @@ quantity, not an open question. Verified live on the staging host 2026-07-05
 
 | SSG rule(s) | Why the probe errors | The control itself |
 |-------------|----------------------|--------------------|
-| `check_ufw_active`, `set_ufw_default_rule`, `set_ufw_loopback_traffic`, `ufw_rules_for_open_ports`, `set_nftables_loopback_traffic`, `set_nftables_table` | The SSG firewall OVAL probes error against a UFW-over-nftables stack rather than evaluating it (same content-architecture mismatch as the deselected standalone-nftables rows above). | **Met and evidenced**: UFW active, default deny in/out, loopback and per-port rules — captured as `firewall.txt` (`ufw status verbose` + `iptables -S`) in every evidence bundle. |
+| `check_ufw_active`, `set_ufw_default_rule`, `set_ufw_loopback_traffic`, `ufw_rules_for_open_ports`, `set_nftables_loopback_traffic`, `set_nftables_table` | The SSG firewall OVAL probes error against a UFW-over-nftables stack rather than evaluating it (the same mismatch as in [The firewall is UFW](#the-firewall-is-ufw)). | **Met and evidenced**: UFW active, default deny in/out, loopback and per-port rules — captured as `firewall.txt` (`ufw status verbose` + `iptables -S`) in every evidence bundle. |
 | `file_permissions_unauthorized_world_writable`, `file_permissions_ungroupowned`, `no_files_unowned_by_user` | Whole-filesystem OVAL sweeps that abort in scan context (traversal of container overlay mounts and virtual filesystems). | **Met by construction and spot-checked**: nightly AIDE sweep covers the real filesystem; `find / -xdev` spot-checks in the CI rule-level reviews found no unowned/world-writable files outside documented tmpfs paths. |
+| `audit_rules_privileged_commands` | The OVAL walks the whole filesystem for setuid and setgid binaries and errors on Docker's overlay layers. | **Met**: `privileged.rules` audits every setuid and setgid binary on the host; the loaded rule count is checked by the live-state checks. |
 
 | Finding | Why accepted |
 |---------|--------------|
@@ -103,54 +159,6 @@ quantity, not an open question. Verified live on the staging host 2026-07-05
 | Caddy keeps `cap_add: NET_BIND_SERVICE` | Single retained capability so Caddy binds 80/443 as a non-root user. It still `cap_drop: ALL` first. |
 | ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines (582 in two hours on a live host, all background internet noise) were the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
 | `log_martians` lines from Docker bridges | `net.ipv4.conf.all.log_martians=1` is kept for the benchmark. Containers' gratuitous ARP on the `172.x` bridge networks at start trips it (about 400 lines per boot on a twenty-container host); these are the stack's own interfaces, not spoofed traffic, and are accepted as noise rather than silenced, since the sysctl is per-interface and the bridges are ephemeral. |
-
-### Host OS — CIS Level 2 (deselected in the L2 tailoring profile)
-
-Hosts with `baseline_cis_l2_audit_rules=true` are evaluated against the
-`..._cis_level2_server_cloud_vps` tailoring profile. On top of the L1 exceptions
-above, the L2 profile deselects the following — each is a deliberate trade-off,
-not an unmet control:
-
-| SSG rule(s) | Why accepted |
-|-------------|--------------|
-| `partition_for_home`, `partition_for_var`, `partition_for_var_log`, `partition_for_var_log_audit`, `partition_for_var_tmp` | Single-root cloud image; separate filesystems need a rebuild/repartition. |
-| `package_ufw_removed`, `service_nftables_enabled`, `nftables_rules_permanent` | Host uses UFW, which *is* an nftables frontend (live `nft` ruleset is active and persistent). CIS's standalone-nftables path conflicts with that architecture. |
-| `kernel_module_overlayfs_disabled` | `overlay` backs Docker's `overlayfs` storage driver — disabling it breaks Docker. |
-| `sysctl_net_ipv4_ip_forward` | Docker requires `ip_forward=1` for container networking. |
-| `sudo_require_authentication` | Other half of the deploy root-equivalence risk (see the docker-group row above). Passwordless sudo is needed for unattended Ansible + `~/deploy` in default mode. **Closure implemented:** in `deploy_restricted_mode` the sudoers file becomes a wrapper allowlist (two lines, three with app-manage verbs) and site plays run as `admin`; this exception then applies to `admin` (break-glass) only. |
-| `auditd_data_disk_error_action`, `auditd_data_disk_full_action`, `auditd_data_retention_space_left_action`, `auditd_data_retention_admin_space_left_action` | CIS wants `single`/`halt`, which drops a console-less remote VPS offline on a full audit disk (self-DoS). We keep `SUSPEND` + `SYSLOG` and rely on log rotation + monitoring. |
-
-> **Satisfied, not excepted** (driven to *pass* by `baseline_cis_l2_audit_rules`):
-> the full CIS L2 audit ruleset (`files/cis-l2-audit.d/`, immutable `-e 2`),
-> `audit=1 audit_backlog_limit=8192` grub args, `DisableForwarding yes`,
-> `even_deny_root`, AIDE audit-tool monitoring, audispd-plugins, and a
-> `privileged.rules` that audits **every** setuid/setgid binary execution.
-
-**OVAL `error` (inconclusive) results — manually verified.** The L2 scan reports
-~12 `error` results that the scanner could not evaluate on this host. They are
-**not** failures; each underlying control was verified by hand and recorded in
-`reports/COMPLIANCE-SUMMARY.md`:
-
-- 7 firewall checks (`set_nftables_*`, `*_ufw_*`) — inconclusive on a UFW-backed
-  host; firewall verified active (`ufw status` + live 543-rule `nft` ruleset).
-- 3 filesystem-walk checks (world-writable / unowned / ungroup-owned) — error on
-  Docker's overlay2 layers; verified 0 offending files outside container storage.
-- `all_apparmor_profiles_enforced` — verified 117/117 profiles in enforce mode.
-- `audit_rules_privileged_commands` — verified all setuid/setgid binaries audited.
-
-### Regenerating the L2 tailoring profile
-
-The L2 profile lives in the same tailoring file as L1
-(`ssg-ubuntu2404-tailoring.xml`); regenerate it with `autotailor` using
-`-p ..._cis_level2_server_cloud_vps`, base profile
-`..._cis_level2_server`, and one `-u` per L2 rule id in the table above (plus the
-two `grub2_*` rules). Audit the host with:
-
-```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml
-```
-
-The tailored Level 2 profile is the play's default.
 
 ### File integrity (AIDE) — deliberate churn exceptions
 
@@ -277,8 +285,8 @@ site play (the `scaffold-drift` timer alerts when any are pending).
 1. **Run the audits** (see [06-auditing.md](06-auditing.md)): `audit-openscap.yml`,
    `audit-docker.yml`, `audit-compose.yml`, `audit-lynis.yml`.
 2. **OpenSCAP:** `notselected` = accepted exception (above). `fail` = a real
-   residual gap — fix it in a role/inventory, or, if genuinely N/A, add it to the
-   tailoring file *and* this register.
+   residual gap — fix it in a role or the inventory, or, if it is genuinely not
+   applicable, mark it `excepted` in `ansible/cis/rule-map.tsv` and regenerate.
 3. **Docker §1–4 / §5:** daemon findings → scaffold roles; per-container findings →
    the app's `docker-compose.yml`.
 4. **Images:** Trivy HIGH/CRITICAL → bump the digest (freshness issue / Renovate PR) or rebuild;
@@ -287,43 +295,5 @@ site play (the `scaffold-drift` timer alerts when any are pending).
 
 ### Regenerating the tailoring file
 
-When SSG ships a newer Ubuntu 24.04 datastream, rebuild the tailoring file with
-`autotailor` (package `openscap-utils`) so the deselected rule ids stay valid:
-
-```bash
-autotailor \
-  -o ansible/files/openscap/ssg-ubuntu2404-tailoring.xml \
-  -p xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps \
-  --title "CIS Ubuntu 24.04 L1 Server - vps-scaffold cloud VPS tailoring" \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_nodev \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_nosuid \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_log_nodev \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_log_noexec \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_log_nosuid \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_log_audit_nodev \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_log_audit_noexec \
-  -u xccdf_org.ssgproject.content_rule_mount_option_var_log_audit_nosuid \
-  -u xccdf_org.ssgproject.content_rule_mount_option_home_nodev \
-  -u xccdf_org.ssgproject.content_rule_mount_option_home_nosuid \
-  -u xccdf_org.ssgproject.content_rule_grub2_password \
-  -u xccdf_org.ssgproject.content_rule_grub2_uefi_password \
-  /path/to/ssg-ubuntu2404-ds.xml \
-  xccdf_org.ssgproject.content_profile_cis_level1_server
-```
-
-The list above is not complete. The current tailoring file also deselects
-the standalone-nftables rules
-(`package_nftables_installed`, `service_nftables_disabled`,
-`set_nftables_base_chain`), `sysctl_net_ipv4_ip_forward` and
-`package_ufw_removed` in the L1 profile, and regenerating from the list above
-alone would re-select them, after which the register overclaims. Before
-regenerating, list every rule the file deselects and pass one `-u` line for
-each:
-
-```bash
-grep -o 'idref="[^"]*" selected="false"' ansible/files/openscap/ssg-ubuntu2404-tailoring.xml
-```
-
-Then re-add the header comment (XML comments must not contain `--`) and confirm
-with `oscap info ssg-ubuntu2404-tailoring.xml`. Add or remove `-u` lines to match
-the host-OS exceptions tables above, which the `grep` must agree with.
+The tailoring file is generated from the CIS rule map
+([The CIS rule map](#the-cis-rule-map)); never edit it by hand.

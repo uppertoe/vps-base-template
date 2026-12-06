@@ -5,6 +5,8 @@
     state: present
 
 - name: Set default incoming policy to deny
+  tags:
+    - cis:set_ufw_default_rule
   community.general.ufw:
     direction: incoming
     policy: "{{ firewall_default_incoming_policy }}"
@@ -20,6 +22,8 @@
     policy: "{{ firewall_default_routed_policy }}"
 
 - name: Allow loopback traffic in
+  tags:
+    - cis:set_ufw_loopback_traffic
   community.general.ufw:
     rule: allow
     direction: in
@@ -44,6 +48,8 @@
     from_ip: "::1"
 
 - name: Allow TCP ports
+  tags:
+    - cis:ufw_rules_for_open_ports
   community.general.ufw:
     rule: allow
     port: "{{ item }}"
@@ -74,6 +80,11 @@
   loop: "{{ firewall_allowed_outbound_udp_ports }}"
 
 - name: Enable ufw (non-destructive — existing SSH session is preserved)
+  tags:
+    - cis:check_ufw_active
+    - cis:set_nftables_base_chain
+    - cis:set_nftables_loopback_traffic
+    - cis:set_nftables_table
   community.general.ufw:
     state: enabled
 
@@ -82,6 +93,11 @@
     logging: "{{ host_ufw_logging }}"
 
 - name: Normalize Ubuntu network security sysctls for CIS-aligned rp_filter
+  tags:
+    - cis:sysctl_net_ipv4_conf_all_log_martians
+    - cis:sysctl_net_ipv4_conf_all_rp_filter
+    - cis:sysctl_net_ipv4_conf_default_log_martians
+    - cis:sysctl_net_ipv4_conf_default_rp_filter
   ansible.builtin.replace:
     path: /etc/sysctl.d/10-network-security.conf
     regexp: '^net\.ipv4\.conf\.(all|default)\.rp_filter\s*=\s*2\s*$'

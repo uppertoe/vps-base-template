@@ -15,10 +15,107 @@ stops for a person when an upgrade note asks for one.
 
 On a server where Renovate manages the `scaffold` submodule (every server
 made from the instance template), Renovate opens the bump pull request, its
-post-upgrade task runs `scripts/check-server-files.sh --fix` so the shared
-files and workflow callers match the new commit, CI passes, and the merge
-deploys. From then on `run-caddy.sh`, the compose base and the route renderer
-are live, and what a role installs waits for the host lane.
+post-upgrade task runs the scaffold's `check-server-files.sh --fix` so the
+shared files and workflow callers match the new commit, CI passes, and the
+merge deploys. From then on `run-caddy.sh`, the compose base and the route
+renderer are live, and what a role installs waits for the host lane.
+
+## What the scaffold bump runs
+
+The post-upgrade task runs inside the fleet's Renovate runner, with the
+servers pass's token, so it must run only the scaffold's own code at the
+commit being moved to. The task used to be `bash scripts/check-server-files.sh
+--fix`, which runs the server repository's own copy of the shim. Anyone who
+can change a server repository's `main` could have changed that file, or
+pointed `.gitmodules` at another repository, and had their code run with a
+token that also reaches the owner's other server repositories.
+
+The task is now the command below. Before it runs any scaffold code, it
+checks three things:
+
+- `scaffold` is a real directory and the root of its own git checkout;
+- the checkout has no modified, untracked or ignored file;
+- the checkout's commit is on the `main` branch of
+  `uppertoe/vps-base-template`, which the command fetches from its fixed
+  address, whatever `.gitmodules` names.
+
+If any check fails, the task stops before running anything else. The bump
+branch then lacks the rewritten files, the drift check fails its CI, and
+the pull request is not merged. Otherwise the command runs `scaffold/scripts/server/check-server-files.sh --fix`
+from that checkout. The server's `scripts/` shim is never run, and the
+script runs its Python with `-I`, so a module file in the server's tree
+cannot be imported in place of a standard one. `--fix` refuses to write
+through a symbolic link.
+
+<!-- scaffold-bump-command:begin -->
+```
+bash -c 'set -eu; test ! -L scaffold; prefix="$(git -C scaffold rev-parse --show-prefix)"; test -z "$prefix"; dirty="$(git -C scaffold status --porcelain --ignored --untracked-files=all)"; test -z "$dirty"; git -C scaffold fetch --quiet --no-tags https://github.com/uppertoe/vps-base-template.git main; git -C scaffold merge-base --is-ancestor HEAD FETCH_HEAD; exec bash scaffold/scripts/server/check-server-files.sh --fix'
+```
+<!-- scaffold-bump-command:end -->
+
+Two places hold the command, and they change together:
+
+1. **The runner's allow-list.** `allowedCommands` in `uppertoe/renovate-runner`'s
+   `config.js` accepts the command exactly. Add the new pattern next to the
+   old one first, so that bumps keep working while servers move over:
+
+   ```js
+   const scaffoldBump = String.raw`<the command above>`;
+   const exact = (c) => '^' + c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
+   // While servers move over, the old pattern stays beside the new one.
+   allowedCommands: serversPass
+     ? [exact(scaffoldBump), '^bash scripts/check-server-files\\.sh --fix$']
+     : [],
+   ```
+
+2. **Each server's `renovate.json5`.** In the scaffold submodule rule, set
+   `postUpgradeTasks.commands` to the command above. In JSON5, write the
+   command in double quotes, with each `"` inside it written as `\"`.
+
+Once every server uses the new command, remove the old pattern
+(`^bash scripts/check-server-files\.sh --fix$`) from the allow-list.
+`check-server-files.sh` warns while a server's Renovate config still names
+the old command.
+
+The checks do not protect against the scaffold's own `main` being
+compromised. Every server already runs that code as root through the host
+lane, so it is trusted to the same degree everywhere.
+
+## What Renovate's credentials reach
+
+The runner (`uppertoe/renovate-runner`, `renovate.yml`) mints a GitHub App
+installation token for each pass. Each token lasts an hour. Any command that
+Renovate runs, including the post-upgrade task, should be taken to be able
+to read that token, because the command runs in Renovate's container,
+under the same user as Renovate, which holds the token.
+
+| Credential | What it reaches | Permissions |
+|---|---|---|
+| Servers pass token, one per owner | that owner's server repositories in the job's matrix (`uppertoe`: markbot-server, journal-watch-vps, server-instance-template; `anaes-data-lab`: rch-server-image; `mch-anaesthesia`: mch-server-image) | contents, pull requests, issues, workflows and commit statuses: write; checks: read |
+| Fleet pass token, one per owner | every other repository the app is installed on for that owner, except the runner's own | the same as the servers pass; no command may run |
+| `GHCR_READ_TOKEN`, in `RENOVATE_HOST_RULES` | every container package that the token's account can read | a classic token with `read:packages` |
+
+The narrowest scopes that still let the pipeline work are these, and the
+owner makes each change in the runner's repository:
+
+- **The allow-list.** Allow only the verified command above, and nothing
+  in the fleet pass. The fleet pass already allows nothing.
+- **One token per server repository.** Give the servers job one matrix entry
+  per server repository rather than one per owner, and set `repositories` to
+  that repository alone. Then a post-upgrade task in one server's bump holds
+  a token for that server only, and cannot reach a sibling server under the
+  same owner.
+- **The permissions.** Each permission the servers pass holds is needed.
+  Contents and pull requests let Renovate push the branch and open the pull
+  request. Workflows lets it rewrite the managed workflow callers. Issues
+  lets it keep the Dependency Dashboard, which `check-update-pipeline.sh`
+  reads as Renovate's heartbeat. Commit statuses lets it set its stability
+  status. Checks, read only, lets it read CI results. Nothing more should be
+  granted.
+- **The registry token.** Replace the classic `read:packages` token with
+  one from an account that can read only the private first-party packages
+  the servers use. A classic token reaches every package its account can
+  read, across every organisation.
 
 ## The host lane
 

@@ -133,6 +133,13 @@ jobs:
       - name: Renovate Actions policy tests
         run: python3 scripts/tests/test_check_renovate_config.py
 
+      # The Renovate scaffold bump's post-upgrade command (docs/12) runs
+      # only the scaffold's own code at a commit on its main: a fork's
+      # commit, a changed or extra file, a plain directory or a link is
+      # refused, and the server's shim and modules are never run.
+      - name: Scaffold bump command tests
+        run: bash docker/tests/test-scaffold-bump-command.sh
+
       # Which named volumes count as backed up, exempt or not backed up, and
       # that the coverage check only ever warns.
       - name: Backup coverage check tests

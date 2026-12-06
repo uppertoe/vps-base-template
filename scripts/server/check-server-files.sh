@@ -38,6 +38,21 @@ scaffold_commit="$(git -C "$ROOT_DIR/scaffold" rev-parse HEAD 2>/dev/null || tru
 drift=0
 note() { echo "check-server-files: $*"; }
 
+# A path in the server repo, or a directory above it, that is a symbolic link
+# could send --fix's writes outside the file the manifest names, so such a
+# path is refused and never written. The Renovate scaffold bump runs --fix in
+# the bump branch (docs/12, "What the scaffold bump runs"), and a link there
+# would otherwise let the server's tree choose where the canonical copies land.
+through_link() {
+  local rel="$1" part acc="$ROOT_DIR"
+  IFS='/' read -r -a parts <<<"$rel"
+  for part in "${parts[@]}"; do
+    acc="$acc/$part"
+    [[ -L "$acc" ]] && return 0
+  done
+  return 1
+}
+
 # The canonical workflow callers reference the scaffold at a placeholder; the
 # server copy must reference the commit its submodule is at.
 render_ref() { sed "s#uppertoe/vps-base-template/\(.*\)@SCAFFOLD_COMMIT#uppertoe/vps-base-template/\1@${scaffold_commit}#" "$1"; }
@@ -55,6 +70,10 @@ while read -r kind path; do
     continue
   fi
   [[ -f "$src" ]] || { note "manifest names $path but the canonical copy is missing"; drift=1; continue; }
+  if through_link "$path"; then
+    note "refused: $path is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=1
+    continue
+  fi
   case "$kind" in
     exact|optional)
       if [[ ! -f "$dst" ]]; then
@@ -83,7 +102,7 @@ while read -r kind path; do
       if [[ ! -f "$dst" ]]; then
         note "missing: $path"; drift=1
         (( fix )) && { cp "$src" "$dst"; note "  written"; }
-      elif ! python3 - "$src" "$dst" <<'PY'
+      elif ! python3 -I - "$src" "$dst" <<'PY'
 import sys
 canon, dst = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 sys.exit(0 if canon.strip("\n") in dst else 1)
@@ -139,7 +158,7 @@ done
 
 # Shims must stay executable, or `scripts/<name>` stops working for operators.
 for f in "$ROOT_DIR"/scripts/*.sh "$ROOT_DIR"/scripts/*.py; do
-  [[ -f "$f" ]] || continue
+  [[ -f "$f" && ! -L "$f" ]] || continue
   grep -q 'canonical copy lives in the scaffold' "$f" || continue
   if [[ ! -x "$f" ]]; then note "not executable: ${f#"$ROOT_DIR"/}"; drift=1; (( fix )) && chmod +x "$f"; fi
 done
@@ -168,7 +187,7 @@ done
 # check off without a word. Refuse anything the CI would not act on.
 cfg="$ROOT_DIR/.scaffold-server.yml"
 if [[ -f "$cfg" ]]; then
-  if ! cfg_errors="$(python3 - "$cfg" <<'PY'
+  if ! cfg_errors="$(python3 -I - "$cfg" <<'PY'
 import re, sys
 booleans = ("gateway_chain", "image_provenance", "secrets_sops")
 known = set(booleans) | {"gateway_ref", "first_party_owners"}
@@ -225,18 +244,27 @@ if [[ -n "$renovate_cfg" ]]; then
     grep -qE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*[^[:space:].]' "$CANON/$path" || continue
     managed_args+=(--managed-workflow "$path")
   done < "$MANIFEST"
-  if ! renovate_out="$(cd "$ROOT_DIR" && python3 scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"})"; then
+  if ! renovate_out="$(cd "$ROOT_DIR" && python3 -I scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"})"; then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
     note "  (--fix does not edit the Renovate config; correct it by hand)"
     drift=1
   fi
 fi
 
+# The Renovate scaffold bump used to run the server's own shim
+# (scripts/check-server-files.sh) in the fleet runner, with a token that
+# reaches the owner's other server repositories. docs/12 ("What the scaffold
+# bump runs") gives the verified command that replaces it. This is a
+# warning, never drift, because the runner's allow-list has to change with it.
+if [[ -n "$renovate_cfg" ]] && grep -qE '"bash scripts/check-server-files\.sh --fix"' "$ROOT_DIR/$renovate_cfg"; then
+  note "warning: $renovate_cfg runs bash scripts/check-server-files.sh --fix after a scaffold bump, which runs this repository's own copy of the shim with the Renovate runner's token. Replace it with the verified command in scaffold/docs/12-applying-scaffold-updates.md (\"What the scaffold bump runs\"), once the runner's allow-list accepts it."
+fi
+
 # An app's named volume that no backup service covers, and that
 # backup/exempt-volumes.txt does not exempt with a reason, is reported as a
 # warning (docs/14 "Backup coverage"). Whether a volume is worth keeping is
 # the owner's call, so this never sets drift and never fails the check.
-python3 "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
+python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
 
 # Backup alerts are ntfy only (2026-12-06): backup.sh ignores ALERT_EMAIL and
 # SMTP_*, so a backup set that still carries them holds a mail password for

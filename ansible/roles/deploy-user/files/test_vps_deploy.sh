@@ -382,4 +382,48 @@ done
 rm -f /usr/local/sbin/vps-host-apply /tmp/host-plan /tmp/next-scaffold
 ok "a scaffold move alerts only when a person is needed, and is logged otherwise (deploy and weekly check)"
 
+# 19. The deploy engine (docs/19). With deploy_engine: deployd on the release
+#     tree, the wrapper keeps its own preamble (here, the apt wait) and then
+#     hands the run, with its arguments, to vps-deployd, whose exit status
+#     becomes the wrapper's. Without it, or in checkout mode, the shell path
+#     above is unchanged and vps-deployd is never called.
+render_wrapper() {  # render_wrapper <release_tree> <engine>
+  python3 - "$1" "$2" <<'PY'
+import jinja2, sys
+env = jinja2.Environment()
+env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "1", "yes")
+src = open("/t/templates/vps-deploy.j2").read()
+out = env.from_string(src).render(deploy_release_tree=sys.argv[1] == "true", deploy_engine=sys.argv[2],
+                                  deploy_verify_signature=False, deploy_user="deploy", deploy_branch="main")
+open("/usr/local/sbin/vps-deploy", "w").write(out)
+PY
+  chmod 0750 /usr/local/sbin/vps-deploy
+}
+cat >/usr/local/sbin/vps-deployd <<'STUB'
+#!/bin/bash
+echo "vps-deployd $*" >>/tmp/engine.log
+exit "$(cat /tmp/engine-rc 2>/dev/null || echo 0)"
+STUB
+chmod 0750 /usr/local/sbin/vps-deployd
+render_wrapper true deployd
+: >/tmp/engine.log; : >/tmp/docker.log
+run --auto >/tmp/out.log 2>&1 || fail "the hand-over failed: $(cat /tmp/out.log)"
+[[ "$(cat /tmp/engine.log)" == "vps-deployd deploy --auto" ]] || fail "the engine was not given the arguments: $(cat /tmp/engine.log)"
+[[ ! -s /tmp/docker.log ]] || fail "the shell path ran after the hand-over: $(cat /tmp/docker.log)"
+echo 4 >/tmp/engine-rc
+rc=0; run --rollback >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" -eq 4 ]] || fail "the engine's exit status was not the wrapper's (got $rc)"
+rm -f /tmp/engine-rc
+# The engine is handed the run only after the wrapper's own preamble.
+awk '/^apt_wait_deadline=/ { a = NR } /^exec \/usr\/local\/sbin\/vps-deployd/ { e = NR } END { exit !(a && e && a < e) }' /usr/local/sbin/vps-deploy \
+  || fail "the hand-over comes before the apt wait"
+ok "deploy_engine: deployd hands the run to vps-deployd after the wrapper's preamble"
+for combo in "true shell" "false deployd" "false shell"; do
+  # shellcheck disable=SC2086  # two words on purpose
+  render_wrapper $combo
+  if grep -q 'vps-deployd' /usr/local/sbin/vps-deploy; then fail "the wrapper names vps-deployd with release_tree/engine = $combo"; fi
+done
+rm -f /usr/local/sbin/vps-deployd
+ok "without deploy_engine: deployd on the release tree, the wrapper never calls the engine"
+
 echo "all vps-deploy checks passed"

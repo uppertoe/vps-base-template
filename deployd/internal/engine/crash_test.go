@@ -1,0 +1,177 @@
+package engine_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/uppertoe/vps-base-template/deployd/internal/engine"
+	"github.com/uppertoe/vps-base-template/deployd/internal/fake"
+	"github.com/uppertoe/vps-base-template/deployd/internal/journal"
+)
+
+// The crash tests kill a real process at every durable step of a deploy,
+// with SIGKILL, so nothing in the process gets to tidy up: no deferred
+// call, no signal handler. A fresh run then reconciles from the journal and
+// the host as the killed one left them, and must finish safely.
+
+// TestCrashHelper is the process that gets killed. It runs only when the
+// parent test starts it.
+func TestCrashHelper(t *testing.T) {
+	if os.Getenv("DEPLOYD_CRASH_HELPER") != "1" {
+		t.Skip("started by the crash tests")
+	}
+	dir, point := os.Getenv("DEPLOYD_DIR"), os.Getenv("DEPLOYD_CRASH_AT")
+	h, err := fake.Load(filepath.Join(dir, "host.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := journal.Open(filepath.Join(dir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := engine.DefaultConfig(&bytes.Buffer{})
+	e := &engine.Engine{W: h.World(), J: j, C: c, CrashPoint: func(p string) {
+		if p == point {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			select {} // never returns
+		}
+	}}
+	e.Run(engine.Options{Action: "deploy"})
+	os.Exit(0)
+}
+
+type scenario struct {
+	name  string
+	setup func(h *fake.Host)
+	// check runs after the crash and a complete second run.
+	check func(t *testing.T, h *fake.Host, code int, out string)
+}
+
+func crashPoints(t *testing.T, s scenario) []string {
+	t.Helper()
+	r := newRig(t)
+	s.setup(r.h)
+	r.h.Save()
+	var points []string
+	e := r.engine()
+	e.CrashPoint = func(p string) { points = append(points, p) }
+	e.Run(engine.Options{Action: "deploy"})
+	return points
+}
+
+func runCrashScenario(t *testing.T, s scenario) {
+	points := crashPoints(t, s)
+	if len(points) < 5 {
+		t.Fatalf("%s: only %d crash points: %v", s.name, len(points), points)
+	}
+	t.Logf("%s: %d crash points: %s", s.name, len(points), strings.Join(points, " "))
+	for i, point := range points {
+		t.Run(fmt.Sprintf("%02d-%s", i, strings.ReplaceAll(point, ":", "-")), func(t *testing.T) {
+			r := newRig(t)
+			s.setup(r.h)
+			r.h.Save()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestCrashHelper$")
+			cmd.Env = append(os.Environ(), "DEPLOYD_CRASH_HELPER=1", "DEPLOYD_DIR="+r.dir, "DEPLOYD_CRASH_AT="+point)
+			out, err := cmd.CombinedOutput()
+			var ee *exec.ExitError
+			if !errors.As(err, &ee) || ee.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				t.Fatalf("the helper was not killed at %s: %v\n%s", point, err, out)
+			}
+			h, err := fake.Load(filepath.Join(r.dir, "host.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.h = h
+			r.out.Reset()
+			code := r.engine().Run(engine.Options{Action: "deploy"})
+			if cur, _ := r.j.Current(); cur != nil && code != engine.ExitAttention {
+				t.Fatalf("a record is still current after the second run: %+v", cur)
+			}
+			s.check(t, r.h, code, r.out.String())
+			if len(r.h.S.Violations) > 0 {
+				t.Fatalf("violations: %v\n%s", r.h.S.Violations, r.out)
+			}
+			for name, c := range r.h.S.Containers {
+				if c.CandidateOf != "" {
+					t.Fatalf("candidate %s left behind\n%s", name, r.out)
+				}
+			}
+		})
+	}
+}
+
+func TestCrashAtEveryStepThenReconcile(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name:  "blue-green deploy",
+		setup: func(*fake.Host) {},
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			if code != engine.ExitOK {
+				t.Fatalf("second run exit %d\n%s", code, out)
+			}
+			s := h.S
+			if s.Link != fake.Dir(B) || s.LastDeployed != B || strings.Join(s.Dials, ",") != "web:8080,api:9000,auth:9091" {
+				t.Fatalf("link %s last %s dials %v\n%s", s.Link, s.LastDeployed, s.Dials, out)
+			}
+			if s.Containers["deploy-web-1"].Image != "web@sha256:02" || s.Containers["deploy-api-1"].Image != "api@sha256:02" {
+				t.Fatalf("containers %+v\n%s", s.Containers, out)
+			}
+		},
+	})
+}
+
+func TestCrashWhileACandidateFails(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name:  "failing candidate",
+		setup: func(h *fake.Host) { h.S.Fail["ready:web-candidate"] = true },
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			s := h.S
+			if code != engine.ExitFailed || s.Link != fake.Dir(A) || s.Containers["deploy-web-1"].Image != "web@sha256:01" {
+				t.Fatalf("exit %d link %s web %s\n%s", code, s.Link, s.Containers["deploy-web-1"].Image, out)
+			}
+			if strings.Join(s.Dials, ",") != "web:8080,api:9000,auth:9091" {
+				t.Fatalf("dials %v", s.Dials)
+			}
+		},
+	})
+}
+
+func TestCrashDuringAutomaticRollback(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name: "automatic rollback",
+		setup: func(h *fake.Host) {
+			b, a := h.S.Releases[fake.Dir(B)], h.S.Releases[fake.Dir(A)]
+			for n, s := range a.Services {
+				x := b.Services[n]
+				x.Image, x.Env = s.Image, s.Env
+				b.Services[n] = x
+			}
+			h.S.Fail["probes:"+fake.Dir(B)] = true
+		},
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			s := h.S
+			if code != engine.ExitFailed || s.Link != fake.Dir(A) || s.Hold != B || s.LastDeployed != A {
+				t.Fatalf("exit %d link %s hold %s last %s\n%s", code, s.Link, s.Hold, s.LastDeployed, out)
+			}
+		},
+	})
+}
+
+func TestCrashWhileTheCandidateServesTheWrongRelease(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name:  "wrong release through Caddy",
+		setup: func(h *fake.Host) { h.S.Fail["release:web-candidate"] = true },
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			s := h.S
+			if code != engine.ExitFailed || s.Link != fake.Dir(A) || strings.Join(s.Dials, ",") != "web:8080,api:9000,auth:9091" {
+				t.Fatalf("exit %d link %s dials %v\n%s", code, s.Link, s.Dials, out)
+			}
+		},
+	})
+}

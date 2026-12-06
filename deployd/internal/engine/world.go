@@ -1,0 +1,121 @@
+package engine
+
+import "time"
+
+// The engine reaches the host only through these interfaces. internal/system
+// implements them with vps-release, docker and the Caddy admin socket;
+// internal/fake implements them in memory (and on disk, for the crash tests).
+
+// Releases is vps-release: the root mirror, the signature check, the export
+// and secrets render, the /opt/deploy link and the hold. The engine never
+// does any of these itself.
+type Releases interface {
+	Current() (commit string, err error)    // vps-release current ("none" when nothing is deployed)
+	LiveDir() (string, error)               // readlink -f /opt/deploy ("" when it is not a release link)
+	Prepare() (dir string, err error)       // vps-release prepare
+	Previous() (dir string, err error)      // vps-release previous ("" when there is none)
+	Recheck(dir string) error               // vps-release recheck
+	Switch(dir string) error                // vps-release switch
+	Hold(commit string) error               // vps-release hold
+	Held() (string, error)                  // vps-release held
+	Unhold() error                          // vps-release unhold
+	Prune() error                           // vps-release prune
+	Field(dir, key string) string           // a field of <dir>/.release
+	Fingerprint(dir string) (string, error) // hash of <dir>/.release and <dir>/.manifest
+	ReadFile(dir, rel string) ([]byte, error)
+	IsAncestor(a, b string) bool
+	ChangedPaths(a, b string) []string
+	LastDeployed() string
+	RecordDeployed(commit string) error
+}
+
+// UpOptions are the arguments of one `docker compose up`.
+type UpOptions struct {
+	Services      []string
+	ForceRecreate bool
+	NoDeps        bool
+}
+
+// Container is a running or stopped container the engine cares about.
+type Container struct {
+	Name    string
+	Service string
+	Running bool
+	Healthy bool // true when it has no healthcheck and is running
+	Image   string
+	// CandidateOf names the service a candidate stands in for.
+	CandidateOf string
+	DeployID    string
+}
+
+// Stack is Docker Compose for project "deploy", and the containers around it.
+type Stack interface {
+	Config(dir string) ([]byte, error) // docker compose config --format json
+	Pull(dir string) error             // docker compose pull --policy always
+	Images(dir string) ([]string, error)
+	ImageIDs(refs []string) (map[string]string, error)
+	ChangedNetworks(dir string) (map[string]bool, error)
+	Up(dir string, o UpOptions) error // with --wait and --remove-orphans, one retry
+	RunCandidate(dir, service, name, deployID string) error
+	Remove(name string, stopTimeout time.Duration) error
+	Container(name string) (Container, bool, error)
+	ServiceContainer(service string) (Container, bool, error)
+	Candidates() ([]Container, error)
+	MemoryUsage(name string) (int64, error)
+	PruneImages() error
+	DockerRoot() (string, error)
+}
+
+// Router is Caddy's admin API.
+type Router interface {
+	// Dials returns every upstream address in the live configuration.
+	Dials() ([]string, error)
+	// Retarget rewrites every upstream whose host is from to host to, keeping
+	// the port, and loads the result through a graceful reload. Caddy
+	// validates the configuration before it replaces the running one.
+	Retarget(from, to string) error
+}
+
+// Probe is one HTTP answer.
+type Probe struct {
+	Status  int
+	Release string // X-Release
+	Err     error
+}
+
+// Prober asks questions over HTTP.
+type Prober interface {
+	// Ready asks the container by name on its network, through Caddy's
+	// network namespace, which is how Caddy will reach it.
+	Ready(container, port, path string) Probe
+	// ThroughCaddy asks the local Caddy for https://host/path.
+	ThroughCaddy(host, path string, headers map[string]string) Probe
+	// External asks https://host/path through public DNS, verifying TLS.
+	// ok=false means the host is not in public DNS.
+	External(host, path string) (Probe, bool)
+	// LocalProbes runs vps-deploy-probes quietly and returns the failures.
+	LocalProbes(dir string) ([]string, error)
+	// Smoke runs the authenticated smoke hook when one is configured.
+	Smoke(input []byte) (configured bool, err error)
+}
+
+// Host is the machine.
+type Host interface {
+	Disk(path string) (freeBytes, freeInodes uint64, err error)
+	MemAvailable() (int64, error)
+	RunHooks(dir string) error
+	Notify(title, body, priority, tags string)
+	HeavyLockHeld() (present, held bool)
+	HostPlayNotice(oldScaffold, newScaffold string) (title, body string)
+	Sleep(d time.Duration)
+	Now() time.Time
+}
+
+// World is everything the engine touches.
+type World struct {
+	Releases Releases
+	Stack    Stack
+	Router   Router
+	Prober   Prober
+	Host     Host
+}

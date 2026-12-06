@@ -82,6 +82,7 @@
           toolbox: "{{ trim_toolbox }}"
           fixed_keep: "{{ trim_fixed_keep }}"
           also_remove: "{{ trim_also_remove }}"
+          vm_firmware: "{{ trim_vm_firmware | bool }}"
 
     - name: Install the weekly trim report units
       ansible.builtin.template:

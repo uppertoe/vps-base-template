@@ -54,6 +54,37 @@ BOOT = re.compile(
     r"|e2fsprogs|cryptsetup[a-z-]*|init|systemd-sysv)$")
 
 
+# Device firmware for real hardware. A virtual machine loads none of it, so on
+# a virtual machine it is not protected as a boot package (the owner's
+# decision, 2026-12-07); it is still kept whenever a protected package
+# depends on it.
+FIRMWARE = re.compile(r"^linux-firmware(-[a-z0-9.+-]+)?$")
+
+
+def detect_virt(runner=None):
+    """'vm' when systemd-detect-virt names a hypervisor, 'none' on bare metal,
+    'unknown' when it cannot tell (the caller then protects firmware)."""
+    runner = runner or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, env=ENV))
+    try:
+        p = runner(["systemd-detect-virt", "--vm"])
+    except OSError:
+        return "unknown", ""
+    out = (p.stdout or "").strip()
+    if p.returncode == 0 and out and out != "none":
+        return "vm", out
+    if p.returncode == 1 and out == "none":
+        return "none", out
+    return "unknown", out
+
+
+def boot_protected(name, firmware_exempt):
+    """True for a package that booting needs: kernels, boot loaders, initramfs,
+    microcode, and firmware unless the machine is virtual."""
+    if firmware_exempt and FIRMWARE.match(name):
+        return False
+    return bool(BOOT.match(name))
+
+
 def run(cmd, check=True):
     p = subprocess.run(cmd, capture_output=True, text=True, env=ENV)
     if check and p.returncode != 0:
@@ -226,7 +257,9 @@ def plan(conf):
     # Everything in the minimal image stays, apart from the packages named in
     # also_remove and whatever cannot stay without them.
     forced = forced_out(set(conf.get("also_remove", [])) - roots, pkgs)
-    by_rule = {n for n, f in pkgs.items() if f["priority"] in ("required", "important") or BOOT.match(n)}
+    virt, virt_name = detect_virt()
+    firmware_exempt = virt == "vm" and conf.get("vm_firmware", True)
+    by_rule = {n for n, f in pkgs.items() if f["priority"] in ("required", "important") or boot_protected(n, firmware_exempt)}
     by_rule |= (minimal & set(pkgs)) - forced
     # The scaffold's own packages keep what they recommend as well. Priority
     # and boot packages keep only what they depend on: the kernel's
@@ -238,8 +271,29 @@ def plan(conf):
     cands = (extra | also) - protected
     held_back = sorted(also & protected)
     keeps = (roots | by_rule) & set(pkgs) - cands
+    # Firmware that would have gone on a virtual machine but stays because a
+    # protected package depends on it (linux-image-generic does).
+    firmware_kept = sorted(n for n in protected if firmware_exempt and FIRMWARE.match(n))
     return {"arch": arch, "pkgs": pkgs, "minimal": minimal, "extra": extra, "protected": protected,
-            "cands": cands, "held_back": held_back, "keeps": keeps, "manifest": man}
+            "cands": cands, "held_back": held_back, "keeps": keeps, "manifest": man,
+            "virt": virt, "virt_name": virt_name, "firmware_exempt": firmware_exempt,
+            "firmware_kept": firmware_kept, "firmware_needed_by": needed_by(firmware_kept, protected, pkgs)}
+
+
+def needed_by(targets, protected, pkgs):
+    """For each target, the protected packages that depend on it directly."""
+    out = {}
+    for name in targets:
+        users = []
+        for other in sorted(protected):
+            if other in targets:
+                continue
+            for group in pkgs[other]["deps"].split(","):
+                if name in {re.split(r"[\s(:]", alt.strip())[0] for alt in group.split("|")}:
+                    users.append(other)
+                    break
+        out[name] = users
+    return out
 
 
 def check(p):
@@ -276,6 +330,16 @@ def write_report(conf, p, removed, problems, mode, applied=None):
         lines.append(f"apply result: {applied}")
     if problems:
         lines.append("REFUSED: " + "; ".join(problems))
+    if p["virt"] == "vm":
+        lines.append(f"virtualisation: {p['virt_name']} (a virtual machine), so linux-firmware is "
+                     + ("not protected as a boot package" if p["firmware_exempt"] else "protected (vm_firmware is off)"))
+    else:
+        lines.append(f"virtualisation: {p['virt']}{' (' + p['virt_name'] + ')' if p['virt_name'] else ''}, "
+                     "so linux-firmware is protected as a boot package")
+    if p["firmware_kept"]:
+        users = sorted({u for v in p["firmware_needed_by"].values() for u in v})
+        lines.append("firmware kept on a virtual machine because a protected package depends on it: "
+                     + " ".join(p["firmware_kept"]) + (f" (needed by {' '.join(users)})" if users else ""))
     if p["held_back"]:
         lines.append("kept although named in also_remove, because a protected package needs them: " + " ".join(p["held_back"]))
     lines += ["", "## Listed for removal (name, priority, installed KiB)"]

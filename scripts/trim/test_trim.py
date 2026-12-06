@@ -116,6 +116,36 @@ for p in ("linux-image-6.8.0-155-generic", "linux-virtual", "linux-modules-extra
 for p in ("linux-tools-common", "linux-headers-6.8.0-147", "snapd", "tcpdump"):
     check(not vt.BOOT.match(p), f"BOOT wrongly protects {p}")
 
+# Firmware on a virtual machine: not protected there, protected on bare metal
+# and whenever detection fails.
+class P:
+    def __init__(self, rc, out):
+        self.returncode, self.stdout = rc, out
+
+
+check(vt.detect_virt(lambda c: P(0, "kvm\n")) == ("vm", "kvm"), "systemd-detect-virt naming kvm is a virtual machine")
+check(vt.detect_virt(lambda c: P(1, "none\n")) == ("none", "none"), "systemd-detect-virt saying none is bare metal")
+check(vt.detect_virt(lambda c: P(1, "")) == ("unknown", ""), "an empty answer is unknown")
+check(vt.detect_virt(lambda c: P(0, "none\n"))[0] == "unknown", "exit 0 with none is unknown, not a virtual machine")
+
+
+def missing(c):
+    raise FileNotFoundError(c[0])
+
+
+check(vt.detect_virt(missing)[0] == "unknown", "a missing systemd-detect-virt is unknown")
+for name in ("linux-firmware", "linux-firmware-intel-wireless", "linux-firmware-nvidia-graphics"):
+    check(vt.boot_protected(name, False), f"{name} must be protected on bare metal or when unknown")
+    check(not vt.boot_protected(name, True), f"{name} must not be protected on a virtual machine")
+for name in ("linux-image-6.8.0-155-generic", "linux-modules-6.8.0-155-generic", "amd64-microcode", "grub-efi-amd64-signed"):
+    check(vt.boot_protected(name, True), f"{name} must stay protected on a virtual machine")
+fw = {**pkgs, "linux-firmware": pkg("linux-firmware-misc"), "linux-firmware-misc": pkg(),
+      "linux-image-generic": pkg("linux-firmware, linux-image-virtual")}
+kept = vt.closure({"linux-image-generic"}, fw, recommends=False)
+check({"linux-firmware", "linux-firmware-misc"} <= kept, "firmware a kernel metapackage depends on stays protected")
+check(vt.needed_by(["linux-firmware"], kept, fw) == {"linux-firmware": ["linux-image-generic"]},
+      "the report names the package that needs the firmware")
+
 # The role-packages list is what the generator writes.
 gen = subprocess.run([sys.executable, str(ROOT / "scripts" / "trim" / "role-packages.py"), "--check"],
                      capture_output=True, text=True)

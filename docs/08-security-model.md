@@ -429,6 +429,16 @@ behind them) come to several hundred MiB that no server here uses. sudo and
 openssh-server are named as keeps as well, because every person reaches the
 server through them.
 
+Device firmware (`linux-firmware` and its split packages, about 625 MiB) is a
+boot package only on real hardware. When `systemd-detect-virt` names a
+hypervisor, the trim does not protect it as one, because a virtual machine
+loads no device firmware (`trim_vm_firmware`, on by default). On bare metal,
+or when detection fails, it stays protected. Like everything else, it is
+still kept whenever a protected package depends on it, and the report names
+that package. On RackNerd's image the kernel metapackage `linux-image-generic`
+depends on `linux-firmware`, so the firmware stays there; Canonical's cloud
+image uses `linux-virtual`, which installs no firmware at all.
+
 snapd, lxd-installer, lxd-agent-loader, pollinate and apport are listed as
 well, although Canonical's minimal image carries them. No snap is used here,
 and CIS Level 2 recommends disabling the squashfs module that snaps mount with

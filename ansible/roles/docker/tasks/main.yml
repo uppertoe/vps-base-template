@@ -24,6 +24,34 @@
     force: false
   tags: molecule-notest
 
+# The key is fetched over HTTPS from Docker, but nothing else vouched for it:
+# a key swapped in transit or on Docker's side would sign whatever it liked.
+# Docker publishes the key's fingerprint, so the play refuses any other.
+- name: Read the Docker apt key's fingerprint
+  ansible.builtin.command:
+    argv: [gpg, --batch, --with-colons, --show-keys, /etc/apt/keyrings/docker.asc]
+  register: docker_apt_key_show
+  changed_when: false
+  check_mode: false
+  tags: molecule-notest
+
+- name: Refuse a Docker apt key that is not Docker's
+  ansible.builtin.assert:
+    that:
+      # One primary key, and it is Docker's (its signing subkey follows it).
+      - docker_apt_key_show.stdout_lines | select('match', '^pub:') | list | length == 1
+      - >-
+        (docker_apt_key_show.stdout_lines | select('match', '^fpr:') | first | default('')).split(':')[9]
+        == docker_apt_key_fingerprint
+    fail_msg: >-
+      /etc/apt/keyrings/docker.asc does not hold exactly Docker's published
+      signing key ({{ docker_apt_key_fingerprint }}). Remove the file and run
+      the play again; if the fingerprint still differs, Docker has changed its
+      key, so check https://docs.docker.com/engine/install/ubuntu/ and update
+      docker_apt_key_fingerprint.
+    quiet: true
+  tags: molecule-notest
+
 - name: Add Docker apt repository
   ansible.builtin.apt_repository:
     repo: >-

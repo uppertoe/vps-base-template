@@ -494,8 +494,15 @@ ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml \
 Run it before a review or attestation; `reports/<...>-<date>/` plus the
 filled-in `docs/templates/` set is the handover pack.
 
-The captures include the trim report (`trim-report.txt`), the list of
-packages the server does not need; docs/08 explains it.
+The captures include the trim report (`trim-report.txt`, the packages the
+server does not need) and the image verification record made when the server
+was built (`image-verification.txt`); docs/08 explains both. To check an
+existing server's image again, run the read-only verification, which changes
+nothing on the server and writes its report to `reports/image-verify-<host>-<date>/`:
+
+```bash
+ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml
+```
 
 ---
 

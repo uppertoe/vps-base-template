@@ -482,6 +482,43 @@ its own child processes, and attaching to any other process needs root. The
 login accounts here reach root only through sudo, which the audit rules
 record, so strace gives a person nothing that root does not already have.
 
+## Image verification
+
+A provider's image is the one part of a new server the scaffold did not
+build. `ansible/image-verify.yml` checks it before bootstrap, and
+`provision.sh` and `restore.sh` run it in full mode on every new server, in
+the same `ansible-playbook` call as bootstrap. Full mode does the following,
+in order:
+
+1. It keeps only Ubuntu's official APT sources and keys; any other source
+   file, key or proxy setting is moved to `/var/lib/vps-image-verify/disabled/`.
+2. It upgrades every package and reinstalls every package from the archive.
+3. It checks every package file with `dpkg --verify` and `debsums -c`, and
+   checks that every installed version is downloadable from an official
+   source.
+4. It lists the packages beyond Canonical's minimal manifest, and any unknown
+   account, password, authorised key, sudoers file, enabled unit, running
+   program, setuid file, scheduled job or kernel module that no package owns.
+5. It gives the server new SSH host keys and a new machine-id, because every
+   copy of a provider's image otherwise shares both. The new public keys
+   reach the laptop over the session the old key authenticated, and the play
+   pins them in `known_hosts` rather than trusting them on first use.
+
+AIDE takes its first baseline in the site play that follows, so the baseline
+records the verified state. A line in the report that starts with FLAG needs
+a person; the run stops before bootstrap until `--image-findings-reviewed`.
+The report stays on the server in `/var/lib/vps-image-verify/report.txt`,
+the evidence bundle carries it, and a copy is written to
+`reports/image-verify-<host>-<date>/` on the laptop.
+
+The scaffold never reinstalls a running server or changes its host keys. On
+an existing server, `image-verify.yml` without `image_verify_mode=full` runs
+the same checks read-only and leaves nothing behind. On a built server the
+scaffold's own units, scripts under `/usr/local` and sudoers files are
+recorded as NOTE lines rather than flagged, because AIDE already watches them.
+The docker role refuses a Docker apt key whose fingerprint is not Docker's
+published one (`docker_apt_key_fingerprint`), and verify mode checks the same.
+
 ## Unattended updates (change-management position)
 
 Two sanctioned unattended-change channels exist, both modelled on the

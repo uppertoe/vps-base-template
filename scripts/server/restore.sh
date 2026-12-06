@@ -37,7 +37,8 @@
 # Manual bookend: for --real, cut DNS over to the new IP (stage 10 says so).
 #
 # Usage:
-#   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE] <new-ip>
+#   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE]
+#                      [--image-findings-reviewed] <new-ip>
 #     --dry-run        print what would run; mutate nothing. Works on a fresh
 #                      clone: the preview reads ansible/inventory.yml without
 #                      decrypting anything
@@ -45,6 +46,9 @@
 #     --root-key FILE  bootstrap as root with this private key instead of
 #                      asking for the root password (a provider that gives a
 #                      root key)
+#     --image-findings-reviewed
+#                      carry on after reading the image verification report's
+#                      findings (stage 3 stops on them)
 #     --from-sops      accepted for older instructions; SOPS is the only source
 #
 # Every ssh call, and Ansible, uses the inventory's ansible_ssh_private_key_file.
@@ -58,7 +62,7 @@ cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
 
-DRY_RUN=0 FORCE_DATA=0
+DRY_RUN=0 FORCE_DATA=0 IMAGE_REVIEWED=false
 NEW_IP="" ROOT_KEY="" MODE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -68,6 +72,7 @@ while [[ $# -gt 0 ]]; do
       MODE="${1#--}" ;;
     --dry-run) DRY_RUN=1 ;;
     --force-data) FORCE_DATA=1 ;;
+    --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --from-sops) ;;
     --root-key) [[ $# -ge 2 ]] || die "--root-key needs the path of the root private key"; ROOT_KEY="$2"; shift ;;
     --list) die "--list read a recovery bundle, which is retired; the recovery set is in secrets/ (scaffold/docs/09-recovery.md)" ;;
@@ -250,10 +255,18 @@ export SSH_TARGET
 DEPLOY_URL="$(inv_value deploy_repo_url)"
 ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY}), deploying $DEPLOY_URL"
 
-# --- 3/11 bootstrap (the prompt) ---------------------------------------------
-stage "3/11 Bootstrap the fresh box"
+# --- 3/11 image verification, then bootstrap (the prompt) --------------------
+# The fresh box's image is verified first (image-verify.yml, full mode), in
+# the same ansible-playbook call as bootstrap, so the root password is asked
+# for once; provision.sh stage 1 says what it does. A finding stops the run
+# before bootstrap until --image-findings-reviewed.
+# The playbooks come first: ansible-playbook takes its positional arguments
+# together, before the options.
+IMAGE_VERIFY_ARGS=(scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e image_verify_mode=full
+  -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" -e ansible_user=root)
+stage "3/11 Verify the image, then bootstrap the fresh box"
 if deploy_reachable; then
-  skip "$(connect_user) reachable with sudo — bootstrap already done"
+  skip "$(connect_user) reachable with sudo — the image was verified and bootstrap done on the first run"
 elif [[ -n "$ROOT_KEY" ]]; then
   # The root key replaces the inventory's key for this play only. The deploy
   # account must still get the deploy key: the inventory's
@@ -267,7 +280,7 @@ elif [[ -n "$ROOT_KEY" ]]; then
   fi
   if [[ "$DRY_RUN" == "1" ]]; then
     what="$deploy_pub"; [[ -n "$what" ]] || what="deploy_user_public_key from the inventory"
-    info "[dry-run] would run bootstrap.yml as root with $ROOT_KEY against $NEW_IP, installing $what for deploy"
+    info "[dry-run] would run image-verify.yml (full) and bootstrap.yml as root with $ROOT_KEY against $NEW_IP, installing $what for deploy"
   else
     extra="$(umask 077 && mktemp)"
     python3 -I -c '
@@ -276,14 +289,14 @@ v = {"ansible_ssh_private_key_file": sys.argv[1]}
 if sys.argv[2]:
     v["deploy_user_public_key"] = open(sys.argv[2]).read().strip()
 json.dump(v, open(sys.argv[3], "w"))' "$ROOT_KEY" "$deploy_pub" "$extra"
-    rc=0; ans scaffold/ansible/bootstrap.yml -e "@$extra" || rc=$?
+    rc=0; ans "${IMAGE_VERIFY_ARGS[@]}" -e "@$extra" || rc=$?
     rm -f "$extra"
-    ((rc == 0)) || die "bootstrap.yml failed (exit $rc)"
+    ((rc == 0)) || die "image verification or bootstrap.yml failed (exit $rc); a finding in the image report stops here until --image-findings-reviewed"
   fi
 elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would run bootstrap.yml --ask-pass against $NEW_IP"
+  info "[dry-run] would run image-verify.yml (full) and bootstrap.yml --ask-pass against $NEW_IP"
 else
-  ans scaffold/ansible/bootstrap.yml --ask-pass
+  ans "${IMAGE_VERIFY_ARGS[@]}" --ask-pass
 fi
 
 # --- 4/11 re-key, commit, and the commit on the deployed branch --------------

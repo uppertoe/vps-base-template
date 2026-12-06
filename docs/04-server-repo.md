@@ -575,24 +575,9 @@ docker compose up -d
 docker compose exec caddy caddy trust   # once per machine
 ```
 
-## Optional: admin dashboard
-
-The scaffold ships an opt-in static admin hub at `admin.<DOMAIN>` — a card grid
-linking to the estate's management surfaces, served by
-`busybox httpd` behind a role guard. The page shell is
-scaffold-owned and domain-agnostic, so a server gets it by adding a small
-`apps/dashboard/` (a §5 compose that mounts `scaffold/docker/dashboard/www` +
-the one-line caddy route) and enabling the include. Full instructions,
-copy-paste blocks, and how to add deployment-specific links:
-[`docker/dashboard/README.md`](../docker/dashboard/README.md). The default
-shell still links the retired user portal and SSO pages, so a server that
-enables the dashboard should set its own links, starting with the gateway's
-admin pages at `auth.<DOMAIN>/admin/`.
-
 ## Optional: in-browser editing of static sites
 
 Servers that let editors change a Git-backed site in the browser run the Decap
 commit broker from [uppertoe/cms-auth](https://github.com/uppertoe/cms-auth)
-as `apps/cms-auth`, set up from that repository's instructions. The scaffold's
-`docker/cms-auth/` is the retired Sveltia OAuth relay, kept for reference only;
-do not copy it into a server repo.
+as `apps/cms-auth`, set up from that repository's instructions
+(`server-instance-template` carries a ready copy).

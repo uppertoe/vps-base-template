@@ -3,6 +3,7 @@
 -w /etc/issue -p wa -k audit_rules_networkconfig_modification
 -w /etc/issue.net -p wa -k audit_rules_networkconfig_modification
 -w /etc/hosts -p wa -k audit_rules_networkconfig_modification
+-w /etc/hostname -p wa -k audit_rules_networkconfig_modification
 -w /etc/networks -p wa -k audit_rules_networkconfig_modification
 -w /etc/network/ -p wa -k audit_rules_networkconfig_modification
 -w /etc/netplan/ -p wa -k audit_rules_networkconfig_modification

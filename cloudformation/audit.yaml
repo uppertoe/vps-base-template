@@ -1,0 +1,143 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Backbar audit-log destination for one server: an S3 bucket under Object
+  Lock in GOVERNANCE mode, so an exported log archive cannot be changed or
+  deleted for 366 days, and an IAM user that can only write new archives.
+  No access key is created here; scripts/rotate.sh creates and rotates the
+  key into SOPS (docs/18).
+
+# Kept in step with scripts/server/aws-logs-setup.py until the owner has
+# imported the existing buckets; the unit test compares the two.
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: >-
+      The log bucket's name. When adopting an existing bucket, give its exact
+      current name; that bucket must already have Object Lock enabled.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    ConstraintDescription: an S3 bucket name (3 to 63 lower-case letters, digits, dots or hyphens).
+  UserName:
+    Type: String
+    Description: >-
+      The IAM user the server's log export uses. When adopting an existing
+      user, give its exact current name.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  PolicyName:
+    Type: String
+    Description: >-
+      The name of the user's inline policy. When adopting an existing user,
+      give the name of the inline policy it already has.
+    Default: log-archive-write-only
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,128}$"
+
+Resources:
+  LogBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      VersioningConfiguration:
+        Status: Enabled
+      # GOVERNANCE, 366 days: ISM-1988 asks for twelve months of logs, and an
+      # administrator holding s3:BypassGovernanceRetention can still correct
+      # a mistake. The writer below can neither delete nor bypass.
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: 366
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      # Archives expire 30 days after their lock lapses (366 + 30), so the
+      # retention is exact and the storage cost is bounded. Noncurrent
+      # versions, such as an earlier copy of hash-chain.log, age out on the
+      # same clock.
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-after-lock
+            Status: Enabled
+            Prefix: logs/
+            ExpirationInDays: 396
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 396
+          - Id: expire-incomplete-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  LogBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref LogBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt LogBucket.Arn
+              - !Sub "${LogBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  LogWriterUser:
+    Type: AWS::IAM::User
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserName: !Ref UserName
+
+  # Write only: no read, no list, no delete, no retention change and no
+  # governance bypass. A compromised server can stop future exports, which
+  # the daily export makes visible, but cannot rewrite what is already there.
+  LogWriterPolicy:
+    Type: AWS::IAM::UserPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserName: !Ref LogWriterUser
+      PolicyName: !Ref PolicyName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LogArchiveWriteOnly
+            Effect: Allow
+            Action:
+              - s3:PutObject
+            Resource:
+              - !Sub "${LogBucket.Arn}/logs/*"
+
+Outputs:
+  BucketName:
+    Description: The log bucket's name.
+    Value: !Ref LogBucket
+  BucketArn:
+    Description: The log bucket's ARN.
+    Value: !GetAtt LogBucket.Arn
+  LogExportS3Uri:
+    Description: The value for the log_export_s3_uri host variable.
+    Value: !Sub "s3://${LogBucket}/logs"
+  UserName:
+    Description: The IAM user whose key rotate.sh manages.
+    Value: !Ref LogWriterUser
+  UserArn:
+    Description: The IAM user's ARN.
+    Value: !GetAtt LogWriterUser.Arn

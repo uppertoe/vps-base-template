@@ -75,9 +75,10 @@ type Config struct {
 	// the TCP ports the host listens on other than 80 and 443.
 	HostAddrs []string `json:"host_addrs"`
 	HostPorts []int    `json:"host_ports"`
-	// Cloud metadata endpoint (run.sh may stand up a decoy on the box).
-	Metadata      string `json:"metadata"`
-	MetadataDecoy bool   `json:"metadata_decoy"`
+	// Cloud metadata endpoint, and what answers there: "real" (the box's
+	// own service), "decoy" (run.sh's listener off the host) or "none".
+	Metadata       string `json:"metadata"`
+	MetadataSource string `json:"metadata_source"`
 	// Egress: a control the allowlist admits, ports it should refuse,
 	// an arbitrary HTTPS host and a public resolver.
 	EgressControl string   `json:"egress_control"`

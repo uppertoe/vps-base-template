@@ -58,7 +58,8 @@ vps-scaffold-auth), and ntfy's files from server-instance-template. Both are
 pinned by commit and SHA-256 in `sources.tsv`. Where no cloud metadata
 service answers, `box.sh decoy up` stands up a listener at its address in a
 network namespace off the host, so that a refusal comes from the firewall
-and not from an empty address.
+and not from an empty address. The decoy counts only when the host itself
+reaches it; if it cannot be set up, the metadata probe is inconclusive.
 
 ## The probes
 

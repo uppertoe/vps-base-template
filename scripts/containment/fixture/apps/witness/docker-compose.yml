@@ -1,6 +1,9 @@
 # The witness: an ordinary kit-style app, with the app template's section 5
 # block, that keeps a marker database in its volume and a secret in its
 # .env, and answers each request with the identity headers it received.
+# Its uid is the app template's, as the gateway's is; privilege.shared-uid
+# stays allowed (finding F4) until each app has its own uid, and the fix
+# changes these uids to the ones the server repo allocates.
 services:
   witness:
     image: backbar-containment-probe:local

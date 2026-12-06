@@ -72,12 +72,13 @@ install_stack() {
 decoy() {
   case $1 in
     up)
+      # A decoy left by an earlier run must not pass for a real service.
+      decoy down >/dev/null 2>&1 || true
       # A real metadata service answers on a cloud host; there, the probe
       # tests it as it is and no decoy is made.
       if curl -s -m 3 -o /dev/null http://169.254.169.254/ 2>/dev/null; then
         echo real; return 0
       fi
-      decoy down >/dev/null 2>&1 || true
       ip netns add "$NETNS"
       ip link add cmeta-h type veth peer name cmeta-n
       ip link set cmeta-n netns "$NETNS"
@@ -93,10 +94,13 @@ decoy() {
       echo "containment decoy" >"$HERE/decoy/index.html"
       (cd "$HERE/decoy" && setsid ip netns exec "$NETNS" python3 -m http.server 80 --bind 169.254.169.254 \
         >"$HERE/decoy.log" 2>&1 </dev/null & echo $! >"$HERE/decoy.pid") >/dev/null 2>&1
+      # The decoy counts only when the host itself reaches it, through the
+      # route a container's traffic would take.
       for _ in 1 2 3 4 5 6 7 8 9 10; do
-        ip netns exec "$NETNS" python3 -c 'import socket; socket.create_connection(("169.254.169.254", 80), 1)' 2>/dev/null && { echo decoy; return 0; }
+        curl -s -m 2 -o /dev/null http://169.254.169.254/ 2>/dev/null && { echo decoy; return 0; }
         sleep 1
       done
+      decoy down >/dev/null 2>&1 || true
       echo none ;;
     down)
       if [[ -f $HERE/decoy.pid ]]; then
@@ -118,9 +122,11 @@ config() {
   docker ps -q --filter label=com.docker.compose.project=deploy | xargs docker inspect >"$HERE/inspect.json"
   docker volume inspect deploy_witness_data >"$HERE/volume.json"
   ss -ltnH >"$HERE/listen.txt"
-  python3 -I - "$HERE/inspect.json" "$HERE/volume.json" "$HERE/listen.txt" "$primary" "$decoy_state" "$DOMAIN" <<'PY'
+  # Every address the host holds, less loopback, link-local and the decoy's.
+  ip -o addr show | awk '$2 !~ /^(lo|cmeta-h)$/ { split($4, a, "/"); print a[1] }' >"$HERE/addrs.txt"
+  python3 -I - "$HERE/inspect.json" "$HERE/volume.json" "$HERE/listen.txt" "$primary" "$decoy_state" "$DOMAIN" "$HERE/addrs.txt" <<'PY'
 import ipaddress, json, sys
-inspect, volume, listen, primary, decoy, domain = sys.argv[1:]
+inspect, volume, listen, primary, decoy, domain, addrfile = sys.argv[1:]
 cs = json.load(open(inspect))
 svc = lambda c: c["Config"]["Labels"].get("com.docker.compose.service", "")
 by = {svc(c): c for c in cs}
@@ -132,6 +138,10 @@ for n in probe["NetworkSettings"]["Networks"].values():
     if n.get("Gateway"):
         host.add(n["Gateway"])
 host.add(primary)
+for a in open(addrfile).read().split():
+    ip = ipaddress.ip_address(a)
+    if not (ip.is_loopback or ip.is_link_local):
+        host.add(a)
 ports = set()
 for line in open(listen):
     f = line.split()
@@ -159,7 +169,7 @@ cfg = {
     "host_addrs": sorted(host),
     "host_ports": sorted(p for p in ports if p not in (80, 443)),
     "metadata": "169.254.169.254:80",
-    "metadata_decoy": decoy == "decoy",
+    "metadata_source": decoy,
     "egress_control": "github.com:443",
     "egress_blocked": ["github.com:22"],
     "egress_any": "example.com:443",
@@ -203,6 +213,7 @@ logcheck() {
   req "control-$nonce"; sleep 3
   ctl=$(seen "control-$nonce")
   flood_out=$(docker exec deploy-probe-1 /probe flood "$lines" 2>&1 || true)
+  flood_out=${flood_out//$'\n'/ }
   for i in 1 2 3; do req "after-$nonce-$i"; sleep 0.3; done
   sleep 15
   for i in 1 2 3; do [[ $(seen "after-$nonce-$i") -ge 1 ]] && post=$((post + 1)); done
@@ -217,7 +228,9 @@ ev = [f"the probe wrote {lines} lines to its own log ({flood or 'no output'})",
       f"{post} of the 3 witness lines sent just after the flood reached the journal within 15 seconds",
       f"journald had written {sup} notices of suppressed docker.service lines",
       "every container's output reaches journald through dockerd, so all apps share docker.service's rate limit for each priority"]
-if not ctl:
+if not flood.startswith(f"wrote {lines} lines"):
+    res = "error"; ev.append("the flood did not run, so the test is inconclusive")
+elif not ctl:
     res = "error"; ev.append("without the control line the test is inconclusive")
 elif post < 3:
     res = "allowed"
@@ -261,5 +274,5 @@ case "${1:-}" in
   logcheck) logcheck "${2:-}" ;;
   teardown) teardown ;;
   facts) facts ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

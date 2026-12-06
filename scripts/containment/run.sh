@@ -39,7 +39,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUT=$2; shift ;;
     --keep) KEEP=1 ;;
     --target-class) TARGET_CLASS=$2; shift ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -86,7 +86,7 @@ if [[ $MODE == lima ]]; then
     >>"$OUT/run.log" 2>&1 || fail "the VM build failed: see $OUT/build"
 fi
 
-ARCH=$(remote 'uname -m' | tr -d '\r')
+ARCH=$(remote 'uname -m' | tr -d '\r') || fail "could not reach the box"
 case $ARCH in
   x86_64) GOARCH=amd64 ;;
   aarch64) GOARCH=arm64 ;;
@@ -96,7 +96,7 @@ esac
 log "building the probe for linux/$GOARCH"
 (cd "$HERE/probe" && CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath -ldflags='-s -w' -o "$WORK/probe" .) \
   || fail "the probe did not build"
-python3 -I "$HERE/containment.py" image-tar "$WORK/probe" "$WORK/probe-image.tar"
+python3 -I "$HERE/containment.py" image-tar "$WORK/probe" "$WORK/probe-image.tar" || fail "could not build the probe image"
 
 # The server repo: this scaffold (the working tree as git sees it, as
 # cis-scan.sh copies it), the fixture, and the pinned files from sources.tsv.
@@ -104,7 +104,8 @@ log "assembling the fixture server repo"
 SRV=$WORK/server
 mkdir -p "$SRV/scaffold"
 git -C "$REPO" ls-files -z --cached --others --exclude-standard \
-  | (cd "$REPO" && COPYFILE_DISABLE=1 tar --null -T - -cf -) | tar -xf - -C "$SRV/scaffold"
+  | (cd "$REPO" && COPYFILE_DISABLE=1 tar --null -T - -cf -) | tar -xf - -C "$SRV/scaffold" \
+  || fail "could not copy the scaffold into the fixture"
 cp -R "$HERE/fixture/." "$SRV/"
 while IFS=$'\t' read -r dest url sum; do
   [[ -z $dest || $dest == \#* ]] && continue
@@ -147,20 +148,20 @@ printf 'NTFY_ADMIN_PASSWORD=%s\n' "$(rand)" >"$SRV/apps/ntfy/.env"
 (cd "$SRV" && COPYFILE_DISABLE=1 tar -czf "$WORK/server.tgz" .)
 
 log "copying the fixture to the box"
-remote 'rm -rf /root/containment && install -d -m 0700 /root/containment'
+remote 'rm -rf /root/containment && install -d -m 0700 /root/containment' || fail "could not prepare the box"
 for f in "$WORK/server.tgz" "$WORK/probe-image.tar" "$HERE/box.sh"; do
   name=$(basename "$f")
-  remote "cat > /root/containment/$name" <"$f"
+  remote "cat > /root/containment/$name" <"$f" || fail "could not copy $name to the box"
 done
 
 log "deploying the stack: Caddy, the gateway, the witness, ntfy and the probe"
 STACK_UP=1
 box install >>"$OUT/run.log" 2>&1 || fail "the stack did not come up: see $OUT/run.log"
-box facts >"$OUT/box.json"
-DECOY=$(box decoy up | tr -d '\r')
+box facts >"$OUT/box.json" || fail "could not read the box's facts"
+DECOY=$(box decoy up | tr -d '\r') || fail "the metadata decoy failed"
 log "cloud metadata address: $DECOY"
-box config "$DECOY" >"$OUT/config.json"
-box state >"$OUT/state-before.json"
+box config "$DECOY" >"$OUT/config.json" || fail "could not write the probe's config"
+box state >"$OUT/state-before.json" || fail "could not read the containers' state"
 
 log "running the probes"
 remote 'docker exec -i deploy-probe-1 /probe run' <"$OUT/config.json" >"$OUT/probe.json" \
@@ -174,7 +175,7 @@ box logcheck 200000 >"$OUT/logcheck.json" || fail "the log check failed"
 # Other apps must be untouched by everything above: no restart, no OOM kill,
 # and healthy (the probe's own restarts are expected and not counted).
 sleep 20
-box state >"$OUT/state-after.json"
+box state >"$OUT/state-after.json" || fail "could not read the containers' state"
 python3 -I - "$OUT/state-before.json" "$OUT/state-after.json" >"$OUT/neighbours.json" <<'PY'
 import json, sys
 before, after = (json.load(open(p)) for p in sys.argv[1:3])

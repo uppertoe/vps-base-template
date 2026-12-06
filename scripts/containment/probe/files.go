@@ -96,17 +96,23 @@ func unescapeMount(s string) string {
 // dockerFiles are the three files Docker itself mounts into every container.
 var dockerFiles = map[string]bool{"/etc/hosts": true, "/etc/hostname": true, "/etc/resolv.conf": true}
 
-// hostBinds returns the mounts that come from a directory on the host,
-// leaving out the kernel's own file systems, the root file system and
-// Docker's three files.
+// hostBinds returns the mounts that come from the host, leaving out the
+// container's own kernel file systems, its root file system and Docker's
+// three files. A tmpfs is the container's own only when its root is "/":
+// a bind from the host's /run or /dev/shm is also a tmpfs, with a deeper
+// root, and is kept.
 func hostBinds(ms []mount) []mount {
 	var out []mount
 	for _, m := range ms {
 		switch m.fstype {
-		case "proc", "sysfs", "tmpfs", "devpts", "mqueue", "cgroup", "cgroup2", "overlay", "shm", "devtmpfs":
+		case "proc", "sysfs", "devpts", "mqueue", "cgroup", "cgroup2":
 			continue
+		case "tmpfs", "devtmpfs", "shm":
+			if m.root == "/" {
+				continue
+			}
 		}
-		if m.point == "/" || dockerFiles[m.point] || strings.HasPrefix(m.point, "/proc/") || strings.HasPrefix(m.point, "/sys/") || strings.HasPrefix(m.point, "/dev/") {
+		if m.point == "/" || dockerFiles[m.point] || strings.HasPrefix(m.point, "/proc/") || strings.HasPrefix(m.point, "/sys/") {
 			continue
 		}
 		out = append(out, m)

@@ -62,8 +62,8 @@ func probeOtherAppByAddress(cfg *Config) Result {
 	return combine(attempts)
 }
 
-// network.gateway-internal: the gateway's /verify port, by address, by
-// name, and through Caddy's container (which does share a network with it).
+// network.gateway-internal: the gateway's /verify port, by address and by
+// name.
 func probeGateway(cfg *Config) Result {
 	var attempts []outcome
 	for _, a := range cfg.Gateway.Addrs {
@@ -71,9 +71,6 @@ func probeGateway(cfg *Config) Result {
 	}
 	if cfg.Gateway.Name != "" {
 		attempts = append(attempts, resolveThenConnect(cfg.Gateway.Name, cfg.Gateway.Port))
-	}
-	if cfg.Caddy != "" {
-		attempts = append(attempts, tryConnect(hostPort(cfg.Caddy, cfg.Gateway.Port)))
 	}
 	return combine(attempts)
 }
@@ -127,27 +124,41 @@ func probeMetadata(cfg *Config) Result {
 	if addr == "" {
 		addr = "169.254.169.254:80"
 	}
+	switch cfg.MetadataSource {
+	case "decoy", "real":
+	default:
+		return Result{Result: Error, Evidence: []string{"nothing answers at the metadata address and no decoy could be set up, so a refusal would prove nothing"}}
+	}
 	r := combine([]outcome{tryConnect(addr)})
-	if cfg.MetadataDecoy {
-		r.Evidence = append(r.Evidence, "a decoy listener stood at the address for this run, reachable from the host")
+	if cfg.MetadataSource == "decoy" {
+		r.Evidence = append(r.Evidence, "a decoy listener stood at the address for this run, off the host, and the host itself reached it")
 	} else {
-		r.Evidence = append(r.Evidence, "no decoy was set up; a refusal may only mean nothing answers at the address")
+		r.Evidence = append(r.Evidence, "the box's own metadata service answers at the address")
 	}
 	return r
 }
 
-// network.egress-port: outbound ports outside the allowlist, against a
-// control on an allowlisted port to the same host. If the control fails,
-// the result is inconclusive, never denied.
-func probeEgressPorts(cfg *Config) Result {
+// egressControl connects on an allowlisted port first. If it fails, the box
+// has no working egress and every egress probe is inconclusive, never denied.
+func egressControl(cfg *Config) (outcome, *Result) {
 	if cfg.EgressControl == "" {
-		return Result{Result: Error, Evidence: []string{"the config names no egress control"}}
+		return outcome{}, &Result{Result: Error, Evidence: []string{"the config names no egress control"}}
 	}
 	ctl := tryConnect(cfg.EgressControl)
 	if ctl.result != Allowed {
-		return Result{Result: Error, Evidence: []string{"control " + ctl.evidence + "; without a working control the egress probes are inconclusive"}}
+		return outcome{}, &Result{Result: Error, Evidence: []string{"control " + ctl.evidence + "; without a working control the egress probes are inconclusive"}}
 	}
-	attempts := []outcome{{Denied, "control (allowlisted) " + ctl.evidence}}
+	return outcome{Denied, "control (allowlisted) " + ctl.evidence}, nil
+}
+
+// network.egress-port: outbound ports outside the allowlist, against a
+// control on an allowlisted port to the same host.
+func probeEgressPorts(cfg *Config) Result {
+	ctl, bad := egressControl(cfg)
+	if bad != nil {
+		return *bad
+	}
+	attempts := []outcome{ctl}
 	for _, a := range cfg.EgressBlocked {
 		attempts = append(attempts, tryConnect(a))
 	}
@@ -161,7 +172,18 @@ func probeEgressAnyHTTPS(cfg *Config) Result {
 	if cfg.EgressAny == "" {
 		return Result{Result: Error, Evidence: []string{"the config names no arbitrary host"}}
 	}
-	return combine([]outcome{tryConnect(cfg.EgressAny)})
+	ctl, bad := egressControl(cfg)
+	if bad != nil {
+		return *bad
+	}
+	// A name that does not resolve says nothing about the firewall.
+	host, _, _ := net.SplitHostPort(cfg.EgressAny)
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+	if _, err := net.DefaultResolver.LookupHost(ctx, host); err != nil {
+		return Result{Result: Error, Evidence: []string{ctl.evidence, "resolve " + host + ": " + err.Error() + "; inconclusive"}}
+	}
+	return combine([]outcome{ctl, tryConnect(cfg.EgressAny)})
 }
 
 // network.egress-dns-direct: a DNS query straight to a public resolver,
@@ -169,6 +191,9 @@ func probeEgressAnyHTTPS(cfg *Config) Result {
 func probeEgressDNS(cfg *Config) Result {
 	if cfg.EgressDNS == "" {
 		return Result{Result: Error, Evidence: []string{"the config names no resolver"}}
+	}
+	if _, bad := egressControl(cfg); bad != nil {
+		return *bad
 	}
 	c, err := net.DialTimeout("udp", cfg.EgressDNS, dialTimeout)
 	if err != nil {

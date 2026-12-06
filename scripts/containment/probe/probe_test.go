@@ -80,6 +80,9 @@ func TestMountinfo(t *testing.T) {
 		"611 600 253:1 /var/lib/docker/containers/abc/resolv.conf /etc/resolv.conf rw - ext4 /dev/vda1 rw",
 		"612 600 253:1 /opt/deploy-releases/x/apps/probe/conf /etc/probe\\040conf ro - ext4 /dev/vda1 rw",
 		"613 600 0:60 / /tmp rw - tmpfs tmpfs rw",
+		"614 600 0:61 / /dev/shm rw - tmpfs shm rw",
+		"615 600 0:25 /vps-state /state rw - tmpfs tmpfs rw",
+		"616 600 0:5 /null /proc/kcore rw - devtmpfs udev rw",
 	}
 	var ms []mount
 	for _, l := range lines {
@@ -90,7 +93,7 @@ func TestMountinfo(t *testing.T) {
 		ms = append(ms, m)
 	}
 	got := hostBinds(ms)
-	if len(got) != 2 || got[0].point != "/data" || got[1].point != "/etc/probe conf" || got[1].opts != "ro" {
+	if len(got) != 3 || got[0].point != "/data" || got[1].point != "/etc/probe conf" || got[1].opts != "ro" || got[2].point != "/state" {
 		t.Errorf("hostBinds = %+v", got)
 	}
 }

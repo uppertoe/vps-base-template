@@ -41,6 +41,214 @@ CI refuses an entry without the line, and a pull request that changes the host
 layer (`ansible/`) without adding an entry.
 
 ---
+## 2026-12-06 — Containers can no longer reach the host's SSH
+
+Auto-apply: no — run the site play with a second SSH session open, then check that a new SSH session opens and that the apps still answer
+
+Any container could open the host's sshd through its bridge gateway address,
+because UFW's rule for port 22 accepts every source, the Docker bridges
+included. The firewall role now refuses connections from `docker0` and the
+compose networks (`br+`) to the host itself, except on the ports the host
+publishes to the internet, less SSH (80 and 443 over TCP, 443 over UDP by
+default). SSH from the internet, published ports, DNS inside containers and
+container egress are unchanged. The live-state checks report a server
+without the rule, and `make cis-scan` tests it from two containers.
+
+**Operator actions.** Run the site play with a second SSH session open. Then
+open a new SSH session and check that each site still answers. If an app
+reaches a service on the host other than through Caddy's published ports,
+tell the owner before applying: that connection will now be refused.
+
+---
+## 2026-12-06 — The live-state checks fail closed, and every server disables SSH forwarding
+
+Auto-apply: no — run the site play with a second SSH session open, then run the smoke test and check that its live-state section passes
+
+An outside review and the second rebuild drill found places where the
+live-state checks could pass without having checked anything. They now fail
+closed:
+
+- **Audit rules** are compared rule by rule (`auditctl -l` against
+  `/etc/audit/audit.rules`, both normalised), not by count.
+- **A missing `auditctl`** fails, unless the server's policy switches auditd
+  off. baseline-hardening now writes that policy, from the inventory, to
+  `/etc/vps-scaffold/host-policy.env`. A server without the CIS Level 2 audit
+  rules is held to the base set and told so, rather than failed for not being
+  locked; markbot was the case.
+- **A sysctl the kernel does not show, or that cannot be read,** is reported
+  as unverified and fails.
+- **The embedded Python** in the sysctl and audit checks must exit cleanly and
+  give a result that parses, or the check fails.
+- **`sshd -T`** is checked again for deploy and admin (`-C user=…`), so a
+  `Match` block cannot relax the policy for them, and `make cis-scan` checks
+  on its VM that SSH offers no password method and refuses root.
+
+A fresh RackNerd server carries `/etc/ssh/sshd_config.d/99-ctrl.conf`
+(`PermitRootLogin yes`, `PasswordAuthentication yes`) from the provider's
+installer, and cloud-init's `50-cloud-init.conf`. devsec's `sshd_config` has no
+`Include`, so neither is read, but either would open root or password logins
+the moment one returned, and ComplianceAsCode's root-login rule fails on them
+(found on the test server, 2026-12-06). baseline-hardening now removes any
+drop-in that would allow root or password logins, and the live-state check
+reports one.
+
+`DisableForwarding yes` used to follow `baseline_cis_l2_audit_rules`, so a
+server without the Level 2 audit rules showed `disableforwarding no` and
+allowed stream-local forwarding. Every server now gets it. Nothing in the
+scaffold uses SSH forwarding: site plays and the deploy wrapper run commands,
+and the deploy key pulls from GitHub outbound.
+
+**Operator actions.** Run the site play with a second SSH session open, then
+run the smoke test and check its live-state section. A check that now fails
+names what it could not verify.
+
+---
+## 2026-12-06 — One CIS rule map for v1.0.0 and v2.0.0, and the new v2.0.0 exceptions
+
+Auto-apply: no — run the site play when convenient; it changes nothing on a server, but it touches the hardening roles' task files (tags only), which are on the needs-person list
+
+`ansible/cis/rule-map.tsv` gains a fifth column, the CIS v2.0.0 numbers each
+ComplianceAsCode rule answers, and rows named `v2:<number>` for the 46 v2.0.0
+recommendations that no ComplianceAsCode rule covers. The tasks that
+implement them carry `cisv2:<number>` tags, and CI checks that every one of
+the 333 v2.0.0 recommendations (`ansible/cis/v2-recommendations.tsv`, numbers
+only) is answered. docs/08 lists each exception's v2.0.0 numbers, and records
+three new ones: **Single-address server** (5.1.24), **Off-host logs go by log
+export** (6.1.2.5, 6.1.2.9, 6.1.2.10) and, under **Docker host requirements**,
+the IPv4 forwarding recommendations 3.3.1.1 to 3.3.1.3.
+
+**Operator actions.** None beyond the site play, which changes nothing.
+
+**Markbot.** The markbot server loads only 19 audit rules and does not lock
+them, because its inventory does not set `baseline_cis_l2_audit_rules: true`.
+It needs that line in its inventory, then a site play and a reboot, before it
+meets the CIS Level 2 audit rules this stack assumes. That rollout belongs to
+the owner.
+## 2026-12-06 — make cis-scan scores CIS v2.0.0 too, and the audit rules use the benchmark's keys
+
+Auto-apply: no — run the site play, reboot in the patch window so the renamed audit keys load, then check that `sudo auditctl -s` shows `enabled 2`
+
+`make cis-scan` now scores its VM a second time, against CIS Ubuntu 24.04
+v2.0.0, with Ansible Lockdown's audit run by syver, and compares the result
+with `ansible/cis/expected-results-v2.tsv` (docs/06, "The CIS v2.0.0
+scorer"). The audit is pinned by commit and syver by version and SHA-256 in
+`ansible/cis/content.yml`, and the release signature is checked when gpg is
+installed. The audit runs only on `make cis-scan` VMs and on the drill box,
+never on a production server; the weekly scan stays on OpenSCAP.
+
+The audit rules now carry the keys the benchmark names (
+`system-locale`, `identity`, `time-change`, `mounts`, `sudo_log_file`,
+`kernel_modules`, `perm_chng`, `usermod`) in place of ComplianceAsCode's file
+names. The rules themselves are unchanged, and ComplianceAsCode accepts any
+key. `ausearch -k` takes the new names, and the audit-change alerts know both.
+`/etc/login.defs` now carries `PASS_MIN_DAYS 1` with one space, which the
+audit's pattern needs.
+
+**Operator actions.** Run the site play. The rules are locked at boot, so
+the new keys load after the next reboot: let the patch window reboot the
+server, or reboot it yourself at a quiet time, then check that
+`sudo auditctl -s` shows `enabled 2`.
+## 2026-12-06 — apt installs no weak dependencies
+
+Auto-apply: no — run the site play, then check that `sudo aide --version`, `sudo systemctl status fail2ban` and `sudo docker compose version` all answer
+
+CIS v2.0.0 1.2.1.2 (Level 2) asks apt to install no Recommends or Suggests.
+The common role now writes `/etc/apt/apt.conf.d/60-no-weak-dependencies`
+before its first install, and baseline-hardening names the three packages a
+Recommends used to bring and the scaffold needs: `aide-common`, `logrotate`
+and `cracklib-runtime`. A fresh build no longer gets nine packages nothing
+uses, among them `docker-ce-rootless-extras` and `pigz` (docs/08, "Weak
+dependencies", lists them). An existing server keeps every package it already
+has, because apt still counts recommended packages as important when it
+autoremoves.
+
+**Operator actions.** Run the site play. Then check that `sudo aide
+--version`, `sudo systemctl status fail2ban` and `sudo docker compose version`
+all answer. A package a person installs by hand from now on arrives without
+its Recommends; add `--install-recommends` when one is wanted.
+
+---
+## 2026-12-06 — A static message of the day, and the console login no longer runs update-motd
+
+Auto-apply: no — run the site play with a second SSH session open, then check that a new SSH session opens, that `sudo -n true` works for admin, and that `sudo auditctl -s` still answers
+
+CIS v2.0.0 forbids a message of the day that names the operating system
+(1.6.1, 1.6.4, 1.6.9). Ubuntu's dynamic motd does: the scripts in
+`/etc/update-motd.d` print the release at every console login. The server's
+motd is now the same warning as the SSH banner, in a static `/etc/motd`
+(root, 0644). In `/etc/pam.d/login`, the two `pam_motd` lines become one,
+`session optional pam_motd.so motd=/etc/motd noupdate`, which shows that file
+and runs no scripts; the scripts that name the OS are removed. SSH logins
+already showed no motd (devsec removes `pam_motd` from `/etc/pam.d/sshd`), so
+nothing changes there, and no other PAM line is touched: the auth, account
+and password stacks, faillock among them, are as they were.
+
+The operator no longer sees pending updates or "restart required" at a
+console login. Both already reach ntfy.
+
+`make cis-scan` now also signs in over SSH as admin and as deploy with the
+run's own keys and runs their sudo, opens and closes a console login session
+and checks `su` with pamtester, and checks the motd.
+
+**Operator actions.** Run the site play with a second SSH session open. Then
+open a new SSH session, run `sudo -n true` as admin, and run the smoke test,
+whose live-state section now includes the motd check.
+
+## 2026-12-06 — Fourteen small CIS v2.0.0 settings, and a minimum password age of one day
+
+Auto-apply: no — run the site play, reboot in the patch window so the added audit rules load, then check that `sudo auditctl -s` shows `enabled 2`
+
+CIS Ubuntu 24.04 v2.0.0 asks for settings that v1.0.0 did not. Each is small,
+and most state what the server already does:
+
+- kernel modules `firewire-core`, `atm` and `can` are disabled (1.1.1.9,
+  3.2.1, 3.2.2);
+- `kernel.dmesg_restrict = 1` and `net.ipv6.conf.default.forwarding = 0` are
+  written to a sysctl file (1.5.5, 3.3.2.2), and
+  `kernel.apparmor_restrict_unprivileged_unconfined = 1` stops an unconfined
+  process creating an unprivileged user namespace (1.3.1.4); Docker and its
+  containers are unaffected;
+- systemd-coredump keeps nothing (`ProcessSizeMax=0`, `Storage=none` in
+  `/etc/systemd/coredump.conf.d/60-coredump.conf`; 1.5.11, 1.5.12);
+- `/etc/cron.yearly` is root-only (2.4.1.7);
+- journald states `Storage=persistent` and `Compress=yes` (6.1.1.1.6,
+  6.1.1.1.7), which is what it already did;
+- `rsyslog-gnutls` is installed (6.1.2.8), unused, because nothing forwards
+  through rsyslog;
+- the audit rules watch `/etc/hostname` and record `renameat2` with the other
+  deletions (6.2.3.7, 6.2.3.22).
+
+The owner also set the minimum password age to one day (`PASS_MIN_DAYS 1`;
+v1.0.0 `accounts_minimum_age_login_defs`, v2.0.0 5.4.1.2), which closes the
+last open rule. Every account signs in with a key and has no password, so
+nothing changes for deploy or admin. devsec's template no longer writes the
+line, so the os-hardening role adds it after the template, and a site play
+reports two changes to `/etc/login.defs` that leave it as it was.
+
+**Operator actions.** Run the site play. The audit rules are locked at
+boot, so the two new rules load after the next reboot: let the patch window
+reboot the server, or reboot it yourself at a quiet time. Then run
+`sudo auditctl -s` and check that it shows `enabled 2`.
+
+## 2026-12-06 — UFW no longer accepts multicast discovery or surplus ICMPv6
+
+Auto-apply: no — run the site play with a second SSH session open, then check that both sessions still work and that `sudo ufw status verbose` shows the firewall active
+
+UFW's shipped `before.rules` and `before6.rules` accept mDNS (5353) and
+UPnP/SSDP (1900) multicast inbound, and ICMPv6 types that only a router, a
+multicast router, a mobile-IPv6 node or SEND needs. The firewall role now
+comments those lines out, each under a note giving the reason
+(`firewall_ufw_drop_default_lines`), and reloads ufw. ICMP errors, echo, DHCP
+replies, neighbour discovery, router advertisements and multicast listener
+queries stay. The SSH, HTTP and HTTPS rules are not touched, and a reload
+keeps established connections. The live-state checks gain a firewall check.
+
+**Operator actions.** Run the site play with a second SSH session open. When
+it finishes, check that both sessions still respond, that a new SSH session
+opens, and that `sudo ufw status verbose` shows the firewall active with deny
+in, out and routed. If the server uses IPv6, check that it still answers on
+its IPv6 address.
+
 ## 2026-12-06 — The CIS scan evaluates every rule, and the tailoring names UFW as the firewall
 
 Auto-apply: no — run the site play, reboot in the patch window so the added audit rules load, then check that `sudo auditctl -s` shows `enabled 2`

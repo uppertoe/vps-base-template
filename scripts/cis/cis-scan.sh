@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # cis-scan.sh: build a fresh Ubuntu 24.04 VM, apply this scaffold, scan it with
 # the pinned CIS content and compare every rule with the expected results.
+# Two scorers run: OpenSCAP with ComplianceAsCode (CIS v1.0.0, the score of
+# record, compared with ansible/cis/expected-results.tsv) and Ansible
+# Lockdown's audit run by syver (CIS v2.0.0, compared with
+# ansible/cis/expected-results-v2.tsv).
 # `make cis-scan` runs it. docs/06, "Checking a hardening change", says when.
 #
-#   scripts/cis/cis-scan.sh [--keep] [--update-expected]
+#   scripts/cis/cis-scan.sh [--keep] [--update-expected] [--no-v2]
 #
 #   --keep             leave the VM running afterwards (it is deleted otherwise)
-#   --update-expected  rewrite ansible/cis/expected-results.tsv from this scan
-#                      for this architecture, keeping the notes
+#   --update-expected  rewrite ansible/cis/expected-results.tsv (and -v2.tsv)
+#                      from this scan for this architecture, keeping the notes
+#   --no-v2            skip the CIS v2.0.0 scorer
 #
 # Needs Lima (limactl) and python3. The VM has one vCPU and 2 GiB, like the
 # smallest server, and nothing from this machine is mounted into it: the
@@ -19,16 +24,17 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-KEEP=0 UPDATE=0
+KEEP=0 UPDATE=0 V2=1
 for a in "$@"; do
   case $a in
     --keep) KEEP=1 ;;
     --update-expected) UPDATE=1 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-v2) V2=0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cis-scan: unknown option $a" >&2; exit 2 ;;
   esac
 done
-for c in limactl python3 ssh-keygen git tar; do
+for c in limactl python3 ssh-keygen git tar curl; do
   command -v "$c" >/dev/null || { echo "cis-scan: needs $c" >&2; exit 2; }
 done
 
@@ -126,6 +132,83 @@ log "live-state checks"
 live=0
 guest bash -s -- --pam-probe <"$REPO/scripts/cis/live-state.sh" | tee "$OUT/live-state.txt" || live=1
 
+# Sign in over SSH with the run's own keys, as the servers' two accounts do:
+# admin's sudo, and deploy's sudo to the deploy wrapper (a sudo refusal would
+# say "sudo:").
+# These cover the SSH and sudo PAM stacks after every hardening change.
+login_check() {
+  local user=$1 cmd=$2 out rc=0
+  # A fresh connection every time: Lima's ssh.config multiplexes over one
+  # master connection as Lima's own user, which would skip the sign-in.
+  out=$(ssh -F "$HOME/.lima/$VM/ssh.config" -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR \
+        -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+        -i "$WORK/$user" -l "$user" "lima-$VM" "$cmd" 2>&1) || rc=$?
+  # The first line is the account the session runs as, so a connection that
+  # signed in as anyone else cannot pass.
+  if [[ $(head -1 <<<"$out") != "$user" ]]; then
+    echo "FAIL ssh-$user: the session did not run as $user (rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' '))"; live=1
+  elif [[ $user == admin && $rc == 0 ]] || [[ $user == deploy && $rc != 255 && $out != *"sudo:"* ]]; then
+    echo "PASS ssh-$user: a key login works and sudo runs ($cmd)"
+  else
+    echo "FAIL ssh-$user: rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' ')"; live=1
+  fi
+}
+login_check admin 'id -un && sudo -n true' | tee -a "$OUT/live-state.txt"
+# The wrapper waits for apt and for a server repo the VM does not have, so it
+# is stopped after 20 seconds; reaching it is what the check needs.
+login_check deploy 'id -un; timeout 20 sudo -n /usr/local/sbin/vps-deploy' | tee -a "$OUT/live-state.txt"
+# A real authentication test, possible only on a throwaway VM: SSH offers no
+# password method to admin, and root is refused even with a key that root's
+# own authorized_keys accepts (added for the test and removed after it).
+auth_check() {
+  local out rc=0
+  out=$(ssh -F "$HOME/.lima/$VM/ssh.config" -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR \
+        -o IdentitiesOnly=yes -o PubkeyAuthentication=no \
+        -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=0 \
+        -o ConnectTimeout=30 -l admin "lima-$VM" true </dev/null 2>&1) || rc=$?
+  if [[ $rc != 0 && $out == *"Permission denied (publickey)"* ]]; then
+    echo "PASS ssh-password: SSH refuses a password and offers only public keys"
+  else
+    echo "FAIL ssh-password: rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' ')"
+  fi
+  rc=0
+  # shellcheck disable=SC2016  # expands in the guest
+  guest bash -c 'install -d -m 0700 /root/.ssh; cp -a /root/.ssh/authorized_keys /root/.ssh/authorized_keys.cis-scan 2>/dev/null; cat >>/root/.ssh/authorized_keys' <"$WORK/admin.pub"
+  out=$(ssh -F "$HOME/.lima/$VM/ssh.config" -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR \
+        -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 -i "$WORK/admin" -l root "lima-$VM" true 2>&1) || rc=$?
+  guest bash -c 'if [ -e /root/.ssh/authorized_keys.cis-scan ]; then mv /root/.ssh/authorized_keys.cis-scan /root/.ssh/authorized_keys; else rm -f /root/.ssh/authorized_keys; fi'
+  if [[ $rc != 0 && $out == *"Permission denied"* ]]; then
+    echo "PASS ssh-root: SSH refuses root, even with a key root's authorized_keys accepts"
+  else
+    echo "FAIL ssh-root: rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' ')"
+  fi
+}
+auth_check | tee -a "$OUT/live-state.txt"
+
+# Containers and the host (docs/08, "Host firewall"): from a container on the
+# default bridge and one on a compose-style network, the host's SSH is
+# refused; a port the host publishes (443, as Caddy does) answers; DNS and
+# allowlisted egress work through the gateway, and a port outside the egress
+# allowlist does not. Throwaway containers, removed afterwards.
+# shellcheck disable=SC2016  # expands in the guest
+guest bash -c '
+  set -u; img=busybox:1.37.0
+  docker pull -q "$img" >/dev/null 2>&1 || { echo "FAIL container-host: could not pull $img"; exit 0; }
+  host=$(ip -4 -o route get 1.1.1.1 | sed -n "s/.* src \([0-9.]*\).*/\1/p")
+  gw=$(docker network inspect bridge -f "{{(index .IPAM.Config 0).Gateway}}")
+  docker network create cis-scan-net >/dev/null
+  docker run -d --rm --name cis-scan-pub -p 443:443 "$img" httpd -f -p 443 >/dev/null
+  t() { docker run --rm --network "$1" "$img" sh -c "$2" >/dev/null 2>&1 && echo yes || echo no; }
+  ssh_gw=$(t bridge "nc -z -w3 $gw 22"); ssh_host=$(t cis-scan-net "nc -z -w3 $host 22")
+  pub=$(t cis-scan-net "nc -z -w3 $host 443"); dns=$(t cis-scan-net "nslookup -timeout=3 ubuntu.com")
+  egress=$(t bridge "nc -z -w5 github.com 443"); odd=$(t bridge "nc -z -w5 github.com 22")
+  docker rm -f cis-scan-pub >/dev/null 2>&1; docker network rm cis-scan-net >/dev/null 2>&1
+  d="ssh-via-gateway=$ssh_gw ssh-via-host=$ssh_host published-443=$pub dns=$dns egress-443=$egress egress-ssh=$odd"
+  if [ "$ssh_gw/$ssh_host/$pub/$dns/$egress/$odd" = "no/no/yes/yes/yes/no" ]; then
+    echo "PASS container-host: containers cannot reach the host'"'"'s SSH; published ports, DNS and allowlisted egress work ($d)"
+  else echo "FAIL container-host: $d"; fi' | tee -a "$OUT/live-state.txt"
+grep -qE '^FAIL (ssh-|auth|container-host)' "$OUT/live-state.txt" && live=1
+
 log "comparing with ansible/cis/expected-results.tsv ($ARCH)"
 python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/results.xml" | tee "$OUT/summary.txt"
 if [[ $UPDATE == 1 ]]; then
@@ -135,5 +218,29 @@ fi
 status=$live
 python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/results.xml" "$REPO/ansible/cis/expected-results.tsv" \
   --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima.tsv" | tee "$OUT/compare.txt" || status=1
+# The second scorer: Ansible Lockdown's CIS v2.0.0 audit, run by syver, both
+# pinned in ansible/cis/content.yml and fetched and checked on this machine
+# (scripts/cis/lockdown-v2.sh); the VM never fetches them. The audit runs as
+# root inside the throwaway VM only; it never runs on a production server.
+if [[ $V2 == 1 ]]; then
+  log "CIS v2.0.0 scan (Lockdown's audit, syver)"
+  if bash "$REPO/scripts/cis/lockdown-v2.sh" fetch "$ARCH" "$WORK/v2" >>"$OUT/scan-v2.log" 2>&1 \
+     && guest bash -c 'rm -rf /tmp/lockdown-v2 && mkdir -m 0700 /tmp/lockdown-v2' \
+     && limactl copy "$WORK/v2/syver" "$WORK/v2/audit.tgz" "$WORK/v2/lockdown-vars.yml" "$VM:/tmp/" >/dev/null \
+     && guest bash -c 'mv /tmp/syver /tmp/audit.tgz /tmp/lockdown-vars.yml /tmp/lockdown-v2/' \
+     && guest bash -c "$(bash "$REPO/scripts/cis/lockdown-v2.sh" guest-run)" >>"$OUT/scan-v2.log" 2>&1; then
+    guest cat /tmp/lockdown-v2/lockdown-v2.json >"$OUT/lockdown-v2.json"
+    log "comparing with ansible/cis/expected-results-v2.tsv ($ARCH)"
+    python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/lockdown-v2.json" | tee "$OUT/summary-v2.txt"
+    if [[ $UPDATE == 1 ]]; then
+      python3 -I "$REPO/scripts/cis/cis-results.py" update "$OUT/lockdown-v2.json" "$REPO/ansible/cis/expected-results-v2.tsv" \
+        --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima-v2.tsv"
+    fi
+    python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/lockdown-v2.json" "$REPO/ansible/cis/expected-results-v2.tsv" \
+      --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima-v2.tsv" | tee "$OUT/compare-v2.txt" || status=1
+  else
+    log "the CIS v2.0.0 scan failed: see $OUT/scan-v2.log"; status=1
+  fi
+fi
 [[ $KEEP == 1 ]] && log "the VM $VM is still running: limactl shell $VM; limactl delete -f $VM when done"
 exit "$status"

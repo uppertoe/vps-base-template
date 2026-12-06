@@ -42,6 +42,9 @@
     - cis:sysctl_net_ipv6_conf_default_accept_ra
     - cis:sysctl_net_ipv6_conf_default_accept_redirects
     - cis:sysctl_net_ipv6_conf_default_accept_source_route
+    - cisv2:1.5.1
+    - cisv2:1.5.2
+    - cisv2:1.5.8
   ansible.builtin.include_role:
     name: devsec.hardening.os_hardening
   vars:
@@ -78,6 +81,41 @@
 # the /tmp fstab entry but silently skips /var/tmp entirely. Own /var/tmp
 # here: fstab entry + immediate mount (safe — this module's payload lives in
 # /tmp, which this mount does not touch).
+# The minimum password age (CIS v1.0.0 accounts_minimum_age_login_defs, v2.0.0
+# 5.4.1.2), set to 1 by the owner on 2026-12-06. devsec 11.0.0's login.defs
+# template no longer writes PASS_MIN_DAYS, so the line is added after it; the
+# template drops it again on each run and this task puts it back, which shows
+# as two changes per play and leaves the file the same. Every account here
+# signs in with a key and has no password, so nothing changes for deploy or
+# admin; the setting applies to a password a person sets later.
+- name: Set the minimum password age in login.defs
+  tags:
+    - cis:accounts_minimum_age_login_defs
+    - cisv2:5.4.1.2
+  ansible.builtin.lineinfile:
+    path: /etc/login.defs
+    regexp: '^\s*#?\s*PASS_MIN_DAYS\b'
+    # One space, as the benchmark's example writes it: Lockdown's v2.0.0
+    # audit matches a single whitespace character after the name.
+    line: "PASS_MIN_DAYS 1"
+    insertafter: '^PASS_MAX_DAYS\b'
+
+# The benchmark's second check: an account that has a password must carry a
+# minimum age of at least 1 in /etc/shadow (chage --mindays). None does on a
+# server built by this scaffold; the task fixes one a person adds.
+- name: Give every account with a password a minimum age of at least one day
+  tags:
+    - cisv2:5.4.1.2
+  ansible.builtin.shell: |
+    set -o pipefail
+    awk -F: '($2 ~ /^\$.+\$/ && $4 < 1) { print $1 }' /etc/shadow | while IFS= read -r user; do
+      chage --mindays 1 "$user" && printf '%s\n' "$user"
+    done
+  args:
+    executable: /bin/bash
+  register: os_min_age_fixed
+  changed_when: os_min_age_fixed.stdout != ""
+
 - name: Configure and mount hardened /var/tmp (devsec skips non-mountpoints)
   tags:
     - cis:mount_option_var_tmp_nodev
@@ -131,6 +169,10 @@
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Apply safe host networking sysctls
+  tags:
+    - cisv2:1.3.1.4
+    - cisv2:1.5.5
+    - cisv2:3.3.2.2
   ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"

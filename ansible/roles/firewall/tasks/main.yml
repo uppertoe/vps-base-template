@@ -68,6 +68,7 @@
 - name: Allow TCP ports
   tags:
     - cis:ufw_rules_for_open_ports
+    - cisv2:2.1.4
   community.general.ufw:
     rule: allow
     port: "{{ item }}"
@@ -96,6 +97,49 @@
     port: "{{ item }}"
     proto: udp
   loop: "{{ firewall_allowed_outbound_udp_ports }}"
+
+# UFW's shipped before.rules and before6.rules accept traffic ahead of every
+# rule above: mDNS and UPnP multicast, and ICMPv6 types only a router, a
+# multicast router or a mobile-IPv6 node needs. The lines in
+# firewall_ufw_drop_default_lines are commented out, each under a note giving
+# the reason, and ufw reloads. A line that is not there (another ufw version,
+# or already commented) is left alone. The SSH, HTTP and HTTPS allows are
+# user rules, which this does not touch.
+- name: Comment out UFW's shipped allows that a server does not need
+  ansible.builtin.replace:
+    path: "{{ item.file }}"
+    regexp: "^{{ item.line | regex_escape }}$"
+    replace: "# vps-scaffold (firewall role): {{ item.why }}\n# {{ item.line }}"
+  loop: "{{ firewall_ufw_drop_default_lines }}"
+  loop_control:
+    label: "{{ item.file | basename }}: {{ item.line }}"
+  notify: Reload ufw
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# INPUT, not DOCKER-USER: traffic a container sends to the host's own
+# addresses (its bridge gateway, the public address) is delivered locally and
+# never reaches the FORWARD chain. The lines go into ufw's before.rules, after
+# its RELATED,ESTABLISHED accept, so the user rules that open SSH to the
+# internet are never reached from a bridge.
+- name: Refuse container connections to the host, except to its public ports
+  ansible.builtin.blockinfile:
+    path: "/etc/ufw/{{ item.file }}"
+    marker: "# {mark} vps-scaffold: containers may not open connections to the host"
+    insertafter: '^-A {{ item.chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT$'
+    block: |
+      {% for iface in docker_firewall_bridge_interfaces %}
+      -A {{ item.chain }} -i {{ iface }} -p tcp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_tcp_ports | join(','))) if firewall_container_to_host_tcp_ports else '' }} -j REJECT --reject-with tcp-reset
+      -A {{ item.chain }} -i {{ iface }} -p udp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_udp_ports | join(','))) if firewall_container_to_host_udp_ports else '' }} -j REJECT --reject-with {{ item.unreach }}
+      {% endfor %}
+  loop:
+    - {file: before.rules, chain: ufw-before-input, unreach: icmp-port-unreachable}
+    - {file: before6.rules, chain: ufw6-before-input, unreach: icmp6-port-unreachable}
+  loop_control:
+    label: "{{ item.file }}"
+  notify: Reload ufw
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Enable ufw (non-destructive — existing SSH session is preserved)
   tags:

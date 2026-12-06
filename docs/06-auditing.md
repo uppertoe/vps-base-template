@@ -153,13 +153,35 @@ fresh 24.04 image can do this; the role's comments say why), the
 scan reboots the VM and runs the play again, once, as an operator would.
 
 After the scan, `scripts/cis/live-state.sh` checks what is in force rather
-than what the files say: the loaded audit rules match the rules on disk and
-are locked (`enabled 2`), every sysctl in `/etc/sysctl.d` is what the running
-kernel holds, `sshd -T` shows the SSH policy, a throwaway user's correct
-password succeeds and four wrong ones lock the account, cron has run a job
-without a credential failure, and every AppArmor profile is in enforce mode.
-A failed check also fails the run. The post-provision smoke test runs the same
-checks on a server, without the throwaway user.
+than what the files say. The loaded audit rules are the rules on disk,
+compared rule by rule after normalising both forms, and are locked
+(`enabled 2`); every sysctl in `/etc/sysctl.d` is what the running kernel
+holds; `sshd -T` shows the SSH policy, both for an unnamed connection and for
+deploy and admin (`sshd -T -C user=…`), so a `Match` block cannot relax it
+for them; a throwaway user's correct password succeeds and four wrong ones
+lock the account; a console login session opens and closes and `su` accepts
+the password; cron has run a job without a credential failure; the message
+of the day is static and names no OS; UFW is active with deny in, out and
+routed and accepts none of the traffic the firewall role removes; and every
+AppArmor profile is in enforce mode.
+
+On the VM only, the scan also signs in over SSH as admin and as deploy with
+the run's own keys and runs their sudo, checks that SSH offers no password
+method, and checks that root is refused even with a key that root's own
+`authorized_keys` accepts. A failed check fails the run. The post-provision
+smoke test runs the same checks on a server, without the throwaway user and
+the SSH sign-ins.
+
+The checks fail closed. A check that cannot reach a result (a missing tool,
+a command that fails, output that cannot be parsed, a sysctl the kernel does
+not show) reports FAIL, never PASS. What the audit check expects follows the
+server's own policy, which baseline-hardening writes to
+`/etc/vps-scaffold/host-policy.env` from the inventory: without the CIS
+Level 2 audit rules (`baseline_cis_l2_audit_rules: false`) it expects the
+base set, loaded and enabled, and says so; with auditd off
+(`os_auditd_enabled: false`) it expects no auditd. Without the file it
+expects the full locked set. `scripts/cis/test_live_state.sh`, run in CI,
+gives each check something it cannot evaluate and checks that it fails.
 
 Lima and python3 are the only requirements (`brew install lima`). The report,
 the scan results and each step's log are written to `reports/cis-scan-<time>/`.
@@ -184,6 +206,41 @@ comes from the servers' own scans.
 `ansible/cis/expected-lima.tsv` lists the few rules where the Lima VM differs
 from a server, with the reason: Lima's own login user, and Lima reinstalling
 rsync at every boot. `make cis-scan` applies those rows; a server does not.
+
+#### The CIS v2.0.0 scorer
+
+ComplianceAsCode implements CIS Ubuntu 24.04 v1.0.0 only, and CIS published
+v2.0.0 in June 2026. Until ComplianceAsCode catches up, `make cis-scan` scores
+the same VM a second time, against v2.0.0, with Ansible Lockdown's audit
+(`UBUNTU24-CIS-Audit`, branch `benchmark_v2.0.0`) run by syver, a maintained
+continuation of goss. It compares the result with
+`ansible/cis/expected-results-v2.tsv`, keyed by recommendation number, and
+fails the run on any difference, as for OpenSCAP. `--no-v2` skips it.
+
+The audit and syver are pinned in `ansible/cis/content.yml`: the audit by
+commit, syver by version and by SHA-256 for each architecture. The laptop
+fetches both, checks the SHA-256, and when gpg is installed also checks the
+release's signed `SHA256SUMS` against the project key's fingerprint, then
+keeps them in `~/.cache/vps-cis-scan`. The VM never fetches them itself.
+`ansible/cis/lockdown-v2-overrides.yml` holds the few settings that differ
+from the audit's defaults. Among them, recommendation 1.1.1.11 is switched
+off, because its check runs a script from `/var` as root.
+
+The audit runs only on `make cis-scan` VMs and on the drill box, never on a
+production server. syver is young, has few users and runs as root, and the
+servers' score of record remains the OpenSCAP scan. To score the drill box,
+run `bash scripts/cis/lockdown-v2.sh remote <drill-box-admin-alias> reports/`
+from a laptop. It copies the checked files to the box, runs the audit there
+through sudo, brings the report back and removes everything it put on the
+box; compare the report with the command it prints.
+
+Lockdown's checks are sometimes stricter than the benchmark's own audit: some
+look for a file by a fixed name, or for a value the benchmark gives only as
+an example. The benchmark's wording is the standard. Where a check fails a
+setting that the benchmark accepts, its row in `expected-results-v2.tsv`
+expects `fail` and the note says what the benchmark asks for and why the
+setting meets it. `ansible/cis/expected-lima-v2.tsv` lists where the VM
+differs from a server.
 
 ### The weekly scan on a server
 

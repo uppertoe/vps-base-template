@@ -23,7 +23,7 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
 
 | Layer | Governing benchmark | Enforced by | Verified by |
 |-------|--------------------|-------------|-------------|
-| **Host OS** | CIS Ubuntu 24.04 LTS **Level 2 – Server** (v1.0.0), tailored for a Docker host | `os-hardening`, `ssh-hardening`, `baseline-hardening`, `common`, `firewall` roles (devsec.hardening + custom) | `audit-openscap.yml` (OpenSCAP + SSG + tailoring) |
+| **Host OS** | CIS Ubuntu 24.04 LTS **Level 2 – Server** (v1.0.0), tailored for a Docker host; v2.0.0 as well since 2026-12-06 | `os-hardening`, `ssh-hardening`, `baseline-hardening`, `common`, `firewall` roles (devsec.hardening + custom) | `audit-openscap.yml` (OpenSCAP + SSG + tailoring), the score of record; v2.0.0 by Lockdown's audit under syver in `make cis-scan` |
 | **Host (2nd opinion)** | Lynis hardening index (not a benchmark — a drift signal) | same roles | `audit-lynis.yml` |
 | **Docker daemon / host** | CIS Docker Benchmark **§1–4** | `docker` + `firewall` + `baseline-hardening` roles | `audit-docker.yml` (docker-bench-security) |
 | **Containers (runtime)** | CIS Docker Benchmark **§5** | per-service compose declarations (`caddy.base.yml`, `apps/*/docker-compose.yml`) | `audit-compose.yml` on the host; the server repo's compose smoke test runs the same checker over the declared compose config and again on the containers it starts; KICS lints the scaffold's own compose files in `compliance-audits.yml` |
@@ -89,6 +89,18 @@ profile list, and add or remove map rows until the check passes.
 The Level 1 profile in the tailoring deselects the same rules, where Level 1
 selects them.
 
+One map serves both benchmark versions. Its fifth column gives the CIS
+Ubuntu 24.04 v2.0.0 recommendations each ComplianceAsCode rule answers, or
+`-` where v2.0.0 dropped the v1.0.0 recommendation (the nftables and iptables
+firewalls, for example). A row named `v2:<number>` stands for a v2.0.0
+recommendation that no ComplianceAsCode rule covers, with the same statuses;
+an implemented one has a task tagged `cisv2:<number>`.
+`ansible/cis/v2-recommendations.tsv` lists all 333 v2.0.0 recommendations by
+number, level and type, without their titles, and CI fails when one appears
+in no row, when a row names a number v2.0.0 does not have, or when a
+`cisv2:` tag and the map disagree. The sections below list both kinds of
+number.
+
 ### Host OS: the rules the tailoring deselects
 
 <!-- cis-exceptions:begin (generated from ansible/cis/rule-map.tsv by scripts/cis/rule-map.py write; edit the map, not this section) -->
@@ -97,37 +109,59 @@ selects them.
 
 The benchmark asks auditd to halt the server or drop to single-user mode when the audit disk fills. On a remote server with no console, that takes every site down and locks us out. auditd suspends logging and writes to syslog instead; the logs are rotated, the disk is watched, and the alert goes to ntfy.
 
-Rules: `auditd_data_disk_error_action` (Level 2 only), `auditd_data_disk_full_action` (Level 2 only), `auditd_data_retention_admin_space_left_action` (Level 2 only), `auditd_data_retention_space_left_action` (Level 2 only).
+ComplianceAsCode rules (CIS v1.0.0): `auditd_data_disk_error_action` (Level 2 only), `auditd_data_disk_full_action` (Level 2 only), `auditd_data_retention_admin_space_left_action` (Level 2 only), `auditd_data_retention_space_left_action` (Level 2 only).
+
+CIS v2.0.0 recommendations: 6.2.2.3, 6.2.2.4.
 
 #### Console-less server
 
 A GRUB password protects against someone at the physical console. A rented server has no console of ours; recovery goes through the provider's console or a rebuild, and a GRUB password would lock that recovery out.
 
-Rules: `grub2_password`, `grub2_uefi_password`.
+ComplianceAsCode rules (CIS v1.0.0): `grub2_password`, `grub2_uefi_password`.
+
+CIS v2.0.0 recommendations: 1.4.1.
 
 #### Docker host requirements
 
-Docker's overlay2 storage driver needs the overlay module, and published container ports need IPv4 forwarding. Disabling either stops every container. IPv6 forwarding stays off.
+Docker's overlay2 storage driver needs the overlay module, and published container ports need IPv4 forwarding. Disabling either stops every container. Setting `net.ipv4.ip_forward=1` also sets `net.ipv4.conf.all.forwarding` and `net.ipv4.conf.default.forwarding`, so one setting answers the three v2.0.0 forwarding recommendations, two of them Level 1; the benchmark notes that some hosts need forwarding. IPv6 forwarding stays off.
 
-Rules: `kernel_module_overlayfs_disabled` (Level 2 only), `sysctl_net_ipv4_ip_forward`.
+ComplianceAsCode rules (CIS v1.0.0): `kernel_module_overlayfs_disabled` (Level 2 only), `sysctl_net_ipv4_ip_forward`.
+
+CIS v2.0.0 recommendations: 1.1.1.6, 3.3.1.1, 3.3.1.2, 3.3.1.3.
+
+#### Off-host logs go by log export
+
+The benchmark sends logs off the server through rsyslog, protected by TLS. These servers do not forward through rsyslog: log export ships the journal and the audit log over HTTPS to an Object-Locked bucket with a write-only key, which meets the same need. There is no rsyslog stream to encrypt and no CA to configure; `rsyslog-gnutls` is installed, unused.
+
+CIS v2.0.0 recommendations: 6.1.2.5, 6.1.2.9, 6.1.2.10.
 
 #### Passwordless sudo for deploy and admin
 
 The benchmark asks sudo for a password every time. Two accounts use sudo without one, and the owner accepted both on 2026-12-06. In restricted mode (docs/05) the deploy account may run only the root-owned deploy wrapper, and the app-manage helper where app-manage verbs are configured. The admin account has full passwordless sudo for site plays and break-glass work. Both accounts sign in over SSH with keys only, and restricted mode is in force on every production server. auditd records every sudo call and every change to the sudoers files, log export copies the journal and the audit log to an Object-Locked bucket off the server, and there is a single operator.
 
-Rules: `sudo_require_authentication` (Level 2 only).
+ComplianceAsCode rules (CIS v1.0.0): `sudo_require_authentication` (Level 2 only).
+
+CIS v2.0.0 recommendations: 5.2.4.
+
+#### Single-address server
+
+The benchmark asks sshd to listen only on a chosen address. These servers have one public address and no private network, and a rebuilt server (restore.sh) comes up on a new address, so binding sshd to the old one would lock everyone out of the rebuild. SSH accepts keys only, from two named accounts, behind fail2ban and the firewall.
+
+CIS v2.0.0 recommendations: 5.1.24.
 
 #### Single-disk cloud image
 
 A cloud server has one root filesystem, and a separate partition for `/home`, `/var`, `/var/log`, `/var/log/audit` or `/var/tmp` would need the image rebuilt and repartitioned. The benchmark accepts this for cloud images. `/tmp` and `/var/tmp` are size-capped tmpfs mounts with nodev, nosuid and noexec, so their rules pass.
 
-Rules: `partition_for_home` (Level 2 only), `partition_for_var` (Level 2 only), `partition_for_var_log` (Level 2 only), `partition_for_var_log_audit` (Level 2 only), `partition_for_var_tmp` (Level 2 only).
+ComplianceAsCode rules (CIS v1.0.0): `partition_for_home` (Level 2 only), `partition_for_var` (Level 2 only), `partition_for_var_log` (Level 2 only), `partition_for_var_log_audit` (Level 2 only), `partition_for_var_tmp` (Level 2 only).
+
+CIS v2.0.0 recommendations: 1.1.2.3.1, 1.1.2.4.1, 1.1.2.5.1, 1.1.2.6.1, 1.1.2.7.1.
 
 #### The firewall is UFW
 
 The firewall is UFW, with Docker-aware filtering in the DOCKER-USER chain. CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall (4.1), and the tailoring tells ComplianceAsCode so (`var_network_filtering_service`, `ansible/cis/tailoring-values.tsv`). UFW writes its rules through iptables-nft, so the kernel holds `ip filter` tables rather than the `inet` table, loopback rules and `/etc/nftables.conf` that these v1.0.0 rules look for. They describe a stand-alone nftables firewall, which the server does not run, and `nftables.service` is masked so that no second ruleset can load beside UFW's.
 
-Rules: `nftables_rules_permanent`, `set_nftables_loopback_traffic`, `set_nftables_table`.
+ComplianceAsCode rules (CIS v1.0.0): `nftables_rules_permanent`, `set_nftables_loopback_traffic`, `set_nftables_table`.
 
 <!-- cis-exceptions:end -->
 
@@ -215,7 +249,7 @@ already has several hosts, and SOPS covers them from one owner key.
 
 | Item | Status |
 |------|--------|
-| CIS Ubuntu 24.04: measured against **v1.0.0** (SSG profiles); CIS catalogue at **v2.0.0** (Jun 2026) | Adopt when ComplianceAsCode ships v2.0.0-aligned profiles; regenerate the tailoring file per the procedure below and re-verify the register. |
+| CIS Ubuntu 24.04: the OpenSCAP score of record measures **v1.0.0** (ComplianceAsCode 0.1.83); CIS published **v2.0.0** in June 2026 | Since 2026-12-06 the hardening targets v2.0.0 as well. `make cis-scan` scores v2.0.0 with Ansible Lockdown's audit run by syver, on throwaway VMs and the drill box only (docs/06), and the rule map carries both numberings. Move the score of record to v2.0.0 when ComplianceAsCode ships a v2.0.0 profile for Ubuntu 24.04, and consider contributing it. |
 | CIS Docker: docker-bench trails catalogue **v1.9.0** (September 2026) | Adopt when docker-bench-security updates; §5 checks are asserted independently by `audit-compose.yml`. |
 
 ### Register verification log
@@ -223,6 +257,14 @@ already has several hosts, and SOPS covers them from one owner key.
 Claims in this register are tied to scans, not intent — record verification
 events here:
 
+- **2026-12-06** — The live-state checks now fail closed (docs/06): an outside
+  review found that a missing `auditctl`, an unreadable sysctl or a failed
+  Python step could count as a pass, and that audit rules were compared by
+  count only. The second rebuild drill found that `DisableForwarding` was set
+  only with the CIS Level 2 audit rules; every server now has it. On the
+  RackNerd test server, the provider's installer had left an inert
+  `sshd_config.d` drop-in allowing root and password logins; the
+  hardening now removes such drop-ins and the live-state check reports one.
 - **2026-12-06** — A fresh Lima build (`make cis-scan`, aarch64) showed that
   the eleven `error` results came from oscap's missing SCE helper, not from
   UFW or the sweeps; with the helper installed every rule evaluates (the
@@ -276,6 +318,59 @@ Two network assertions ride along with the §5 checks:
   `Remote-*` identity headers unforgeable from a compromised neighbour app.
 - **Database tier separation** (ISM-1269/1270/1271) — database containers
   publish no host ports and sit off all Caddy-reachable networks.
+
+## Host firewall
+
+UFW denies incoming, outgoing and routed traffic by default and allows SSH,
+HTTP and HTTPS in, and a short list of ports out. UFW's shipped rules files
+also accept some traffic ahead of those rules. Since 2026-12-06 the firewall
+role comments out the parts a single-homed server does not need: mDNS and
+UPnP multicast discovery, and the ICMPv6 types that only a router, a
+multicast router, a mobile-IPv6 node or SEND uses
+(`firewall_ufw_drop_default_lines`, each with its reason). ICMP errors, echo,
+DHCP replies, neighbour discovery, router advertisements and multicast
+listener queries stay, because IPv4 and IPv6 need them. The live-state checks
+report a server whose loaded rules still accept the removed traffic.
+
+Containers may not open connections to the host itself, except on the ports
+the host publishes to the internet, less SSH (by default 80 and 443 over TCP,
+and 443 over UDP, which Caddy publishes and an app may reach through the
+host's own address). Until 2026-12-06 any container could reach the host's
+sshd through its bridge gateway, because UFW's rule for port 22 accepts every
+source, the Docker bridges included. The firewall role now refuses TCP and UDP
+from `docker0` and `br+` to the host ahead of UFW's user rules
+(`firewall_container_to_host_tcp_ports`, `_udp_ports`). Traffic a container
+sends to the host never reaches `DOCKER-USER`, which filters only forwarded
+traffic, so the rule lives in UFW's own INPUT chain. Containers need nothing
+else from the host: Docker's embedded resolver answers DNS inside each
+container, and the members networks join containers to containers. `make
+cis-scan` proves it from two containers, and the live-state checks report a
+server without the rule.
+
+SSH has no rate limit in UFW. fail2ban bans an address after repeated failed
+sign-ins, and SSH accepts keys only. `ufw limit` would refuse an address
+that opens six or more connections within 30 seconds, which a site play from
+a laptop does, so it is not used.
+
+## Weak dependencies
+
+Since 2026-12-06 apt installs no Recommends or Suggests (CIS v2.0.0 1.2.1.2,
+`/etc/apt/apt.conf.d/60-no-weak-dependencies`, written by the common role
+before its first install). Every package a role needs is named in that role.
+A fresh build compared with one made before the change (both on `make
+cis-scan`, 2026-12-06) differs by ten packages. One was needed and is now
+named: `cracklib-runtime`, the dictionary `pam_pwquality` reads, without which
+every password change is refused. `aide-common` and `logrotate`, which also
+arrived as Recommends, were named before the comparison, and CI's container
+test showed that `openssh-client` and `ca-certificates` came only through
+git's Recommends on a minimal image, so the common role names them too. The other nine are
+not needed: `docker-ce-rootless-extras` (rootless Docker), `pigz` (Docker
+falls back to gzip), `python3-pyinotify` and `whois` (fail2ban reads the
+journal and sends no mail), and `libnsl2`, `libopendbx1-sqlite3`,
+`rpm-common`, `ssl-cert` and `wamerican` (libraries and a word list nothing
+here uses). An existing
+server keeps the recommended packages it already has, because apt still
+counts them as important when it autoremoves.
 
 ## Container egress policy
 

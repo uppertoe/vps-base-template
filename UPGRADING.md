@@ -41,7 +41,7 @@ CI refuses an entry without the line, and a pull request that changes the host
 layer (`ansible/`) without adding an entry.
 
 ---
-## 2026-12-06 — The docker role refuses a Docker apt key that is not Docker's
+## 2026-12-07 — The docker role refuses a Docker apt key that is not Docker's
 
 Auto-apply: no — run the site play; the docker role is on the needs-person list, and the play now stops if the Docker apt key on the server is not Docker's published key
 
@@ -58,7 +58,7 @@ key that is not Docker's", treat the server's key as suspect: remove
 still differs, check Docker's installation page before changing
 `docker_apt_key_fingerprint`.
 
-## 2026-12-06 — New servers are verified against Ubuntu's archive before bootstrap
+## 2026-12-07 — New servers are verified against Ubuntu's archive before bootstrap
 
 Auto-apply: yes
 
@@ -81,7 +81,7 @@ or given new host keys by the scaffold. To check one by hand, run
 is read-only and leaves nothing on the server; the report is written to
 `reports/image-verify-<host>-<date>/`.
 
-## 2026-12-06 — The trim: a weekly list of the packages a server does not need
+## 2026-12-07 — The trim: a weekly list of the packages a server does not need
 
 Auto-apply: yes
 

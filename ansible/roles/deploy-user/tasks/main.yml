@@ -401,6 +401,82 @@
         mode: "0600"
 
 
+# --- The deploy engine (docs/19-deploy-engine.md) ---
+# Installed before the wrapper, so a wrapper that hands over to the engine is
+# never in place without it. The binary must match the checksum committed in
+# this scaffold commit's deployd/SHA256SUMS: the release download is only the
+# transport, and a reviewed, signed commit is the trust.
+- name: Deploy engine
+  when: deploy_engine == 'deployd'
+  block:
+    - name: The deploy engine needs the release tree
+      ansible.builtin.assert:
+        that:
+          - deploy_release_tree | bool
+        fail_msg: "deploy_engine: deployd needs deploy_release_tree: true (docs/19, section 9)."
+
+    - name: Read the engine's version and checksum
+      ansible.builtin.set_fact:
+        deploy_engine_version: "{{ lookup('file', role_path ~ '/../../../deployd/VERSION') | trim }}"
+        deploy_engine_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
+        deploy_engine_sums: "{{ lookup('file', role_path ~ '/../../../deployd/SHA256SUMS') }}"
+
+    - name: Pick the checksum for this architecture
+      ansible.builtin.set_fact:
+        deploy_engine_sha256: >-
+          {{ (deploy_engine_sums.splitlines()
+              | select('search', ' vps-deployd-linux-' ~ deploy_engine_arch ~ '$')
+              | first | default('')).split(' ') | first }}
+
+    - name: The scaffold has a checksum for this architecture
+      ansible.builtin.assert:
+        that:
+          - deploy_engine_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "deployd/SHA256SUMS has no vps-deployd-linux-{{ deploy_engine_arch }}."
+
+    # Staged beside the live binary and checked before it replaces it, so an
+    # engine that does not match is never where the wrapper would run it.
+    - name: Download the engine and check it against the committed checksum
+      ansible.builtin.get_url:
+        url: "{{ deploy_engine_release_url }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+        dest: /usr/local/sbin/.vps-deployd.staged
+        checksum: "sha256:{{ deploy_engine_sha256 }}"
+        force: true
+        owner: root
+        group: root
+        mode: "0700"
+      when: deploy_engine_binary_src | length == 0
+
+    - name: Copy the engine from the controller
+      ansible.builtin.copy:
+        src: "{{ deploy_engine_binary_src }}"
+        dest: /usr/local/sbin/.vps-deployd.staged
+        owner: root
+        group: root
+        mode: "0700"
+      when: deploy_engine_binary_src | length > 0
+
+    - name: Hash the staged engine
+      ansible.builtin.stat:
+        path: /usr/local/sbin/.vps-deployd.staged
+        checksum_algorithm: sha256
+      register: deploy_engine_staged
+
+    - name: The staged engine matches deployd/SHA256SUMS
+      ansible.builtin.assert:
+        that:
+          - deploy_engine_staged.stat.checksum == deploy_engine_sha256
+        fail_msg: "The engine does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed."
+
+    - name: Install the engine
+      ansible.builtin.copy:
+        src: /usr/local/sbin/.vps-deployd.staged
+        dest: /usr/local/sbin/vps-deployd
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0750"
+
 # Installed after the release block, so a refused release-tree check leaves
 # the previous wrapper in place rather than one that expects vps-release.
 - name: Install root-owned deploy wrapper

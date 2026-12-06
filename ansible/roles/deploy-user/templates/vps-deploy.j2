@@ -61,6 +61,16 @@ while apt_busy; do
   echo "vps-deploy: apt, backup or AIDE in progress; waiting…"
   sleep 20
 done
+{% if deploy_release_tree | default(false) | bool and deploy_engine | default('shell') == 'deployd' %}
+
+# The deploy engine (docs/19-deploy-engine.md). Everything above still runs
+# here: the heavy-operation lock, where the host has it, and the wait for
+# apt. The engine then does what the rest of this file does, with a journal
+# it reconciles after a crash, the plan, blue/green relays and layered
+# verification. It takes the same deploy lock, keeps the same rewind record
+# and calls vps-release for every release step.
+exec /usr/local/sbin/vps-deployd deploy "$@"
+{% endif %}
 
 # Arguments. The deploy account's sudoers allows the bare command only; the
 # other forms are for root and the admin account.

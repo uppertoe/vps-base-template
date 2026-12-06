@@ -60,6 +60,13 @@ settings, which is not a fault. The deploy has finished when:
 - `sudo journalctl -u auto-deploy.service` ends with
   `vps-deploy-probes: N site(s) answered as their access rules declare.`
 
+On a server that has opted into the deploy engine (`deploy_engine:
+deployd`, [19-deploy-engine.md](19-deploy-engine.md)), the log ends with
+`vps-deployd: deploy <id> committed` instead, and `sudo vps-deployd
+status` prints the deploy's record: its plan, each verification layer and
+the outcome. A blue/green app keeps answering throughout, and its old
+container is stopped about a minute after the deploy switched traffic.
+
 Check an app's settings by length or by name, never by printing them:
 
 ```bash

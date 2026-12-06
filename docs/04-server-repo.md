@@ -254,6 +254,18 @@ Renovate Automerge also merges the third-party digest and scaffold bumps
 minutes after their checks pass, instead of at the next daily run. It merges
 only what Renovate marked for automerge, so `renovate.json5` still decides.
 
+Renovate Automerge merges a pull request only when every check in its
+`REQUIRED_CHECKS` list has passed on the pull request's current head commit.
+Each check must come from GitHub Actions and from the workflow file named
+beside it: Static Checks and Compose Smoke from `ci.yml`, and the app image
+scan from `container-security.yml` when the pull request changes an app's
+compose file. A required check that is missing, skipped, neutral, cancelled,
+failed or still running holds the merge, as does a check that ran on an
+older commit. Any other check on the commit must not have failed. The merge
+names the head commit it checked, so GitHub refuses it if anything was
+pushed in between. A pull request that is held stays open for Renovate's
+daily run, or for a person.
+
 Two things set this up, both once:
 
 - **A server** is listed in the servers job's matrix in

@@ -48,6 +48,17 @@ notify_alerts_accept_none: false
 notify_disk_watch_enabled: true
 notify_disk_watch_warn_pct: 80
 notify_disk_watch_crit_pct: 90
+# Each Docker volume, measured at most hourly: an alert when one volume holds
+# more than this share of its file system (volumes have no quota, so one app
+# can fill the disk for every app; docs/08, "Disk use"), or when it grows by
+# more than the growth figure between two measurements. A volume listed in
+# the limits map (volume name: MB, the name as `docker volume ls` shows it,
+# for example deploy_planka_attachments) is judged against its own ceiling
+# instead: a warning at 80% and a critical alert at 100%.
+notify_disk_watch_volume_warn_pct: 25
+notify_disk_watch_volume_crit_pct: 40
+notify_disk_watch_volume_growth_mb: 1024
+notify_disk_watch_volume_limits_mb: {}
 
 # SQLite integrity: daily read-only quick_check of every SQLite file in the
 # Docker volumes; alerts once when a file turns corrupt, with an all-clear when

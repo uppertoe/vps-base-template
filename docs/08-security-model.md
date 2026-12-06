@@ -401,6 +401,38 @@ control over HTTPS. Widening the list for one app is a reviewable change to
 the inventory. A drill box blocks container egress altogether
 (`docker_firewall_block_egress`, docs/09).
 
+## Disk use
+
+Docker volumes have no quota. Every volume lives on the host's root file
+system, so one app that writes without limit can fill the disk, and a full
+disk stops every app, the journal, the log export and the backups. The
+containment suite records this as finding F5.
+
+`vps-disk-watch` alerts through ntfy before that happens. Every 15 minutes it
+checks each real file system against 80% and 90% (`notify_disk_watch_warn_pct`,
+`_crit_pct`). At most once an hour it measures each Docker volume, at the
+lowest CPU and I/O priority, and alerts when one volume holds more than 25% or
+40% of its file system (`notify_disk_watch_volume_warn_pct`, `_crit_pct`), or
+grows by more than 1 GB between two measurements
+(`notify_disk_watch_volume_growth_mb`). An app whose data is expected to be
+large can be given its own ceiling in `notify_disk_watch_volume_limits_mb`
+(volume name to MB), and it then alerts at 80% and 100% of that ceiling. Each
+alert is sent once when its level changes, with an all-clear when the volume
+shrinks again.
+
+The alerts detect a fill; they do not stop one. Three ways of stopping one
+remain open, for the owner to decide:
+
+| Option | What it stops | Cost |
+|---|---|---|
+| Docker's data root, volumes included, on a file system of its own (a fixed-size loop file, or a separate block volume, mounted at `/var/lib/docker`) | A full disk stopping the journal, SSH, the log export and the backups; one app can still fill the space the apps share | No meaningful memory; the space is reserved, and resizing it means stopping every app |
+| A fixed-size loop file for each volume, mounted through the local volume driver's `type`, `device` and `o` options | One app filling the disk for the others | No meaningful memory; every volume must be sized by hand, and a full volume stops only its app |
+| XFS project quotas for the data root (`overlay2.size` and a quota on each volume's directory) | One app filling the disk for the others, with sizes changed in place | Rebuilding the server on XFS; the scaffold's servers use ext4 |
+
+The recommendation is the separate file system at the next rebuild of each
+server, and a loop file for a volume only where an app's data needs a hard
+limit.
+
 ## Least functionality: the trim
 
 The `trim` role removes the Ubuntu packages a server does not need. The

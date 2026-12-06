@@ -105,30 +105,12 @@ python3 -I "$HERE/containment.py" image-tar "$WORK/probe" "$WORK/probe-image.tar
 # cis-scan.sh copies it), the fixture, and the pinned files from sources.tsv.
 log "assembling the fixture server repo"
 SRV=$WORK/server
-mkdir -p "$SRV/scaffold"
-git -C "$REPO" ls-files -z --cached --others --exclude-standard \
-  | (cd "$REPO" && COPYFILE_DISABLE=1 tar --null -T - -cf -) | tar -xf - -C "$SRV/scaffold" \
-  || fail "could not copy the scaffold into the fixture"
+# shellcheck source=scripts/containment/lib.sh
+source "$HERE/lib.sh"
+copy_scaffold "$REPO" "$SRV" || fail "could not copy the scaffold into the fixture"
 cp -R "$HERE/fixture/." "$SRV/"
-srcname=$(basename "$SOURCES")
-while IFS=$'\t' read -r dest url sum; do
-  [[ -z $dest || $dest == \#* ]] && continue
-  mkdir -p "$SRV/$(dirname "$dest")"
-  curl -fsSL --proto '=https' -o "$SRV/$dest" "$url" || fail "could not fetch $url"
-  got=$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SRV/$dest")
-  [[ $got == "$sum" ]] || fail "$dest does not match its pinned SHA-256 in $srcname"
-done <"$SOURCES"
-# The gateway's catalogue is written for any Caddyfile; a server repo marks
-# its sign-in site public for the renderer, as this line does.
-python3 -I - "$SRV/apps/auth/auth.caddy" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-s, n = re.subn(r"(?m)^(auth\.\{\$DOMAIN\} \{)$", "# scaffold-lint: public -- the sign-in service itself\n\\1", s, count=1)
-if n != 1:
-    sys.exit("auth.caddy: the sign-in site was not found")
-open(p, "w").write(s)
-PY
+fetch_pinned "$SOURCES" "$SRV" || fail "could not fetch the pinned fixture files"
+mark_signin_public "$SRV/apps/auth/auth.caddy" || fail "could not mark the sign-in site public"
 rand() { python3 -I -c 'import secrets;print(secrets.token_hex(32))'; }
 printf 'DOMAIN=containment.internal\n' >"$SRV/.env"
 cat >"$SRV/apps/auth/.env" <<EOF

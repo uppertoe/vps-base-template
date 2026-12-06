@@ -38,3 +38,7 @@ reports/
 # Scratch paths a test run on macOS can create under the working directory
 # (mktemp under /private/tmp mirrored by a relative path); never content.
 /private/
+
+# The security lab (scripts/security-lab/lab.sh): its builds, caches and
+# throwaway server repo.
+.security-lab/

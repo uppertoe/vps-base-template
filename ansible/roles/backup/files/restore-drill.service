@@ -20,10 +20,14 @@ Type=oneshot
 # Per-service configs are sourced by the script itself.
 EnvironmentFile=/etc/restic/config.env
 
+# One heavy operation at a time (vps-heavy-lock, docs/12): wait up to 2 h for
+# a deploy, a site play, a backup or AIDE, then fail, so OnFailure alerts.
+ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the restore drill" --wait 7200 --max-seconds 7200 --on-timeout fail'
 ExecStart=/opt/backup/restore-drill.sh
 
-# Full-repo restores can be slow on cold object storage.
-TimeoutStartSec=2h
+# Full-repo restores can be slow on cold object storage: 2 h for the drill,
+# after up to 2 h waiting for the lock.
+TimeoutStartSec=4h
 
 # Resource guardrails (cgroup v2): the restic restore driven here is the single
 # heaviest recurring host process, so yield CPU and disk to the app tier

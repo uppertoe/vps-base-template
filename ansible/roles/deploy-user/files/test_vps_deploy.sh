@@ -1,8 +1,9 @@
 #!/bin/bash
 # Test of the checkout-mode vps-deploy wrapper's refusals (docs/05). Run as
 # root in a throwaway Ubuntu container, with the role directory mounted:
-#   docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro ubuntu:24.04 \
-#     bash /t/files/test_vps_deploy.sh
+#   docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
+#     -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
+#     ubuntu:24.04 bash /t/files/test_vps_deploy.sh
 # The template is rendered here with python3-jinja2 for a checkout-mode,
 # unsigned server; docker, the renderer, the notifier and the heal helper are
 # stubs that record what they were asked to do. Each scenario sets up a
@@ -56,6 +57,10 @@ EOF
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.
 printf '#!/bin/sh\necho inactive\n' >/usr/local/bin/systemctl
+# The real heavy-operation lock helper (host-apply role): every deploy below
+# runs under it, as on a server.
+[[ -f /h/vps-heavy-lock ]] || fail "mount the host-apply role's vps-heavy-lock at /h/vps-heavy-lock"
+install -m 0755 /h/vps-heavy-lock /usr/local/sbin/vps-heavy-lock
 chmod 0755 /usr/local/bin/docker /usr/local/sbin/vps-git-heal /usr/local/sbin/vps-secrets-render /usr/local/sbin/vps-deploy-probes /usr/local/bin/vps-notify /usr/local/bin/systemctl
 
 # Render the wrapper: checkout mode, no signature gate (the gate is covered by
@@ -65,7 +70,7 @@ import jinja2
 env = jinja2.Environment()
 env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "1", "yes")
 src = open("/t/templates/vps-deploy.j2").read()
-out = env.from_string(src).render(deploy_release_tree=False, deploy_verify_signature=False, deploy_user="deploy", deploy_branch="main")
+out = env.from_string(src).render(deploy_release_tree=False, deploy_verify_signature=False, deploy_user="deploy", deploy_branch="main", deploy_heavy_lock_wait_sec=2)
 open("/usr/local/sbin/vps-deploy", "w").write(out)
 PY
 chmod 0750 /usr/local/sbin/vps-deploy
@@ -184,6 +189,37 @@ grep -q 'outcome=The deploy is live and has not been rolled back: this server de
 rm -f /tmp/probes-fail
 ok "a failed probe exits non-zero after the housekeeping, with the deploy live, recorded and the alert saying why"
 
+# 11. The heavy-operation lock. While another job holds it, a deploy waits
+#     (2 s here), then changes nothing, exits 75 and alerts once. A caller
+#     that holds the lock (a play that deploys) is let through at once, and a
+#     deploy run inside a holder does not wait for itself.
+cd /srv/work && echo locked >>docker-compose.yml && git commit -qam fourth && git push -q origin main && cd /
+before="$(cat /var/lib/vps-deploy/last-deployed)"
+: >/tmp/notify.log
+( flock /run/vps-heavy.lock sleep 6 ) &
+holder=$!
+sleep 0.5
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+[[ $rc -eq 75 ]] || fail "a deploy under a held lock exited $rc, not 75: $(cat /tmp/out.log)"
+grep -q 'compose up' /tmp/docker.log && fail "compose ran while another job held the lock"
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$before" ]] || fail "a deploy that did not run was recorded"
+grep -q '^notify: A deploy did not run$' /tmp/notify.log || fail "the lock timeout did not alert: $(cat /tmp/notify.log)"
+grep -q 'heavy-operation lock' /tmp/out.log || fail "the refusal did not name the lock: $(cat /tmp/out.log)"
+wait "$holder"
+timeout 60 /usr/local/sbin/vps-heavy-lock run --owner "a test play" --wait 2 -- /usr/local/sbin/vps-deploy >/tmp/out.log 2>&1 \
+  || fail "a deploy inside a holder of the lock did not run: $(cat /tmp/out.log)"
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(git -C /opt/deploy rev-parse HEAD)" ]] || fail "the nested deploy was not recorded"
+[[ "$(/usr/local/sbin/vps-heavy-lock status)" == free ]] || fail "the lock was not given back: $(/usr/local/sbin/vps-heavy-lock status)"
+# A token that matches no holder buys nothing: the deploy waits like any other.
+( flock /run/vps-heavy.lock sleep 4 ) &
+holder=$!
+sleep 0.5
+rc=0; VPS_HEAVY_LOCK_TOKEN=0123456789abcdef0123456789abcdef run >/tmp/out.log 2>&1 || rc=$?
+[[ $rc -eq 75 ]] || fail "a forged token skipped the wait (rc=$rc)"
+wait "$holder"
+: >/tmp/notify.log
+ok "a deploy waits for the heavy-operation lock, alerts when the wait runs out, and never waits for its own holder"
+
 # ---------------------------------------------------------------------------
 # The release tree (docs/15): the same template rendered with
 # deploy_release_tree, against a stub vps-release that keeps the switch
@@ -196,7 +232,7 @@ import jinja2
 env = jinja2.Environment()
 env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "1", "yes")
 src = open("/t/templates/vps-deploy.j2").read()
-out = env.from_string(src).render(deploy_release_tree=True, deploy_verify_signature=False, deploy_user="deploy", deploy_branch="main")
+out = env.from_string(src).render(deploy_release_tree=True, deploy_verify_signature=False, deploy_user="deploy", deploy_branch="main", deploy_heavy_lock_wait_sec=2)
 open("/usr/local/sbin/vps-deploy", "w").write(out)
 PY
 cat >/usr/local/sbin/vps-release <<'EOF'

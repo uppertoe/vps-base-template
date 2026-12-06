@@ -21,47 +21,6 @@ cd /
 cd /opt/deploy
 {% endif %}
 
-# Hand back anything under .git that a hand-run root git has taken (a root-owned
-# index stops the deploy account's pull). Logged and announced by the helper.
-/usr/local/sbin/vps-git-heal || true
-
-# Never deploy while apt is mid-flight. On prod-rch-vps (2026-09-05) an
-# auto-deploy started during a docker-ce/containerd upgrade: containerd refused
-# the freshly created Authelia container ("failed to start shim") and it sat
-# in Created for 2.5 h while everything else stayed up under live-restore.
-# Wait (up to 30 min) for unattended-upgrades to finish and the dpkg lock to
-# clear before touching the stack.
-# NOTE: unattended-upgrades.service is NOT a signal -- it is a boot-time
-# RemainAfterExit unit (its job is to block shutdown mid-upgrade) and reads
-# "active" all day, which made every deploy sit out the full 30 min. Only the
-# apt-daily oneshots, a live unattended-upgrade process, or a held dpkg lock
-# mean apt is actually working.
-# backup.service dumps every database; recreating a DB container under it
-# fails the dump (roster-insights, 2026-09-06 04:08 UTC). Wait for that too.
-# The AIDE scan and rebaseline hold the single vCPU for a quarter of an hour,
-# and containers recreated under them miss their health deadline and fail the
-# deploy (prod-rch-vps, 2026-11-02 02:29 UTC). Wait for those as well.
-apt_busy() {
-  for u in apt-daily.service apt-daily-upgrade.service backup.service backup-verify.service \
-           dailyaidecheck.service aide-rebaseline.service; do
-    case "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" in
-      active|activating|deactivating) return 0 ;;
-    esac
-  done
-  pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade' >/dev/null 2>&1 && return 0
-  command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 && return 0
-  return 1
-}
-apt_wait_deadline=$(( $(date +%s) + 1800 ))
-while apt_busy; do
-  if [[ $(date +%s) -ge $apt_wait_deadline ]]; then
-    echo "vps-deploy: apt still busy after 30 min — proceeding anyway." >&2
-    break
-  fi
-  echo "vps-deploy: apt, backup or AIDE in progress; waiting…"
-  sleep 20
-done
-
 # Arguments. The deploy account's sudoers allows the bare command only; the
 # other forms are for root and the admin account.
 #   --auto          the auto-deploy unit: a held commit is skipped (exit 3)
@@ -85,6 +44,61 @@ if [[ "$action" == rollback ]]; then
   exit 2
 fi
 {% endif %}
+
+# One heavy operation at a time (vps-heavy-lock, docs/12): a deploy waits
+# for a site play, a backup, the restore drill or AIDE to finish, and none of
+# them starts while a deploy runs. The wait is bounded; when it runs out the
+# deploy changes nothing, exits 75 and sends one ntfy alert. A caller that
+# already holds the lock (a play that deploys, with its token in
+# VPS_HEAVY_LOCK_TOKEN) is let through, so a play never waits for itself.
+# A server whose host layer predates the helper deploys without it.
+if [[ -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock held; then
+  exec /usr/local/sbin/vps-heavy-lock run --owner "a deploy" --notify \
+    --wait {{ deploy_heavy_lock_wait_sec | default(2700) | int }} -- /usr/local/sbin/vps-deploy "$@"
+fi
+
+# Hand back anything under .git that a hand-run root git has taken (a root-owned
+# index stops the deploy account's pull). Logged and announced by the helper.
+/usr/local/sbin/vps-git-heal || true
+
+# Never deploy while apt is mid-flight. On prod-rch-vps (2026-09-05) an
+# auto-deploy started during a docker-ce/containerd upgrade: containerd refused
+# the freshly created Authelia container ("failed to start shim") and it sat
+# in Created for 2.5 h while everything else stayed up under live-restore.
+# Wait (up to 30 min) for unattended-upgrades to finish and the dpkg lock to
+# clear before touching the stack.
+# NOTE: unattended-upgrades.service is NOT a signal -- it is a boot-time
+# RemainAfterExit unit (its job is to block shutdown mid-upgrade) and reads
+# "active" all day, which made every deploy sit out the full 30 min. Only the
+# apt-daily oneshots, a live unattended-upgrade process, or a held dpkg lock
+# mean apt is actually working.
+# The backups (a dump under a recreated DB container fails, roster-insights
+# 2026-09-06) and AIDE (containers recreated under it miss their health
+# deadline, prod-rch-vps 2026-11-02) are kept apart by the heavy-operation
+# lock above, not here: a unit waiting for that lock reads "activating", and
+# polling it here would make the deploy wait for a job that waits for it.
+# apt-daily-upgrade.service waits for that lock too before it starts, so its
+# state is no signal either; the unattended-upgrade process and the dpkg lock
+# are.
+apt_busy() {
+  for u in apt-daily.service; do
+    case "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" in
+      active|activating|deactivating) return 0 ;;
+    esac
+  done
+  pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade' >/dev/null 2>&1 && return 0
+  command -v fuser >/dev/null 2>&1 && fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 && return 0
+  return 1
+}
+apt_wait_deadline=$(( $(date +%s) + 1800 ))
+while apt_busy; do
+  if [[ $(date +%s) -ge $apt_wait_deadline ]]; then
+    echo "vps-deploy: apt still busy after 30 min — proceeding anyway." >&2
+    break
+  fi
+  echo "vps-deploy: apt in progress; waiting…"
+  sleep 20
+done
 
 # Rewind guard. Every check below accepts any validly signed commit, so an
 # older commit that carries a vulnerable image or predates a security fix

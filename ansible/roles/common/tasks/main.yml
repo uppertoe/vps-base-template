@@ -184,8 +184,8 @@
     - apt-daily-upgrade.service
   notify: Reload systemd
 
-# The unattended upgrade waits while a site play holds the site-play lock
-# (host-apply role, docs/12), up to 4 hours: the play and dpkg would contend
+# The unattended upgrade waits while a site play, or another job, holds the
+# heavy-operation lock (vps-heavy-lock, docs/12), up to 4 hours: the play and dpkg would contend
 # for the dpkg lock, and the upgrade's own reboot is scheduled only when it
 # finishes, so it cannot land under a running play. The "-" lets the upgrade
 # run once the wait times out.
@@ -195,7 +195,7 @@
     content: |
       # Managed by Ansible (common role)
       [Service]
-      ExecStartPre=-/usr/bin/flock -w 14400 /run/vps-site-play.lock true
+      ExecStartPre=-/usr/bin/flock -w 14400 /run/vps-heavy.lock true
     owner: root
     group: root
     mode: "0644"

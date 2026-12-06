@@ -67,8 +67,8 @@ maintenance window. In order, it:
    runs `--retry`. A failure that looks transient (the dpkg lock, the
    network, or the check run alone) is retried for up to seven nights.
 
-While a play holds the site-play lock, the unattended upgrade and the daily
-AIDE check wait for it (up to four hours), `vps-release prune` keeps the
+While a play holds the site-play lock, the other heavy jobs wait for it (see
+"The heavy-operation lock" below), `vps-release prune` keeps the
 release the play runs from, and a shutdown inhibitor refuses a scheduled
 reboot where logind is available. The unattended upgrade schedules its own
 reboot only when it finishes, so the reboot window cannot fall inside a
@@ -93,6 +93,35 @@ What to do about each alert, and the commands on the box (as admin):
 | You want to know what will happen | `sudo vps-host-apply --status` prints one sentence, and `--plan` prints one word (`current`, `auto`, `person`, `disabled`, `held` or `failed`); the "Host play due" alerts carry the same sentence. |
 | You want the host layer left alone for a while | `sudo touch /etc/vps/host-auto-apply.hold`, and remove the file afterwards. To turn the apply off for a server, set `host_auto_apply: false` in the inventory and run one play. |
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
+| **"A deploy did not run"** | A play or another heavy job held the lock for the whole of the deploy's wait. Nothing was changed. `sudo vps-heavy-lock status` names the holder; once it has finished, run the deploy again, or wait for the next push or the daily auto-deploy. |
+
+## The heavy-operation lock
+
+One heavy operation runs at a time. Deploys (by hand, by push and by the
+daily auto-deploy), site plays (from a laptop or `vps-host-apply`), the hourly
+backup, the weekly backup verify, the monthly restore drill, the daily AIDE
+check and the AIDE re-baseline all take the same lock, an flock on
+`/run/vps-heavy.lock`. `sudo vps-heavy-lock status` names the holder.
+
+Each job waits for the lock for a bounded time, and then does the following:
+
+| Job | Wait | When the wait runs out |
+|---|---|---|
+| A deploy | 45 minutes (`deploy_heavy_lock_wait_sec`) | changes nothing, exits 75 and sends "A deploy did not run" |
+| A site play | 30 minutes for a shorter job; it refuses at once while another play runs | refuses, naming the holder; `vps-host-apply` tries again in the next window |
+| The hourly backup | 25 minutes | skips that hour; `backup-freshness` alerts if runs keep being skipped |
+| The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
+| The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
+
+The unattended upgrade waits up to four hours for the lock to be free before
+it starts, and does not take it. Hugo builds run inside the orchestrator's
+container, not on the host, so the lock does not cover them.
+
+A play that holds the lock and then deploys passes the lock's token to the
+deploy in `VPS_HEAVY_LOCK_TOKEN` (the site play's token is in
+`site_lock.stdout`, or `vps_site_lock_token` under `vps-host-apply`). The
+deploy then runs at once instead of waiting for its own play. A token that
+matches no current holder is ignored.
 
 Two alerts still say when the host layer is behind:
 

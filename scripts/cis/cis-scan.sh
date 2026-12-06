@@ -111,13 +111,20 @@ step reboot-2 limactl restart "$VM"
 step scan guest bash /root/vps-base-template/scripts/cis/vm-apply.sh scan
 for f in results.xml report.html openscap-source.json; do limactl copy "$VM:/home/lima/$f" "$OUT/$f" >/dev/null; done
 
+# What is in force, not only what the files say: loaded audit rules, the
+# running kernel's sysctls, sshd -T, the PAM stack (with a throwaway user
+# that signs in, locks and unlocks) and AppArmor (scripts/cis/live-state.sh).
+log "live-state checks"
+live=0
+guest bash -s -- --pam-probe <"$REPO/scripts/cis/live-state.sh" | tee "$OUT/live-state.txt" || live=1
+
 log "comparing with ansible/cis/expected-results.tsv ($ARCH)"
 python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/results.xml" | tee "$OUT/summary.txt"
 if [[ $UPDATE == 1 ]]; then
   python3 -I "$REPO/scripts/cis/cis-results.py" update "$OUT/results.xml" "$REPO/ansible/cis/expected-results.tsv" \
     --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima.tsv"
 fi
-status=0
+status=$live
 python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/results.xml" "$REPO/ansible/cis/expected-results.tsv" \
   --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima.tsv" | tee "$OUT/compare.txt" || status=1
 [[ $KEEP == 1 ]] && log "the VM $VM is still running: limactl shell $VM; limactl delete -f $VM when done"

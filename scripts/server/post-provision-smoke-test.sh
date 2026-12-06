@@ -451,6 +451,24 @@ else
   soft_note "No recovery set in the repo (neither ansible/inventory.yml nor secrets/recovery.sops): restore.sh cannot rebuild this box. Move the inventory and secrets into the repo (docs/13-secrets.md, UPGRADING.md 2026-12-05)"
 fi
 
+header "Live state"
+# What is in force on the server, not only in its files: loaded audit rules,
+# runtime sysctls, sshd -T, the PAM stack and AppArmor (scripts/cis/live-state.sh).
+LIVE_STATE="$(dirname "$0")/../cis/live-state.sh"
+if [[ -r "$LIVE_STATE" ]]; then
+  # SSH_OPTS[0] is -n (stdin from /dev/null); the script arrives on stdin here.
+  live_out="$(ssh "${SSH_OPTS[@]:1}" "$HOST_ALIAS" "sudo bash -s" <"$LIVE_STATE" 2>&1 || true)"
+  while IFS= read -r line; do
+    case "$line" in
+      "PASS "*) pass "live state: ${line#PASS }" ;;
+      "FAIL "*) fail "live state: ${line#FAIL }" ;;
+    esac
+  done <<<"$live_out"
+  grep -qE "^(PASS|FAIL) " <<<"$live_out" || fail "live state: the checks did not run (${live_out:0:200})"
+else
+  fail "live state: $LIVE_STATE is missing"
+fi
+
 header "Summary"
 echo "Pass: $PASS_COUNT"
 echo "Warn: $WARN_COUNT"

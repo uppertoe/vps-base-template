@@ -152,6 +152,15 @@ If the first run stops after the SSH socket switch and asks for a reboot (a
 fresh 24.04 image can do this; the role's comments say why), the
 scan reboots the VM and runs the play again, once, as an operator would.
 
+After the scan, `scripts/cis/live-state.sh` checks what is in force rather
+than what the files say: the loaded audit rules match the rules on disk and
+are locked (`enabled 2`), every sysctl in `/etc/sysctl.d` is what the running
+kernel holds, `sshd -T` shows the SSH policy, a throwaway user's correct
+password succeeds and four wrong ones lock the account, cron has run a job
+without a credential failure, and every AppArmor profile is in enforce mode.
+A failed check also fails the run. The post-provision smoke test runs the same
+checks on a server, without the throwaway user.
+
 Lima and python3 are the only requirements (`brew install lima`). The report,
 the scan results and each step's log are written to `reports/cis-scan-<time>/`.
 `scripts/cis/cis-scan.sh --keep` leaves the VM running for a look inside.

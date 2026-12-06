@@ -75,7 +75,10 @@
         mode: "0600"
 
     # The wheel's own dependencies come from Ubuntu's archive (above), so
-    # nothing unpinned is fetched from PyPI.
+    # nothing unpinned is fetched from PyPI. --ignore-installed: when the
+    # system already has this ansible-core version, pip would otherwise see
+    # it through --system-site-packages and install nothing, leaving the venv
+    # without bin/ansible-playbook and bin/ansible-galaxy.
     - name: Install ansible-core into the venv
       ansible.builtin.command:
         argv:
@@ -83,6 +86,7 @@
           - install
           - --no-index
           - --no-deps
+          - --ignore-installed
           - --disable-pip-version-check
           - "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
       changed_when: true

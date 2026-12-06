@@ -141,6 +141,33 @@ check_links() {
   done < <(find "$root" -type l -print0)
 }
 
+# An app that verifies the gateway's signed identity is given the gateway's
+# signing-keys.pub by a mount in .generated/caddy/networks.yml, which the
+# renderer writes with create_host_path false. check_gateway_keys DIR refuses
+# a release whose mount names a key set the commit does not have, or one that
+# lists no key, before anything is rendered: the compose up would otherwise
+# fail after the switch, with Docker's message rather than this one.
+check_gateway_keys() {
+  local root="$1" nets="$1/.generated/caddy/networks.yml" app src gw bad=0
+  [[ -f "$nets" ]] || return 0
+  while IFS=$'\t' read -r app src; do
+    [[ -n "$src" ]] || continue
+    gw="${src#apps/}"; gw="${gw%%/*}"
+    if [[ -L "$root/$src" || ! -f "$root/$src" ]]; then
+      echo "vps-release: apps/$app verifies the signed identity of the gateway apps/$gw, but this commit has no $src. Commit the gateway's public key line in $src (docs/07-auth.md, \"Signed identity\"), or remove the scaffold-signed-identity marker from apps/$app's snippet and render again, then push." >&2
+      bad=1
+    elif ! grep -Eq '^[[:space:]]*[^#[:space:]]' "$root/$src"; then
+      echo "vps-release: $src lists no key, so apps/$app could not verify any assertion from the gateway apps/$gw. Add the gateway's public key line (docs/07-auth.md, \"Signed identity\") and push." >&2
+      bad=1
+    fi
+  done < <(awk '
+    /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { svc = $1; sub(/:$/, "", svc) }
+    /^[[:space:]]+source:[[:space:]]+\.\.\/\.\.\/apps\/[^\/]+\/signing-keys\.pub[[:space:]]*$/ {
+      src = $2; sub(/^\.\.\/\.\.\//, "", src); print svc "\t" src
+    }' "$nets")
+  return "$bad"
+}
+
 is_release() { [[ "$1" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ && -f "$1/.release" ]]; }
 release_field() { sed -n "s/^$2=//p" "$1/.release"; }
 
@@ -172,6 +199,12 @@ do_prepare() {
     rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
   fi
   check_links "$tmp"
+  # An explicit failure path, as for the secrets render below.
+  check_gateway_keys "$tmp" || {
+    rm -rf -- "$tmp"
+    echo "vps-release: the release is not prepared." >&2
+    exit 1
+  }
   chown -R root:root "$tmp"
   if [[ -d "$tmp/secrets" ]]; then
     # A whole file (docs/13 "Whole files") is rendered to its mirrored path,

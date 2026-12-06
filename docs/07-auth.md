@@ -483,6 +483,72 @@ bash scaffold/docker/check-routes.sh --gateway auth-markbot \
   --auth-host auth.mark-bot.org --connect 127.0.0.1 mark-bot.org
 ```
 
+## Signed identity
+
+A gateway that holds a signing key sends each guarded request on with a
+signed `Remote-Assertion` beside the `Remote-*` headers, and an app built on
+vps-app-kit v0.13 or later can check the assertion against the gateway's
+public key set. The platform gives the key set to each app that asks for it,
+so the app's compose file carries no mount of its own.
+
+The gateway's public key set is `apps/<gateway>/signing-keys.pub` in the
+server repo, committed in the clear: `apps/auth/signing-keys.pub` for the
+first gateway, and `apps/auth-<name>/signing-keys.pub` for a second one. The
+gateway's README says how to generate the key pair. The seed goes in the
+server's SOPS secrets as `AUTH_SIGNING_KEY`, and the public line goes in
+`signing-keys.pub`, which the gateway's own compose file mounts.
+
+To have the key set mounted into an app, put this marker line in the app's
+snippet:
+
+    # scaffold-signed-identity -- <why>
+
+The text after ` -- ` is for people reading the snippet. The renderer then
+adds a mount to the app's web service in `.generated/caddy/networks.yml`. The
+mount gives the app the key set of the gateway that guards its sites,
+read-only at `/etc/vps-auth/signing-keys.pub`, which is where the kit reads
+it by default (`GATEWAY_SIGNING_KEYS_FILE`):
+
+```yaml
+  rota:
+    volumes:
+      - type: bind
+        source: ../../apps/auth/signing-keys.pub
+        target: /etc/vps-auth/signing-keys.pub
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+The mount is written in the long form with `create_host_path: false`. Docker
+creates an empty directory in place of a missing file for the short form, and
+the app would then start with no keys. With this form, a missing file fails
+the compose up instead.
+
+The renderer refuses:
+
+- a marker on an app whose gateway has no `signing-keys.pub`, or whose
+  `signing-keys.pub` lists no key, is a directory or is a link;
+- a marker with a value after it, such as `# scaffold-signed-identity: auth`,
+  because the gateway is always the one that guards the app's sites;
+- a marker in a gateway's own snippet;
+- a marker on an app whose sites belong to two gateways; and
+- a marker on an app whose gateway is not enabled.
+
+The renderer warns, and still renders, when an app's compose file mounts
+`/etc/vps-auth/signing-keys.pub` itself. Remove that mount from an app that
+carries the marker, and add the marker to one that does not.
+
+Two further checks refuse a commit whose rendered mount names a key set that
+the commit lacks, each with the app, the gateway and the fix in its message.
+`check-server-files.sh` refuses it in CI, and `vps-release prepare` refuses it
+on the server before anything is rendered or switched, so the running release
+stays in place.
+
+A key rotation changes `signing-keys.pub`, and each deploy recreates the apps
+that mount it, because the deploy recreates any service whose mounted files
+have changed. The gateway's README gives the order of the three commits.
+
 ## Admin two-factor (default on)
 
 Email codes inherit the security of the user's inbox. For the higher-trust admin

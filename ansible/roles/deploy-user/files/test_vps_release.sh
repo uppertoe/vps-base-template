@@ -160,4 +160,42 @@ normalise_scaffold_url git@github.com:o/r.git | grep -qx https://github.com/o/r.
 normalise_scaffold_url https://evil.example/o/r 2>/dev/null && fail "accepted a non-GitHub URL"
 ok "scaffold URLs are normalised to https://github.com and others refused"
 
+# An app's mount of the gateway's key set: a release whose networks.yml
+# mounts a signing-keys.pub the commit lacks, or one that lists no key, is
+# refused with the app, the gateway and the fix; one with a key passes.
+g="$(mktemp -d)"; mkdir -p "$g/.generated/caddy" "$g/apps/auth"
+cat >"$g/.generated/caddy/networks.yml" <<'N'
+services:
+  rota:
+    networks:
+      - rota_proxy
+    volumes:
+      - type: bind
+        source: ../../apps/auth/signing-keys.pub
+        target: /etc/vps-auth/signing-keys.pub
+        read_only: true
+        bind:
+          create_host_path: false
+N
+out="$(check_gateway_keys "$g" 2>&1)" && fail "check_gateway_keys accepted a missing key set"
+grep -qF "apps/rota verifies the signed identity of the gateway apps/auth, but this commit has no apps/auth/signing-keys.pub" <<<"$out" || fail "the refusal does not name the app and the gateway: $out"
+printf '# none yet\n' >"$g/apps/auth/signing-keys.pub"
+out="$(check_gateway_keys "$g" 2>&1)" && fail "check_gateway_keys accepted an empty key set"
+grep -qF "lists no key" <<<"$out" || fail "the refusal does not say the key set is empty: $out"
+mkdir -p "$g/elsewhere" && printf 'kid1 AAAA\n' >"$g/elsewhere/k" && rm "$g/apps/auth/signing-keys.pub" && ln -s ../../elsewhere/k "$g/apps/auth/signing-keys.pub"
+check_gateway_keys "$g" 2>/dev/null && fail "check_gateway_keys accepted a key set that is a link"
+rm "$g/apps/auth/signing-keys.pub"; printf 'kid1 AAAA\n' >"$g/apps/auth/signing-keys.pub"
+check_gateway_keys "$g" || fail "check_gateway_keys refused a key set with a key"
+rm -rf "$g"
+ok "a release that mounts a missing, empty or linked gateway key set is refused"
+# prepare refuses such a release and leaves nothing behind.
+rm -rf "/opt/deploy-releases/$tip"
+# shellcheck disable=SC2317,SC2329  # do_prepare calls this override
+if out="$( check_links() { mkdir -p "$1/.generated/caddy"; printf 'services:\n  rota:\n    volumes:\n      - type: bind\n        source: ../../apps/auth-none/signing-keys.pub\n' >"$1/.generated/caddy/networks.yml"; }; do_prepare 2>/tmp/prep.err )"; then
+  fail "prepare succeeded although the gateway key set is missing ($out)"
+fi
+grep -qF "the gateway apps/auth-none" /tmp/prep.err || fail "prepare's refusal does not name the gateway: $(cat /tmp/prep.err)"
+[[ ! -e "/opt/deploy-releases/$tip" && -z "$(ls -d /opt/deploy-releases/.*.partial 2>/dev/null)" ]] || fail "a refused release was left behind"
+ok "prepare refuses a release without its gateway key set and removes the partial release"
+
 echo "all vps-release tests passed"

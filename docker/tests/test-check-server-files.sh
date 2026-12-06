@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/server/check-server-files.sh's Renovate checks, its
-# retired backup-mail warning, and check-renovate-config.py, against a throwaway server repo whose scaffold is
+# retired backup-mail warning, the gateway key set an app's mount needs, and check-renovate-config.py, against a throwaway server repo whose scaffold is
 # a git copy of this checkout's server-files and scripts.
 set -euo pipefail
 
@@ -118,6 +118,41 @@ EOF
 if out="$(run 2>&1)" && ! grep -q "warning: secrets/backup" <<<"$out"; then ok "a backup set without the retired keys is not warned about"
 else bad "a backup set without the retired keys is not warned about"; echo "$out"; fi
 rm -rf "$srv/secrets"
+
+# An app that verifies the gateway's signed identity is mounted the gateway's
+# signing-keys.pub by the rendered networks.yml. Without the file, the check
+# fails and names the gateway and the fix; an empty key set fails too; with
+# a key line it passes.
+mkdir -p "$srv/.generated/caddy" "$srv/apps/auth-markbot"
+cat > "$srv/.generated/caddy/networks.yml" <<'EOF'
+services:
+  caddy:
+    networks:
+      - markbot_proxy
+  markbot:
+    networks:
+      - markbot_proxy
+    volumes:
+      - type: bind
+        source: ../../apps/auth-markbot/signing-keys.pub
+        target: /etc/vps-auth/signing-keys.pub
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  markbot_proxy: {}
+EOF
+if out="$(run 2>&1)"; then bad "a missing gateway key set fails"
+elif grep -qF "missing: apps/auth-markbot/signing-keys.pub. apps/markbot verifies the signed identity of the gateway apps/auth-markbot" <<<"$out" \
+     && grep -qF "does not write a gateway's key set" <<<"$out"; then ok "a missing gateway key set fails, naming the app, the gateway and the fix"
+else bad "a missing gateway key set fails, naming the app, the gateway and the fix"; echo "$out"; fi
+printf '# no key yet\n\n' > "$srv/apps/auth-markbot/signing-keys.pub"
+if out="$(run 2>&1)"; then bad "an empty gateway key set fails"
+elif grep -qF "empty: apps/auth-markbot/signing-keys.pub lists no key" <<<"$out"; then ok "an empty gateway key set fails"
+else bad "an empty gateway key set fails"; echo "$out"; fi
+printf '# the gateway key\nkid1 AAAA\n' > "$srv/apps/auth-markbot/signing-keys.pub"
+expect_pass "a gateway key set with a key line passes" run
+rm -rf "$srv/.generated" "$srv/apps"
 
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"

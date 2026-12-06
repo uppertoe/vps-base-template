@@ -817,6 +817,22 @@
 
 # --- Push-to-deploy trigger (see defaults for the model) ------------------
 
+# A drill box shares production's inventory values, including the trigger's
+# topic, and would otherwise subscribe to production's deploy pings (drill 2,
+# 2026-12-06, where bootstrap started it before any setting could stop it).
+# The drill-box marker, which the common role writes before this role runs,
+# keeps the subscriber off whatever deploy_push_trigger says (docs/09).
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: deploy_drill_marker
+
+- name: Decide whether the deploy-trigger subscriber runs
+  ansible.builtin.set_fact:
+    deploy_trigger_run: >-
+      {{ (deploy_push_trigger | bool)
+         and not ((vps_drill_box | default(false) | bool) or deploy_drill_marker.stat.exists) }}
+
 - name: Install deploy-trigger subscriber script
   ansible.builtin.copy:
     src: deploy-trigger
@@ -843,19 +859,19 @@
     mode: "0600"
   register: deploy_trigger_conf
   no_log: true
-  when: deploy_push_trigger | bool
+  when: deploy_trigger_run | bool
 
 - name: Remove deploy-trigger config when disabled
   ansible.builtin.file:
     path: /etc/vps-scaffold/deploy-trigger.env
     state: absent
-  when: not deploy_push_trigger | bool
+  when: not deploy_trigger_run | bool
 
 - name: Enable or disable the deploy-trigger subscriber
   ansible.builtin.systemd:
     name: deploy-trigger.service
-    enabled: "{{ deploy_push_trigger | bool }}"
-    state: "{{ 'started' if deploy_push_trigger | bool else 'stopped' }}"
+    enabled: "{{ deploy_trigger_run | bool }}"
+    state: "{{ 'started' if deploy_trigger_run | bool else 'stopped' }}"
     daemon_reload: true
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
@@ -866,7 +882,7 @@
     name: deploy-trigger.service
     state: restarted
   when:
-    - deploy_push_trigger | bool
+    - deploy_trigger_run | bool
     - deploy_trigger_conf is changed
     - ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:

@@ -10,6 +10,9 @@
 Description=External dead-man's-switch heartbeat
 After=network-online.target
 Wants=network-online.target
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
 
 [Service]
 Type=oneshot

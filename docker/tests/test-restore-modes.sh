@@ -148,7 +148,8 @@ import sys, yaml
 v = yaml.safe_load(open(sys.argv[1]))["all"]["children"]["servers"]["hosts"]["myserver"]
 want = {"ansible_host": "192.0.2.20", "deploy_branch": sys.argv[2], "vps_drill_box": True,
         "backup_timers_enabled": False, "docker_firewall_block_egress": True,
-        "notify_deadman_url": "", "notify_deadman_accept_none": True, "deploy_release_tree": True}
+        "notify_deadman_url": "", "notify_deadman_accept_none": True, "deploy_release_tree": True,
+        "deploy_push_trigger": False, "log_export_s3_uri": "", "log_export_accept_none": True}
 bad = {k: v.get(k) for k, w in want.items() if v.get(k) != w}
 sys.exit(1 if bad else 0)
 PY
@@ -157,6 +158,8 @@ grep -q "^# A server repo's tracked inventory" "$inv" && grep -q "# In restricte
 hosts="$repo/ansible/hosts"
 [[ "$(inv_host_var "$hosts" vps_drill_box)" == true && "$(inv_host_var "$hosts" deploy_branch)" == "$branch" \
    && -z "$(inv_host_var "$hosts" notify_deadman_url)" && "$(inv_host_var "$hosts" ansible_user)" == admin \
+   && "$(inv_host_var "$hosts" deploy_push_trigger)" == false && -z "$(inv_host_var "$hosts" log_export_s3_uri)" \
+   && "$(inv_host_var "$hosts" log_export_accept_none)" == true \
    && "$(inv_host_var "$hosts" deploy_release_tree)" == true ]] \
   && ok "ansible/hosts carries the drill settings and the release tree as the inventory says" || bad "ansible/hosts: $(cat "$hosts")"
 grep -q '^mode=drill$' "$repo/.restore-decrypted" && grep -q "^branch=$branch\$" "$repo/.restore-decrypted" \

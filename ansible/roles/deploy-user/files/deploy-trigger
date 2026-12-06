@@ -15,13 +15,21 @@
 #   DEPLOY_TRIGGER_TOKEN  ntfy token with read access to that topic
 set -u
 
-CONF=/etc/vps-scaffold/deploy-trigger.env
+# A drill box holds production's settings, so it must not act on them
+# (docs/09): with the drill-box marker present this does nothing.
+DRILL_MARKER="${VPS_DRILL_MARKER:-/etc/vps-scaffold/drill-box}"
+if [[ -e "$DRILL_MARKER" ]]; then
+  logger -t deploy-trigger "this is a drill box ($DRILL_MARKER); not subscribing"
+  exit 0
+fi
+
+CONF="${DEPLOY_TRIGGER_CONF:-/etc/vps-scaffold/deploy-trigger.env}"
 # shellcheck disable=SC1090
 . "$CONF"
 
 logger -t deploy-trigger "subscribing to ${DEPLOY_TRIGGER_URL}"
 
-while true; do
+while [[ ! -e "$DRILL_MARKER" ]]; do
   # Stream messages as JSON lines. --max-time bounds a silently-wedged
   # connection and forces a periodic clean reconnect; ntfy's keepalive events
   # are filtered out by the "message" check.
@@ -41,6 +49,7 @@ while true; do
         (( waited == 0 )) && logger -t deploy-trigger "deploy ping received during a deploy; starting another once it finishes"
         sleep 5; waited=$((waited + 5))
       done
+      [[ -e "$DRILL_MARKER" ]] && exit 0
       logger -t deploy-trigger "deploy ping received; starting auto-deploy"
       systemctl start --no-block auto-deploy.service || true
       # Debounce: a burst of pings (e.g. several quick merges) collapses into

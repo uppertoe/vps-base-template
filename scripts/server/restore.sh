@@ -10,9 +10,10 @@
 #
 # One of --drill or --real is required, and the run refuses to start without:
 #   --drill  a rebuild drill while production still serves. The re-key and the
-#            drill settings (vps_drill_box=true, which keeps the backup timers
-#            off and blocks container egress, the dead-man URL blanked with
-#            notify_deadman_accept_none=true, and deploy_branch) go in one
+#            drill settings (vps_drill_box=true, which keeps the backup timers,
+#            the deploy trigger, log export and the dead-man ping off and blocks
+#            container egress; the dead-man URL and log bucket blanked;
+#            deploy_push_trigger=false; and deploy_branch) go in one
 #            signed commit on a new branch, drill/<date>, which this run
 #            pushes and the box deploys. main is never touched, so production
 #            keeps decrypting its own secrets.
@@ -101,8 +102,10 @@ fi
 
 # The drill settings, written into the tracked inventory on the drill branch.
 # vps_drill_box makes the site play write /etc/vps-scaffold/drill-box, which
-# keeps the backup timers off and blocks container egress for the life of the
-# box, whatever a later inventory says (docs/09).
+# keeps the backup timers, the deploy-trigger subscriber, log export and the
+# dead-man heartbeat off and blocks container egress for the life of the box,
+# whatever a later inventory says (docs/09). The settings below say the same
+# in the inventory, so the box is isolated even before the marker exists.
 DRILL_SETTINGS=(
   "deploy_branch=$DRILL_BRANCH"
   vps_drill_box=true
@@ -110,6 +113,9 @@ DRILL_SETTINGS=(
   docker_firewall_block_egress=true
   notify_deadman_url=
   notify_deadman_accept_none=true
+  deploy_push_trigger=false
+  log_export_s3_uri=
+  log_export_accept_none=true
 )
 
 PREVIEW_INVENTORY=""

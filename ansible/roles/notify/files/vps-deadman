@@ -13,6 +13,11 @@
 #     (Healthchecks / Uptime Kuma push URLs, which embed their token in the URL)
 set -u
 
+# A drill box holds production's settings, so it must not act on them
+# (docs/09): with the drill-box marker present this does nothing.
+DRILL_MARKER="${VPS_DRILL_MARKER:-/etc/vps-scaffold/drill-box}"
+[ -e "$DRILL_MARKER" ] && exit 0   # a drill box never pings production's monitor
+
 CONF="${VPS_NOTIFY_CONF:-/etc/vps-scaffold/notify.env}"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"

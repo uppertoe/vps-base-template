@@ -40,8 +40,9 @@ The preflight checks everything at once and lists every gate that fails, and
 the box over SSH where it can, so that its plan matches the box.
 
 The run prompts for the root credential on the first bootstrap only, and only
-if the provider gave a root password. It stops twice for a person, and a
-re-run of the same command carries on from there:
+if the provider gave a root password. The new server is trimmed in the site
+play (docs/08, "Least functionality: the trim"). It stops twice for a person,
+and a re-run of the same command carries on from there:
 
 - After bootstrap it puts the server's age key into `.sops.yaml`,
   re-encrypts every file under `secrets/` to it and commits. The server can
@@ -240,8 +241,12 @@ This applies SSH hardening, OS hardening, installs Docker, configures the
 firewall, and enables the slower first-run/compliance tasks.
 
 ```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/site-first-run.yml
+ansible-playbook -i ansible/hosts scaffold/ansible/site-first-run.yml -e trim_apply=true
 ```
+
+`-e trim_apply=true` removes the packages a new server does not need (docs/08,
+"Least functionality: the trim"). Later plays follow the inventory's
+`trim_apply`, which defaults to a weekly report only.
 
 Use the quick path for routine updates later:
 

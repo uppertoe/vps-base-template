@@ -494,6 +494,9 @@ ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml \
 Run it before a review or attestation; `reports/<...>-<date>/` plus the
 filled-in `docs/templates/` set is the handover pack.
 
+The captures include the trim report (`trim-report.txt`), the list of
+packages the server does not need; docs/08 explains it.
+
 ---
 
 ## Recommended audit workflow

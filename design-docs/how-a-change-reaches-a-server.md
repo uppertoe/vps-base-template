@@ -141,7 +141,9 @@ pull request, provided Renovate marked it for automatic merging, and the
 merge deploys like any other push. A version bump waits three days before
 Renovate proposes it, so that a poisoned release can be withdrawn upstream
 first. A digest bump has no such wait, because Renovate cannot date a
-digest.
+digest. GitHub Actions updates are treated as high risk, because an action
+runs with the workflow's token and secrets: a new Actions release waits 14
+days, and a person merges every Actions update.
 
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server

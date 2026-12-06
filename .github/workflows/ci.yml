@@ -160,6 +160,7 @@ jobs:
           python3 ansible/roles/deploy-user/files/test_vps_secrets_render.py
           bash docker/tests/test-check-secrets-encrypted.sh
           bash docker/tests/test-set-app-secret.sh
+          bash docker/tests/test-setup-gateway-keys.sh
           python3 docker/tests/test_aws_setup_scripts.py
           bash docker/tests/test-inventory-to-ini.sh
           bash docker/tests/test-restore-rekey.sh

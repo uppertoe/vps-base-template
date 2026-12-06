@@ -14,6 +14,7 @@ stops at those and asks.
 ```bash
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
+bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
 ```
 
 The order is deliberate. Commit signing comes first, because every commit to

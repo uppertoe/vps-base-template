@@ -256,6 +256,15 @@ jobs:
       - name: Notify config quoting tests
         run: bash ansible/roles/notify/files/test_notify_env.sh
 
+      # Each scheduled job's record (last attempt, last success, the reason
+      # for a failure, the next run) and the freshness check's limits and
+      # alerts, with a fake systemctl and ntfy; and every expected timer's
+      # service is recorded.
+      - name: Job record and freshness tests
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 ansible/roles/notify/files/test_vps_job_freshness.py
+
       - name: Playbook syntax checks
         run: |
           ansible-galaxy collection install -r ansible/requirements.yml >/dev/null

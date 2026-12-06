@@ -95,6 +95,58 @@ notify_selftest_enabled: true
 # message, plus a dated journal record as review evidence.
 notify_log_digest_enabled: true
 
+# Scheduled job records and freshness (2026-12-07). After each run of every
+# unit below, vps-job-result records the run in
+# /var/lib/vps-notify/job-results/<unit>.json: when it started, how it ended
+# and why, the last success, the next run, and whether a person is needed. Only
+# units that exist on the host get the drop-in. Every timer in
+# ansible/host-expectations.tsv has its service here; CI holds that.
+notify_job_result_units:
+  - backup.service
+  - backup-freshness.service
+  - backup-verify.service
+  - restore-drill.service
+  - log-export.service
+  - vps-deadman.service
+  - auto-deploy.service
+  - scaffold-drift.service
+  - vps-host-apply.service
+  - vps-conformance.service
+  - vps-release-verify.service
+  - dailyaidecheck.service
+  - vuln-scan.service
+  - pending-security-updates.service
+  - apt-daily-upgrade.service
+  - docker-prune.service
+  - vps-disk-watch.service
+  - vps-sqlite-watch.service
+  - vps-image-age.service
+  - vps-cis-scan.service
+  - vps-container-watch.service
+  - vps-notify-retry.service
+  - vps-notify-selftest.service
+  - vps-log-digest.service
+  - vps-trim-report.service
+  - vps-job-freshness.service
+
+# vps-job-freshness runs hourly and alerts through ntfy when a job below has
+# not succeeded within max_age (30min, 3h, 8d ...). It alerts once when a job
+# becomes overdue, again each day while it stays overdue, and once when all
+# are back on time. A job whose unit or timer is absent from the server is
+# skipped. The seed is a state file the job already writes, read as its last
+# success until the job's first record exists, so that the change is not
+# blind for a month after the play. Override the list in the inventory to
+# change a limit.
+notify_job_freshness_enabled: true
+notify_job_freshness:
+  - { unit: backup.service, max_age: 3h, seed: /var/lib/vps-backup/success }
+  - { unit: log-export.service, max_age: 3h, seed: /var/lib/log-export/last-run.stamp }
+  - { unit: pending-security-updates.service, max_age: 48h }
+  - { unit: vuln-scan.service, max_age: 8d, seed: /var/lib/vuln-scan }
+  - { unit: backup-verify.service, max_age: 8d }
+  - { unit: vps-cis-scan.service, max_age: 8d, seed: /var/lib/vps-notify/cis-scan/summary }
+  - { unit: restore-drill.service, max_age: 40d, seed: /var/lib/backup-drill }
+
 # Units whose failure should trigger a push (OnFailure=). Only units that exist
 # on the host get a drop-in; the rest are skipped. dailyaidecheck failing is the
 # AIDE "file integrity changed / scan errored" signal.

@@ -31,6 +31,7 @@ auto-deploy.timer                var:deploy_auto_update:false                   
 scaffold-drift.timer             var:scaffold_drift_check:true                          8d
 vps-host-apply.timer             release-tree&var:host_auto_apply:true                  26h
 vps-conformance.timer            always                                                 8d
+vps-job-freshness.timer          var:notify_job_freshness_enabled:true                  2h
 vps-release-verify.timer         release-tree                                           26h
 dailyaidecheck.timer             var:baseline_enable_aide:true                          26h
 vuln-scan.timer                  var:vuln_scan_enabled:true                             26h

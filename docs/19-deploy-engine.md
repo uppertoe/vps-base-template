@@ -273,7 +273,7 @@ stays where it is.
 - `deployd/` unit tests cover each state, every refusal, each relay
   failure and each verification layer against an in-memory host.
 - The crash tests kill a real process with SIGKILL at every durable step
-  (about 60 points over four scenarios: a full blue/green deploy, a failing
+  (63 points over four scenarios: a full blue/green deploy, a failing
   candidate, a candidate serving the wrong release and an automatic
   rollback), then run a fresh process and check that Caddy never routed to
   a stopped container, that no candidate is left and that the host ends in

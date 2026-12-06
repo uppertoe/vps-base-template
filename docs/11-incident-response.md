@@ -8,7 +8,8 @@ incident you should be following it, not discovering it.
 
 **Companion docs:** [09-recovery.md](09-recovery.md) (rebuild),
 [05-access-model.md](05-access-model.md) (break-glass access, repo-to-root
-boundary), [08-security-model.md](08-security-model.md) (what's controlled).
+boundary), [08-security-model.md](08-security-model.md) (what's controlled),
+[22-quarantine.md](22-quarantine.md) (taking one app out of service).
 
 ## 0. Detection — where incidents announce themselves
 
@@ -71,6 +72,14 @@ not the failure time.
 
 Order matters: preserve evidence before destroying state, cut exposure before
 investigating at leisure.
+
+If the signs point at one app alone, and nothing suggests the host, Caddy, the
+gateway or the deploy path is involved, quarantine that app instead of
+containing the whole server: docs/22 sets out the steps, and
+`bash scaffold/scripts/server/quarantine-plan.sh <app>` prints them with every
+command filled in. Its first steps are the same as below (freeze deploys,
+preserve evidence before anything changes), applied to the one app. If the
+picture widens at any point, return here.
 
 1. **Snapshot first** — take a provider-console disk snapshot of the running
    box. This is your forensic image; everything after this step mutates state.
@@ -180,3 +189,5 @@ Before cutover:
   Renovate automerge back on.
 - If any control failed silently (an alert that should have fired and
   didn't), that's a scaffold bug — fix it upstream so every instance gets it.
+- A quarantined app returns only by the reversal in docs/22 §6, through a
+  signed commit with new secrets and a fixed image.

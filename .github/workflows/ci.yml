@@ -139,6 +139,11 @@ jobs:
       - name: Image pin check tests
         run: bash docker/tests/test-check-image-pins.sh
 
+      # The quarantine plan (docs/22): what it names for an app, what it
+      # leaves alone, and that it changes nothing.
+      - name: Quarantine plan tests
+        run: bash docker/tests/test-quarantine-plan.sh
+
       # The notify role's memory-limit kill report and the ANALYZE after
       # Postgres crash recovery, with stub docker, /proc and cgroup trees.
       - name: Notify script tests

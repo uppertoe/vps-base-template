@@ -1,13 +1,110 @@
 {
   "gateway": {
-    "commit": "f4da8007ddf67120863883516c82d0fba4bcdfd6"
+    "by_chapter": {
+      "V1": {
+        "automated": 6,
+        "not-applicable": 7,
+        "reviewed": 13,
+        "unverified": 1
+      },
+      "V10": {
+        "not-applicable": 29
+      },
+      "V11": {
+        "automated": 4,
+        "excepted": 1,
+        "not-applicable": 3,
+        "reviewed": 16
+      },
+      "V12": {
+        "automated": 1,
+        "excepted": 1,
+        "not-applicable": 6,
+        "reviewed": 1
+      },
+      "V13": {
+        "automated": 2,
+        "excepted": 1,
+        "not-applicable": 4,
+        "reviewed": 6
+      },
+      "V14": {
+        "automated": 1,
+        "excepted": 1,
+        "reviewed": 7
+      },
+      "V15": {
+        "automated": 4,
+        "reviewed": 9
+      },
+      "V16": {
+        "automated": 8,
+        "not-applicable": 2,
+        "reviewed": 7
+      },
+      "V17": {
+        "not-applicable": 7
+      },
+      "V2": {
+        "automated": 7,
+        "reviewed": 4
+      },
+      "V3": {
+        "automated": 10,
+        "fail": 1,
+        "not-applicable": 1,
+        "reviewed": 7
+      },
+      "V4": {
+        "automated": 2,
+        "not-applicable": 7,
+        "reviewed": 1
+      },
+      "V5": {
+        "automated": 2,
+        "excepted": 1,
+        "not-applicable": 1,
+        "reviewed": 5
+      },
+      "V6": {
+        "automated": 11,
+        "excepted": 3,
+        "not-applicable": 23,
+        "reviewed": 10
+      },
+      "V7": {
+        "automated": 14,
+        "excepted": 1,
+        "reviewed": 3,
+        "unverified": 1
+      },
+      "V8": {
+        "automated": 7,
+        "excepted": 1,
+        "not-applicable": 1,
+        "reviewed": 4
+      },
+      "V9": {
+        "automated": 4,
+        "reviewed": 3
+      }
+    },
+    "commit": "6a8b6e4ee43a6994bd424c1a9e7cf5ab013cabda",
+    "statuses": {
+      "automated": 83,
+      "excepted": 10,
+      "fail": 1,
+      "not-applicable": 153,
+      "reviewed": 96,
+      "unverified": 2
+    }
   },
   "kit": {
     "access_matrix": true,
-    "commit": "bb25aa71fca36eb544ee052d641f2f062005cd29",
+    "commit": "c2e930fc18ea01719b4bd316c120d814722ac9f8",
     "kitlint": true,
     "kitmutate": true,
-    "test_files": 34,
-    "test_functions": 140
+    "test_files": 73,
+    "test_functions": 291
   }
 }

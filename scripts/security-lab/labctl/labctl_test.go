@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base32"
 	"testing"
 	"time"
 )
@@ -8,7 +9,7 @@ import (
 // RFC 6238, appendix B: the SHA-1 secret "12345678901234567890" at
 // 59 seconds gives 94287082, of which the six-digit code is the last six.
 func TestTOTPCode(t *testing.T) {
-	const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" // base32 of 12345678901234567890
+	secret := base32.StdEncoding.EncodeToString([]byte("12345678901234567890"))
 	got, err := totpCode(secret, time.Unix(59, 0))
 	if err != nil {
 		t.Fatal(err)

@@ -17,4 +17,8 @@ paths = [
 regexes = [
   '''968479A1AFF927E37D1A566BB5690EEEBB952194''',
   '''5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23''',
+  # RFC 6238's published TOTP test key, the ASCII seed 12345678901234567890
+  # in base32, which an earlier commit of the security lab's labctl test held
+  # as a literal (the test now derives it from the seed).
+  '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
 ]

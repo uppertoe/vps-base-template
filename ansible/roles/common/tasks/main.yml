@@ -1,4 +1,26 @@
 ---
+# CIS v2.0.0 1.2.1.2 (Level 2): apt installs no weak dependencies
+# (Recommends and Suggests). Written before the first install, so a new
+# server and an existing one install the same set from here on; on an
+# existing server the recommended packages already installed stay, because
+# apt still treats recommended packages as important when it autoremoves
+# (APT::AutoRemove::RecommendsImportant). Every package a role needs is named
+# in that role, including the ones a Recommends used to bring (aide-common,
+# logrotate). docs/08, "Weak dependencies", lists what a new server no longer
+# gets.
+- name: Install no weak dependencies with apt
+  tags:
+    - cisv2:1.2.1.2
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/60-no-weak-dependencies
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible (common role). CIS v2.0.0 1.2.1.2.
+      APT::Install-Recommends "0";
+      APT::Install-Suggests "0";
+
 - name: Update apt cache
   ansible.builtin.apt:
     update_cache: true

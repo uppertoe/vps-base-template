@@ -33,7 +33,7 @@ def uncommented(text):
 # Persistent=true on the heavy weekly jobs fired them together with the first
 # backup after an outage and raised a false BACKUP FAILED; a timer whose
 # comment says "No Persistent=true" must keep it that way.
-NO_PERSISTENT = {"backup-verify.timer.j2", "restore-drill.timer.j2", "docker-prune.timer"}
+NO_PERSISTENT = {"backup-verify.timer.j2", "restore-drill.timer.j2", "backup-version-drill.timer.j2", "docker-prune.timer"}
 timers = sorted(p for p in ROLES.rglob("*") if re.search(r"\.timer(\.j2)?$", p.name))
 if not timers:
     problem("ansible/roles", "no *.timer files found; the timer checks cannot run")

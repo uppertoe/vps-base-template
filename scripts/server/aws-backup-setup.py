@@ -4,7 +4,9 @@ Provision AWS resources for the backup flow used by this server template.
 
 This script is intended to run on your local machine, not on the VPS.
 It creates or updates:
-  - one dedicated S3 bucket for backup repositories
+  - one dedicated S3 bucket for backup repositories, versioned, with old
+    versions kept 90 days and, by default, Object Lock in GOVERNANCE mode
+    holding every version for those same 90 days
   - one dedicated IAM user for backup access
   - one inline IAM policy scoped to that bucket
   - one access key for the IAM user, if the user has no existing keys
@@ -50,7 +52,25 @@ def section(title: str) -> None:
     print("-" * len(title))
 
 
+# How long S3 keeps a version after the box's key deletes or replaces it.
+# The fellows privacy policy's promise about backup copies rests on this
+# figure (with KEEP_MONTHLY and the weekly prune): change them together.
+NONCURRENT_DAYS = 90
+
+# Object Lock holds every version this long after it is written. It must not
+# exceed NONCURRENT_DAYS: a version is locked from when it was written, and
+# becomes noncurrent no earlier than that, so with the lock no longer than the
+# expiry the lifecycle rule never meets a version still locked, and nothing is
+# kept longer than it was before the lock.
+DEFAULT_LOCK_DAYS = 90
+
+
 def backup_policy(bucket: str) -> dict:
+    """The box's own rights. It may add, read and delete current objects (a
+    delete only adds a delete marker in a versioned bucket), and list and read
+    old versions for the version drill. It may never delete a version or
+    change the bucket's versioning, lifecycle, lock or policy;
+    docker/tests/test_aws_backup_policy.py holds that in CI."""
     return {
         "Version": "2012-10-17",
         "Statement": [
@@ -67,18 +87,81 @@ def backup_policy(bucket: str) -> dict:
                 "Resource": f"arn:aws:s3:::{bucket}",
                 "Condition": {"StringLike": {"s3:prefix": "backups/*"}},
             },
+            {
+                "Sid": "BackupVersionsRead",
+                "Effect": "Allow",
+                "Action": ["s3:GetObjectVersion"],
+                "Resource": f"arn:aws:s3:::{bucket}/backups/*",
+            },
+            {
+                "Sid": "BackupVersionsList",
+                "Effect": "Allow",
+                "Action": ["s3:ListBucketVersions"],
+                "Resource": f"arn:aws:s3:::{bucket}",
+                "Condition": {"StringLike": {"s3:prefix": "backups/*"}},
+            },
         ],
     }
 
 
-def create_bucket(s3, bucket: str, region: str) -> None:
+def versioning_config() -> dict:
+    return {"Status": "Enabled"}
+
+
+def lifecycle_config() -> dict:
+    return {
+        "Rules": [
+            {
+                "ID": "expire-incomplete-multipart",
+                "Status": "Enabled",
+                "Filter": {"Prefix": ""},
+                "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7},
+            },
+            {
+                "ID": "expire-old-noncurrent-versions",
+                "Status": "Enabled",
+                "Filter": {"Prefix": ""},
+                "NoncurrentVersionExpiration": {"NoncurrentDays": NONCURRENT_DAYS},
+            },
+        ]
+    }
+
+
+def object_lock_config(days: int) -> dict:
+    """GOVERNANCE only. COMPLIANCE binds even the account's root user, and a
+    retention that can never be shortened could collide with an erasure
+    promise, so this script does not offer it."""
+    if not 1 <= days <= NONCURRENT_DAYS:
+        raise ValueError(f"the lock must be 1 to {NONCURRENT_DAYS} days, not {days}")
+    return {
+        "ObjectLockEnabled": "Enabled",
+        "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": days}},
+    }
+
+
+def bucket_has_lock(s3, bucket: str) -> bool:
+    try:
+        conf = s3.get_object_lock_configuration(Bucket=bucket)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ObjectLockConfigurationNotFoundError":
+            return False
+        raise
+    return conf.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled") == "Enabled"
+
+
+def create_bucket(s3, bucket: str, region: str, lock_days: int = DEFAULT_LOCK_DAYS,
+                  lock_existing: bool = False) -> None:
     section("S3 bucket")
+    created = False
     try:
         kwargs = {"Bucket": bucket}
         if region != "us-east-1":
             kwargs["CreateBucketConfiguration"] = {"LocationConstraint": region}
+        if lock_days:
+            kwargs["ObjectLockEnabledForBucket"] = True
         s3.create_bucket(**kwargs)
-        ok(f"Created bucket: {bucket}")
+        ok(f"Created bucket: {bucket}" + (" (Object Lock enabled)" if lock_days else ""))
+        created = True
     except ClientError as exc:
         code = exc.response["Error"]["Code"]
         if code in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
@@ -97,11 +180,24 @@ def create_bucket(s3, bucket: str, region: str) -> None:
     )
     ok("Enabled block public access")
 
-    s3.put_bucket_versioning(
-        Bucket=bucket,
-        VersioningConfiguration={"Status": "Enabled"},
-    )
+    s3.put_bucket_versioning(Bucket=bucket, VersioningConfiguration=versioning_config())
     ok("Enabled bucket versioning")
+
+    # Object Lock, after versioning: S3 enables it on an existing bucket only
+    # once versioning is on. Enabling it cannot be undone, and versioning can
+    # then never be suspended, so an existing bucket is changed only when the
+    # operator asks (--lock-existing-bucket).
+    if lock_days:
+        locked = created or bucket_has_lock(s3, bucket)
+        if locked or lock_existing:
+            s3.put_object_lock_configuration(Bucket=bucket,
+                                             ObjectLockConfiguration=object_lock_config(lock_days))
+            ok(f"Object Lock: every new version held {lock_days} days (GOVERNANCE)")
+        else:
+            warn(f"{bucket} has no Object Lock. Re-run with --lock-existing-bucket to enable it; "
+                 "that cannot be undone (docs/09, \"Object Lock on the backup bucket\").")
+    elif not created and bucket_has_lock(s3, bucket):
+        warn("--object-lock-days 0 leaves the bucket's existing Object Lock as it is")
 
     s3.put_bucket_encryption(
         Bucket=bucket,
@@ -116,26 +212,8 @@ def create_bucket(s3, bucket: str, region: str) -> None:
     )
     ok("Enabled default SSE-S3 encryption")
 
-    s3.put_bucket_lifecycle_configuration(
-        Bucket=bucket,
-        LifecycleConfiguration={
-            "Rules": [
-                {
-                    "ID": "expire-incomplete-multipart",
-                    "Status": "Enabled",
-                    "Filter": {"Prefix": ""},
-                    "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7},
-                },
-                {
-                    "ID": "expire-old-noncurrent-versions",
-                    "Status": "Enabled",
-                    "Filter": {"Prefix": ""},
-                    "NoncurrentVersionExpiration": {"NoncurrentDays": 90},
-                },
-            ]
-        },
-    )
-    ok("Applied lifecycle rules for multipart uploads and old noncurrent versions")
+    s3.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration=lifecycle_config())
+    ok(f"Applied lifecycle rules: incomplete uploads after 7 days, old versions after {NONCURRENT_DAYS} days")
 
 
 def create_iam_user(iam, username: str, policy_name: str, policy_doc: dict):
@@ -237,11 +315,28 @@ def parse_args(argv=None):
         help="Inline IAM policy name (defaults to <iam-user>-policy)",
     )
     parser.add_argument(
+        "--object-lock-days",
+        type=int,
+        default=DEFAULT_LOCK_DAYS,
+        help=f"Hold every new version this many days in GOVERNANCE mode, 1 to {NONCURRENT_DAYS} "
+             f"(default {DEFAULT_LOCK_DAYS}); 0 creates a new bucket without Object Lock",
+    )
+    parser.add_argument(
+        "--lock-existing-bucket",
+        action="store_true",
+        help="Enable Object Lock on a bucket that already exists without it (cannot be undone)",
+    )
+    parser.add_argument(
         "--write-config",
         action="store_true",
         help="Accepted for older commands; the key is always written into secrets/backup/config.env.sops",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not 0 <= args.object_lock_days <= NONCURRENT_DAYS:
+        parser.error(f"--object-lock-days must be 0 to {NONCURRENT_DAYS}: a longer lock would keep "
+                     "backup copies past the noncurrent expiry, and the fellows privacy policy "
+                     "promises otherwise")
+    return args
 
 
 def main(argv=None) -> int:
@@ -277,7 +372,7 @@ def main(argv=None) -> int:
         sys.exit(f"AWS authentication failed: {exc}")
 
     try:
-        create_bucket(s3, args.bucket, args.region)
+        create_bucket(s3, args.bucket, args.region, args.object_lock_days, args.lock_existing_bucket)
         creds = create_iam_user(iam, args.iam_user, policy_name, backup_policy(args.bucket))
     except ClientError as exc:
         sys.exit(f"AWS error: {exc}")

@@ -104,13 +104,14 @@ compromised machine's own story:
 - **The provider snapshot** from §2 — mount read-only on a clean machine if
   deeper forensics is needed.
 - **Restic snapshots** — use to establish when data last looked right, and as
-  the clean-restore source. Note the backup bucket is **versioned, not
-  Object-Locked** (restic's weekly `forget --prune` requires delete rights, so
-  the on-box IAM key can delete/overwrite objects). Treat on-box restic history
-  as *potentially tampered* during a live compromise: cross-check against the
-  Object-Locked **log** bucket (which the box cannot rewrite), and recover
-  deleted/overwritten snapshots via the 90-day noncurrent-version window using
-  **account-level** credentials, not the box's key.
+  the clean-restore source. The on-box key can delete and overwrite current
+  objects in the backup bucket, because restic prunes from the box, but it
+  cannot remove an old version, and a bucket with Object Lock holds every
+  version for 90 days. Treat on-box restic history as possibly tampered with
+  during a live compromise. Check it against the Object-Locked log bucket, and
+  rebuild the repository as it stood before the incident with
+  `restic-versions.py` and an administrator profile, not the box's key
+  (docs/09, "Recovering from object versions").
 - The **access log's `user` field** (injected by the route renderer) gives
   per-authenticated-user request attribution for scoping what was viewed.
 

@@ -368,10 +368,110 @@ record takes several slots, newest first.
 - **Laptop loss** — the recovery key is in the password manager and the
   repository is on GitHub, so a new laptop needs only those two.
 - **Compromise** — same rebuild, but rotate every credential in the recovery set
-  first and restore data from a snapshot predating the incident. Caveat: the
-  backup bucket is **versioned, not Object-Locked** (restic prune needs delete
-  rights, so the on-box key can delete/overwrite snapshots). If the box's
-  credential is suspected compromised, do not trust on-box restic history —
-  recover an overwritten/deleted snapshot from the 90-day noncurrent-version
-  window using **account-level** (not on-box) credentials, and corroborate the
-  timeline against the Object-Locked log bucket. See docs/11 §3.
+  first and restore data from a snapshot predating the incident. The box's key
+  can delete or overwrite current objects in the backup bucket, because restic
+  prunes from the box, but it cannot remove an old version. If the box's
+  credential may be compromised, do not trust the repository as it stands:
+  rebuild it from object versions as they stood before the incident
+  ("Recovering from object versions" below), using an administrator profile on
+  your laptop rather than the box's key, and check the timeline against the
+  Object-Locked log bucket. See docs/11 §3.
+
+## Recovering from object versions
+
+The backup bucket is versioned. When anything deletes or replaces an object
+with the box's key, S3 keeps the old version for 90 days. A bucket with Object
+Lock (below) also refuses to remove any version in that time unless the
+caller holds a governance bypass, which the box's key never does. A
+repository whose current objects have been pruned, deleted or overwritten can
+therefore be rebuilt as it stood at any time in the last 90 days.
+
+`restic-versions.py` (in `ansible/roles/backup/files/`, and at
+`/opt/backup/` on each box) does the rebuild. Run it from your laptop with an
+administrator profile and with `boto3` installed. Never run it with the box's
+key after a compromise.
+
+1. Find the time just before the damage. The timeline lists, hour by hour, how
+   many objects were written, replaced and deleted. A prune or a deletion
+   shows as a burst of deletions, and an overwrite shows as replaced objects:
+
+   ```bash
+   python3 scaffold/ansible/roles/backup/files/restic-versions.py timeline \
+     --profile <admin-profile> --repo s3:s3.amazonaws.com/<bucket>/backups/<service>
+   ```
+
+2. Rebuild the repository as at that time into a new bucket or prefix. The
+   copies are made inside S3, so nothing large crosses your connection. The
+   script refuses a destination that overlaps the source or already holds
+   objects, and checks every pack, index and snapshot file against its
+   SHA-256 name, so a version written by something other than restic is
+   refused rather than copied:
+
+   ```bash
+   python3 scaffold/ansible/roles/backup/files/restic-versions.py materialise \
+     --profile <admin-profile> --repo s3:s3.amazonaws.com/<bucket>/backups/<service> \
+     --at 2026-12-01T03:00:00Z \
+     --to-repo s3:s3.amazonaws.com/<recovery-bucket>/recovered/<service>
+   ```
+
+   `--to-dir <empty directory>` writes a local restic repository instead,
+   which suits a small repository. `check-only` in place of `materialise`
+   reports what would be copied and stops.
+
+3. Check the rebuilt repository and restore from it with the service's own
+   restic password, then follow the rebuild above with that repository in
+   place of the live one:
+
+   ```bash
+   restic -r s3:s3.amazonaws.com/<recovery-bucket>/recovered/<service> check
+   restic -r s3:s3.amazonaws.com/<recovery-bucket>/recovered/<service> snapshots
+   ```
+
+Lock files are never copied, so restic does not find the damaged
+repository's locks in the rebuilt one.
+
+The quarterly object-version drill (`backup-version-drill.timer`, docs/06)
+runs the same rebuild on each box, eight days back and into a scratch
+directory, and restores from it. A drill that has passed means the path above
+works with that box's repositories today.
+
+## Object Lock on the backup bucket
+
+`aws-backup-setup.py` creates a new backup bucket with Object Lock in
+GOVERNANCE mode, holding every version for 90 days from when it is written
+(`--object-lock-days`, 1 to 90). restic carries on as before: a delete
+without a version id adds a delete marker, which Object Lock allows, so
+backups, lock files and the weekly prune all still work. What changes is that
+nobody can delete a version within its 90 days without
+`s3:BypassGovernanceRetention`, which only an administrator holds.
+
+The lock is never longer than the 90-day noncurrent expiry, and the setup
+script refuses a longer one. A version is locked from when it was written and
+becomes noncurrent no earlier than that, so its lock has always ended by the
+time the expiry rule reaches it. The lock therefore keeps nothing longer than
+before. The fellows privacy policy's worst case for backup copies (about ten
+months: `KEEP_MONTHLY=6`, the weekly prune, then the 90-day expiry) is
+unchanged.
+
+The lock protects each version for 90 days after it is written. A pack that
+restic wrote a year ago and still uses is protected from the box's key by
+versioning, as before, but no longer by the lock: an administrator credential
+could delete it. Keeping old packs locked would need their retention extended
+on a schedule, by a credential the box does not hold.
+
+**Turning it on for an existing bucket.** S3 now enables Object Lock on an
+existing bucket once versioning is on. Enabling it cannot be undone, and the
+bucket's versioning can never be suspended afterwards. Test on a scratch
+bucket first, then run the setup script against the live bucket with
+`--lock-existing-bucket`, from your laptop with an administrator profile. The
+script also re-applies the box's policy, which now includes
+`s3:ListBucketVersions` and `s3:GetObjectVersion` for the version drill:
+
+```bash
+python3 scaffold/scripts/server/aws-backup-setup.py --profile <admin-profile> \
+  --bucket <bucket> --iam-user <backup-user> --lock-existing-bucket
+```
+
+The script leaves the box's access key as it is when the user already has
+one. Only versions written after the lock is enabled are locked; the existing
+versions keep the protection versioning already gave them.

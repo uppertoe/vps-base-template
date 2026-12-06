@@ -107,6 +107,7 @@ notify_onfailure_units:
   - backup.service
   - backup-verify.service
   - restore-drill.service
+  - backup-version-drill.service
   - vuln-scan.service
   - pending-security-updates.service
   - log-export.service

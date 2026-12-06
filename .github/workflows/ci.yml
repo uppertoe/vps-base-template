@@ -61,6 +61,14 @@ jobs:
           python3 -m py_compile scripts/server/inventory-to-ini.py
           python3 -m py_compile scripts/server/sops-server-key.py
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
+          python3 -m py_compile ansible/roles/backup/files/restic-versions.py
+
+      # The backup bucket's protections: the box's key can never delete a
+      # version or change versioning, lifecycle or the lock; old versions
+      # expire after 90 days (the fellows privacy policy depends on it); the
+      # lock is GOVERNANCE and no longer than the expiry.
+      - name: Backup bucket policy check
+        run: python3 docker/tests/test_aws_backup_policy.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -329,4 +337,11 @@ jobs:
       - name: Run backup integration tests
         run: |
           python3 ansible/roles/backup/files/test_sqlite_snapshot.py
+          # Rebuilding a repository from S3 object versions, with real restic
+          # against moto: a destructive prune, overwritten packs and deleted
+          # objects, each recovered, and version-drill.sh end to end.
+          # On the runner's own Python, which moto's dependencies have wheels for.
+          /usr/bin/python3 -m venv /tmp/moto-venv
+          /tmp/moto-venv/bin/pip install --quiet 'moto[server]==5.2.6' boto3
+          REQUIRE_RECOVERY_TESTS=1 /tmp/moto-venv/bin/python ansible/roles/backup/files/test_restic_versions.py
           bash backup/tests/integration/run_tests.sh

@@ -90,6 +90,9 @@
       - curl
       - gnupg
       - python3
+      # restic-versions.py reads object versions through boto3 (the
+      # object-version drill); awscli is not packaged for Ubuntu 24.04.
+      - python3-boto3
     state: present
     update_cache: true
     # The site plays run this role nightly (vps-host-apply); refresh the
@@ -229,6 +232,17 @@
     owner: root
     group: root
     mode: "0750"
+
+- name: Install restic-versions.py and version-drill.sh
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ backup_scripts_dest }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0750"
+  loop:
+    - restic-versions.py
+    - version-drill.sh
 
 - name: Create restore drill report directory
   ansible.builtin.file:
@@ -445,4 +459,42 @@
     state: stopped
   when:
     - not (backup_restore_drill_enabled | bool) or not (backup_timers_run | bool)
+  failed_when: false
+
+# The quarterly object-version drill (version-drill.sh): it rebuilds each
+# repository from S3 object versions in a scratch directory and restores from
+# it. Off on a drill box for the same reason as the timers above, though it
+# only reads from S3: the scratch copy is a full repository on a small disk.
+- name: Install backup-version-drill units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - backup-version-drill.service
+    - backup-version-drill.timer
+  notify: Reload systemd
+
+- name: Enable and start the object-version drill timer
+  ansible.builtin.systemd:
+    name: backup-version-drill.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  when:
+    - backup_version_drill_enabled | bool
+    - backup_timers_run | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable the object-version drill timer when turned off or on a drill box
+  ansible.builtin.systemd:
+    name: backup-version-drill.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (backup_version_drill_enabled | bool) or not (backup_timers_run | bool)
   failed_when: false

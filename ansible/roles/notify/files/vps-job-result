@@ -48,6 +48,27 @@ def unix(text):
     return int(m.group(1)) if m else None
 
 
+def next_elapse(timers):
+    """The soonest next firing of the timers, in Unix seconds, or None.
+
+    "systemctl show --timestamp=unix" still prints NextElapseUSecRealtime as
+    a local date on systemd 255, and leaves it empty for a timer that fires
+    on OnUnitActiveSec, so the JSON list of timers is read instead: its
+    "next" is realtime microseconds for either kind of timer.
+    """
+    if not timers:
+        return None
+    try:
+        out = subprocess.run([SYSTEMCTL, "list-timers", "--all", "--output=json", *timers],
+                             capture_output=True, text=True, timeout=20)
+        rows = json.loads(out.stdout) if out.returncode == 0 else []
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    times = [r.get("next") for r in rows if isinstance(r, dict) and r.get("unit") in timers]
+    times = [int(t) // 1_000_000 for t in times if isinstance(t, int) and t > 0]
+    return min(times) if times else None
+
+
 def reason(result, code, status):
     if result == "success":
         return ""
@@ -87,12 +108,8 @@ def main(argv):
     except (OSError, ValueError):
         pass
 
-    next_run = None
-    for timer in show(unit, "TriggeredBy").split():
-        if timer.endswith(".timer"):
-            t = unix(show(timer, "NextElapseUSecRealtime"))
-            if t and (next_run is None or t < next_run):
-                next_run = t
+    timers = [t for t in show(unit, "TriggeredBy").split() if t.endswith(".timer")]
+    next_run = next_elapse(timers)
 
     record = {
         "unit": unit,

@@ -36,6 +36,9 @@ if a[0] == "cat":
     sys.exit(0 if a[1] in s.get("installed", []) else 1)
 if a[0] == "is-enabled":
     print("enabled" if a[1] in s.get("enabled", []) else "disabled"); sys.exit(0)
+if a[0] == "list-timers":
+    rows = [{"unit": t, "next": s.get("next", {}).get(t, 0) * 1000000} for t in a[3:] if t in s.get("next", {})]
+    print(json.dumps(rows)); sys.exit(0)
 if a[0] == "show" and a[1] == "-P":
     print(s.get("props", {}).get(a[3], {}).get(a[2], "")); sys.exit(0)
 sys.exit(1)
@@ -63,9 +66,9 @@ class Env:
         self.notes = self.d / "notify.log"
         self.set_systemd()
 
-    def set_systemd(self, installed=(), enabled=(), props=None):
+    def set_systemd(self, installed=(), enabled=(), props=None, next_runs=None):
         self.sysstate.write_text(json.dumps({"installed": list(installed), "enabled": list(enabled),
-                                             "props": props or {}}))
+                                             "props": props or {}, "next": next_runs or {}}))
 
     def env(self, **extra):
         e = dict(os.environ)
@@ -115,8 +118,8 @@ class Recorder(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)
             e.set_systemd(props={
-                "backup.service": {"ExecMainStartTimestamp": "@1700000000", "TriggeredBy": "backup.timer"},
-                "backup.timer": {"NextElapseUSecRealtime": "@1700003600"}})
+                "backup.service": {"ExecMainStartTimestamp": "@1700000000", "TriggeredBy": "backup.timer"}},
+                next_runs={"backup.timer": 1700003600})
             r = e.record("backup.service", SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0")
             self.assertEqual(r.returncode, 0, r.stderr)
             rec = e.read("backup.service")
@@ -127,8 +130,8 @@ class Recorder(unittest.TestCase):
             self.assertEqual(rec["failure_reason"], "")
 
             e.set_systemd(props={
-                "backup.service": {"ExecMainStartTimestamp": "@1700003600", "TriggeredBy": "backup.timer"},
-                "backup.timer": {"NextElapseUSecRealtime": "@1700007200"}})
+                "backup.service": {"ExecMainStartTimestamp": "@1700003600", "TriggeredBy": "backup.timer"}},
+                next_runs={"backup.timer": 1700007200})
             e.record("backup.service", SERVICE_RESULT="exit-code", EXIT_CODE="exited", EXIT_STATUS="3")
             rec = e.read("backup.service")
             self.assertEqual(rec["last_attempt"], 1700003600)

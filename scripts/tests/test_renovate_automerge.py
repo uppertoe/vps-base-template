@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Run renovate-automerge.yml's merge step against a table of fake payloads.
+
+The step's shell script and environment are read from the canonical workflow
+(server-files/.github/workflows/renovate-automerge.yml) and run with a fake
+`gh` on PATH that answers from the case's payloads and records any merge.
+Each case says whether the pull request must be merged. Needs bash, jq and
+PyYAML.
+
+  python3 scripts/tests/test_renovate_automerge.py
+"""
+import copy
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / "server-files/.github/workflows/renovate-automerge.yml"
+REPO = "example/server"
+BRANCH = "renovate/docker-image-digests"
+HEAD = "a" * 40
+OLD = "b" * 40
+BOT = "uppertoe-fleet-bot[bot]"
+ACTIONS = {"slug": "github-actions", "id": 15368}
+
+# The fake gh: each "gh api <path>" answer is looked up in payloads.json by
+# the path with its query string removed; --jq is applied with the real jq.
+# A path listed in "sequence" answers from its list in turn (the pull request
+# read twice). "gh api --method PUT .../merge" and "gh workflow run" are
+# recorded in calls.log.
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+here = os.environ["FAKE_GH_DIR"]
+args = sys.argv[1:]
+log = open(os.path.join(here, "calls.log"), "a")
+if args[:2] == ["workflow", "run"]:
+    log.write("workflow " + " ".join(args[2:]) + "\n"); sys.exit(0)
+assert args[0] == "api", args
+args = args[1:]
+method, jq_expr, fields, path = "GET", None, [], None
+while args:
+    a = args.pop(0)
+    if a == "--method": method = args.pop(0)
+    elif a == "--jq": jq_expr = args.pop(0)
+    elif a == "-f": fields.append(args.pop(0))
+    elif a == "--paginate": pass
+    else: path = a
+if method == "PUT":
+    log.write("merge " + path + " " + " ".join(fields) + "\n"); sys.exit(0)
+key = path.split("?")[0]
+payloads = json.load(open(os.path.join(here, "payloads.json")))
+seq = payloads.get("sequence", {}).get(key)
+if seq is not None:
+    count_file = os.path.join(here, "count-" + key.replace("/", "_"))
+    n = int(open(count_file).read()) if os.path.exists(count_file) else 0
+    open(count_file, "w").write(str(n + 1))
+    body = seq[min(n, len(seq) - 1)]
+else:
+    if key not in payloads["paths"]:
+        sys.stderr.write("fake gh: no payload for " + key + "\n"); sys.exit(1)
+    body = payloads["paths"][key]
+text = json.dumps(body)
+if jq_expr:
+    out = subprocess.run(["jq", "-r", jq_expr], input=text, capture_output=True, text=True)
+    sys.stdout.write(out.stdout); sys.stderr.write(out.stderr); sys.exit(out.returncode)
+print(text)
+'''
+
+
+def check(cid, name, suite, conclusion="success", status="completed", sha=HEAD, app=ACTIONS):
+    return {"id": cid, "name": name, "status": status,
+            "conclusion": conclusion if status == "completed" else None,
+            "head_sha": sha, "app": dict(app), "check_suite": {"id": suite}}
+
+
+def base_state():
+    pr = {"number": 7, "user": {"login": BOT}, "head": {"sha": HEAD}, "base": {"sha": OLD},
+          "body": "Release notes\n\n### Configuration\n\n🚦 **Automerge**: Enabled.\n"}
+    return {
+        "pr": pr,
+        "files": [{"filename": "docker-compose.yml", "patch": "-a\n+b"}],
+        "runs": [
+            {"check_suite_id": 100, "path": ".github/workflows/ci.yml", "event": "pull_request", "head_sha": HEAD},
+            {"check_suite_id": 200, "path": ".github/workflows/container-security.yml", "event": "pull_request", "head_sha": HEAD},
+        ],
+        "checks": [
+            check(1, "ci / Static Checks", 100),
+            check(2, "ci / Compose Smoke", 100),
+            check(3, "ci / Gateway Chain", 100, conclusion="skipped"),
+        ],
+        "status": {"total_count": 0, "state": "pending"},
+        "compare": {"files": []},
+        "head_after": HEAD,
+    }
+
+
+def with_checks(state, fn):
+    s = copy.deepcopy(state)
+    fn(s)
+    return s
+
+
+def set_check(name, **kw):
+    def fn(s):
+        for c in s["checks"]:
+            if c["name"] == name:
+                if kw.get("status") and kw["status"] != "completed":
+                    kw.setdefault("conclusion", None)
+                c.update(kw)
+    return fn
+
+
+def drop_check(name):
+    def fn(s):
+        s["checks"] = [c for c in s["checks"] if c["name"] != name]
+    return fn
+
+
+def compose_change(s):
+    s["files"] = [{"filename": "apps/roster/docker-compose.yml", "patch": "-a\n+b"}]
+
+
+def cases():
+    b = base_state()
+    yield "all required checks passed", b, True
+    yield "a required check is missing", with_checks(b, drop_check("ci / Compose Smoke")), False
+    for concl in ("skipped", "neutral", "cancelled", "failure", "timed_out", "action_required", "stale"):
+        yield f"a required check finished as {concl}", with_checks(b, set_check("ci / Static Checks", conclusion=concl)), False
+    yield "a required check is still running", with_checks(b, set_check("ci / Static Checks", status="in_progress")), False
+    yield "a required check ran on an older commit", with_checks(b, set_check("ci / Static Checks", head_sha=OLD)), False
+
+    def impostor(s):
+        drop_check("ci / Static Checks")(s)
+        s["checks"].append(check(9, "ci / Static Checks", 100, app={"slug": "some-app", "id": 4242}))
+    yield "the required check comes from another app", with_checks(b, impostor), False
+
+    def other_workflow(s):
+        drop_check("ci / Static Checks")(s)
+        s["runs"].append({"check_suite_id": 300, "path": ".github/workflows/other.yml", "event": "pull_request", "head_sha": HEAD})
+        s["checks"].append(check(9, "ci / Static Checks", 300))
+    yield "the required check comes from another workflow file", with_checks(b, other_workflow), False
+
+    def push_run(s):
+        s["runs"][0]["event"] = "push"
+    yield "the required check comes from a push run", with_checks(b, push_run), False
+
+    def rerun_passed(s):
+        set_check("ci / Static Checks", conclusion="failure")(s)
+        s["checks"].append(check(10, "ci / Static Checks", 100))
+    yield "a re-run passed after a failure (the latest run counts)", with_checks(b, rerun_passed), True
+
+    yield "an optional check failed", with_checks(b, set_check("ci / Gateway Chain", conclusion="failure")), False
+    yield "an optional check is still running", with_checks(b, set_check("ci / Gateway Chain", status="queued")), False
+
+    def cs_missing(s):
+        compose_change(s)
+    yield "an app compose change without Container Security", with_checks(b, cs_missing), False
+
+    def cs_passed(s):
+        compose_change(s)
+        s["checks"].append(check(4, "container-security / App image and compose scan", 200))
+    yield "an app compose change with Container Security passed", with_checks(b, cs_passed), True
+
+    def cs_skipped(s):
+        compose_change(s)
+        s["checks"].append(check(4, "container-security / App image and compose scan", 200, conclusion="skipped"))
+    yield "an app compose change with Container Security skipped", with_checks(b, cs_skipped), False
+
+    def no_checks(s):
+        s["checks"] = []
+    yield "no check runs at all", with_checks(b, no_checks), False
+
+    def status_pending(s):
+        s["status"] = {"total_count": 1, "state": "pending"}
+    yield "a pending commit status (stability window)", with_checks(b, status_pending), False
+
+    def moved_before(s):
+        s["pr"]["head"]["sha"] = OLD
+    yield "the head moved before the checks were read", with_checks(b, moved_before), False
+
+    def moved_between(s):
+        s["head_after"] = OLD
+    yield "the head moved between the check and the merge", with_checks(b, moved_between), False
+
+    def not_marked(s):
+        s["pr"]["body"] = "Notes quote 🚦 **Automerge**: Enabled.\n\n### Configuration\n\n🚦 **Automerge**: Disabled.\n"
+    yield "Renovate did not mark it for automerge", with_checks(b, not_marked), False
+
+    def malformed(s):
+        s["required"] = "ci / Static Checks .github/workflows/ci.yml\n"
+    yield "a REQUIRED_CHECKS line that cannot be read", with_checks(b, malformed), False
+
+    def empty_list(s):
+        s["required"] = "\n"
+    yield "an empty REQUIRED_CHECKS", with_checks(b, empty_list), False
+
+    def gateway(s):
+        s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": ""}]
+    yield "it changes the sign-in gateway", with_checks(b, gateway), False
+
+
+def run_case(state, step, tmp):
+    d = pathlib.Path(tmp)
+    (d / "bin").mkdir()
+    gh = d / "bin" / "gh"
+    gh.write_text(FAKE_GH)
+    gh.chmod(0o755)
+    pr_path = f"repos/{REPO}/pulls/{state['pr']['number']}"
+    pr_after = dict(state["pr"], head={"sha": state["head_after"]})
+    payloads = {
+        "paths": {
+            f"repos/{REPO}/pulls": [state["pr"]],
+            f"{pr_path}/files": state["files"],
+            f"repos/{REPO}/actions/runs": {"workflow_runs": state["runs"]},
+            f"repos/{REPO}/commits/{state['pr']['head']['sha']}/check-runs": {"check_runs": state["checks"]},
+            f"repos/{REPO}/commits/{state['pr']['head']['sha']}/status": state["status"],
+            f"repos/{REPO}/compare/{OLD}...main": state["compare"],
+        },
+        "sequence": {pr_path: [pr_after]},
+    }
+    (d / "payloads.json").write_text(json.dumps(payloads))
+    env = dict(os.environ)
+    env.update({k: str(v) for k, v in step.get("env", {}).items() if "${{" not in str(v)})
+    if "required" in state:
+        env["REQUIRED_CHECKS"] = state["required"]
+    env.update({"REPO": REPO, "BRANCH": BRANCH, "SHA": HEAD, "BOT": BOT, "GH_TOKEN": "x",
+                "FAKE_GH_DIR": str(d), "PATH": f"{d / 'bin'}:{os.environ['PATH']}"})
+    proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+    calls = (d / "calls.log").read_text() if (d / "calls.log").exists() else ""
+    return proc, calls
+
+
+def main():
+    wf = yaml.safe_load(WORKFLOW.read_text())
+    step = next(s for s in wf["jobs"]["merge"]["steps"] if s.get("name") == "Merge if every condition holds")
+    failures = 0
+    for label, state, want_merge in cases():
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, calls = run_case(state, step, tmp)
+        merged = f"merge repos/{REPO}/pulls/7/merge merge_method=squash sha={HEAD}" in calls
+        merged_any = "merge " in calls
+        ok = proc.returncode == 0 and merged == want_merge and merged_any == want_merge
+        if want_merge:
+            ok = ok and "workflow deploy-ping.yml" in calls
+        print(f"{'ok  ' if ok else 'FAIL'} {label}: {'merged' if merged_any else 'not merged'}")
+        if not ok:
+            failures += 1
+            print("  stdout:", proc.stdout.strip().replace("\n", "\n          "))
+            print("  stderr:", proc.stderr.strip().replace("\n", "\n          "))
+            print("  calls:", calls.strip())
+        elif not want_merge:
+            print("        " + (proc.stdout.strip().splitlines() or ["(no output)"])[-1])
+    if failures:
+        print(f"{failures} case(s) failed")
+        return 1
+    print("all cases passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

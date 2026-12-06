@@ -11,14 +11,24 @@ name: Renovate Automerge
 #   - Renovate marked it for automerge (its exact "Automerge: Enabled" line
 #     in the Configuration section that ends its description, not anywhere
 #     in the release notes above), so renovate.json5 still decides;
-#   - every check run and commit status on its head commit has finished and
-#     passed, and the head has not moved since;
+#   - every check named in REQUIRED_CHECKS below has run on the pull
+#     request's current head commit, from GitHub Actions and from the
+#     workflow file named beside it, and finished as success. A required
+#     check that is missing, still running, skipped, neutral, cancelled,
+#     failed, or that ran on an older commit holds the merge. Container
+#     Security is required only when the pull request changes a file that
+#     starts it;
+#   - every other check run on that commit has finished without failing,
+#     and every commit status (such as Renovate's stability window) has
+#     passed;
 #   - main has not changed, since the pull request's base, any file the pull
 #     request also changes (otherwise the daily Renovate run deals with it).
 #   - it does not touch the sign-in gateway: no file under apps/auth/ or
 #     apps/auth-*/, and no change mentioning vps-scaffold-auth. Gateway pins
 #     are made by hand after a security pass, so this holds even if a
 #     server's renovate.json5 loses its hold rule.
+# The head commit is read again just before the merge, and the merge names
+# that commit, so GitHub refuses it if anything was pushed in between.
 # A merge made with this repository's own token starts no other workflow, so
 # the workflow then starts Deploy Ping itself. Renovate's daily run remains
 # the backstop for anything this misses.
@@ -61,6 +71,18 @@ jobs:
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           BOT: uppertoe-fleet-bot[bot]
+          # The checks a Renovate pull request must pass, one per line:
+          #   check name | workflow file that runs it | files that require it
+          # The third field, a regular expression over the changed paths, is
+          # optional; without it the check is always required. Every check here must
+          # come from GitHub Actions (app id 15368), from a pull_request run
+          # of that workflow file. Gateway Chain is not listed, because it is
+          # skipped unless the gateway's files change, and a pull request
+          # that changes them is never merged here.
+          REQUIRED_CHECKS: |
+            ci / Static Checks | .github/workflows/ci.yml
+            ci / Compose Smoke | .github/workflows/ci.yml
+            container-security / App image and compose scan | .github/workflows/container-security.yml | ^(apps/.+/docker-compose\.yml|\.github/workflows/container-security\.yml)$
         shell: bash
         run: |
           set -euo pipefail
@@ -69,8 +91,9 @@ jobs:
           pr="$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '.[0] // empty')"
           [ -n "$pr" ] || skip "no open pull request for this branch"
           number="$(jq -r .number <<<"$pr")"
+          head="$(jq -r .head.sha <<<"$pr")"
           [ "$(jq -r .user.login <<<"$pr")" = "$BOT" ] || skip "#$number was not opened by Renovate"
-          [ "$(jq -r .head.sha <<<"$pr")" = "$SHA" ] || skip "#$number has moved on since these checks ran"
+          [ "$head" = "$SHA" ] || skip "#$number has moved on since these checks ran"
           # Renovate's own Configuration section comes after any upstream
           # release notes, so read only what follows the last
           # "### Configuration" heading, and require Renovate's exact line:
@@ -86,29 +109,64 @@ jobs:
           if jq -r '.[1]' <<<"$files" | grep -qF 'vps-scaffold-auth'; then
             skip "#$number changes a reference to the sign-in gateway's image"
           fi
+          mine="$(jq -r '.[0]' <<<"$files" | sort -u)"
 
-          # Every check run on the head commit has finished and passed. This
-          # workflow's own run belongs to the base branch, so it is not among
-          # them.
-          runs="$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs" --jq '.check_runs[] | [.status, (.conclusion // "")] | @tsv')"
-          [ -n "$runs" ] || skip "#$number has no check runs"
-          if ! awk -F'\t' '!($1 == "completed" && ($2 == "success" || $2 == "skipped" || $2 == "neutral")) { bad = 1 } END { exit bad }' <<<"$runs"; then
-            skip "#$number has a check that is still running or did not pass"
-          fi
+          # The checks on the head commit, and the workflow run behind each
+          # check suite, so a check is matched to the workflow file that ran
+          # it and not to its name alone. This workflow's own run belongs to
+          # the base branch, so it is not among them.
+          runs="$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$head&per_page=100" --jq '.workflow_runs[] | {suite: .check_suite_id, path, event, head_sha} | @json')"
+          checks="$(gh api --paginate "repos/$REPO/commits/$head/check-runs?filter=latest&per_page=100" --jq '.check_runs[] | {id, name, status, conclusion, head_sha, app: (.app.slug // ""), app_id: (.app.id // 0), suite: (.check_suite.id // 0)} | @json')"
+          problems="$(jq -rn \
+            --arg head "$head" \
+            --arg required "$REQUIRED_CHECKS" \
+            --argjson files "$(jq -Rn '[inputs | select(length > 0)]' <<<"$mine")" \
+            --argjson runs "$(jq -s . <<<"$runs")" \
+            --argjson all "$(jq -s . <<<"$checks")" '
+            def strip: gsub("^\\s+|\\s+$"; "");
+            # Only the latest run of each check counts, as GitHub shows it.
+            ($all | group_by([.name, .app_id, .suite]) | map(max_by(.id))) as $checks
+            | ($runs | map({key: (.suite | tostring), value: .}) | from_entries) as $bysuite
+            | def run_of($c): ($bysuite[$c.suite | tostring] // {});
+            [ $required | split("\n")[] | strip | select(length > 0)
+              | . as $line
+              | ([capture("^(?<name>[^|]*[^|\\s])\\s*\\|\\s*(?<path>[^|\\s]+)\\s*(\\|\\s*(?<when>.*))?$")] | first)
+                // {bad: $line} ] as $list
+            | [ $list[] | select(.bad) | "REQUIRED_CHECKS has a line that cannot be read: \(.bad)" ]
+            + (if ($list | length) == 0 then ["REQUIRED_CHECKS names no check"] else [] end)
+            + [ $list[] | select(.bad | not) | .when //= "" | . as $r
+                | select($r.when == "" or ($files | any(test($r.when))))
+                | ([ $checks[]
+                     | select(.name == $r.name and .app == "github-actions" and .app_id == 15368
+                              and run_of(.).path == $r.path and run_of(.).event == "pull_request") ]
+                   | sort_by(.id) | last) as $c
+                | if $c == null then "\($r.name) has not run from \($r.path)"
+                  elif $c.head_sha != $head or run_of($c).head_sha != $head then "\($r.name) ran on another commit"
+                  elif $c.status != "completed" then "\($r.name) is still running"
+                  elif $c.conclusion != "success" then "\($r.name) finished as \($c.conclusion // "unknown"), not success"
+                  else empty end ]
+            + [ $checks[]
+                | select(.status != "completed" or ((.conclusion // "") | IN("success", "skipped", "neutral") | not))
+                | if .status != "completed" then "\(.name) is still running" else "\(.name) finished as \(.conclusion)" end ]
+            | unique | .[]')"
+          [ -z "$problems" ] || skip "#$number is not ready: $(paste -sd ';' - <<<"$problems" | sed 's/;/; /g')"
           # Commit statuses (such as Renovate's stability window), if any.
-          status="$(gh api "repos/$REPO/commits/$SHA/status" --jq 'if .total_count == 0 then "none" else .state end')"
+          status="$(gh api "repos/$REPO/commits/$head/status" --jq 'if .total_count == 0 then "none" else .state end')"
           case "$status" in none|success) ;; *) skip "#$number has a commit status of $status" ;; esac
 
           # main must not have changed any file this pull request changes.
           base="$(jq -r .base.sha <<<"$pr")"
           moved="$(gh api "repos/$REPO/compare/$base...main" --jq '[.files[]?.filename] | .[]' | sort -u)"
-          mine="$(gh api --paginate "repos/$REPO/pulls/$number/files" --jq '.[].filename' | sort -u)"
           overlap="$(comm -12 <(printf '%s\n' "$moved") <(printf '%s\n' "$mine") | grep -v '^$' || true)"
           [ -z "$overlap" ] || skip "#$number changes files that main has changed since: $(tr '\n' ' ' <<<"$overlap")"
 
-          # The sha guard makes GitHub refuse the merge if the head moved.
+          # The head must still be the commit the checks passed on. The sha
+          # in the merge request makes GitHub refuse the merge if the head
+          # moves after this read.
+          now="$(gh api "repos/$REPO/pulls/$number" --jq .head.sha)"
+          [ "$now" = "$head" ] || skip "#$number has moved on since its checks were read"
           gh api --method PUT "repos/$REPO/pulls/$number/merge" \
-            -f merge_method=squash -f sha="$SHA" >/dev/null
+            -f merge_method=squash -f sha="$head" >/dev/null
           echo "Merged #$number."
           gh workflow run deploy-ping.yml -R "$REPO" --ref main
           echo "Started Deploy Ping."

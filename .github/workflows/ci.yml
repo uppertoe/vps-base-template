@@ -231,6 +231,12 @@ jobs:
       - name: Backup coverage check tests
         run: bash docker/tests/test-check-backup-coverage.sh
 
+      # What the app declaration check refuses and what it only warns about,
+      # that a refusal holds back only the image concerned, and that a
+      # declaration it cannot read is refused (stub docker, no network).
+      - name: App declaration check tests
+        run: python3 docker/tests/test_check_app_declarations.py
+
       # Which images the provenance check treats as first-party, from
       # first_party_owners, with a stub docker (no network).
       - name: Image provenance namespace tests
@@ -458,6 +464,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
+            -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
             bash /t/files/test_vps_deploy.sh
       # The post-deploy acceptance probes, against a stub curl: bash and awk

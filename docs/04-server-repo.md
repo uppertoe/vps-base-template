@@ -496,7 +496,75 @@ After deploying, `docker compose exec <app> /app -members <group>` shows what
 the app receives. The gateway's README ("Group members for apps") describes
 the endpoint, and its access log lists each app's reads.
 
-### Outbound access
+### What an app may declare
+
+An app built with vps-app-kit carries a declaration in its image, as the
+label `org.vps-app-kit.declaration`. The declaration records the app's data
+class, the outside services and mail server it sends information to, its
+roles, card roles and card pages, the groups whose members it reads, and the
+paths it opens without a sign-in. Before each deploy, vps-deploy reads the
+declaration of every image by digest, without running the image, and
+compares it with what this server allows. The server CI makes the same
+comparison on each pull request, so Renovate does not merge a digest that
+fails it. The check is `scaffold/scripts/server/check-app-declarations.py`.
+
+The server allows what its repo already records:
+
+| What the image declares | What the server compares it with |
+|---|---|
+| Its data class | `provision_data_class` in `ansible/inventory.yml`, or the lower class in the app's `scaffold-data` marker |
+| The hosts it sends information to, its mail server included | The app's `scaffold-egress` marker ("Outbound access" below) |
+| Its card roles and card pages | The `scaffold-card-roles` and `scaffold-card-pages` markers in the app's snippet |
+| Its roles, members groups and open paths | The `scaffold-roles`, `scaffold-members` and `scaffold-lint: open-path` markers in the app's snippet |
+
+Two of these markers are the server owner's, and the kit never writes them.
+Add them to the app's snippet, and keep them when you copy a newer snippet
+from the app. The `scaffold-egress` marker grants the app its outside hosts;
+"Outbound access" below gives its form and what the server does with it. The
+`scaffold-data` marker keeps one app below the server's class, such as an
+app that should hold personal information only, on a server set up for
+health information:
+
+    # scaffold-data: personal -- <why>
+
+The `scaffold-data` marker takes `none`, `personal` or `health`, and a class
+above the server's has no effect. Both markers need the text after ` -- `,
+and check-server-files fails on a marker it cannot read.
+
+vps-deploy holds an image back in these cases:
+
+- The image declares a data class above the server's, or above the app's
+  `scaffold-data` marker.
+- The app's snippet grants card roles or card pages that the image does not
+  declare.
+- The image sends information to a host that the app's `scaffold-egress`
+  marker does not list, and `.scaffold-server.yml` sets
+  `declarations_enforced: true`.
+- A first-party image carries no declaration, and `.scaffold-server.yml` sets
+  `image_signing_enforced: true`.
+- The image's declaration cannot be read.
+
+When an image is held back, the services that run it keep the containers
+they had, the app's `deploy.sh` is skipped, and the rest of the deploy goes
+ahead. One alert names each app held back and the reason. If the new
+declaration is intended, change the inventory or the app's markers and push,
+and the deploy that follows brings the new image up. If it is not intended,
+correct the app and publish a new image.
+
+Anything else that differs is a warning, in the deploy log and in CI, and
+holds nothing back. A new outside host is a warning while
+`declarations_enforced` is false, and so is a first-party image with no
+declaration while `image_signing_enforced` is false. Roles or members groups that the snippet does not list, open
+paths that differ in either direction, and an image that names itself
+differently from its folder are warnings too, because each of them fails
+closed: a page or group that the server has not set up is refused, never
+opened. Images built outside the kit, such as Postgres and Caddy, carry no declaration and
+are only noted.
+
+If the check cannot run at all, vps-deploy refuses the whole deploy with one
+alert, and the running release does not change, as after a failed pull.
+
+#### Outbound access
 
 By default an app can open connections to any host on ports 443 and 587,
 because the host firewall allows outbound traffic by port. A compromised app
@@ -635,6 +703,7 @@ the app calls, and render. Add
 shows as a failed connection in the app's log and never reaches the proxy's
 log. Add the host to the marker if the app needs it. Once every app is
 enforced or carries a recorded exception, set `egress_enforced: true`.
+
 ### A uid for each app
 
 The kit's apps and the sign-in gateway run as uid 65532, the non-root user of

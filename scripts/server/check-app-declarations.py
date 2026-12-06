@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""check-app-declarations.py -- compare each image's declaration with what
+this server allows (docs/04 "What an app may declare").
+
+A kit app's image carries its declaration in the label
+org.vps-app-kit.declaration: its data class, the outside services and mail
+server it sends to, its roles, card roles and card pages, the groups whose
+members it reads, and its open paths. The digest covers the label, so it
+cannot change under a reviewed pin. This check reads it without running the
+image and compares it with the server repo:
+
+  - the server's data class (provision_data_class in ansible/inventory.yml),
+    lowered for one app by "# scaffold-data: <class> -- <why>" in its snippet;
+  - the hosts the app may reach, from "# scaffold-egress: <hosts> -- <why>";
+  - the card roles and card pages the app's snippet grants.
+
+It refuses an image that widens what the server holds or sends: a data class
+above the allowance, card roles or card pages the snippet grants and the image
+does not declare, a host the egress marker does not list once
+declarations_enforced is true in .scaffold-server.yml (egress_enforced, which
+decides what an app can reach, is not read here), and a first-party image
+with no readable declaration once image_signing_enforced is true. A declaration
+that cannot be read is refused. Everything else that differs is a warning.
+
+    check-app-declarations.py --labels local --holds FILE    on the box (vps-deploy)
+    check-app-declarations.py --labels registry              in server CI
+    check-app-declarations.py --markers-only                 marker syntax only
+
+Exit status: 0 when nothing is refused, 1 when an image is refused (each one
+is written to --holds as "app<TAB>services<TAB>reason"), 2 when the check
+cannot run. vps-deploy runs it as root with python3 -I, so it uses the
+standard library only, runs docker with argument lists and never a shell,
+and reads each label under a size cap with a strict parser.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+LABEL = "org.vps-app-kit.declaration"
+SCHEMA = 1
+MAX_LABEL = 64 << 10        # the kit refuses to write more
+MAX_INSPECT = 1 << 20       # all of an image's labels, as docker prints them
+MAX_ITEMS = 256
+RANK = {"none": 0, "public": 0, "personal": 1, "health": 2}
+HOLDS = {0: "no personal information", 1: "personal information", 2: "health information"}
+
+HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()+,;=:@%/*-]{0,255}$")
+# A reference as compose prints it; a tag may hold capitals. Never a leading
+# "-", which docker would read as an option.
+IMAGE_RE = re.compile(r"^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$")
+TEXT_RE = re.compile(r"^[^\x00-\x1f\x7f]{0,512}$")
+MARKER_RE = re.compile(r"^\s*#\s*(scaffold-[a-z-]+):\s*(.*?)\s*$")
+
+
+class Unreadable(Exception):
+    """The declaration is present but not one this check can trust."""
+
+
+# --- the server repo ---------------------------------------------------------
+
+def settings(root):
+    """The flat key: value lines of .scaffold-server.yml (check-server-files validates them)."""
+    values = {}
+    path = root / ".scaffold-server.yml"
+    if path.is_file():
+        for raw in path.read_text(errors="replace").splitlines():
+            m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*", raw.split("#", 1)[0].rstrip())
+            if m:
+                values[m.group(1)] = m.group(2).strip("'\"")
+    return values
+
+
+def enforced(values, key):
+    """Off only when absent or exactly false: a value nobody can read enforces."""
+    return values.get(key, "false") != "false"
+
+
+def server_class(root):
+    """provision_data_class from ansible/inventory.yml, or None when absent or ambiguous."""
+    path = root / "ansible" / "inventory.yml"
+    if not path.is_file():
+        return None
+    found = set(re.findall(r"(?m)^\s*provision_data_class:\s*[\"']?(public|personal|health)[\"']?\s*(?:#.*)?$",
+                           path.read_text(errors="replace")))
+    return found.pop() if len(found) == 1 else None
+
+
+def no_markers():
+    return {"data": None, "egress": None, "card_roles": set(), "card_pages": set(), "roles": set(),
+            "members": set(), "open": set(), "public_site": False, "errors": []}
+
+
+def app_markers(root, app):
+    """The markers in apps/<app>/*.caddy that this check compares with. A
+    malformed scaffold-data or scaffold-egress marker is listed in "errors"."""
+    mk = no_markers()
+    errors = mk["errors"]
+    for snippet in sorted((root / "apps" / app).glob("*.caddy")):
+        for n, line in enumerate(snippet.read_text(errors="replace").splitlines(), 1):
+            m = MARKER_RE.match(line)
+            if not m:
+                continue
+            kind, body = m.groups()
+            where = f"{snippet.relative_to(root)}:{n}"
+            if kind == "scaffold-data":
+                d = re.fullmatch(r"(none|public|personal|health)\s+--\s+\S.*", body)
+                if not d:
+                    errors.append(f"{where}: the marker must read \"# scaffold-data: <none, personal or health> -- <why>\"")
+                elif mk["data"] is not None:
+                    errors.append(f"{where}: apps/{app} carries a second scaffold-data marker")
+                else:
+                    mk["data"] = RANK[d.group(1)]
+            elif kind == "scaffold-egress":
+                e = re.fullmatch(r"(\S+(?:\s+\S+)*?)\s+--\s+\S.*", body)
+                hosts = e.group(1).lower().split() if e else []
+                bad = [h for h in hosts if not HOST_RE.match(h)]
+                if not e or bad:
+                    errors.append(f"{where}: the marker must read \"# scaffold-egress: <host names> -- <why>\"")
+                else:
+                    mk["egress"] = (mk["egress"] or set()) | set(hosts)
+            elif kind == "scaffold-card-roles":
+                mk["card_roles"] |= set(body.split())
+            elif kind == "scaffold-card-pages":
+                mk["card_pages"] |= set(re.findall(r"(/\S*)\s+\"[^\"]*\"", body))
+            elif kind == "scaffold-roles":
+                mk["roles"] |= set(re.findall(r"([a-z0-9][a-z0-9_-]*)\s+\"[^\"]*\"", body))
+            elif kind == "scaffold-members":
+                mk["members"] |= set(body.split("--", 1)[0].split())
+            elif kind == "scaffold-lint":
+                if body.startswith("public"):
+                    mk["public_site"] = True
+                elif body.startswith("open-path"):
+                    paths = re.sub(r"^open-path\s*(--)?\s*", "", body).split(": ", 1)[0]
+                    mk["open"] |= set(paths.split())
+    return mk
+
+
+def compose_services(root, use_compose):
+    """{service: image} for the stack, and {service: app folder}."""
+    owner = {}
+    for f in sorted((root / "apps").glob("*/docker-compose.yml")):
+        for svc, _ in parse_services(f.read_text(errors="replace")):
+            owner[svc] = f.parent.name
+    if use_compose:
+        r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root,
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError("docker compose config failed: " + r.stderr.strip()[-500:])
+        services = json.loads(r.stdout).get("services") or {}
+        images = {s: (v or {}).get("image", "") for s, v in services.items()}
+    else:
+        images = {}
+        for f in sorted((root / "apps").glob("*/docker-compose.yml")):
+            images.update(dict(parse_services(f.read_text(errors="replace"))))
+    return images, owner
+
+
+def parse_services(text):
+    """(service, image) pairs from a block-style compose file, without PyYAML."""
+    out, svc, image = [], None, ""
+    in_services, svc_indent, key_indent = False, None, None
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].rstrip()
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        lead = len(line) - len(line.lstrip())
+        if lead == 0:
+            if svc:
+                out.append((svc, image))
+            svc, image, in_services, svc_indent = None, "", line.strip() == "services:", None
+            continue
+        if not in_services:
+            continue
+        if svc_indent is None:
+            svc_indent = lead
+        if lead == svc_indent:
+            if svc:
+                out.append((svc, image))
+            svc, image, key_indent = line.strip().rstrip(":").strip("'\""), "", None
+        elif svc and lead > svc_indent:
+            if key_indent is None:
+                key_indent = lead
+            m = re.fullmatch(r"\s*image:\s*(\S+)", line)
+            if m and lead == key_indent:
+                image = m.group(1).strip("'\"")
+    if svc:
+        out.append((svc, image))
+    return out
+
+
+# --- the image ---------------------------------------------------------------
+
+def read_capped(cmd):
+    """Run cmd (an argument list, never a shell) and return its stdout,
+    refusing more than MAX_INSPECT bytes or a wait of two minutes."""
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("docker did not answer within two minutes")
+    if r.returncode != 0:
+        raise RuntimeError("docker could not read the image")
+    if len(r.stdout) > MAX_INSPECT:
+        raise RuntimeError("docker printed more than 1 MiB of labels")
+    return r.stdout.decode("utf-8", "strict")
+
+
+def labels_of(ref, mode, fixture):
+    """The image's label, or None when it has none. Raises RuntimeError when the image cannot be read."""
+    if fixture is not None:
+        if ref not in fixture:
+            raise RuntimeError("the image is not in the fixture")
+        return fixture[ref]
+    if mode == "local":
+        out = read_capped(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", "--", by_digest(ref)])
+        found = [json.loads(out, parse_constant=refuse_constant)]
+    else:
+        out = read_capped(["docker", "buildx", "imagetools", "inspect", "--format", "{{json .Image}}", "--", ref])
+        img = json.loads(out, parse_constant=refuse_constant)
+        imgs = [img] if isinstance(img, dict) and "config" in img else list((img or {}).values())
+        found = [((i or {}).get("config") or {}).get("Labels") for i in imgs]
+    values = []
+    for labels in found:
+        if labels is not None and not isinstance(labels, dict):
+            raise Unreadable("the image's labels are not a map")
+        value = (labels or {}).get(LABEL)
+        if value is not None and not isinstance(value, str):
+            raise Unreadable("the label is not text")
+        if value not in values:
+            values.append(value)
+    if len(values) != 1:
+        raise Unreadable("the image's platforms carry different declarations")
+    return values[0]
+
+
+def by_digest(ref):
+    """repo@sha256:... for repo:tag@sha256:..., so docker reads the bytes the
+    pin names, whatever the tag now points at. A reference with no digest is
+    returned as it is."""
+    name, at, digest = ref.partition("@")
+    if not at:
+        return ref
+    if ":" in name.rsplit("/", 1)[-1]:
+        name = name.rsplit(":", 1)[0]
+    return name + "@" + digest
+
+
+def clean(text):
+    """Printable ASCII only, so nothing from a label can forge a log line or a hold."""
+    return re.sub(r"[^\x20-\x7e]", "?", text)
+
+
+def refuse_constant(name):
+    raise Unreadable(f"the JSON holds {name}")
+
+
+def unique_object(pairs):
+    seen = {}
+    for k, v in pairs:
+        if k in seen:
+            raise Unreadable(f"the key {k!r} appears twice")
+        seen[k] = v
+    return seen
+
+
+LIST_FIELDS = {"card_pages": PATH_RE, "card_roles": NAME_RE, "members": NAME_RE, "network": PATH_RE,
+               "outbound": HOST_RE, "roles": NAME_RE}
+ROUTE_FIELDS = ("public", "webhooks")
+FIELDS = set(LIST_FIELDS) | set(ROUTE_FIELDS) | {"data_class", "name", "schema", "smtp"}
+
+
+def parse_declaration(text):
+    """The declaration as a dict of checked values; None for an unknown schema. Raises Unreadable."""
+    if len(text.encode("utf-8")) > MAX_LABEL:
+        raise Unreadable("it is larger than 64 KiB")
+    try:
+        d = json.loads(text, object_pairs_hook=unique_object, parse_constant=refuse_constant)
+    except (ValueError, RecursionError) as e:
+        raise Unreadable(f"it is not valid JSON ({str(e)[:80]})")
+    if not isinstance(d, dict):
+        raise Unreadable("it is not a JSON object")
+    if type(d.get("schema")) is not int:
+        raise Unreadable("it carries no schema number")
+    if d["schema"] != SCHEMA:
+        return None
+    if set(d) != FIELDS:
+        missing, extra = sorted(FIELDS - set(d)), sorted(set(d) - FIELDS)
+        raise Unreadable("its fields differ from schema 1" + (f"; missing {', '.join(missing)}" if missing else "")
+                         + (f"; unknown {', '.join(e[:40] for e in extra[:5])}" if extra else ""))
+    if d["data_class"] not in ("none", "personal", "health"):
+        raise Unreadable("data_class is not none, personal or health")
+    if not (isinstance(d["name"], str) and NAME_RE.match(d["name"])):
+        raise Unreadable("name is not an app name")
+    if not (isinstance(d["smtp"], str) and (d["smtp"] == "" or HOST_RE.match(d["smtp"]))):
+        raise Unreadable("smtp is not a host name")
+    for key, rx in LIST_FIELDS.items():
+        v = d[key]
+        if not (isinstance(v, list) and len(v) <= MAX_ITEMS and all(isinstance(x, str) and rx.match(x) for x in v)):
+            raise Unreadable(f"{key} is not a list of well-formed values")
+    for key in ROUTE_FIELDS:
+        v = d[key]
+        if not (isinstance(v, list) and len(v) <= MAX_ITEMS and all(
+                isinstance(r, dict) and set(r) == {"path", "reason"} and isinstance(r["path"], str)
+                and PATH_RE.match(r["path"]) and isinstance(r["reason"], str) and TEXT_RE.match(r["reason"])
+                for r in v)):
+            raise Unreadable(f"{key} is not a list of paths with reasons")
+    return d
+
+
+# --- the comparison ----------------------------------------------------------
+
+def compare(d, app, mk, cls, egress_on):
+    """(refusals, warnings) for one declaration against one app's allowance."""
+    refuse, warn = [], []
+    want = RANK[d["data_class"]]
+    if mk["data"] is not None and (cls is None or mk["data"] < RANK[cls]) and want > mk["data"]:
+        refuse.append(f"The new image declares {HOLDS[want]}, and the server repo limits apps/{app} to "
+                      f"{HOLDS[mk['data']]} (its scaffold-data marker).")
+    elif cls is not None and want > RANK[cls]:
+        refuse.append(f"The new image declares {HOLDS[want]}, and this server is set up for "
+                      f"{HOLDS[RANK[cls]]} at most (provision_data_class in ansible/inventory.yml).")
+    elif cls is None and mk["data"] is None and want > 0:
+        warn.append("This server's data class is not recorded in ansible/inventory.yml, so the image's data "
+                    "class was not compared with it.")
+    hosts = set(d["outbound"]) | ({d["smtp"]} if d["smtp"] else set())
+    new = sorted(hosts - (mk["egress"] or set()))
+    if new:
+        where = f"the scaffold-egress marker in apps/{app} does not list" if mk["egress"] is not None \
+            else f"apps/{app} has no scaffold-egress marker listing"
+        msg = f"The new image sends information to hosts that {where}: {', '.join(new)}."
+        (refuse if egress_on else warn).append(msg)
+    for kind, granted, declared in (("card roles", mk["card_roles"], d["card_roles"]),
+                                    ("card pages", mk["card_pages"], d["card_pages"])):
+        extra = sorted(granted - set(declared))
+        if extra:
+            refuse.append(f"The server repo grants {kind} that the new image does not declare: {', '.join(extra)}.")
+    missing_roles = sorted(set(d["roles"]) - mk["roles"])
+    if missing_roles:
+        warn.append(f"The new image declares roles that the snippet in apps/{app} does not list: {', '.join(missing_roles)}.")
+    missing_groups = sorted(set(d["members"]) - mk["members"])
+    if missing_groups:
+        warn.append(f"The new image reads the members of groups that the snippet in apps/{app} does not list: "
+                    f"{', '.join(missing_groups)}.")
+    if not mk["public_site"]:
+        opened = {r["path"] for r in d["public"] + d["webhooks"]}
+        if opened - mk["open"]:
+            warn.append(f"The new image opens paths that the snippet in apps/{app} does not mark open: "
+                        f"{', '.join(sorted(opened - mk['open']))}.")
+        if mk["open"] - opened:
+            warn.append(f"The snippet in apps/{app} marks paths open that the new image does not open: "
+                        f"{', '.join(sorted(mk['open'] - opened))}.")
+    if d["name"] != app:
+        warn.append(f"The image declares the name {d['name']}, and this server runs it as {app}.")
+    return refuse, warn
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--root", default=".")
+    ap.add_argument("--labels", default="registry",
+                    help="local (docker image inspect), registry (docker buildx imagetools inspect), or a JSON fixture file")
+    ap.add_argument("--holds", help="write each refused image here as app<TAB>services<TAB>reason")
+    ap.add_argument("--markers-only", action="store_true", help="check the server's own markers and stop")
+    ap.add_argument("--owner", action="append", default=[], help="a first-party GitHub owner (repeatable)")
+    args = ap.parse_args()
+    root = Path(args.root).resolve()
+    gha = os.environ.get("GITHUB_ACTIONS") == "true"
+
+    def say(level, app, msg):
+        msg = clean(msg)
+        if gha and level in ("error", "warning"):
+            print(f"::{level} title=App declaration ({app})::{msg}")
+        else:
+            print(f"check-app-declarations: {'refused' if level == 'error' else level}: {app}: {msg}")
+
+    apps = sorted(p.parent.name for p in (root / "apps").glob("*/docker-compose.yml"))
+    markers = {a: app_markers(root, a) for a in apps}
+    errors = [e for a in apps for e in markers[a]["errors"]]
+    for e in errors:
+        print(f"check-app-declarations: {e}", file=sys.stderr)
+    if args.markers_only:
+        return 1 if errors else 0
+
+    cfg = settings(root)
+    egress_on, signing_on = enforced(cfg, "declarations_enforced"), enforced(cfg, "image_signing_enforced")
+    owners = {o.lower() for o in re.split(r"[\s,]+", cfg.get("first_party_owners", "").strip()) + args.owner} - {""}
+    cls = server_class(root)
+    fixture = None
+    if args.labels not in ("local", "registry"):
+        fixture = json.loads(Path(args.labels).read_text())
+    try:
+        images, owner_of = compose_services(root, use_compose=args.labels == "local")
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+        print(f"check-app-declarations: cannot list the stack's images: {e}", file=sys.stderr)
+        return 2
+
+    by_image = {}
+    for svc, ref in sorted(images.items()):
+        by_image.setdefault(ref, []).append(svc)
+    holds, quiet = [], []
+    for ref, svcs in sorted(by_image.items()):
+        apps_here = sorted({owner_of[s] for s in svcs if s in owner_of})
+        app = next((s for s in svcs if s in markers), apps_here[0] if apps_here else svcs[0])
+        mk = markers.get(app) or no_markers()
+        first_party = ref.startswith("ghcr.io/") and (not owners or ref.split("/")[1] in owners)
+        refuse, warn = [], []
+        if not ref or not IMAGE_RE.match(ref) or "${" in ref:
+            # Never handed to docker: a reference could otherwise be read as an option.
+            msg = f"The image reference of {', '.join(svcs)} is not one this check reads."
+            if args.labels == "local":
+                say("error", app, msg)
+                holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], msg))
+            else:
+                say("warning", app, msg)
+            continue
+        if args.labels == "registry" and not first_party:
+            quiet.extend(svcs)
+            continue
+        try:
+            text = labels_of(ref, args.labels, fixture)
+            d = parse_declaration(text) if text is not None else None
+            if text is None or d is None:
+                why = ("The image carries no declaration" if text is None
+                       else "The image's declaration uses a schema this check does not read")
+                if not first_party:
+                    quiet.extend(svcs)
+                elif signing_on:
+                    refuse.append(f"{why}, and this server enforces image signing, which requires one.")
+                else:
+                    warn.append(f"{why}, so it was not compared with what this server allows.")
+            elif mk["errors"]:
+                refuse.append(f"A scaffold-data or scaffold-egress marker in apps/{app} is malformed, so the "
+                              "image's declaration could not be compared with it.")
+            else:
+                refuse, warn = compare(d, app, mk, cls, egress_on)
+        except Unreadable as e:
+            refuse.append(f"The image's declaration could not be read: {e}.")
+        except Exception as e:  # any other failure holds this image back, never the rest
+            detail = clean(str(e))[:120]
+            if args.labels == "registry":
+                warn.append(f"The image could not be read from the registry ({detail}).")
+            else:
+                refuse.append(f"The image's labels could not be read ({detail}).")
+        for msg in warn:
+            say("warning", app, msg)
+        for msg in refuse:
+            say("error", app, msg)
+        if refuse:
+            holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], " ".join(refuse)))
+    if quiet:
+        print(f"check-app-declarations: note: images built outside the kit carry no declaration: {', '.join(sorted(set(quiet)))}.")
+    if args.holds:
+        with open(args.holds, "w") as f:
+            for app, svcs, why in holds:
+                f.write(f"{app}\t{' '.join(svcs)}\t{clean(why)}\n")
+    if not holds:
+        print("check-app-declarations: OK, no image asks for more than this server allows.")
+    return 1 if holds else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:  # exit 1 means "images held"; a crash must not look like that
+        print(f"check-app-declarations: the check could not run: {type(e).__name__}: {e}", file=sys.stderr)
+        sys.exit(2)

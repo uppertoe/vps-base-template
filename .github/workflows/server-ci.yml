@@ -178,6 +178,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scaffold/scripts/server/check-image-provenance.sh
 
+      # Each first-party image's declaration (the org.vps-app-kit.declaration
+      # label) against what this server allows: its data class, the app's
+      # scaffold-data and scaffold-egress markers, and the card roles and
+      # card pages its snippet grants. A refusal fails the job, so Renovate
+      # does not automerge the digest; vps-deploy makes the same check on the
+      # box before each deploy. An image the token cannot read only warns.
+      # See docs/04 "What an app may declare".
+      - name: Check each image's declaration against this server
+        run: python3 scaffold/scripts/server/check-app-declarations.py --labels registry --owner "$GITHUB_REPOSITORY_OWNER"
+
   # The gateway's end-to-end suite, run against THIS server's guard snippets.
   gateway-chain:
     name: Gateway Chain

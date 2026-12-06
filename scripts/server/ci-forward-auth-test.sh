@@ -22,6 +22,10 @@
 #   6. Where the guard asks {vars.scaffold_gateway} (docs/07, a second
 #      gateway), each site's guard asks the gateway the renderer names on that
 #      site, and a site that names none admits nobody.
+#   7. Where the guard knows the session cookie's name under TLS,
+#      __Secure-vps_auth_session (vps-scaffold-auth#174), a renewal under that
+#      name reaches the browser, and a request cookie under that name never
+#      reaches the app, as with the plain name in 1 and 4.
 #
 # Caddy is the image pinned in scaffold/docker/caddy.base.yml, so the test
 # runs the Caddy the servers run; the header-echo backend is pinned by digest
@@ -99,6 +103,17 @@ cat > "$WORK/auth.Caddyfile" <<'EOF'
 	handle @renewed {
 		header Remote-User realuser@example.com
 		header Set-Cookie "vps_auth_session=renewed; Path=/; HttpOnly; Secure"
+		respond 200
+	}
+	@renewed_prefixed {
+		path /verify
+		header X-Auth-App app
+		header X-Auth-Role user
+		header_regexp Cookie test_session=prefixed
+	}
+	handle @renewed_prefixed {
+		header Remote-User realuser@example.com
+		header Set-Cookie "__Secure-vps_auth_session=renewed-prefixed; Path=/; HttpOnly; Secure"
 		respond 200
 	}
 	@named {
@@ -234,6 +249,27 @@ if grep -q '{vars.scaffold_gateway}' "$AUTH_CADDY"; then
   check "a site naming no gateway admits nobody" "[ '$code' -ge 500 ]"
 else
   echo "6. skipped: apps/auth/auth.caddy still names auth:8080 (one gateway)"
+fi
+
+# The gateway sets the session cookie as __Secure-vps_auth_session under TLS
+# from vps-scaffold-auth#174 on; a catalogue from before then never names it,
+# and the gateway it ships with never sets it.
+if grep -q '__Secure-vps_auth_session' "$AUTH_CADDY"; then
+  echo "7. the session cookie under its TLS name is renewed and stripped as the plain name is"
+  # shellcheck disable=SC2034  # read by the checks, inside eval
+  hdrs="$(curl -s -D - -H "Host: fa.test" -H "Cookie: test_session=prefixed" "$base/admin/x" | tr -d '\r')"
+  check "renewed __Secure- Set-Cookie is forwarded" "grep -qi '^set-cookie: __Secure-vps_auth_session=renewed-prefixed' <<<\"\$hdrs\""
+  check "the renewal admits the request"            "grep -qi 'Remote-User: realuser@example.com' <<<\"\$hdrs\""
+  # shellcheck disable=SC2034  # read by the checks, inside eval
+  body="$(curl -s -H "Host: fa.test" \
+    -H "Cookie: __Secure-vps_auth_session=prefixed-first; test_session=full; vps_auth_session=plain-beside; __Secure-vps_auth_session=prefixed-last" \
+    "$base/admin/x")"
+  check "__Secure- session cookie, listed first, does not reach the app" "! grep -qi 'prefixed-first' <<<\"\$body\""
+  check "__Secure- session cookie, listed last, does not reach the app"  "! grep -qi 'prefixed-last' <<<\"\$body\""
+  check "plain session cookie beside it does not reach the app"          "! grep -qi 'plain-beside' <<<\"\$body\""
+  check "the app's other cookies still reach it"                         "grep -qi 'test_session=full' <<<\"\$body\""
+else
+  echo "7. skipped: apps/auth/auth.caddy predates the __Secure- session cookie (vps-scaffold-auth#174)"
 fi
 
 if [ "$fail" = 0 ]; then

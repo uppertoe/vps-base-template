@@ -2,7 +2,7 @@
 title: Starting a server
 summary: How a new server repository is made from the server template, how a fresh machine is brought up from it, and how the scaffold keeps the shared tooling the same on every server.
 weight: 7
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## The server template
@@ -40,18 +40,19 @@ its data at rest.
 The scaffold's provisioning script takes a fresh rented machine to a
 serving, hardened server in one command that can be re-run safely. It runs
 the bootstrap play as root once to create the deploy and admin accounts,
-then the full hardening play, sets up the backup and log buckets, places the
-repository and its settings, installs the backup configuration, deploys the
-stack, wires the alerts and the outside monitor, and finishes with a strict
-smoke test. It asks for one thing: the provider's root password on the
-first run. Creating the machine and pointing the DNS at it are left
-to a person.
+sets up the backup and log buckets, encrypts the repository's secrets to the
+new server's key, has a person register the server's read-only deploy key,
+then runs the full hardening play, installs the backup configuration,
+deploys the stack, wires the alerts and the outside monitor, and finishes
+with a strict smoke test. It asks for one thing: the provider's root
+password on the first run. Creating the machine and pointing the DNS at it
+are left to a person.
 
-A new server is brought up in the simpler access model. Once it serves and
-the admin account has been proven, the operator turns on the restricted
-mode, the release tree and the signature check together, and from then on
-the site plays run as the admin account. The [host page](the-host.md)
-explains the two models.
+A new server deploys from the release tree from its first deploy, so the
+server never holds a checkout of the repository. If the inventory names the
+restricted mode, the server starts in it, and the site plays run as the
+admin account from the beginning. The [host page](the-host.md) explains the
+two access models.
 
 A newer scaffold refuses to provision a server that lacks a control, rather
 than leaving the control out quietly. A server without an alert channel, a

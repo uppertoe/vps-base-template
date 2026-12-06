@@ -157,7 +157,7 @@ Before cutover:
 1. Rotate **everything in the recovery set** (inventory tokens, `.env`
    secrets, backup credentials, SMTP, ntfy tokens) and the auth service's
    `SESSION_SECRET` (invalidates all sessions). On a SOPS server, change each
-   value with `sops` on the laptop and commit signed; `restore.sh --from-sops`
+   value with `sops` on the laptop and commit signed; `restore.sh --real`
    puts the rebuilt box's new server key on `.sops.yaml` and re-encrypts the
    files to it, and that commit must be on `main` before the first deploy.
    Treat the old server's age key as exposed: git history still holds

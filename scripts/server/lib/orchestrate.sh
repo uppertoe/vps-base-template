@@ -272,6 +272,26 @@ check_signing() {
   fi
 }
 
+# check_signer_allowed <inventory file> — with signed deploys on, the box
+# deploys only commits signed by a key in deploy_allowed_signers, so the key
+# this laptop signs with must be one of them. Checked against the file's
+# text: the public key appears there whole.
+check_signer_allowed() {
+  local inv="$1" key pub
+  [[ -f "$inv" ]] || return 0
+  grep -Eq '^[[:space:]]*deploy_verify_signature:[[:space:]]*(true|yes)' "$inv" || return 0
+  key="$(git config --get user.signingkey || true)"
+  key="${key/#\~/$HOME}"
+  case "$key" in
+    key::*) pub="${key#key::}" ;;
+    *) [[ -f "$key" ]] || return 0; pub="$(cat "${key%.pub}.pub" 2>/dev/null || true)" ;;
+  esac
+  pub="$(printf '%s' "$pub" | awk '{ print $1" "$2 }')"
+  [[ -n "${pub// /}" ]] || return 0
+  grep -qF -- "$pub" "$inv" \
+    || gate_fail "this laptop signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
+}
+
 # --- SOPS ------------------------------------------------------------------
 owner_age_key_file() {
   local f
@@ -412,8 +432,9 @@ sops_file_type() {
 # /etc/restic. Nothing else is decrypted on the laptop: the apps' env files are
 # rendered on the box by its own key once the secrets are re-keyed to it.
 # A repo with a tracked inventory (ansible/inventory.yml) needs no
-# ANSIBLE_HOSTS_B64: ansible/hosts is built from the inventory and
-# secrets/host/vars.env.sops, with the rebuild's access settings (docs/09).
+# ANSIBLE_HOSTS_B64: ansible/hosts is built from the inventory as it stands
+# and secrets/host/vars.env.sops (docs/09). Any arguments are passed to
+# inventory-to-ini.py (--set NAME=VALUE, for this run's ansible/hosts only).
 inventory_from_tracked() {
   local plain_vars="/dev/null" tmp=""
   if [[ -f secrets/host/vars.env.sops ]]; then
@@ -422,12 +443,12 @@ inventory_from_tracked() {
       || { rm -f "$tmp"; die "could not decrypt secrets/host/vars.env.sops (is the owner or recovery age key in SOPS_AGE_KEY_FILE?)"; }
     plain_vars="$tmp"
   fi
-  python3 -I "$(dirname "${BASH_SOURCE[0]}")/../inventory-to-ini.py" ansible/inventory.yml "$plain_vars" ansible/hosts --rebuild \
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/../inventory-to-ini.py" ansible/inventory.yml "$plain_vars" ansible/hosts "$@" \
     || { [[ -z "$tmp" ]] || rm -f "$tmp"; die "could not build ansible/hosts from ansible/inventory.yml"; }
   [[ -z "$tmp" ]] || rm -f "$tmp"
-  ok "wrote ansible/hosts (0600, gitignored) from ansible/inventory.yml and secrets/host/, set for the rebuild; delete it once the box serves"
+  ok "wrote ansible/hosts (0600, gitignored) from ansible/inventory.yml and secrets/host/; delete it once the box serves"
 }
-recovery_set_from_sops() {
+recovery_set_from_sops() {  # recovery_set_from_sops [inventory-to-ini.py options]
   local plain="" hosts_b64="" restic_b64=""
   if [[ -f secrets/recovery.sops ]]; then
     plain="$(sops_dotenv secrets/recovery.sops)" || die "could not decrypt secrets/recovery.sops (is the owner or recovery age key in SOPS_AGE_KEY_FILE?)"
@@ -435,7 +456,7 @@ recovery_set_from_sops() {
     restic_b64="$(printf '%s\n' "$plain" | sed -n 's/^RESTIC_ETC_TGZ_B64=//p' | head -1)"
   fi
   if [[ -f ansible/inventory.yml ]]; then
-    inventory_from_tracked
+    inventory_from_tracked "$@"
   else
     [[ -f secrets/recovery.sops ]] || die "secrets/recovery.sops not found: this repo does not keep its recovery set in SOPS"
     [[ -n "$hosts_b64" ]] || die "secrets/recovery.sops carries no ANSIBLE_HOSTS_B64"
@@ -465,10 +486,13 @@ recovery_set_from_sops() {
 # restore.sh for a rebuilt one. scripts/server/sops-server-key.py edits
 # .sops.yaml: a rule may carry a "<server public key>" placeholder, no server
 # key yet, or the old server's key (a rebuild), which is the key on a secrets
-# rule that the recovery rule does not carry. The commit must reach main
-# before the box can render: the deploy pulls main (secrets_on_main checks
-# that).
+# rule that the recovery rule does not carry. The commit must reach the
+# branch the box deploys before the box can render (secrets_on_branch checks
+# that). REKEY_EXTRA_PATHS names further changed files to carry in the same
+# commit: restore.sh puts ansible/inventory.yml there, with the new box's
+# address and, for a drill, the drill settings (docs/09).
 SERVER_AGE_PUB=""
+REKEY_EXTRA_PATHS=()
 read_server_age_pub() {
   SERVER_AGE_PUB="$(ssh_box 'sudo cat /etc/vps-scaffold/age/key.pub' 2>/dev/null | tr -d '[:space:]')"
   [[ "$SERVER_AGE_PUB" =~ ^age1[0-9a-z]+$ ]]
@@ -496,27 +520,31 @@ rekey_secrets_to_box() {
     n=$((n+1))
   done < <(find secrets -type f -name '*.sops' ! -name recovery.sops 2>/dev/null | sort)
   ok "re-encrypted $n secrets file(s) to the server key"
-  if ! git diff --quiet -- .sops.yaml secrets || [[ -n "$(git ls-files --others --exclude-standard -- secrets)" ]]; then
-    git add .sops.yaml secrets
-    git commit -q -m "secrets: encrypt to the server's age key ($HOST_ALIAS)" \
+  if ! git diff --quiet -- .sops.yaml secrets ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"} || [[ -n "$(git ls-files --others --exclude-standard -- secrets)" ]]; then
+    git add .sops.yaml secrets ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"}
+    local msg="secrets: encrypt to the server's age key ($HOST_ALIAS)"
+    [[ -z "${REKEY_COMMIT_MESSAGE:-}" ]] || msg="$REKEY_COMMIT_MESSAGE"
+    git commit -q -m "$msg" \
       || die "git commit failed; is commit signing set up? (bash scripts/setup.sh signing)"
     ok "committed the re-key"
   fi
 }
 
-# secrets_on_main <pub> — true when origin/main's .sops.yaml names the server
-# key and every secrets file on origin/main (except recovery.sops) is
-# encrypted to it. The sops metadata records each recipient in the clear.
-secrets_on_main() {
-  local pub="$1" f
-  git fetch -q origin main 2>/dev/null || return 1
-  git show origin/main:.sops.yaml 2>/dev/null | grep -q "$pub" || return 1
+# secrets_on_branch <pub> [branch] — true when the branch's .sops.yaml on
+# origin names the server key and every secrets file on it (except
+# recovery.sops) is encrypted to it. The sops metadata records each
+# recipient in the clear. The branch defaults to main.
+secrets_on_branch() {
+  local pub="$1" branch="${2:-main}" f
+  git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || return 1
+  git show "origin/$branch:.sops.yaml" 2>/dev/null | grep -q "$pub" || return 1
   while IFS= read -r f; do
     [[ "$f" == secrets/recovery.sops ]] && continue
-    git show "origin/main:$f" | grep -q "$pub" || return 1
-  done < <(git ls-tree -r --name-only origin/main -- secrets | grep '\.sops$')
+    git show "origin/$branch:$f" | grep -q "$pub" || return 1
+  done < <(git ls-tree -r --name-only "origin/$branch" -- secrets | grep '\.sops$')
   return 0
 }
+secrets_on_main() { secrets_on_branch "$1" main; }
 
 # seal_inventory — keep secrets/recovery.sops's copy of ansible/hosts current
 # (ANSIBLE_HOSTS_B64), without printing either. Commits when it changed.
@@ -541,7 +569,7 @@ seal_inventory() {
 }
 
 # github_ssh_url <url> — the SSH form of a GitHub remote, so a read-only
-# deploy key can clone a private repository.
+# deploy key can read a private repository.
 github_ssh_url() {
   local u="$1"
   case "$u" in
@@ -550,34 +578,75 @@ github_ssh_url() {
   esac
 }
 
-# ensure_deploy_key <ssh-url> — the box clones the server repo with a
-# read-only deploy key at ~deploy/.ssh/github-deploy (the path the release
-# tree later copies, deploy_release_key_source). Make the key if missing, pin
-# GitHub's host key, and test access. When GitHub does not accept the key
-# yet, print its public half and stop: a person registers it.
+# --- the release tree (docs/15) ---------------------------------------------
+# provision.sh and restore.sh build every server straight onto the release
+# tree: root fetches, verifies and exports each signed commit itself, and the
+# box never holds a checkout. These helpers read the inventory for it.
+
+# inv_value <key> — inv_get without the quotes inventory-to-ini.py or a
+# hand-written inventory may put around a value.
+inv_value() {
+  local v; v="$(inv_get "$1")"
+  v="${v#\'}"; v="${v%\'}"; v="${v#\"}"; v="${v%\"}"
+  printf %s "$v"
+}
+inv_true() { case "$(inv_value "$1" | tr '[:upper:]' '[:lower:]')" in true|yes|1) return 0 ;; *) return 1 ;; esac; }
+
+# release_tree_problem — prints why the inventory cannot be built onto the
+# release tree, or nothing when it can.
+release_tree_problem() {
+  local url
+  if ! inv_true deploy_release_tree; then
+    echo "ansible/hosts does not set deploy_release_tree=true. provision.sh and restore.sh build every server onto the release tree (docs/15-release-tree.md): set deploy_release_tree: true and deploy_repo_url in the inventory, and deploy_verify_signature: true with deploy_allowed_signers."
+    return
+  fi
+  url="$(inv_value deploy_repo_url)"
+  if [[ ! "$url" =~ ^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "deploy_repo_url in the inventory is '${url}'. The box fetches the private server repo with its read-only deploy key, so set the SSH form, git@github.com:<owner>/<repo>.git."
+  elif [[ "$url" == *:yourorg/* || "$url" == *:example-org/* ]]; then
+    echo "deploy_repo_url in the inventory is still the example ('${url}'). Set it to this server repo's SSH URL, git@github.com:<owner>/<repo>.git."
+  fi
+}
+
+# connect_user — the account the plays and the ssh checks connect as.
+connect_user() { local u; u="$(inv_value ansible_user)"; printf %s "${u:-deploy}"; }
+
+# deploy_cmd <cmd> — <cmd> to run as the deploy account. In restricted mode
+# the plays connect as admin, which becomes deploy through sudo.
+deploy_cmd() {
+  if [[ "$(connect_user)" == deploy ]]; then printf %s "$1"; else printf 'sudo -n -u deploy -H bash -c %q' "$1"; fi
+}
+
+# ensure_deploy_key <ssh-url> — the release tree fetches the server repo with
+# a read-only deploy key. The key is made in the deploy account's home
+# (~deploy/.ssh/github-deploy, deploy_release_key_source), and the first site
+# play copies it to /etc/vps-scaffold/deploy-key, so it must exist before
+# that play. Make the key if missing, pin GitHub's host key, and test access.
+# When GitHub does not accept the key yet, print its public half and stop: a
+# person registers it.
 ensure_deploy_key() {
   local url="$1" kh
-  [[ "$url" == git@github.com:* ]] || { info "origin is not on GitHub; skipping deploy-key set-up"; return 0; }
+  [[ "$url" == git@github.com:* ]] || die "the repo URL '$url' is not a GitHub SSH URL; the release tree needs git@github.com:<owner>/<repo>.git"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    if remote_test "git ls-remote $url HEAD"; then ok "the box can read $url"; else info "[dry-run] would make ~/.ssh/github-deploy on the box and stop for a person to register it as a read-only deploy key"; fi
+    if remote_test "$(deploy_cmd "git ls-remote $url HEAD")"; then ok "the box can read $url"; else info "[dry-run] would make ~deploy/.ssh/github-deploy on the box and stop for a person to register it as a read-only deploy key"; fi
     return 0
   fi
   kh="$(dirname "${BASH_SOURCE[0]}")/../../../ansible/roles/deploy-user/files/github_known_hosts"
   [[ -f "$kh" ]] || die "GitHub's pinned host key is missing ($kh)"
-  ssh "${_SSH_OPTS[@]}" "$(_target)" 'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/known_hosts; while IFS= read -r l; do case "$l" in github.com\ *) grep -qxF "$l" ~/.ssh/known_hosts || printf "%s\n" "$l" >> ~/.ssh/known_hosts;; esac; done' < "$kh"
-  ssh_box 'umask 077; test -f ~/.ssh/github-deploy || ssh-keygen -q -t ed25519 -N "" -C "deploy@$(hostname) read-only" -f ~/.ssh/github-deploy; grep -q "^Host github.com" ~/.ssh/config 2>/dev/null || printf "Host github.com\n  IdentityFile ~/.ssh/github-deploy\n  IdentitiesOnly yes\n" >> ~/.ssh/config' >/dev/null
-  if remote_test "git ls-remote $url HEAD"; then
+  ssh "${_SSH_OPTS[@]}" "$(_target)" "$(deploy_cmd 'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/known_hosts; while IFS= read -r l; do case "$l" in github.com\ *) grep -qxF "$l" ~/.ssh/known_hosts || printf "%s\n" "$l" >> ~/.ssh/known_hosts;; esac; done')" < "$kh"
+  ssh_box "$(deploy_cmd 'umask 077; test -f ~/.ssh/github-deploy || ssh-keygen -q -t ed25519 -N "" -C "deploy@$(hostname) read-only" -f ~/.ssh/github-deploy; grep -q "^Host github.com" ~/.ssh/config 2>/dev/null || printf "Host github.com\n  IdentityFile ~/.ssh/github-deploy\n  IdentitiesOnly yes\n" >> ~/.ssh/config')" >/dev/null
+  if remote_test "$(deploy_cmd "git ls-remote $url HEAD")"; then
     ok "the box can read $url with its deploy key"
     return 0
   fi
   local pubkey repo
-  pubkey="$(ssh_box 'cat ~/.ssh/github-deploy.pub')"
+  pubkey="$(ssh_box "$(deploy_cmd 'cat ~/.ssh/github-deploy.pub')")"
   repo="${url#git@github.com:}"; repo="${repo%.git}"
   printf '\n%sCHECKPOINT (a person):%s register the server'"'"'s deploy key on GitHub, read-only.\n' "$_C_YELLOW" "$_C_RESET"
   info "Repository $repo, Settings, Deploy keys, Add deploy key; leave 'Allow write access' unticked. The key:"
   info "  $pubkey"
   info "Or, with the GitHub CLI signed in as a repository admin:"
-  info "  ssh $HOST_ALIAS cat .ssh/github-deploy.pub | gh repo deploy-key add - --repo $repo --title '$HOST_ALIAS read-only'"
-  info "Then re-run the same provision.sh command; the stages so far skip."
+  info "  gh repo deploy-key add - --repo $repo --title '$HOST_ALIAS read-only' <<< '$pubkey'"
+  info "Then re-run the same command; the stages so far skip."
   exit 2
 }

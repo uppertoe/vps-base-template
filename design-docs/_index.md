@@ -4,7 +4,7 @@ summary: The shared scaffold and the components around it, which together run ea
 status: live
 contact: Eamonn Upperton
 decided-by: Eamonn Upperton, as the platform's owner, with each server's department
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 The department's web tools run on a small platform that one person built and
@@ -65,9 +65,10 @@ so that there is one list.
 - The second phase of the secrets design, in which the most valuable secrets
   move from environment variables to files mounted into only the container
   that needs them, has not been built.
-- The provisioning and restore orchestrators still assume the simpler access
-  model, so a new or rebuilt server is brought up in that model and moved to
-  the restricted model and the release tree afterwards.
+- The checkout layout, which the release tree replaced, is still in the
+  scaffold. The provisioning and restore orchestrators no longer use it
+  (2026-12-06), and it is removed once a rebuild drill has passed on the
+  release tree.
 - The route check requests every declared path without signing in and
   confirms that each guarded path sends a stranger to sign in. The check
   cannot yet sign in with each role to confirm that the right people are

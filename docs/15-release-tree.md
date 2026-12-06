@@ -244,8 +244,27 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   whose old history carries fsck warnings needs `fetch.fsck.<msg-id>=ignore`
   for that warning, not the check turned off.
 
-- `provision.sh` and `restore.sh` assume the default access model and a
-  checkout at `/opt/deploy`, and need a release-tree path. Until then a
-  server is provisioned or rebuilt in default mode and switched afterwards
-  (docs/03 Step 14, docs/09). The smoke test reports the release tree, the
-  signature gate and the wrapper-only sudoers when it connects as admin.
+- `provision.sh` and `restore.sh` build every server straight onto the
+  release tree (2026-12-06), and refuse an inventory without
+  `deploy_release_tree: true` and an SSH `deploy_repo_url`. Neither script
+  needs the checkout layout any more; the layout itself stays until a drill
+  has passed on this path, and its removal is a separate change. The order
+  comes from the 2026-12-06 rebuild drill. Bootstrap runs as root and may
+  run with the release tree on: the deploy account does not exist before
+  it, so bootstrap alone goes on without the deploy key. The re-key commit
+  is signed and on the deployed branch before the first deploy, because the
+  box deploys nothing else. The read-only deploy key is made at
+  `deploy_release_key_source` before the first site play, because the play
+  copies it to `/etc/vps-scaffold/deploy-key`, and any later site play
+  refuses to run without one of the two. The first deploy is then
+  `sudo vps-deploy`, and the box never holds a checkout. The plays and the
+  checks connect as the inventory's `ansible_user`, so a server can be in
+  restricted mode from its first boot.
+- A drill box receives its re-keyed secrets from a signed drill branch
+  (owner decision, 2026-12-06). `restore.sh --drill` commits the re-key and
+  the drill settings (`deploy_branch`, `vps_drill_box`, the backup timers
+  off, container egress blocked and the dead-man URL blank) to
+  `drill/<date>`, pushes only that branch, and the box deploys it through
+  this release tree. `main` never names a drill box's key, so production
+  keeps decrypting its own secrets, and the drill runs the same code a real
+  rebuild runs. docs/09 describes both modes.

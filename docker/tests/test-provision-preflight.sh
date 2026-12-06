@@ -53,7 +53,8 @@ rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
 [[ $rc -eq 1 ]] && ok_ "--dry-run with failed gates exits 1" || bad "--dry-run with failed gates exits 1 (got $rc)"
 for gate in "no git 'origin' remote" "not signed with an SSH key" "no .sops.yaml" "secrets/.env.sops has no DOMAIN" \
-            "provision_data_class" "notify_deadman_url is unset" "log_export_s3_uri is unset"; do
+            "provision_data_class" "notify_deadman_url is unset" "log_export_s3_uri is unset" \
+            "does not set deploy_release_tree=true"; do
   [[ "$out" == *"$gate"* ]] && ok_ "--dry-run reports: $gate" || bad "--dry-run reports: $gate"
 done
 [[ "$out" == *"11/11 Verify"* && "$out" == *"would run: scripts/post-provision-smoke-test.sh"* ]] \
@@ -63,7 +64,7 @@ done
 # --- a real run stops at the gates and lists them all
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" clinic 2>&1)" || rc=$?
-[[ $rc -eq 1 && "$out" == *"7 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
+[[ $rc -eq 1 && "$out" == *"8 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
   && ok_ "a real run stops before bootstrap and counts every failed gate" || bad "a real run stops before bootstrap and counts every failed gate (rc $rc)"
 
 # --- the ssh alias check: ssh -G answers for any name
@@ -84,7 +85,7 @@ out="$(cd "$repo" && bash "$here/scripts/server/setup.sh" signing 2>&1 </dev/nul
 
 # --- restore.sh: the SOPS recovery set is the only source
 rc=0
-out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --dry-run 192.0.2.20 2>&1)" || rc=$?
+out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --real --dry-run 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"needs ansible/inventory.yml"* ]] && ok_ "restore.sh refuses a repo with no recovery set" || bad "restore.sh refuses a repo with no recovery set (rc $rc): $out"
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --dry-run old-bundle.tar.gz.enc 192.0.2.20 2>&1)" || rc=$?
@@ -94,11 +95,11 @@ out="$(cd "$repo" && bash "$here/scripts/server/restore.sh" --list old-bundle.ta
 [[ $rc -ne 0 && "$out" == *"retired"* ]] && ok_ "restore.sh --list says the bundle is retired" || bad "restore.sh --list says the bundle is retired (rc $rc): $out"
 cp "$here/ansible/inventory/inventory.example.yml" "$repo/ansible/inventory.yml"
 : > "$work/age-key.txt"
-for args in "--dry-run --from-sops 192.0.2.20" "--dry-run 192.0.2.20"; do
+for args in "--real --dry-run --from-sops 192.0.2.20" "--real --dry-run 192.0.2.20"; do
   rc=0
   # shellcheck disable=SC2086  # the arguments are split on purpose
   out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" $args 2>&1)" || rc=$?
-  [[ "$out" == *"recovery set: SOPS"* && "$out" == *"would build ansible/hosts from ansible/inventory.yml"* && "$out" == *"2/10 Retarget"* ]] \
+  [[ "$out" == *"recovery set from SOPS"* && "$out" == *"would build ansible/hosts from ansible/inventory.yml"* && "$out" == *"2/11 Retarget"* ]] \
     && ok_ "restore.sh $args previews the SOPS recovery set" || bad "restore.sh $args previews the SOPS recovery set (rc $rc): $out"
 done
 
@@ -109,8 +110,8 @@ mv "$repo/ansible/hosts" "$work/hosts.saved"
 sed "s|ansible_ssh_private_key_file: .*|ansible_ssh_private_key_file: $work/id_deploy|" \
   "$here/ansible/inventory/inventory.example.yml" > "$repo/ansible/inventory.yml"
 rc=0
-out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run 192.0.2.20 2>&1)" || rc=$?
-[[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"10/10 Verify"* ]] \
+out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run 192.0.2.20 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"11/11 Verify"* ]] \
   && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
@@ -120,20 +121,20 @@ grep -v '^-G ' "$work/ssh.log" | grep -q -- "-i $work/id_deploy -o IdentitiesOnl
 if grep -v '^-G ' "$work/ssh.log" | grep -qv -- "-i $work/id_deploy"; then bad "every ssh call from restore.sh names the inventory key"; else ok_ "every ssh call from restore.sh names the inventory key"; fi
 
 rc=0
-out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
+out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$out" == *"would run bootstrap.yml as root with $work/id_root"*"installing deploy_user_public_key from the inventory for deploy"* ]] \
   && ok_ "--root-key bootstraps with the root key and keeps the inventory's deploy key" || bad "--root-key bootstraps with the root key (rc $rc): $out"
 sed -i.bak '/deploy_user_public_key:/d' "$repo/ansible/inventory.yml" && rm -f "$repo/ansible/inventory.yml.bak"
 rc=0
-out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
+out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$out" == *"installing $work/id_deploy.pub for deploy"* ]] \
   && ok_ "--root-key with no deploy_user_public_key installs the inventory key's public half" || bad "--root-key installs the inventory key's public half (rc $rc): $out"
 rc=0
-out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --dry-run --root-key "$work/missing" 192.0.2.20 2>&1)" || rc=$?
+out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/missing" 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"--root-key: no file"* ]] && ok_ "--root-key refuses a missing file" || bad "--root-key refuses a missing file (rc $rc): $out"
 # A SOPS server's /etc/restic comes from the first deploy, so restore.sh
 # checks for it only after ./deploy (the drill stopped at stage 6 before).
-awk '/run_box .\.\/deploy./ { d=NR } /test -f \/etc\/restic\/config.env/ { c=NR } END { exit !(d && c && c > d) }' "$here/scripts/server/restore.sh" \
+awk '/run_box .sudo -n vps-deploy./ { d=NR } /test -f \/etc\/restic\/config.env/ { c=NR } END { exit !(d && c && c > d) }' "$here/scripts/server/restore.sh" \
   && ok_ "restore.sh checks /etc/restic only after the first deploy" || bad "restore.sh checks /etc/restic only after the first deploy"
 mv "$work/hosts.saved" "$repo/ansible/hosts"
 rm -f "$repo/ansible/inventory.yml"
@@ -154,6 +155,28 @@ printf '{$DOMAIN}\tpublic\tx\n' > .generated/caddy/route-access.tsv
 GATE_FAILS=()
 check_dns localhost 192.0.2.1 "" >/dev/null 2>&1 || true
 [[ "${GATE_FAILS[*]:-}" == *"instead of 192.0.2.1"* ]] && ok_ "DNS answering with another address is refused" || bad "DNS answering with another address is refused"
+
+# --- provision.sh on a release-tree inventory: the release-tree order -------
+# The re-key and the deploy key come before the first site play, the first
+# deploy is sudo vps-deploy, and nothing clones /opt/deploy.
+: > "$work/id_admin"
+sed "s|ansible_ssh_private_key_file: .*|ansible_ssh_private_key_file: $work/id_admin|; s|myserver:|clinic:|" \
+  "$here/ansible/inventory/inventory.example.yml" > "$work/rt.yml"
+python3 -I "$here/scripts/server/inventory-to-ini.py" "$work/rt.yml" /dev/null "$repo/ansible/hosts" >/dev/null
+out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || true
+[[ "$out" == *"deploy_repo_url in the inventory is still the example"* ]] && ok_ "the example deploy_repo_url is refused" || bad "the example deploy_repo_url is refused"
+sed -i.bak 's|example-org/myserver|test-org/clinic|' "$repo/ansible/hosts" && rm -f "$repo/ansible/hosts.bak"
+rc=0
+out="$(cd "$repo" && SSH_LOG="$work/ssh-rt.log" bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
+[[ "$out" != *"deploy_release_tree=true"* && "$out" != *"deploy_repo_url in the inventory"* ]] && ok_ "a release-tree inventory passes the release-tree gate" || bad "a release-tree inventory passes the release-tree gate"
+awk '/4\/11 Encrypt the secrets/ { a=NR } /5\/11 Read-only deploy key/ { b=NR } /6\/11 Site hardening/ { c=NR } /8\/11 First deploy/ { d=NR }
+     END { exit !(a && b && c && d && a < b && b < c && c < d) }' <<< "$out" \
+  && ok_ "provision.sh re-keys and makes the deploy key before the first site play" || bad "provision.sh stage order: $out"
+grep -q "run_box 'sudo -n vps-deploy'" "$here/scripts/server/provision.sh" && ! grep -q 'git clone' "$here/scripts/server/provision.sh" \
+  && ok_ "provision.sh deploys with sudo vps-deploy and clones nothing" || bad "provision.sh deploys with sudo vps-deploy and clones nothing"
+[[ "$out" == *"would run: scripts/post-provision-smoke-test.sh admin@clinic"*"--identity $work/id_admin"* ]] \
+  && ok_ "provision.sh connects as the inventory's account with its key" || bad "provision.sh connects as admin with the inventory key: $out"
+if [[ ! -s "$work/ssh-rt.log" ]] || grep -v "^-G " "$work/ssh-rt.log" | grep -v "root@" | grep -qv -- "-i $work/id_admin"; then bad "every ssh call from provision.sh names the inventory key"; else ok_ "every ssh call from provision.sh names the inventory key"; fi
 
 if ((failures)); then
   echo "$failures check(s) failed"

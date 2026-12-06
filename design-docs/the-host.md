@@ -2,7 +2,7 @@
 title: The host
 summary: How the scaffold hardens the operating system, who can log in, how memory and processor time are shared on a small server, how the server raises the alarm, and how it is audited.
 weight: 4
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## What the scaffold protects
@@ -39,9 +39,10 @@ the admin account, with its own key, is for repair and incident response.
 In the restricted mode that the department servers use, the deploy account
 can run only the deploy wrapper and two narrow helpers, and it is not in the
 Docker group, so the account people use most often cannot act as root. The
-admin account keeps full rights and runs the site plays. A new server starts
-in the simpler mode, in which the deploy account can act as root, and moves
-to the restricted mode once the admin account is proven.
+admin account keeps full rights and runs the site plays. In the simpler
+mode the deploy account can act as root. A new server starts in whichever
+mode its inventory names, and every new server deploys from the release
+tree.
 
 auditd records the arguments of every command run on the server, and the
 records leave the server within the hour. For that reason no password or

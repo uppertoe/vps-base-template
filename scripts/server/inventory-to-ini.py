@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """inventory-to-ini.py — write a temporary INI ansible/hosts from the tracked inventory.
 
-Usage: inventory-to-ini.py INVENTORY_YML SECRETS_DOTENV OUT [--rebuild]
+Usage: inventory-to-ini.py INVENTORY_YML SECRETS_DOTENV OUT [--set NAME=VALUE]...
 
 restore.sh and the provisioning helpers read ansible/hosts as INI. A server
 whose inventory is tracked (ansible/inventory.yml, docs/05 "Where the
@@ -11,10 +11,11 @@ script merges both into OUT, mode 0600, with every variable on the host line
 so that it keeps host-variable precedence (a [servers:vars] group variable is
 outranked by the scaffold's playbook group_vars).
 
---rebuild sets what restore.sh needs to rebuild in the default access model
-(docs/09): deploy_restricted_mode and deploy_release_tree false, and
-ansible_user deploy. The tracked inventory itself is not changed, so the
-first site play after the rebuild (scripts/site-play.sh) restores them.
+--set NAME=VALUE overrides one variable in OUT only; the tracked inventory is
+not changed. restore.sh --real uses it to set vps_drill_box=false explicitly
+(docs/09). VALUE true or false becomes a boolean. A name that starts with
+ansible_ may not be overridden, so the connection always comes from the
+inventory.
 
 The output holds secrets: it is gitignored, and the caller removes it once the
 rebuild is done. Nothing is printed but the path and the counts.
@@ -38,8 +39,21 @@ def die(msg):
 
 
 def main(argv):
-    rebuild = "--rebuild" in argv
-    args = [a for a in argv if a != "--rebuild"]
+    if "--rebuild" in argv:
+        die("--rebuild is retired: restore.sh builds onto the release tree with the inventory as it stands (docs/09)")
+    overrides, args = {}, []
+    it = iter(argv)
+    for a in it:
+        if a == "--set":
+            pair = next(it, None)
+            if pair is None or "=" not in pair:
+                die("--set needs NAME=VALUE")
+            name, value = pair.split("=", 1)
+            if not NAME.match(name) or name.startswith("ansible_"):
+                die(f"--set: {name!r} may not be overridden")
+            overrides[name] = {"true": True, "false": False}.get(value, value)
+        else:
+            args.append(a)
     if len(args) != 3:
         die(__doc__.strip().splitlines()[2])
     inv_path, secrets_path, out_path = args
@@ -65,8 +79,7 @@ def main(argv):
         secrets[name] = value
     hostvars.update(secrets)
 
-    if rebuild:
-        hostvars.update(deploy_restricted_mode=False, deploy_release_tree=False, ansible_user="deploy")
+    hostvars.update(overrides)
 
     tokens = [host]
     for name, value in hostvars.items():
@@ -89,7 +102,7 @@ def main(argv):
         f.write("[servers]\n" + " ".join(tokens) + "\n")
     os.chmod(out_path, 0o600)
     print(f"inventory-to-ini: wrote {out_path} for {host} ({len(hostvars)} variables, "
-          f"{len(secrets)} from the secrets file{', rebuild settings' if rebuild else ''})")
+          f"{len(secrets)} from the secrets file{f', {len(overrides)} set for this run' if overrides else ''})")
 
 
 if __name__ == "__main__":

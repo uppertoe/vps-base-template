@@ -1,27 +1,43 @@
 #!/usr/bin/env bash
 # restore.sh — one-shot rebuild of a lost box from the recovery set + offsite
-# restic backups. Automates the docs/09 disaster-recovery drill end to end.
+# restic backups, or a rebuild drill on a spare box. Automates docs/09 end to
+# end, straight onto the release tree (docs/15): the box never holds a
+# checkout.
 #
 # Run from a FRESH clone of this server repo (git clone --recurse-submodules).
-# Follows the mandatory docs/09 order: provision -> place secrets -> install
-# restic -> deploy -> restore data. Resumable: re-run the same command after a
-# mid-way failure; completed stages skip.
+# Resumable: re-run the same command after a mid-way failure or a checkpoint;
+# completed stages skip.
+#
+# One of --drill or --real is required, and the run refuses to start without:
+#   --drill  a rebuild drill while production still serves. The re-key and the
+#            drill settings (vps_drill_box=true, which keeps the backup timers
+#            off and blocks container egress, the dead-man URL blanked with
+#            notify_deadman_accept_none=true, and deploy_branch) go in one
+#            signed commit on a new branch, drill/<date>, which this run
+#            pushes and the box deploys. main is never touched, so production
+#            keeps decrypting its own secrets.
+#   --real   the production rebuild: the old box is gone. The re-key and the
+#            new address are committed for main, and vps_drill_box=false is
+#            set explicitly. The run stops until that commit is on main.
 #
 # The recovery set is in the repo, in SOPS (docs/09, docs/13): the tracked
 # ansible/inventory.yml with secrets/host/ (or, on an older repo,
 # secrets/recovery.sops) and secrets/backup/ (restic). Needs sops and the
-# owner or recovery age key in SOPS_AGE_KEY_FILE. After the box is hardened,
-# the secrets are re-keyed to its new server key and that commit must reach
-# main before the deploy stage. The older encrypted recovery bundle is retired
-# (2026-12-06); every server keeps its recovery set in SOPS.
+# owner or recovery age key in SOPS_AGE_KEY_FILE, and commit signing
+# (bash scripts/setup.sh signing). A drill needs the tracked inventory.
 #
-# Prompt: the root password (bootstrap, stage 3; --ask-pass), unless the
-# provider gave a root key and --root-key names it.
+# The order (docs/15 §9): bootstrap as root; re-key, commit, and the commit
+# on the deployed branch; the read-only deploy key made on the box and
+# registered (a person, the second checkpoint); site-first-run.yml; the first
+# deploy (sudo vps-deploy); the data restore; the smoke test.
 #
-# Manual bookend: cut DNS over to the new IP (stage 9 prints the instruction).
+# Prompt: the root password (bootstrap; --ask-pass), unless the provider gave
+# a root key and --root-key names it.
+#
+# Manual bookend: for --real, cut DNS over to the new IP (stage 10 says so).
 #
 # Usage:
-#   scripts/restore.sh [--dry-run] [--force-data] [--root-key FILE] <new-ip>
+#   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE] <new-ip>
 #     --dry-run        print what would run; mutate nothing. Works on a fresh
 #                      clone: the preview reads ansible/inventory.yml without
 #                      decrypting anything
@@ -43,10 +59,13 @@ cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
 
 DRY_RUN=0 FORCE_DATA=0
-NEW_IP="" ROOT_KEY=""
+NEW_IP="" ROOT_KEY="" MODE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --drill|--real)
+      [[ -z "$MODE" || "$MODE" == "${1#--}" ]] || die "pass only one of --drill and --real"
+      MODE="${1#--}" ;;
     --dry-run) DRY_RUN=1 ;;
     --force-data) FORCE_DATA=1 ;;
     --from-sops) ;;
@@ -59,56 +78,149 @@ while [[ $# -gt 0 ]]; do
 done
 export DRY_RUN
 
+# A drill and a real rebuild differ in what they may change, so the operator
+# names one before anything runs.
+[[ -n "$MODE" ]] || die "restore.sh needs --drill or --real. Pass --drill to rebuild on a spare box while production still serves (main is not touched), or --real when the production server is gone and this box replaces it (scaffold/docs/09-recovery.md)."
 [[ "$NEW_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the argument must be the new box IP (got: '${NEW_IP:-}'); a recovery bundle is no longer read (scaffold/docs/09-recovery.md)"
 [[ -f secrets/recovery.sops || -f ansible/inventory.yml ]] || die "restore.sh needs ansible/inventory.yml (with secrets/host/) or secrets/recovery.sops in this repo"
+
+# The marker records the mode and the drill branch, so a re-run carries on
+# with the same ones and cannot switch between a drill and a real rebuild.
+MARKER=.restore-decrypted
+DRILL_BRANCH=""
+if [[ -f "$MARKER" ]]; then
+  prev_mode="$(sed -n 's/^mode=//p' "$MARKER" | head -1)"
+  [[ -z "$prev_mode" || "$prev_mode" == "$MODE" ]] \
+    || die "this clone is part way through a --$prev_mode run ($MARKER). Finish it with --$prev_mode, or start again from a fresh clone."
+  DRILL_BRANCH="$(sed -n 's/^branch=//p' "$MARKER" | head -1)"
+fi
+if [[ "$MODE" == drill && -z "$DRILL_BRANCH" ]]; then
+  DRILL_BRANCH="drill/$(date -u +%F)"
+fi
+[[ -z "$DRILL_BRANCH" || "$DRILL_BRANCH" =~ ^drill/[A-Za-z0-9._-]+$ ]] || die "unexpected drill branch '$DRILL_BRANCH' in $MARKER"
+
+# The drill settings, written into the tracked inventory on the drill branch.
+# vps_drill_box makes the site play write /etc/vps-scaffold/drill-box, which
+# keeps the backup timers off and blocks container egress for the life of the
+# box, whatever a later inventory says (docs/09).
+DRILL_SETTINGS=(
+  "deploy_branch=$DRILL_BRANCH"
+  vps_drill_box=true
+  backup_timers_enabled=false
+  docker_firewall_block_egress=true
+  notify_deadman_url=
+  notify_deadman_accept_none=true
+)
 
 PREVIEW_INVENTORY=""
 on_exit() {
   local rc=$?
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
-  [[ $rc -ne 0 ]] && printf '\n%sInterrupted at:%s %s — fix, then re-run the same command; completed stages skip.\n' \
-    "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+  if [[ $rc -eq 2 ]]; then
+    printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then re-run the same command; completed stages skip.\n' \
+      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+  elif [[ $rc -ne 0 ]]; then
+    printf '\n%sInterrupted at:%s %s — fix, then re-run the same command; completed stages skip.\n' \
+      "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
+  fi
   return 0
 }
 trap on_exit EXIT
 
-# --- 0/10 preflight --------------------------------------------------------
-stage "0/10 Preflight"
+# --- 0/11 preflight ---------------------------------------------------------
+stage "0/11 Preflight ($MODE)"
 require_repo_root
 require_cmd ansible-playbook ansible-galaxy ssh scp git python3 tar sops base64
 [[ -f "${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}" ]] \
   || die "no age key at ${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}; put the owner or recovery key there (or set SOPS_AGE_KEY_FILE)"
-ensure_galaxy
 if [[ -n "$ROOT_KEY" ]]; then
   ROOT_KEY="${ROOT_KEY/#\~/$HOME}"
   [[ -f "$ROOT_KEY" ]] || die "--root-key: no file at $ROOT_KEY"
 fi
-ok "recovery set: SOPS (secrets/)  ->  new box: $NEW_IP"
+if [[ "$MODE" == drill ]]; then
+  # The drill box reads its settings from the tracked inventory in its own
+  # release every night (vps-host-apply), so the drill needs one.
+  git ls-files --error-unmatch ansible/inventory.yml >/dev/null 2>&1 \
+    || die "a drill needs the tracked inventory, ansible/inventory.yml (docs/05, 'Where the inventory lives'), because the drill box reads its drill settings from it"
+  # Without the drill-box marker in the scaffold, vps_drill_box would do
+  # nothing and the drill box would back up to, and prune, production's
+  # restic repository.
+  grep -q 'vps_drill_box' "$SCRIPT_DIR/../../ansible/roles/common/tasks/main.yml" \
+    || die "this scaffold does not know vps_drill_box, so a drill box would run production's backup timers. Bump the scaffold to a commit with the drill-box marker (UPGRADING.md, 2026-12-06) first."
+  # A host variable in secrets/host/ outranks the inventory on the box, so a
+  # drill setting there would undo the drill. sops leaves the names of a
+  # dotenv file in the clear, so nothing is decrypted to check.
+  if [[ -f secrets/host/vars.env.sops ]]; then
+    for s in "${DRILL_SETTINGS[@]}"; do
+      ! grep -q "^${s%%=*}=" secrets/host/vars.env.sops \
+        || die "secrets/host/vars.env.sops sets ${s%%=*}, which a drill must override. Move it to ansible/inventory.yml (it is not a secret), commit that on main, and start again."
+    done
+  fi
+fi
+ensure_galaxy
+git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it"
+check_signing
+check_signer_allowed ansible/inventory.yml
+gates_report
+if [[ "$MODE" == drill ]]; then
+  ok "drill: recovery set from SOPS (secrets/)  ->  drill box $NEW_IP, deploying $DRILL_BRANCH"
+else
+  ok "real rebuild: recovery set from SOPS (secrets/)  ->  new box $NEW_IP, deploying main"
+fi
 
-# --- 1/10 the recovery set -------------------------------------------------
-stage "1/10 Recover the inventory and restic configuration"
-if [[ -f .restore-decrypted ]]; then
-  skip "recovery set already placed this rebuild (.restore-decrypted)"
+# --- 1/11 the recovery set ----------------------------------------------------
+stage "1/11 Recover the inventory and restic configuration"
+if [[ -f "$MARKER" ]]; then
+  skip "recovery set already placed this rebuild ($MARKER)"
+  if [[ "$MODE" == drill && "$DRY_RUN" != "1" && "$(git rev-parse --abbrev-ref HEAD)" != "$DRILL_BRANCH" ]]; then
+    git switch -q "$DRILL_BRANCH" || die "could not switch back to $DRILL_BRANCH"
+  fi
 elif [[ "$DRY_RUN" == "1" ]]; then
+  if [[ "$MODE" == drill ]]; then
+    info "[dry-run] would create the branch $DRILL_BRANCH from origin/main and write into ansible/inventory.yml: ansible_host=$NEW_IP ${DRILL_SETTINGS[*]}"
+  elif [[ -f ansible/inventory.yml ]]; then
+    info "[dry-run] would write ansible_host=$NEW_IP into ansible/inventory.yml"
+  fi
   if [[ -f ansible/inventory.yml ]]; then
-    info "[dry-run] would build ansible/hosts from ansible/inventory.yml and secrets/host/vars.env.sops (rebuild settings), and decrypt secrets/backup/*.sops into backup/"
+    info "[dry-run] would build ansible/hosts from ansible/inventory.yml and secrets/host/vars.env.sops, and decrypt secrets/backup/*.sops into backup/"
   else
     info "[dry-run] would decrypt secrets/recovery.sops into ansible/hosts and secrets/backup/*.sops into backup/"
   fi
 else
-  recovery_set_from_sops
-  : > .restore-decrypted
+  if [[ "$MODE" == drill ]]; then
+    { git diff --quiet && git diff --cached --quiet; } || die "this clone has uncommitted changes; a drill starts from a clean clone of main"
+    git fetch -q origin main || die "could not fetch main from origin"
+    if git rev-parse --verify --quiet "refs/heads/$DRILL_BRANCH" >/dev/null \
+       || git ls-remote --exit-code origin "refs/heads/$DRILL_BRANCH" >/dev/null 2>&1; then
+      die "the branch $DRILL_BRANCH already exists here or on origin. Delete it if it is left from an earlier drill (git push origin --delete $DRILL_BRANCH; git branch -D $DRILL_BRANCH), then start again."
+    fi
+    git switch -q -c "$DRILL_BRANCH" origin/main || die "could not create $DRILL_BRANCH"
+    python3 -I "$SCRIPT_DIR/inventory-set.py" ansible/inventory.yml "ansible_host=$NEW_IP" "${DRILL_SETTINGS[@]}" \
+      || die "could not write the drill settings into ansible/inventory.yml"
+    recovery_set_from_sops
+  else
+    if [[ -f ansible/inventory.yml ]]; then
+      python3 -I "$SCRIPT_DIR/inventory-set.py" ansible/inventory.yml "ansible_host=$NEW_IP" \
+        || die "could not write the new address into ansible/inventory.yml"
+    fi
+    recovery_set_from_sops --set vps_drill_box=false
+  fi
+  printf 'mode=%s\nbranch=%s\n' "$MODE" "$DRILL_BRANCH" > "$MARKER"
 fi
 
-# --- 2/10 point inventory at the new IP -----------------------------------
-stage "2/10 Retarget inventory + clear stale host key"
+# --- 2/11 point inventory at the new IP --------------------------------------
+stage "2/11 Retarget inventory + clear stale host key"
 # A dry run on a fresh clone has no ansible/hosts yet (stage 1 only says what
-# it would decrypt), so it previews from the tracked inventory with the
-# rebuild settings and no secrets. The preview file is removed on exit.
+# it would do), so it previews from the tracked inventory with this run's
+# settings and no secrets. The preview file is removed on exit.
 if [[ "$DRY_RUN" == "1" && ! -f ansible/hosts ]]; then
   if [[ -f ansible/inventory.yml ]]; then
     PREVIEW_INVENTORY="$(umask 077 && mktemp)"
-    python3 -I "$SCRIPT_DIR/inventory-to-ini.py" ansible/inventory.yml /dev/null "$PREVIEW_INVENTORY" --rebuild >/dev/null \
+    preview_set=(--set vps_drill_box=false)
+    if [[ "$MODE" == drill ]]; then
+      preview_set=(); for s in "${DRILL_SETTINGS[@]}"; do preview_set+=(--set "$s"); done
+    fi
+    python3 -I "$SCRIPT_DIR/inventory-to-ini.py" ansible/inventory.yml /dev/null "$PREVIEW_INVENTORY" "${preview_set[@]}" >/dev/null \
       || die "could not read ansible/inventory.yml for the preview"
     export INVENTORY_FILE="$PREVIEW_INVENTORY"
     info "[dry-run] previewing from ansible/inventory.yml (the secret variables in secrets/host/ are not decrypted)"
@@ -122,27 +234,26 @@ HOST_ALIAS="$(inv_host_alias)"
 [[ -n "$HOST_ALIAS" ]] || die "no host in the decrypted ansible/hosts"
 use_inventory_identity
 run inv_set_hostline ansible_host "$NEW_IP"
-run ssh-keygen -R "$NEW_IP"
-SSH_TARGET="$(inv_get ansible_user)@$NEW_IP"; [[ "$SSH_TARGET" == "@$NEW_IP" ]] && SSH_TARGET="deploy@$NEW_IP"
+# A laptop with no known_hosts yet has no stale key to clear.
+[[ ! -f "$HOME/.ssh/known_hosts" ]] || run ssh-keygen -R "$NEW_IP"
+problem="$(release_tree_problem)"
+if [[ -n "$problem" ]]; then
+  [[ "$DRY_RUN" == "1" ]] || die "$problem Correct ansible/hosts (and the tracked inventory) and re-run."
+  warn "$problem A real run stops here."
+fi
+if [[ "$MODE" == drill && "$DRY_RUN" != "1" ]]; then
+  { [[ "$(inv_value deploy_branch)" == "$DRILL_BRANCH" ]] && inv_true vps_drill_box; } \
+    || die "ansible/hosts does not carry the drill settings (deploy_branch=$DRILL_BRANCH, vps_drill_box=true); start again from a fresh clone"
+fi
+SSH_TARGET="$(connect_user)@$NEW_IP"
 export SSH_TARGET
-# The rebuild below clones /opt/deploy as the connecting account and runs
-# ./deploy from its home, which is the default access model with a checkout
-# (docs/09). A restricted-mode or release-tree inventory would make it clone
-# as admin into a directory the deploy account owns, so stop here and say what
-# to change; the settings go back once the box serves.
-for flag in deploy_restricted_mode deploy_release_tree; do
-  case "$(inv_get "$flag" | tr '[:upper:]' '[:lower:]')" in
-    true|yes|1)
-      die "ansible/hosts sets $flag. restore.sh rebuilds in the default access model with a checkout at /opt/deploy: set deploy_restricted_mode and deploy_release_tree to false and ansible_user=deploy for the rebuild, then restore them and run site-quick.yml as admin once the box serves (scaffold/docs/09-recovery.md)." ;;
-  esac
-done
-[[ "$SSH_TARGET" == "deploy@$NEW_IP" ]] || die "ansible_user is '${SSH_TARGET%@*}'; restore.sh clones /opt/deploy and runs ./deploy as the deploy account, so set ansible_user=deploy for the rebuild (scaffold/docs/09-recovery.md)."
-ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY})"
+DEPLOY_URL="$(inv_value deploy_repo_url)"
+ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY}), deploying $DEPLOY_URL"
 
-# --- 3/10 bootstrap (prompt #2) -------------------------------------------
-stage "3/10 Bootstrap the fresh box"
+# --- 3/11 bootstrap (the prompt) ---------------------------------------------
+stage "3/11 Bootstrap the fresh box"
 if deploy_reachable; then
-  skip "connect user reachable with sudo — bootstrap already done"
+  skip "$(connect_user) reachable with sudo — bootstrap already done"
 elif [[ -n "$ROOT_KEY" ]]; then
   # The root key replaces the inventory's key for this play only. The deploy
   # account must still get the deploy key: the inventory's
@@ -175,82 +286,114 @@ else
   ans scaffold/ansible/bootstrap.yml --ask-pass
 fi
 
-# --- 4/10 site hardening ---------------------------------------------------
-stage "4/10 Site hardening (full first-run)"
-if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would run site-first-run.yml"
-elif remote_test 'sudo test -f /var/lib/aide/aide.db'; then
-  skip "AIDE DB present — hardening already applied"
-else
-  ans scaffold/ansible/site-first-run.yml
-fi
-
-# --- 5/10 /opt/deploy clone + secrets --------------------------------------
-stage "5/10 /opt/deploy clone + secrets"
-if remote_test 'test -d /opt/deploy/.git'; then
-  skip "/opt/deploy already a clone"
-else
-  origin="$(git remote get-url origin 2>/dev/null || true)"
-  if [[ -z "$origin" && "$DRY_RUN" == "1" ]]; then
-    info "[dry-run] would clone the origin remote into /opt/deploy, once this clone has one"
-  else
-    [[ -n "$origin" ]] || die "no git 'origin' remote — cannot clone /opt/deploy"
-    clone_url="$(github_ssh_url "$origin")"
-    ensure_deploy_key "$clone_url"
-    run_box "git clone --recurse-submodules $clone_url /opt/deploy"
-  fi
-fi
-# The box renders its own env files from secrets/ at deploy, once they are
-# encrypted to its new server key; that commit has to be on main first.
+# --- 4/11 re-key, commit, and the commit on the deployed branch --------------
+# The box renders its own env files from secrets/ at every deploy, with its
+# own key, and deploys nothing but the signed tip of its branch. So the
+# re-key, with the new address (and for a drill the drill settings) in the
+# same commit, must be on that branch before the first deploy.
+stage "4/11 Re-key the secrets to the new box and commit"
+# shellcheck disable=SC2034  # read by rekey_secrets_to_box in lib/orchestrate.sh
+REKEY_EXTRA_PATHS=()
+# shellcheck disable=SC2034
+git ls-files --error-unmatch ansible/inventory.yml >/dev/null 2>&1 && REKEY_EXTRA_PATHS=(ansible/inventory.yml)
 if [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would re-key secrets/ to the new server key, commit, and wait for that commit on main"
+  if [[ "$MODE" == drill ]]; then
+    info "[dry-run] would re-key secrets/ to the drill box's key, commit it with the drill settings on $DRILL_BRANCH, and push only that branch"
+  else
+    info "[dry-run] would re-key secrets/ to the new server key, commit it with the new address, and wait for that commit on main"
+  fi
+elif [[ "$MODE" == drill ]]; then
+  [[ "$(git rev-parse --abbrev-ref HEAD)" == "$DRILL_BRANCH" ]] || die "this clone is not on $DRILL_BRANCH"
+  # shellcheck disable=SC2034  # read by rekey_secrets_to_box
+  REKEY_COMMIT_MESSAGE="drill: re-key the secrets to the drill box and set the drill settings ($HOST_ALIAS at $NEW_IP)"
+  rekey_secrets_to_box
+  # Only the drill branch is pushed, and never with force.
+  if ! secrets_on_branch "$SERVER_AGE_PUB" "$DRILL_BRANCH" \
+     || [[ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$DRILL_BRANCH" 2>/dev/null)" ]]; then
+    git push -q origin "HEAD:refs/heads/$DRILL_BRANCH" || die "could not push $DRILL_BRANCH to origin"
+    secrets_on_branch "$SERVER_AGE_PUB" "$DRILL_BRANCH" || die "origin/$DRILL_BRANCH does not carry the re-key after the push"
+  fi
+  ok "the signed re-key and drill settings are on origin/$DRILL_BRANCH; main is unchanged"
 else
+  # shellcheck disable=SC2034  # read by rekey_secrets_to_box
+  REKEY_COMMIT_MESSAGE="secrets: re-key to the rebuilt server and record its address ($HOST_ALIAS at $NEW_IP)"
   rekey_secrets_to_box
   if ! secrets_on_main "$SERVER_AGE_PUB"; then
-    warn "the re-key commit is not on main yet. Push it (a PR if main is protected), merge, then re-run this same command; the stages so far skip."
-    warn "  git push origin HEAD:restore/rekey-$NEW_IP"
+    printf '\n%sCHECKPOINT (a person):%s push the signed re-key commit to main.\n' "$_C_YELLOW" "$_C_RESET"
+    info "  git push origin HEAD:main        (or open a pull request if main is protected, and merge it)"
+    info "The old server is gone, so replacing its key on main is correct. Then re-run the same command."
     exit 2
   fi
   ok "the re-key commit is on main; the deploy stage can render on the box"
 fi
 
-# --- 6/10 backups (restic) -------------------------------------------------
+# --- 5/11 the read-only deploy key (checkpoint) --------------------------------
+# The first site play copies the key to /etc/vps-scaffold/deploy-key, so it
+# is made before that play (docs/15 §9).
+stage "5/11 Read-only deploy key"
+if remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
+  skip "root's deploy key is in place"
+elif [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
+else
+  ensure_deploy_key "$DEPLOY_URL"
+fi
+
+# --- 6/11 site hardening -------------------------------------------------------
+stage "6/11 Site hardening (full first-run, release tree)"
+if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+  info "[dry-run] would run site-first-run.yml"
+elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
+  skip "AIDE DB present — hardening already applied"
+else
+  ans scaffold/ansible/site-first-run.yml
+fi
+
+# --- 7/11 backups (restic) -------------------------------------------------------
 # On a SOPS server the backup role installs restic, the scripts and the
 # timers, but not /etc/restic: the first deploy renders it from
 # secrets/backup/ with the box's own key (docs/13). So the configuration is
-# checked after the deploy, not here.
-stage "6/10 Install restic and the backup units"
+# checked after the deploy, not here. On a drill box the timers stay off.
+stage "7/11 Install restic and the backup units"
 ans ansible/backup.yml
 
-# --- 7/10 deploy the stack (Postgres must be up before data restore) -------
-stage "7/10 Deploy the stack (./deploy)"
-run_box './deploy'
+# --- 8/11 the first deploy (Postgres must be up before the data restore) -------
+stage "8/11 First deploy from the release tree (sudo vps-deploy)"
+run_box 'sudo -n vps-deploy'
 if [[ "$DRY_RUN" != "1" ]]; then
-  remote_test 'sudo test -f /etc/restic/config.env' \
-    || die "/etc/restic/config.env is missing after the deploy, so there is nothing to restore from. The deploy renders it from secrets/backup/config.env.sops; check that the file exists on main and that the deploy rendered the secrets."
+  remote_test 'sudo -n test -f /etc/restic/config.env' \
+    || die "/etc/restic/config.env is missing after the deploy, so there is nothing to restore from. The deploy renders it from secrets/backup/config.env.sops; check that the file exists on the deployed branch and that the deploy rendered the secrets."
   ok "restic configuration in place"
 fi
 
-# --- 8/10 restore data from restic (disaster mode) -------------------------
-stage "8/10 Restore data from backups"
-if [[ "$FORCE_DATA" != "1" ]] && remote_test 'test -f /opt/deploy/.restore-data-done'; then
+# --- 9/11 restore data from restic (disaster mode) -------------------------------
+# The record of the restore lives in root's state, never in the release,
+# which never changes after its export.
+stage "9/11 Restore data from backups"
+if [[ "$FORCE_DATA" != "1" ]] && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
   skip "data already restored this rebuild (--force-data to repeat)"
 elif [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"
 else
   info "restoring all services from the latest snapshots..."
-  run_box 'sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh && touch /opt/deploy/.restore-data-done'
+  run_box 'sudo -n env RESTORE_NO_CONFIRM=true /opt/backup/restore.sh && sudo -n touch /var/lib/vps-deploy/restore-data-done'
   ok "data restored"
 fi
 
-# --- 9/10 DNS cutover (manual bookend) ------------------------------------
-stage "9/10 DNS cutover (manual)"
-info "Point DNS at $NEW_IP (lower TTLs ahead of time for a faster switch):"
-info "  - the apex + app subdomains -> $NEW_IP"
-info "Then confirm the dead-man's switch + ntfy alerts reference the NEW host."
+# --- 10/11 DNS cutover (manual bookend) ------------------------------------------
+if [[ "$MODE" == drill ]]; then
+  stage "10/11 No DNS change (drill)"
+  info "Leave DNS on production. Check the drill box by its address, for example:"
+  info "  curl -sk --resolve <site host>:443:$NEW_IP https://<site host>/"
+else
+  stage "10/11 DNS cutover (manual)"
+  info "Point DNS at $NEW_IP (lower TTLs ahead of time for a faster switch):"
+  info "  - the apex + app subdomains -> $NEW_IP"
+  info "Then confirm the dead-man's switch + ntfy alerts reference the NEW host."
+fi
 
-# --- 10/10 verify ----------------------------------------------------------
-stage "10/10 Verify (smoke --strict)"
+# --- 11/11 verify ------------------------------------------------------------------
+stage "11/11 Verify (smoke --strict)"
 if [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run: scripts/post-provision-smoke-test.sh $SSH_TARGET --require-backup --strict${SSH_IDENTITY:+ --identity $SSH_IDENTITY}"
 else
@@ -259,4 +402,15 @@ else
 fi
 
 stage "Done"
-ok "Rebuild complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."
+if [[ "$MODE" == drill ]]; then
+  ok "Drill complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."
+  info "When you have finished with the drill box, destroy it at the provider, then remove the drill branch and this run's files:"
+  info "  git push origin --delete $DRILL_BRANCH"
+  info "  git switch main && git branch -D $DRILL_BRANCH"
+  info "  rm -rf ansible/hosts backup/config.env backup/services $MARKER"
+  info "Remove the drill box's deploy key from the repository's Settings, Deploy keys."
+else
+  ok "Rebuild complete. Record the time-to-serving in scaffold/docs/09-recovery.md (RTO log)."
+  info "Delete ansible/hosts, backup/config.env, backup/services and $MARKER once the box serves,"
+  info "and remove the old server's deploy key from the repository's Settings, Deploy keys."
+fi

@@ -307,6 +307,26 @@
         path: /etc/vps-scaffold/deploy-key
       register: release_key
 
+    # On a new box the deploy key does not exist at bootstrap, because the
+    # deploy account is created by that same play. provision.sh and
+    # restore.sh make the key after bootstrap and before the first site play
+    # (docs/15 §9), so only bootstrap may go on without it.
+    - name: Check for the deploy key the release tree copies
+      ansible.builtin.stat:
+        path: "{{ deploy_release_key_source }}"
+      register: release_key_source
+      when: not release_key.stat.exists
+
+    - name: Refuse a release tree with no deploy key
+      ansible.builtin.assert:
+        that: release_key.stat.exists or release_key_source.stat.exists or (deploy_bootstrap_play | default(false) | bool)
+        fail_msg: >-
+          The release tree needs the read-only deploy key at
+          {{ deploy_release_key_source }} (or already at
+          /etc/vps-scaffold/deploy-key) before the site play. Make it on the
+          box and register it on GitHub as a read-only deploy key
+          (docs/03-provisioning-a-server.md, Step 8), then re-run the play.
+
     - name: Copy the read-only deploy key to root's configuration
       ansible.builtin.copy:
         src: "{{ deploy_release_key_source }}"
@@ -315,7 +335,9 @@
         owner: root
         group: root
         mode: "0600"
-      when: not release_key.stat.exists
+      when:
+        - not release_key.stat.exists
+        - release_key_source.stat.exists | default(false)
 
     - name: Read the server repo URL from the existing checkout  # noqa: command-instead-of-module
       ansible.builtin.command:

@@ -1,0 +1,50 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Read the ssh unit states
+      ansible.builtin.command: systemctl is-enabled ssh.socket
+      register: socket_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: Read whether ssh.service is active
+      ansible.builtin.command: systemctl is-active ssh.service
+      register: service_active
+      changed_when: false
+      failed_when: false
+
+    - name: List the listening TCP sockets
+      ansible.builtin.command: ss -Hltnp
+      register: listening
+      changed_when: false
+
+    - name: Read the SSH banner on port 22
+      ansible.builtin.shell: timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22; head -c 7 <&3'
+      register: banner
+      changed_when: false
+
+    - name: Assert sshd is a plain service that answers on port 22
+      ansible.builtin.assert:
+        that:
+          - socket_enabled.stdout == 'masked'
+          - service_active.stdout == 'active'
+          - listening.stdout is search(':22\s.*sshd')
+          - banner.stdout == 'SSH-2.0'
+        fail_msg: >-
+          ssh.socket={{ socket_enabled.stdout }} ssh.service={{ service_active.stdout }}
+          banner={{ banner.stdout }} listening={{ listening.stdout_lines }}
+
+    # Every running server is in this state, and the nightly host apply runs
+    # the role there: the switch must skip.
+    - name: Run the socket-activation switch again on the masked socket
+      ansible.builtin.include_role:
+        name: ssh-hardening
+        tasks_from: socket-activation.yml
+
+    - name: Assert the switch skipped
+      ansible.builtin.assert:
+        that: ssh_socket_switch is skipped
+        fail_msg: the switch ran on a masked ssh.socket

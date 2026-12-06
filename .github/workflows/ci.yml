@@ -255,6 +255,33 @@ jobs:
       - name: Run Molecule backup scenario
         run: molecule test -s backup
 
+  molecule-ssh-socket:
+    name: Molecule SSH Socket
+    runs-on: ubuntu-latest
+    env:
+      ANSIBLE_HOME: /tmp/ansible
+      XDG_CACHE_HOME: /tmp/.cache
+      ANSIBLE_LOCAL_TEMP: /tmp/ansible/tmp
+      ANSIBLE_REMOTE_TEMP: /tmp/ansible/tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ansible-core==2.22.0
+          python -m pip install -r requirements.txt
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Run Molecule ssh-socket scenario
+        run: molecule test -s ssh-socket
+
   backup-integration:
     name: Backup Integration
     runs-on: ubuntu-latest

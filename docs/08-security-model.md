@@ -23,7 +23,7 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
 
 | Layer | Governing benchmark | Enforced by | Verified by |
 |-------|--------------------|-------------|-------------|
-| **Host OS** | CIS Ubuntu 24.04 LTS **Level 1 – Server** (v1.0.0) | `os-hardening`, `ssh-hardening`, `baseline-hardening`, `common`, `firewall` roles (devsec.hardening + custom) | `audit-openscap.yml` (OpenSCAP + SSG + tailoring) |
+| **Host OS** | CIS Ubuntu 24.04 LTS **Level 2 – Server** (v1.0.0), tailored for a Docker host | `os-hardening`, `ssh-hardening`, `baseline-hardening`, `common`, `firewall` roles (devsec.hardening + custom) | `audit-openscap.yml` (OpenSCAP + SSG + tailoring) |
 | **Host (2nd opinion)** | Lynis hardening index (not a benchmark — a drift signal) | same roles | `audit-lynis.yml` |
 | **Docker daemon / host** | CIS Docker Benchmark **§1–4** | `docker` + `firewall` + `baseline-hardening` roles | `audit-docker.yml` (docker-bench-security) |
 | **Containers (runtime)** | CIS Docker Benchmark **§5** | per-service compose declarations (`caddy.base.yml`, `apps/*/docker-compose.yml`) | `audit-compose.yml` on the host; the server repo's compose smoke test runs the same checker over the declared compose config and again on the containers it starts; KICS lints the scaffold's own compose files in `compliance-audits.yml` |
@@ -35,16 +35,17 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
   auditor-recognised, SCAP/XCCDF CIS report for free. **Note:** Ubuntu's
   `ssg-debderived` package ships datastreams only up to `ubuntu2204`, so the audit
   uses one pinned **upstream** ComplianceAsCode release for 24.04 (0.1.83, checked
-  by SHA-256 before use; `openscap_ssg_version` in `audit-openscap.yml`). SSG currently ships the CIS Ubuntu 24.04
-  **v1.0.0** profiles; the CIS catalogue itself has since moved to v2.0.0. Our
-  reports therefore measure against **v1.0.0** — defensible, but state it in any
-  audit record.
+  by SHA-256 before use; `ansible/cis/content.yml`). That release implements
+  CIS Ubuntu 24.04 **v1.0.0**, and CIS published **v2.0.0** in June 2026, so
+  the OpenSCAP report measures against v1.0.0. State the version in any audit
+  record. CI fails when the level or version stated in the table above differs
+  from the profile the scans use (`scripts/cis/rule-map.py check`).
 - **Lynis** is actively maintained and useful as a *drift detector / second
   opinion* — not a KPI. A high hardening index means "follows common best
   practice", not "is secure"; it does not test the app surface. Read it
   qualitatively; do not over-harden to chase the number.
 - **docker-bench-security** still targets **CIS Docker Benchmark v1.6.0** (current
-  is v1.8.0) and only inspects the **daemon/host**. We keep it for §1–4 and accept
+  is v1.9.0, September 2026) and only inspects the **daemon/host**. We keep it for §1–4 and accept
   the version lag, but it does **not** verify per-container controls — which is why
   `audit-compose.yml` exists.
 - **devsec.hardening** is our *enforcement* baseline, an independent opinionated
@@ -110,9 +111,9 @@ Docker's overlay2 storage driver needs the overlay module, and published contain
 
 Rules: `kernel_module_overlayfs_disabled` (Level 2 only), `sysctl_net_ipv4_ip_forward`.
 
-#### Passwordless sudo for the deploy path
+#### Passwordless sudo for deploy and admin
 
-In restricted mode (docs/05) the deploy account may run only the root-owned deploy wrapper through sudo without a password, and the app-manage helper where app-manage verbs are configured; and the admin account uses sudo for site plays and break-glass work. Both sign in with keys only, there is one operator, and auditd records every sudo call and change to the sudoers files.
+The benchmark asks sudo for a password every time. Two accounts use sudo without one, and the owner accepted both on 2026-12-06. In restricted mode (docs/05) the deploy account may run only the root-owned deploy wrapper, and the app-manage helper where app-manage verbs are configured. The admin account has full passwordless sudo for site plays and break-glass work. Both accounts sign in over SSH with keys only, and restricted mode is in force on every production server. auditd records every sudo call and every change to the sudoers files, log export copies the journal and the audit log to an Object-Locked bucket off the server, and there is a single operator.
 
 Rules: `sudo_require_authentication` (Level 2 only).
 
@@ -124,9 +125,9 @@ Rules: `partition_for_home` (Level 2 only), `partition_for_var` (Level 2 only), 
 
 #### The firewall is UFW
 
-The firewall is UFW, which writes its rules through nftables, with Docker-aware filtering in the DOCKER-USER chain. The benchmark offers UFW, nftables or iptables as alternatives; these rules belong to the stand-alone nftables path, and "remove UFW" would remove the firewall the server uses.
+The firewall is UFW, with Docker-aware filtering in the DOCKER-USER chain. CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall (4.1), and the tailoring tells ComplianceAsCode so (`var_network_filtering_service`, `ansible/cis/tailoring-values.tsv`). UFW writes its rules through iptables-nft, so the kernel holds `ip filter` tables rather than the `inet` table, loopback rules and `/etc/nftables.conf` that these v1.0.0 rules look for. They describe a stand-alone nftables firewall, which the server does not run, and `nftables.service` is masked so that no second ruleset can load beside UFW's.
 
-Rules: `nftables_rules_permanent`, `package_ufw_removed`, `service_nftables_enabled`.
+Rules: `nftables_rules_permanent`, `set_nftables_loopback_traffic`, `set_nftables_table`.
 
 <!-- cis-exceptions:end -->
 
@@ -136,25 +137,37 @@ Rules: `nftables_rules_permanent`, `package_ufw_removed`, `service_nftables_enab
 > `mount_option_var_tmp_*` rules; the full CIS L2 audit ruleset is loaded and
 > locked (`-e 2`); and AIDE is installed, initialised and checked daily.
 
-### Scanner `error` results (adjudicated, kept selected)
+### Scanner `error` results
 
-Rules the OpenSCAP probes cannot *evaluate* in this environment — they report
-`error`, not `fail`. Kept selected so a future content fix starts scoring them
-automatically; adjudicated here so an `error` count in the report is a known
-quantity, not an open question. Verified live on the staging host 2026-07-05
-(9 errors, all accounted for):
+No rule reports `error` since 2026-12-06. Until then eleven did, and this
+register put the cause down to UFW and the filesystem sweeps. Both claims were
+wrong. Every one of the eleven is a ComplianceAsCode SCE rule, a shell script
+inside the datastream. oscap unpacks those scripts into `/tmp/oscap.XXXXXX`
+(the path is compiled in) without the execute bit, `/tmp` is mounted noexec on
+these servers, and oscap then hands each script to a helper named
+`oscap-run-sce-script`, which Ubuntu's `openscap-scanner` package does not
+ship. The scaffold now installs a small helper of its own
+(`ansible/files/openscap/oscap-run-sce-script`), used by `audit-openscap.yml`
+and the weekly scan, which runs only a script inside a root-only directory
+that oscap made.
 
-| SSG rule(s) | Why the probe errors | The control itself |
-|-------------|----------------------|--------------------|
-| `check_ufw_active`, `set_ufw_default_rule`, `set_ufw_loopback_traffic`, `ufw_rules_for_open_ports`, `set_nftables_loopback_traffic`, `set_nftables_table` | The SSG firewall OVAL probes error against a UFW-over-nftables stack rather than evaluating it (the same mismatch as in [The firewall is UFW](#the-firewall-is-ufw)). | **Met and evidenced**: UFW active, default deny in/out, loopback and per-port rules — captured as `firewall.txt` (`ufw status verbose` + `iptables -S`) in every evidence bundle. |
-| `file_permissions_unauthorized_world_writable`, `file_permissions_ungroupowned`, `no_files_unowned_by_user` | Whole-filesystem OVAL sweeps that abort in scan context (traversal of container overlay mounts and virtual filesystems). | **Met by construction and spot-checked**: nightly AIDE sweep covers the real filesystem; `find / -xdev` spot-checks in the CI rule-level reviews found no unowned/world-writable files outside documented tmpfs paths. |
-| `audit_rules_privileged_commands` | The OVAL walks the whole filesystem for setuid and setgid binaries and errors on Docker's overlay layers. | **Met**: `privileged.rules` audits every setuid and setgid binary on the host; the loaded rule count is checked by the live-state checks. |
+Once evaluated, the eleven gave these results on a fresh Lima build
+(2026-12-06):
+
+| SSG rule(s) | Result | Notes |
+|-------------|--------|-------|
+| `check_ufw_active`, `set_ufw_default_rule`, `set_ufw_loopback_traffic`, `set_nftables_base_chain` | pass | |
+| `ufw_rules_for_open_ports` | pass on a server | The check lists every port listening off loopback and looks for each in `ufw status`. On the Lima VM it fails, because Lima turns on mDNS in systemd-resolved (5353) and the VM takes its address by DHCP (68); `expected-lima.tsv` records both. A server whose provider assigns its address by DHCP will show port 68 here too. |
+| `set_nftables_table`, `set_nftables_loopback_traffic` | excepted | They check a stand-alone nftables firewall: [The firewall is UFW](#the-firewall-is-ufw). |
+| `file_permissions_unauthorized_world_writable`, `file_permissions_ungroupowned` | pass | |
+| `no_files_unowned_by_user` | pass | The first evaluated scan failed on files `make cis-scan` itself had unpacked with the laptop's uid; the scan now unpacks them as root. |
+| `audit_rules_privileged_commands` | pass | The first evaluated scan found two setgid binaries with no audit rule, `dotlockfile` and `utempter` (whose path differs off x86). baseline-hardening now adds a rule for every setuid and setgid binary the host has beyond `privileged.rules`. |
 
 | Finding | Why accepted |
 |---------|--------------|
 | Ports 80/443 open; bound to all interfaces (UFW + KICS) | A public reverse proxy must listen publicly. (Docker Bench 5.8, KICS privileged-ports / host-interface.) |
 | `net.ipv4.ip_forward=1` | Docker requires IP forwarding. |
-| UFW kept instead of nftables | The scaffold uses UFW + Docker-aware `DOCKER-USER` filtering deliberately. |
+| UFW kept instead of nftables | The scaffold uses UFW with Docker-aware `DOCKER-USER` filtering, and CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall path (4.1). The owner confirmed UFW on 2026-12-06. |
 | `deploy` user in the `docker` group (Docker Bench 1.1.2), default mode only | One half of a single accepted risk: **in default mode, `deploy` is root-equivalent** (docker group here + passwordless sudo, see the L2 `sudo_require_authentication` row — same risk, one entry in spirit). Compensating: key-only SSH, single operator, auditd on sudo/docker paths, quarterly access review. **Closed on both production servers:** `deploy_restricted_mode` (docs/05) removes both grants and is in force on RCH and MCH; the exception applies only to a server still in default mode, and is to be closed before any second operator is added there. |
 | Caddy keeps `cap_add: NET_BIND_SERVICE` | Single retained capability so Caddy binds 80/443 as a non-root user. It still `cap_drop: ALL` first. |
 | ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines (582 in two hours on a live host, all background internet noise) were the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
@@ -203,12 +216,20 @@ already has several hosts, and SOPS covers them from one owner key.
 | Item | Status |
 |------|--------|
 | CIS Ubuntu 24.04: measured against **v1.0.0** (SSG profiles); CIS catalogue at **v2.0.0** (Jun 2026) | Adopt when ComplianceAsCode ships v2.0.0-aligned profiles; regenerate the tailoring file per the procedure below and re-verify the register. |
-| CIS Docker: docker-bench trails catalogue **v1.8.0** (2025) | Adopt when docker-bench-security updates; §5 checks are asserted independently by `audit-compose.yml`. |
+| CIS Docker: docker-bench trails catalogue **v1.9.0** (September 2026) | Adopt when docker-bench-security updates; §5 checks are asserted independently by `audit-compose.yml`. |
 
 ### Register verification log
 
 Claims in this register are tied to scans, not intent — record verification
 events here:
+
+- **2026-12-06** — A fresh Lima build (`make cis-scan`, aarch64) showed that
+  the eleven `error` results came from oscap's missing SCE helper, not from
+  UFW or the sweeps; with the helper installed every rule evaluates (the
+  scanner section above). The same day the summary table was corrected from
+  Level 1 to Level 2, the egress section from "cannot make arbitrary outbound
+  connections" to a port-only limit, and the unattended-updates section to
+  include the nightly host apply.
 
 - **2026-07-02** — full register exercised by the real-VM compliance CI run
   (branch dispatch, then main). Notable: the `/var/tmp` tmpfs "satisfied"
@@ -258,14 +279,20 @@ Two network assertions ride along with the §5 checks:
 
 ## Container egress policy
 
-Host firewall policy is default-deny outbound with a port allowlist, and
-**containers are held to the same allowlist**: the Docker-aware `DOCKER-USER`
-chain permits intra-network traffic (Caddy ↔ app), then container-originated
-traffic only to the allowlisted outbound ports (22, 53, 80, 443, 587, NTP by
-default — `docker_firewall_allowed_outbound_*_ports`), and drops the rest. A
-compromised container cannot make arbitrary outbound connections; exfiltration
-and C2 are constrained to the same short port list as the host. Widening the
-list for a specific app is an inventory-level, reviewable change.
+The host's outbound policy is default-deny with a port allowlist, and
+containers are held to a port allowlist too. The Docker-aware `DOCKER-USER`
+chain allows traffic between containers on one bridge (Caddy and its app) and
+replies to connections made to them. Traffic a container starts may go only to
+the allowlisted destination ports (TCP 53, 80, 443 and 587, and UDP 53 and
+123, by default: `docker_firewall_allowed_outbound_*_ports`), and the rest is
+dropped. Container SSH is not allowed out, although the host's is.
+
+The allowlist limits ports, not destinations. A compromised container can
+still reach any address on 443, so the rule stops odd-port tunnels and direct
+SMTP to arbitrary servers, but it does not stop exfiltration or command and
+control over HTTPS. Widening the list for one app is a reviewable change to
+the inventory. A drill box blocks container egress altogether
+(`docker_firewall_block_egress`, docs/09).
 
 ## Unattended updates (change-management position)
 
@@ -275,10 +302,16 @@ Two sanctioned unattended-change channels exist, both modelled on the
 via Renovate automerge + the `auto-deploy` timer — every change is proposed
 by a bot, validated by repo CI (compose smoke, image-pin enforcement,
 container security scans), merged only on green, applied at a scheduled
-window, announced via ntfy, and reversible via git. The Ansible/OS-config
-layer is deliberately excluded from unattended application: those changes
-carry UPGRADING.md operator actions and land only when an operator runs the
-site play (the `scaffold-drift` timer alerts when any are pending).
+window, announced via ntfy, and reversible via git.
+
+The host layer (the Ansible roles) has a third channel. Since December 2026
+each server applies a deployed scaffold's host changes itself, in the nightly
+window, through `vps-host-apply` (docs/12). It waits for a person instead
+whenever an `UPGRADING.md` entry in the range says `Auto-apply: no`, and
+whenever a changed file is on `ansible/host-apply-needs-person.tsv`, which
+lists the SSH, PAM, sudoers, account, Docker daemon and firewall settings. A
+change that could lock everyone out therefore lands only when an operator runs
+the site play with a second session open.
 
 ## How to read a result
 

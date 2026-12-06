@@ -9,6 +9,7 @@
   Each profile extends the CIS Ubuntu 24.04 v1.0.0 profile of the same level
   and deselects the rules the scaffold accepts as exceptions. The reason for
   each group is in the docs/08-security-model.md section named beside it.
+  The values it sets, and why, are in ansible/cis/tailoring-values.tsv.
 -->
 <xccdf-1.2:Tailoring xmlns:xccdf-1.2="http://checklists.nist.gov/xccdf/1.2" id="xccdf_auto_tailoring_default">
 	<xccdf-1.2:benchmark href="ssg-ubuntu2404-ds.xml"/>
@@ -22,8 +23,10 @@
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_sysctl_net_ipv4_ip_forward" selected="false"/>
 		<!-- The firewall is UFW: docs/08-security-model.md#the-firewall-is-ufw -->
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_nftables_rules_permanent" selected="false"/>
-		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_package_ufw_removed" selected="false"/>
-		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_service_nftables_enabled" selected="false"/>
+		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_set_nftables_loopback_traffic" selected="false"/>
+		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_set_nftables_table" selected="false"/>
+		<!-- Profile values set for these servers: ansible/cis/tailoring-values.tsv -->
+		<xccdf-1.2:refine-value idref="xccdf_org.ssgproject.content_value_var_network_filtering_service" selector="ufw"/>
 	</xccdf-1.2:Profile>
 	<xccdf-1.2:Profile id="xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps" extends="xccdf_org.ssgproject.content_profile_cis_level2_server">
 		<xccdf-1.2:title override="true">CIS Ubuntu 24.04 L2 Server - vps-scaffold cloud VPS tailoring</xccdf-1.2:title>
@@ -38,7 +41,7 @@
 		<!-- Docker host requirements: docs/08-security-model.md#docker-host-requirements -->
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_kernel_module_overlayfs_disabled" selected="false"/>
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_sysctl_net_ipv4_ip_forward" selected="false"/>
-		<!-- Passwordless sudo for the deploy path: docs/08-security-model.md#passwordless-sudo-for-the-deploy-path -->
+		<!-- Passwordless sudo for deploy and admin: docs/08-security-model.md#passwordless-sudo-for-deploy-and-admin -->
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_sudo_require_authentication" selected="false"/>
 		<!-- Single-disk cloud image: docs/08-security-model.md#single-disk-cloud-image -->
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_partition_for_home" selected="false"/>
@@ -48,7 +51,9 @@
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_partition_for_var_tmp" selected="false"/>
 		<!-- The firewall is UFW: docs/08-security-model.md#the-firewall-is-ufw -->
 		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_nftables_rules_permanent" selected="false"/>
-		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_package_ufw_removed" selected="false"/>
-		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_service_nftables_enabled" selected="false"/>
+		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_set_nftables_loopback_traffic" selected="false"/>
+		<xccdf-1.2:select idref="xccdf_org.ssgproject.content_rule_set_nftables_table" selected="false"/>
+		<!-- Profile values set for these servers: ansible/cis/tailoring-values.tsv -->
+		<xccdf-1.2:refine-value idref="xccdf_org.ssgproject.content_value_var_network_filtering_service" selector="ufw"/>
 	</xccdf-1.2:Profile>
 </xccdf-1.2:Tailoring>

@@ -57,6 +57,28 @@ def audit_rules_for_host(text, b64_syscalls, b32_syscalls, present_paths=None):
     return "\n".join(out) + ("\n" if text.endswith("\n") else "")
 
 
+PRIVILEGED = "-a always,exit -F path={} -F perm=x -F auid>=1000 -F auid!=unset -F key=privileged"
+
+
+def audit_rules_add_setuid(text, setuid_paths):
+    """Append a privileged rule for each setuid or setgid binary the file does not name.
+
+    privileged.rules lists the setuid and setgid binaries of an x86 Ubuntu
+    server. A host can carry others (dotlockfile from liblockfile-bin,
+    utempter under its own architecture's library path), and the CIS rule
+    asks for every one to be audited, so the role lists the binaries this
+    host has and this filter adds a rule for each that is missing. Paths
+    with whitespace are skipped, because an audit rule cannot name them.
+    """
+    named = {m for m in PATH.findall(text)}
+    extra = [p for p in sorted(set(setuid_paths or [])) if p not in named and p.startswith("/") and not re.search(r"\s", p)]
+    if not extra:
+        return text
+    body = text if text.endswith("\n") or not text else text + "\n"
+    return body + "".join(PRIVILEGED.format(p) + "\n" for p in extra)
+
+
 class FilterModule:
     def filters(self):
-        return {"audit_rules_for_host": audit_rules_for_host}
+        return {"audit_rules_for_host": audit_rules_for_host,
+                "audit_rules_add_setuid": audit_rules_add_setuid}

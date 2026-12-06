@@ -1,8 +1,26 @@
 ---
 - name: Install ufw
+  tags:
+    - cis:package_ufw_removed
   ansible.builtin.apt:
     name: ufw
     state: present
+
+# UFW is the firewall; it writes its rules through iptables-nft and never uses
+# nftables.service, which would load /etc/nftables.conf as a second ruleset
+# beside UFW's. Masked, so neither a package upgrade nor a mistaken enable can
+# start it. With the tailoring's var_network_filtering_service=ufw, the CIS
+# scan checks exactly this.
+- name: Mask nftables.service, which would load a second firewall beside UFW
+  tags:
+    - cis:service_nftables_disabled
+    - cis:service_nftables_enabled
+  ansible.builtin.systemd:
+    name: nftables.service
+    masked: true
+    enabled: false
+    state: stopped
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Set default incoming policy to deny
   tags:
@@ -83,8 +101,6 @@
   tags:
     - cis:check_ufw_active
     - cis:set_nftables_base_chain
-    - cis:set_nftables_loopback_traffic
-    - cis:set_nftables_table
   community.general.ufw:
     state: enabled
 

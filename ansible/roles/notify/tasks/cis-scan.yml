@@ -81,6 +81,17 @@
         group: root
         mode: "0755"
 
+    # Without this helper every SCE rule reports "error": oscap unpacks the
+    # SCE scripts into noexec /tmp and runs them through a helper Ubuntu's
+    # openscap-scanner does not ship (files/openscap/oscap-run-sce-script).
+    - name: Install the SCE helper oscap needs
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../../files/openscap/oscap-run-sce-script"
+        dest: /usr/local/bin/oscap-run-sce-script
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Point the scan at the datastream
       ansible.builtin.copy:
         dest: /etc/vps-scaffold/cis-scan.env

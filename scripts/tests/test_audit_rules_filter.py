@@ -8,7 +8,7 @@ import sys
 
 ROLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ansible", "roles", "baseline-hardening")
 sys.path.insert(0, os.path.join(ROLE, "filter_plugins"))
-from audit_rules import audit_rules_for_host  # noqa: E402
+from audit_rules import audit_rules_add_setuid, audit_rules_for_host  # noqa: E402
 
 FILES = sorted(glob.glob(os.path.join(ROLE, "files", "cis-l2-audit.d", "*.rules")))
 TEXT = {os.path.basename(f): open(f, encoding="utf-8").read() for f in FILES}
@@ -49,6 +49,16 @@ def main() -> int:
     expect("without a path list every path rule is kept", out == TEXT["privileged.rules"])
     out = audit_rules_for_host(TEXT["access.rules"], set(), set(), PATHS)
     expect("a line with no syscall left is dropped", "arch=" not in out, out)
+
+    priv = TEXT["privileged.rules"]
+    out = audit_rules_add_setuid(priv, sorted(PATHS) + ["/usr/bin/dotlockfile", "/usr/bin/dotlockfile", "/odd path"])
+    expect("a setuid binary the file lacks gets one rule",
+           out.count("path=/usr/bin/dotlockfile ") == 1 and out.startswith(priv)
+           and out.endswith("-F path=/usr/bin/dotlockfile -F perm=x -F auid>=1000 -F auid!=unset -F key=privileged\n"),
+           out[-200:])
+    expect("binaries the file already names and paths with spaces add nothing",
+           len(out.splitlines()) == len(priv.splitlines()) + 1, len(out.splitlines()))
+    expect("no setuid list leaves the file unchanged", audit_rules_add_setuid(priv, []) == priv)
     return 1 if bad else 0
 
 

@@ -20,6 +20,11 @@ profile selects, how the scaffold answers it:
         DS (the pinned ComplianceAsCode datastream), also fail when
         ansible/cis/profile-rules.tsv differs from the datastream.
 
+    The check also fails when the CIS level or benchmark version that docs/08
+    states for the host OS differs from the profile the scans use
+    (audit-openscap.yml, the weekly scan) or from the benchmark version that
+    ansible/cis/content.yml records for the pinned release.
+
     rule-map.py write
         Regenerate the tailoring file and the generated part of docs/08 from
         the map.
@@ -45,12 +50,17 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 MAP = os.path.join(REPO, "ansible/cis/rule-map.tsv")
 GROUPS = os.path.join(REPO, "ansible/cis/exception-groups.tsv")
 PROFILE = os.path.join(REPO, "ansible/cis/profile-rules.tsv")
+VALUES = os.path.join(REPO, "ansible/cis/tailoring-values.tsv")
+CONTENT = os.path.join(REPO, "ansible/cis/content.yml")
+OPENSCAP_PLAY = os.path.join(REPO, "ansible/audit-openscap.yml")
+WEEKLY_SCAN = os.path.join(REPO, "ansible/roles/notify/files/vps-cis-scan")
 TAILORING = os.path.join(REPO, "ansible/files/openscap/ssg-ubuntu2404-tailoring.xml")
 DOCS = os.path.join(REPO, "docs/08-security-model.md")
 ROLES = os.path.join(REPO, "ansible/roles")
 
 XCCDF = "{http://checklists.nist.gov/xccdf/1.2}"
 RULE_PREFIX = "xccdf_org.ssgproject.content_rule_"
+VALUE_PREFIX = "xccdf_org.ssgproject.content_value_"
 PROFILE_PREFIX = "xccdf_org.ssgproject.content_profile_"
 STATUSES = ("implemented", "default", "excepted", "notapplicable", "open")
 BEGIN = "<!-- cis-exceptions:begin (generated from ansible/cis/rule-map.tsv by scripts/cis/rule-map.py write; edit the map, not this section) -->"
@@ -101,6 +111,16 @@ def load_groups() -> dict[str, dict]:
     return out
 
 
+def load_values(errors: list[str]) -> list[tuple[str, str]]:
+    """The profile values the tailoring overrides, as (value, selector)."""
+    out = []
+    for n, (value, selector, reason) in read_tsv(VALUES, 3):
+        if not (value and selector and reason):
+            errors.append(f"tailoring-values.tsv:{n}: each row gives the value, the selector and the reason")
+        out.append((value, selector))
+    return sorted(out)
+
+
 def slug(title: str) -> str:
     """GitHub's heading anchor."""
     s = re.sub(r"[^\w\- ]", "", title.lower().replace("`", ""))
@@ -137,7 +157,7 @@ def task_tags() -> dict[str, list[str]]:
     return found
 
 
-def render_tailoring(rules: dict, profile: dict, groups: dict) -> str:
+def render_tailoring(rules: dict, profile: dict, groups: dict, values: list[tuple[str, str]]) -> str:
     def profile_block(level: str, base: str) -> str:
         lines = [f'\t<xccdf-1.2:Profile id="{PROFILE_PREFIX}{base}_cloud_vps" extends="{PROFILE_PREFIX}{base}">',
                  f'\t\t<xccdf-1.2:title override="true">CIS Ubuntu 24.04 {level.upper()} Server - vps-scaffold cloud VPS tailoring</xccdf-1.2:title>']
@@ -151,6 +171,10 @@ def render_tailoring(rules: dict, profile: dict, groups: dict) -> str:
             lines.append(f"\t\t<!-- {html.escape(title, quote=False).replace('--', '-')}: docs/08-security-model.md#{anchor} -->")
             for rule in by_group[anchor]:
                 lines.append(f'\t\t<xccdf-1.2:select idref="{RULE_PREFIX}{rule}" selected="false"/>')
+        if values:
+            lines.append("\t\t<!-- Profile values set for these servers: ansible/cis/tailoring-values.tsv -->")
+        for value, selector in values:
+            lines.append(f'\t\t<xccdf-1.2:refine-value idref="{VALUE_PREFIX}{value}" selector="{html.escape(selector)}"/>')
         lines.append("\t</xccdf-1.2:Profile>")
         return "\n".join(lines)
 
@@ -166,6 +190,7 @@ def render_tailoring(rules: dict, profile: dict, groups: dict) -> str:
         "  Each profile extends the CIS Ubuntu 24.04 v1.0.0 profile of the same level",
         "  and deselects the rules the scaffold accepts as exceptions. The reason for",
         "  each group is in the docs/08-security-model.md section named beside it.",
+        "  The values it sets, and why, are in ansible/cis/tailoring-values.tsv.",
         "-->",
         '<xccdf-1.2:Tailoring xmlns:xccdf-1.2="http://checklists.nist.gov/xccdf/1.2" id="xccdf_auto_tailoring_default">',
         '\t<xccdf-1.2:benchmark href="ssg-ubuntu2404-ds.xml"/>',
@@ -212,6 +237,7 @@ def check(args) -> int:
     profile = load_profile()
     rules = load_map(errors)
     groups = load_groups()
+    values = load_values(errors)
     tags = task_tags()
     for rule in sorted(set(profile) - set(rules)):
         errors.append(f"{rule}: selected by the Level 2 profile but missing from rule-map.tsv")
@@ -236,13 +262,17 @@ def check(args) -> int:
         if slug(g["title"]) != anchor:
             errors.append(f"exception-groups.tsv: {anchor}: the title's anchor is {slug(g['title'])!r}")
     with open(TAILORING, encoding="utf-8") as fh:
-        if fh.read() != render_tailoring(rules, profile, groups):
+        if fh.read() != render_tailoring(rules, profile, groups, values):
             errors.append(f"{os.path.relpath(TAILORING, REPO)} differs from the map: run scripts/cis/rule-map.py write")
     with open(DOCS, encoding="utf-8") as fh:
         text = fh.read()
     if BEGIN not in text or splice_docs(text, render_docs(rules, profile, groups)) != text:
         errors.append("docs/08-security-model.md's exceptions section differs from the map: run scripts/cis/rule-map.py write")
+    errors.extend(check_level())
     if args.datastream:
+        for value, selector in values:
+            if not datastream_has_selector(args.datastream, value, selector):
+                errors.append(f"tailoring-values.tsv: {value} has no selector {selector!r} in {args.datastream}")
         if read_profile_text(args.datastream) != open(PROFILE, encoding="utf-8").read():
             errors.append(f"ansible/cis/profile-rules.tsv differs from {args.datastream}: run scripts/cis/rule-map.py profile")
     for e in errors:
@@ -257,18 +287,69 @@ def check(args) -> int:
 def write(_args) -> int:
     errors: list[str] = []
     profile, rules, groups = load_profile(), load_map(errors), load_groups()
+    values = load_values(errors)
     if errors:
         for e in errors:
             print(f"rule-map: {e}", file=sys.stderr)
         return 1
     with open(TAILORING, "w", encoding="utf-8") as fh:
-        fh.write(render_tailoring(rules, profile, groups))
+        fh.write(render_tailoring(rules, profile, groups, values))
     with open(DOCS, encoding="utf-8") as fh:
         text = fh.read()
     with open(DOCS, "w", encoding="utf-8") as fh:
         fh.write(splice_docs(text, render_docs(rules, profile, groups)))
     print("rule-map: wrote the tailoring file and docs/08's exceptions section")
     return 0
+
+
+def check_level() -> list[str]:
+    """The level and version docs/08 states for the host OS match what is scanned.
+
+    docs/08's layered-model table names the benchmark, level and version that
+    govern the host; audit-openscap.yml, its tailoring profile and the weekly
+    scan name the profile that is scanned; ansible/cis/content.yml records the
+    benchmark version the pinned ComplianceAsCode release implements. All of
+    them must agree.
+    """
+    import yaml
+
+    errors = []
+    content = yaml.safe_load(open(CONTENT, encoding="utf-8"))
+    version = str(content.get("openscap_cis_benchmark_version", ""))
+    play = yaml.safe_load(open(OPENSCAP_PLAY, encoding="utf-8"))[0]["vars"]
+    levels = {
+        "audit-openscap.yml openscap_profile": play.get("openscap_profile", ""),
+        "audit-openscap.yml openscap_tailoring_profile": play.get("openscap_tailoring_profile", ""),
+    }
+    m = re.search(r'PROFILE="\$\{CIS_SCAN_PROFILE:-([^}]+)\}"', open(WEEKLY_SCAN, encoding="utf-8").read())
+    levels["vps-cis-scan's default profile"] = m.group(1) if m else ""
+    found = {}
+    for name, pid in levels.items():
+        lm = re.search(r"cis_level(\d)_server", pid)
+        if not lm:
+            errors.append(f"{name} ({pid!r}) names no CIS server level")
+        else:
+            found[name] = lm.group(1)
+    row = next((ln for ln in open(DOCS, encoding="utf-8") if ln.startswith("| **Host OS** |")), "")
+    dm = re.search(r"\*\*Level (\d) . Server\*\* \(v([0-9.]+)\)", row)
+    if not dm:
+        errors.append("docs/08's layered-model table has no '| **Host OS** |' row naming '**Level N – Server** (vX.Y.Z)'")
+        return errors
+    for name, level in found.items():
+        if level != dm.group(1):
+            errors.append(f"docs/08 states Level {dm.group(1)} for the host OS, but {name} scans Level {level}")
+    if dm.group(2) != version:
+        errors.append(f"docs/08 states v{dm.group(2)} for the host OS, but ansible/cis/content.yml "
+                      f"records openscap_cis_benchmark_version {version!r}")
+    return errors
+
+
+def datastream_has_selector(ds: str, value: str, selector: str) -> bool:
+    root = ET.parse(ds).getroot()
+    for v in root.iter(f"{XCCDF}Value"):
+        if v.get("id") == VALUE_PREFIX + value:
+            return any(x.get("selector") == selector for x in v.findall(f"{XCCDF}value"))
+    return False
 
 
 def read_profile_text(ds: str) -> str:

@@ -15,6 +15,13 @@
    check-server-files.sh --fix; a Renovate bump inside one fails the drift
    check instead (the codeql-action bumps of November 2026).
 
+3. GitHub Actions updates are high risk (2026-12-07): an action runs with
+   the workflow's token and secrets. A packageRule that automerges
+   github-actions updates is reported as a warning, on stderr, when it
+   covers digest updates (a moved tag) or waits less than 14 days for a
+   release. A warning never fails the check, because the server's Renovate
+   config is its own; UPGRADING.md (2026-12-07) gives the rules to use.
+
 The config is JSON5 as Renovate writes it: comments and trailing commas are
 removed before parsing. Exits 1 with one line per problem.
 """
@@ -62,6 +69,47 @@ def as_list(value):
     if value is None:
         return []
     return value if isinstance(value, list) else [value]
+
+
+ACTIONS_MIN_AGE_DAYS = 14
+UNIT_DAYS = {"minute": 1 / 1440, "hour": 1 / 24, "day": 1, "week": 7, "month": 30, "year": 365}
+
+
+def age_days(value):
+    """Days in a Renovate age such as "14 days" or "2 weeks"; None if unreadable."""
+    if value in (None, ""):
+        return 0
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(minute|hour|day|week|month|year)s?\s*", str(value))
+    return float(m.group(1)) * UNIT_DAYS[m.group(2)] if m else None
+
+
+def actions_warnings(path, config):
+    """Rules that automerge GitHub Actions updates without the high-risk wait."""
+    warnings = []
+    top_age = config.get("minimumReleaseAge")
+    for n, rule in enumerate(config.get("packageRules") or [], 1):
+        if not isinstance(rule, dict) or rule.get("automerge") is not True:
+            continue
+        if "github-actions" not in as_list(rule.get("matchManagers")):
+            continue
+        label = rule.get("description") or rule.get("groupName") or f"packageRules[{n - 1}]"
+        types = as_list(rule.get("matchUpdateTypes"))
+        if not types or {"digest", "pinDigest"} & set(types):
+            warnings.append(
+                f"{path}: the rule '{label}' automerges GitHub Actions digest updates. "
+                "A digest update on an unchanged version is a moved tag, so a person "
+                "should read it; set \"automerge\": false for github-actions digest "
+                "updates (UPGRADING.md, 2026-12-07).")
+        days = age_days(rule.get("minimumReleaseAge", top_age))
+        releases = not types or set(types) - {"digest", "pin", "pinDigest"}
+        if releases and (days is None or days < ACTIONS_MIN_AGE_DAYS):
+            warnings.append(
+                f"{path}: the rule '{label}' automerges GitHub Actions updates after "
+                f"\"{rule.get('minimumReleaseAge', top_age) or 'no wait'}\". An action runs "
+                "with the workflow's token and secrets, so its updates are high risk; "
+                f"set \"minimumReleaseAge\": \"{ACTIONS_MIN_AGE_DAYS} days\" or "
+                "\"automerge\": false (UPGRADING.md, 2026-12-07).")
+    return warnings
 
 
 def main(argv):
@@ -112,6 +160,8 @@ def main(argv):
                 "shared-files drift check; add \"" + wf + "\" to ignorePaths "
                 "(the scaffold keeps its action digests current).")
 
+    for w in actions_warnings(path, config):
+        print(f"check-renovate-config: warning: {w}", file=sys.stderr)
     for p in problems:
         print(f"check-renovate-config: {p}")
     return 1 if problems else 0

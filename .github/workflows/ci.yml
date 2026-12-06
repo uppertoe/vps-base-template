@@ -126,6 +126,12 @@ jobs:
       - name: Renovate Automerge tests
         run: python3 scripts/tests/test_renovate_automerge.py
 
+      # GitHub Actions updates are high risk: the scaffold's Renovate rules
+      # automerge none and make releases wait 14 days, and the server-config
+      # check warns about a rule that automerges them sooner.
+      - name: Renovate Actions policy tests
+        run: python3 scripts/tests/test_check_renovate_config.py
+
       # Which named volumes count as backed up, exempt or not backed up, and
       # that the coverage check only ever warns.
       - name: Backup coverage check tests

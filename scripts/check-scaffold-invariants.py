@@ -216,6 +216,34 @@ for n, line in uncommented(rules.read_text()):
         problem(rules, f"line {n}: a watch under /run aborts augenrules at boot and drops "
                        "every later rule; watch the unit file or binary instead")
 
+# --- GitHub Actions pins -------------------------------------------------
+# An action runs with the workflow's token and the repository's secrets, and
+# a tag can be moved to another commit by whoever controls the action's
+# repository (the tj-actions compromise, March 2025). Every action this repo
+# runs, and every one it ships to the servers, is pinned by a full commit SHA.
+# The server-files callers name the scaffold's reusable workflows at
+# SCAFFOLD_COMMIT, which check-server-files.sh turns into the submodule's
+# commit; a local action ("./") and a digest-pinned docker:// image are
+# pinned already.
+USES = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^\s'\"#]+)")
+workflow_files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml")) + \
+    sorted((ROOT / "server-files" / ".github" / "workflows").glob("*.y*ml"))
+for wf in workflow_files:
+    for n, line in uncommented(wf.read_text()):
+        m = USES.match(line)
+        if not m:
+            continue
+        ref = m.group(1)
+        if ref.startswith("./") or re.fullmatch(r"docker://[^@\s]+@sha256:[0-9a-f]{64}", ref):
+            continue
+        if re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref):
+            continue
+        if (wf.parent.parent.parent.name == "server-files"
+                and re.fullmatch(r"uppertoe/vps-base-template/\.github/workflows/[\w.-]+@SCAFFOLD_COMMIT", ref)):
+            continue
+        problem(wf, f"line {n}: '{ref}' is not pinned by a full commit SHA; pin it as "
+                    "owner/repo@<40-hex commit> # <version>")
+
 for p in problems:
     print(f"check-scaffold-invariants: {p}")
 if problems:

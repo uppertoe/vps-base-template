@@ -96,6 +96,12 @@ services:
     # ----------------------------------------
 ```
 
+If the app keeps data in a named volume, add a backup service for the volume
+([03-provisioning-a-server.md](03-provisioning-a-server.md), step 9). If the
+volume holds nothing worth keeping, list it in `backup/exempt-volumes.txt`
+with the reason. `check-server-files.sh` warns about a volume that has
+neither ([14-server-tooling.md](14-server-tooling.md), "Backup coverage").
+
 ### Container hardening (CIS Docker §5)
 
 Every app container should carry the block above. These controls are verified on

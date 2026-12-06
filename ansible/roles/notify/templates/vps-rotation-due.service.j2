@@ -1,0 +1,25 @@
+# vps-rotation-due.service — send one ntfy reminder when credentials in the
+# deployed rotation.yaml are due (docs/17). Triggered by vps-rotation-due.timer.
+# Installed by the notify role.
+
+[Unit]
+Description=Credential rotation reminder (alerts via ntfy)
+ConditionPathIsSymbolicLink=/opt/deploy
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-rotation-due
+Nice=10
+# Reads the deployed release and sends one alert; writes only vps-notify's spool.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=-/var/spool/vps-notify
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+TimeoutStartSec=2min

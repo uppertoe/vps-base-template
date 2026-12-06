@@ -1,0 +1,15 @@
+# vps-rotation-due.timer — monthly credential rotation reminder. Installed by
+# the notify role.
+
+[Unit]
+Description=Credential rotation reminder — {{ notify_rotation_reminder_schedule }} schedule
+# NO Requires=<service>: see vps-sqlite-watch.timer.j2.
+
+[Timer]
+OnCalendar={{ notify_rotation_reminder_schedule }}
+RandomizedDelaySec=1800
+Persistent=true
+Unit=vps-rotation-due.service
+
+[Install]
+WantedBy=timers.target

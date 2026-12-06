@@ -68,6 +68,7 @@
 - name: Allow TCP ports
   tags:
     - cis:ufw_rules_for_open_ports
+    - cisv2:2.1.4
   community.general.ufw:
     rule: allow
     port: "{{ item }}"

@@ -42,6 +42,9 @@
     - cis:sysctl_net_ipv6_conf_default_accept_ra
     - cis:sysctl_net_ipv6_conf_default_accept_redirects
     - cis:sysctl_net_ipv6_conf_default_accept_source_route
+    - cisv2:1.5.1
+    - cisv2:1.5.2
+    - cisv2:1.5.8
   ansible.builtin.include_role:
     name: devsec.hardening.os_hardening
   vars:
@@ -166,6 +169,10 @@
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Apply safe host networking sysctls
+  tags:
+    - cisv2:1.3.1.4
+    - cisv2:1.5.5
+    - cisv2:3.3.2.2
   ansible.posix.sysctl:
     name: "{{ item.key }}"
     value: "{{ item.value }}"

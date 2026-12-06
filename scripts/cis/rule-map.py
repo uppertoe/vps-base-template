@@ -2,7 +2,13 @@
 """rule-map: keep the CIS rule map, the role tags, the tailoring and docs/08 in step.
 
 ansible/cis/rule-map.tsv records, for every rule the CIS Level 2 Server
-profile selects, how the scaffold answers it:
+profile selects, how the scaffold answers it, and, in a fifth column, the CIS
+Ubuntu 24.04 v2.0.0 recommendations the rule corresponds to (a comma-separated
+list, or "-" when it maps only to a v1.0.0 recommendation that v2.0.0 dropped).
+A row whose first column is "v2:<number>" stands for a v2.0.0 recommendation
+that no ComplianceAsCode rule covers; it takes the same statuses, and an
+implemented one needs a task tagged cisv2:<number> in its role. Every number
+in ansible/cis/v2-recommendations.tsv must appear in the map. The statuses:
 
     implemented   a task in the named role carries the tag cis:<rule>
     default       Ubuntu 24.04 already meets the rule and no task changes it
@@ -49,6 +55,8 @@ import xml.etree.ElementTree as ET
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MAP = os.path.join(REPO, "ansible/cis/rule-map.tsv")
 GROUPS = os.path.join(REPO, "ansible/cis/exception-groups.tsv")
+V2RECS = os.path.join(REPO, "ansible/cis/v2-recommendations.tsv")
+V2EXPECTED = os.path.join(REPO, "ansible/cis/expected-results-v2.tsv")
 PROFILE = os.path.join(REPO, "ansible/cis/profile-rules.tsv")
 VALUES = os.path.join(REPO, "ansible/cis/tailoring-values.tsv")
 CONTENT = os.path.join(REPO, "ansible/cis/content.yml")
@@ -86,9 +94,16 @@ def load_profile() -> dict[str, dict]:
     return out
 
 
+def load_v2() -> dict[str, dict]:
+    out = {}
+    for _, (num, level, kind) in read_tsv(V2RECS, 3):
+        out[num] = {"level": level, "kind": kind}
+    return out
+
+
 def load_map(errors: list[str]) -> dict[str, dict]:
     out = {}
-    for n, (rule, status, where, reason) in read_tsv(MAP, 4):
+    for n, (rule, status, where, reason, v2) in read_tsv(MAP, 5):
         where_ = f"rule-map.tsv:{n}"
         if rule in out:
             errors.append(f"{where_}: {rule} is listed twice")
@@ -100,7 +115,12 @@ def load_map(errors: list[str]) -> dict[str, dict]:
             errors.append(f"{where_}: {rule}: an excepted rule names its docs/08 section as docs/08#<anchor>")
         if status in ("default", "notapplicable", "open") and not reason:
             errors.append(f"{where_}: {rule}: a {status} rule gives its reason")
-        out[rule] = {"status": status, "where": where, "reason": reason, "line": n}
+        if not v2:
+            errors.append(f"{where_}: {rule}: the fifth column names its CIS v2.0.0 numbers, or \"-\"")
+        nums = [] if v2 == "-" else [x.strip() for x in v2.split(",") if x.strip()]
+        if rule.startswith("v2:") and nums != [rule[3:]]:
+            errors.append(f"{where_}: {rule}: a v2: row's fifth column is its own number")
+        out[rule] = {"status": status, "where": where, "reason": reason, "line": n, "v2": nums}
     return out
 
 
@@ -127,8 +147,8 @@ def slug(title: str) -> str:
     return s.replace(" ", "-")
 
 
-def task_tags() -> dict[str, list[str]]:
-    """Every cis:<rule> tag in the roles' task files, as rule -> [role:file]."""
+def task_tags(prefix: str = "cis:") -> dict[str, list[str]]:
+    """Every <prefix><id> tag in the roles' task files, as id -> [role:file]."""
     import yaml
 
     found: dict[str, list[str]] = {}
@@ -137,12 +157,12 @@ def task_tags() -> dict[str, list[str]]:
         for item in items or []:
             if not isinstance(item, dict):
                 continue
-            tags = item.get("tags", [])
+            tags = item.get("tags") or []
             if isinstance(tags, str):
                 tags = [t.strip() for t in tags.split(",")]
             for tag in tags:
-                if isinstance(tag, str) and tag.startswith("cis:"):
-                    found.setdefault(tag[4:], []).append(f"{role}:{rel}")
+                if isinstance(tag, str) and tag.startswith(prefix):
+                    found.setdefault(tag[len(prefix):], []).append(f"{role}:{rel}")
             for key in ("block", "rescue", "always"):
                 walk(item.get(key), role, rel)
 
@@ -202,6 +222,10 @@ def render_tailoring(rules: dict, profile: dict, groups: dict, values: list[tupl
     ])
 
 
+def v2_key(num: str) -> list[int]:
+    return [int(x) for x in num.split(".") if x.isdigit()]
+
+
 def render_docs(rules: dict, profile: dict, groups: dict) -> str:
     out = [BEGIN, ""]
     by_group: dict[str, list[str]] = {}
@@ -215,11 +239,19 @@ def render_docs(rules: dict, profile: dict, groups: dict) -> str:
         out.append(g["text"])
         out.append("")
         names = []
+        v2nums = set()
         for rule in by_group[anchor]:
+            v2nums.update(rules[rule]["v2"])
+            if rule.startswith("v2:"):
+                continue
             lv = profile.get(rule, {}).get("levels", [])
             names.append(f"`{rule}`" + ("" if "l1" in lv else " (Level 2 only)"))
-        out.append("Rules: " + ", ".join(names) + ".")
-        out.append("")
+        if names:
+            out.append("ComplianceAsCode rules (CIS v1.0.0): " + ", ".join(names) + ".")
+            out.append("")
+        if v2nums:
+            out.append("CIS v2.0.0 recommendations: " + ", ".join(sorted(v2nums, key=v2_key)) + ".")
+            out.append("")
     out.append(END)
     return "\n".join(out)
 
@@ -232,23 +264,63 @@ def splice_docs(text: str, block: str) -> str:
     return text[:a] + block + text[b:]
 
 
+def check_v2(rules: dict, v2: dict) -> list[str]:
+    errors = []
+    tags = task_tags("cisv2:")
+    covered = {}
+    for rule, r in rules.items():
+        for num in r["v2"]:
+            if num not in v2:
+                errors.append(f"rule-map.tsv:{r['line']}: {rule}: {num} is not a CIS v2.0.0 recommendation "
+                              "(ansible/cis/v2-recommendations.tsv)")
+            covered.setdefault(num, []).append(rule)
+    for num in sorted(set(v2) - set(covered), key=v2_key):
+        errors.append(f"CIS v2.0.0 {num}: in v2-recommendations.tsv but in no row of rule-map.tsv")
+    for num, places in sorted(tags.items()):
+        if num not in v2:
+            errors.append(f"{', '.join(places)}: tag cisv2:{num} names no CIS v2.0.0 recommendation")
+        elif not any(rules[r]["status"] == "implemented" for r in covered.get(num, [])):
+            errors.append(f"{', '.join(places)}: tag cisv2:{num} is on a task, but no implemented row covers {num}")
+    # Every v2.0.0 result other than pass carries its reason, and a row that
+    # cites an exception names a recommendation the map excepts.
+    excepted = {n for r in rules.values() if r["status"] == "excepted" for n in r["v2"]}
+    if os.path.exists(V2EXPECTED):
+        for n, (num, result, _arch, note) in read_tsv(V2EXPECTED, 4):
+            if num not in v2:
+                errors.append(f"expected-results-v2.tsv:{n}: {num} is not a CIS v2.0.0 recommendation")
+            if result != "pass" and not note:
+                errors.append(f"expected-results-v2.tsv:{n}: {num} expects {result} without saying why")
+            if note.startswith("Excepted") and num not in excepted:
+                errors.append(f"expected-results-v2.tsv:{n}: {num} cites an exception, but the map does not except it")
+    for rule, r in rules.items():
+        if rule.startswith("v2:") and r["status"] == "implemented":
+            roles = {p.split(":", 1)[0] for p in tags.get(rule[3:], [])}
+            if r["where"] not in roles:
+                errors.append(f"rule-map.tsv:{r['line']}: {rule} is implemented in {r['where']}, "
+                              f"but no task there carries the tag cisv2:{rule[3:]}")
+    return errors
+
+
 def check(args) -> int:
     errors: list[str] = []
     profile = load_profile()
     rules = load_map(errors)
+    v2 = load_v2()
     groups = load_groups()
     values = load_values(errors)
     tags = task_tags()
+    cac = {k: v for k, v in rules.items() if not k.startswith("v2:")}
     for rule in sorted(set(profile) - set(rules)):
         errors.append(f"{rule}: selected by the Level 2 profile but missing from rule-map.tsv")
-    for rule in sorted(set(rules) - set(profile)):
+    for rule in sorted(set(cac) - set(profile)):
         errors.append(f"rule-map.tsv:{rules[rule]['line']}: {rule} is not selected by the Level 2 profile")
     for rule, places in sorted(tags.items()):
         if rule not in rules:
             errors.append(f"{', '.join(places)}: tag cis:{rule} names a rule the map does not list")
         elif rules[rule]["status"] != "implemented":
             errors.append(f"{', '.join(places)}: tag cis:{rule} is on a task, but the map marks the rule {rules[rule]['status']}")
-    for rule, r in sorted(rules.items()):
+    errors.extend(check_v2(rules, v2))
+    for rule, r in sorted(cac.items()):
         if r["status"] == "implemented":
             roles = {p.split(":", 1)[0] for p in tags.get(rule, [])}
             if r["where"] not in roles:
@@ -277,10 +349,12 @@ def check(args) -> int:
             errors.append(f"ansible/cis/profile-rules.tsv differs from {args.datastream}: run scripts/cis/rule-map.py profile")
     for e in errors:
         print(f"rule-map: {e}", file=sys.stderr)
-    counts = {s: sum(1 for r in rules.values() if r["status"] == s) for s in STATUSES}
+    counts = {s: sum(1 for r in cac.values() if r["status"] == s) for s in STATUSES}
+    v2rows = {s: sum(1 for k, r in rules.items() if k.startswith("v2:") and r["status"] == s) for s in STATUSES}
     if not errors:
-        print(f"rule-map: OK ({len(rules)} rules: " + ", ".join(f"{v} {k}" for k, v in counts.items())
-              + f"; {sum(len(v) for v in tags.values())} tags)")
+        print(f"rule-map: OK ({len(cac)} rules: " + ", ".join(f"{v} {k}" for k, v in counts.items())
+              + f"; {sum(len(v) for v in tags.values())} tags; {len(v2)} CIS v2.0.0 recommendations covered, "
+              + f"{sum(v2rows.values())} by v2-only rows: " + ", ".join(f"{v} {k}" for k, v in v2rows.items() if v) + ")")
     return 1 if errors else 0
 
 

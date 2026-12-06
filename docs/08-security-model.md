@@ -89,6 +89,18 @@ profile list, and add or remove map rows until the check passes.
 The Level 1 profile in the tailoring deselects the same rules, where Level 1
 selects them.
 
+One map serves both benchmark versions. Its fifth column gives the CIS
+Ubuntu 24.04 v2.0.0 recommendations each ComplianceAsCode rule answers, or
+`-` where v2.0.0 dropped the v1.0.0 recommendation (the nftables and iptables
+firewalls, for example). A row named `v2:<number>` stands for a v2.0.0
+recommendation that no ComplianceAsCode rule covers, with the same statuses;
+an implemented one has a task tagged `cisv2:<number>`.
+`ansible/cis/v2-recommendations.tsv` lists all 333 v2.0.0 recommendations by
+number, level and type, without their titles, and CI fails when one appears
+in no row, when a row names a number v2.0.0 does not have, or when a
+`cisv2:` tag and the map disagree. The sections below list both kinds of
+number.
+
 ### Host OS: the rules the tailoring deselects
 
 <!-- cis-exceptions:begin (generated from ansible/cis/rule-map.tsv by scripts/cis/rule-map.py write; edit the map, not this section) -->
@@ -97,37 +109,59 @@ selects them.
 
 The benchmark asks auditd to halt the server or drop to single-user mode when the audit disk fills. On a remote server with no console, that takes every site down and locks us out. auditd suspends logging and writes to syslog instead; the logs are rotated, the disk is watched, and the alert goes to ntfy.
 
-Rules: `auditd_data_disk_error_action` (Level 2 only), `auditd_data_disk_full_action` (Level 2 only), `auditd_data_retention_admin_space_left_action` (Level 2 only), `auditd_data_retention_space_left_action` (Level 2 only).
+ComplianceAsCode rules (CIS v1.0.0): `auditd_data_disk_error_action` (Level 2 only), `auditd_data_disk_full_action` (Level 2 only), `auditd_data_retention_admin_space_left_action` (Level 2 only), `auditd_data_retention_space_left_action` (Level 2 only).
+
+CIS v2.0.0 recommendations: 6.2.2.3, 6.2.2.4.
 
 #### Console-less server
 
 A GRUB password protects against someone at the physical console. A rented server has no console of ours; recovery goes through the provider's console or a rebuild, and a GRUB password would lock that recovery out.
 
-Rules: `grub2_password`, `grub2_uefi_password`.
+ComplianceAsCode rules (CIS v1.0.0): `grub2_password`, `grub2_uefi_password`.
+
+CIS v2.0.0 recommendations: 1.4.1.
 
 #### Docker host requirements
 
-Docker's overlay2 storage driver needs the overlay module, and published container ports need IPv4 forwarding. Disabling either stops every container. IPv6 forwarding stays off.
+Docker's overlay2 storage driver needs the overlay module, and published container ports need IPv4 forwarding. Disabling either stops every container. Setting `net.ipv4.ip_forward=1` also sets `net.ipv4.conf.all.forwarding` and `net.ipv4.conf.default.forwarding`, so one setting answers the three v2.0.0 forwarding recommendations, two of them Level 1; the benchmark notes that some hosts need forwarding. IPv6 forwarding stays off.
 
-Rules: `kernel_module_overlayfs_disabled` (Level 2 only), `sysctl_net_ipv4_ip_forward`.
+ComplianceAsCode rules (CIS v1.0.0): `kernel_module_overlayfs_disabled` (Level 2 only), `sysctl_net_ipv4_ip_forward`.
+
+CIS v2.0.0 recommendations: 1.1.1.6, 3.3.1.1, 3.3.1.2, 3.3.1.3.
+
+#### Off-host logs go by log export
+
+The benchmark sends logs off the server through rsyslog, protected by TLS. These servers do not forward through rsyslog: log export ships the journal and the audit log over HTTPS to an Object-Locked bucket with a write-only key, which meets the same need. There is no rsyslog stream to encrypt and no CA to configure; `rsyslog-gnutls` is installed, unused.
+
+CIS v2.0.0 recommendations: 6.1.2.5, 6.1.2.9, 6.1.2.10.
 
 #### Passwordless sudo for deploy and admin
 
 The benchmark asks sudo for a password every time. Two accounts use sudo without one, and the owner accepted both on 2026-12-06. In restricted mode (docs/05) the deploy account may run only the root-owned deploy wrapper, and the app-manage helper where app-manage verbs are configured. The admin account has full passwordless sudo for site plays and break-glass work. Both accounts sign in over SSH with keys only, and restricted mode is in force on every production server. auditd records every sudo call and every change to the sudoers files, log export copies the journal and the audit log to an Object-Locked bucket off the server, and there is a single operator.
 
-Rules: `sudo_require_authentication` (Level 2 only).
+ComplianceAsCode rules (CIS v1.0.0): `sudo_require_authentication` (Level 2 only).
+
+CIS v2.0.0 recommendations: 5.2.4.
+
+#### Single-address server
+
+The benchmark asks sshd to listen only on a chosen address. These servers have one public address and no private network, and a rebuilt server (restore.sh) comes up on a new address, so binding sshd to the old one would lock everyone out of the rebuild. SSH accepts keys only, from two named accounts, behind fail2ban and the firewall.
+
+CIS v2.0.0 recommendations: 5.1.24.
 
 #### Single-disk cloud image
 
 A cloud server has one root filesystem, and a separate partition for `/home`, `/var`, `/var/log`, `/var/log/audit` or `/var/tmp` would need the image rebuilt and repartitioned. The benchmark accepts this for cloud images. `/tmp` and `/var/tmp` are size-capped tmpfs mounts with nodev, nosuid and noexec, so their rules pass.
 
-Rules: `partition_for_home` (Level 2 only), `partition_for_var` (Level 2 only), `partition_for_var_log` (Level 2 only), `partition_for_var_log_audit` (Level 2 only), `partition_for_var_tmp` (Level 2 only).
+ComplianceAsCode rules (CIS v1.0.0): `partition_for_home` (Level 2 only), `partition_for_var` (Level 2 only), `partition_for_var_log` (Level 2 only), `partition_for_var_log_audit` (Level 2 only), `partition_for_var_tmp` (Level 2 only).
+
+CIS v2.0.0 recommendations: 1.1.2.3.1, 1.1.2.4.1, 1.1.2.5.1, 1.1.2.6.1, 1.1.2.7.1.
 
 #### The firewall is UFW
 
 The firewall is UFW, with Docker-aware filtering in the DOCKER-USER chain. CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall (4.1), and the tailoring tells ComplianceAsCode so (`var_network_filtering_service`, `ansible/cis/tailoring-values.tsv`). UFW writes its rules through iptables-nft, so the kernel holds `ip filter` tables rather than the `inet` table, loopback rules and `/etc/nftables.conf` that these v1.0.0 rules look for. They describe a stand-alone nftables firewall, which the server does not run, and `nftables.service` is masked so that no second ruleset can load beside UFW's.
 
-Rules: `nftables_rules_permanent`, `set_nftables_loopback_traffic`, `set_nftables_table`.
+ComplianceAsCode rules (CIS v1.0.0): `nftables_rules_permanent`, `set_nftables_loopback_traffic`, `set_nftables_table`.
 
 <!-- cis-exceptions:end -->
 
@@ -215,7 +249,7 @@ already has several hosts, and SOPS covers them from one owner key.
 
 | Item | Status |
 |------|--------|
-| CIS Ubuntu 24.04: measured against **v1.0.0** (SSG profiles); CIS catalogue at **v2.0.0** (Jun 2026) | Adopt when ComplianceAsCode ships v2.0.0-aligned profiles; regenerate the tailoring file per the procedure below and re-verify the register. |
+| CIS Ubuntu 24.04: the OpenSCAP score of record measures **v1.0.0** (ComplianceAsCode 0.1.83); CIS published **v2.0.0** in June 2026 | Since 2026-12-06 the hardening targets v2.0.0 as well. `make cis-scan` scores v2.0.0 with Ansible Lockdown's audit run by syver, on throwaway VMs and the drill box only (docs/06), and the rule map carries both numberings. Move the score of record to v2.0.0 when ComplianceAsCode ships a v2.0.0 profile for Ubuntu 24.04, and consider contributing it. |
 | CIS Docker: docker-bench trails catalogue **v1.9.0** (September 2026) | Adopt when docker-bench-security updates; §5 checks are asserted independently by `audit-compose.yml`. |
 
 ### Register verification log

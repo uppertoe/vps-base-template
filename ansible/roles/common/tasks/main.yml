@@ -49,6 +49,8 @@
   when: host_earlyoom_enabled | bool
 
 - name: Configure automatic security updates
+  tags:
+    - cisv2:1.2.2.1
   ansible.builtin.copy:
     dest: /etc/apt/apt.conf.d/20auto-upgrades
     content: |

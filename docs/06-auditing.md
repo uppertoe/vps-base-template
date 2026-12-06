@@ -95,7 +95,7 @@ Open
 
 The playbook scans with one pinned ComplianceAsCode release, set by
 `openscap_ssg_version` and `openscap_ssg_archive_sha256` in
-`ansible/audit-openscap.yml`. The server downloads the release from the
+`ansible/cis/content.yml`, which every CIS scan shares. The server downloads the release from the
 project's GitHub page and refuses it unless the SHA-256 matches the pin, so
 every audit of every server uses the same rules. Ubuntu's `ssg-debderived`
 package carries no 24.04 datastream; `-e openscap_content_source=package`
@@ -184,6 +184,30 @@ comes from the servers' own scans.
 `ansible/cis/expected-lima.tsv` lists the few rules where the Lima VM differs
 from a server, with the reason: Lima's own login user, and Lima reinstalling
 rsync at every boot. `make cis-scan` applies those rows; a server does not.
+
+### The weekly scan on a server
+
+A server can scan itself once a week and compare the result with the same
+expected results. Set `notify_cis_scan_enabled: true` for the server in the
+inventory and run the site play. The play installs the OpenSCAP scanner, the
+pinned ComplianceAsCode release (refused unless its SHA-256 matches), the
+tailoring, the expected results and `vps-cis-scan`, and starts
+`vps-cis-scan.timer`. The scan runs on Sunday at 18:20 UTC (Monday 05:20 in
+Melbourne) at idle CPU and IO priority, in the background slice, and takes
+about half a minute.
+
+Monday's weekly digest carries one line from the scan: the counts, and the
+rules whose result differs from the expected results. A rule that newly fails
+or errors, and is not expected to, also raises one ntfy alert; a difference
+that persists is not alerted again. The latest results, the differences and
+the previous week's are in `/var/lib/vps-notify/cis-scan/`.
+
+The scan is off by default because it holds about 300 MiB while it runs
+(measured on a 1 GiB VM). That suits a 2 GB server, but a 1 GB server running
+apps is better left to `make cis-scan` and the occasional `audit-openscap.yml`.
+The expected results assume the CIS Level 2 audit rules
+(`baseline_cis_l2_audit_rules: true`), as the production servers have; on a
+server without them, the audit rules show as differences every week.
 
 ### Interpreting failures
 

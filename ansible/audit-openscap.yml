@@ -14,7 +14,7 @@
 # repo-root reports/ directory in either layout.
 # Open the HTML report in a browser for a readable view of pass/fail rules.
 #
-# The scan uses one pinned ComplianceAsCode release (openscap_ssg_version),
+# The scan uses one pinned ComplianceAsCode release (cis/content.yml),
 # downloaded from the project's GitHub release and checked against
 # openscap_ssg_archive_sha256 before use. Ubuntu's ssg-debderived package
 # carries no 24.04 datastream, so the pinned release is the default.
@@ -34,6 +34,10 @@
   gather_facts: true
   become: true
 
+  # openscap_ssg_version and openscap_ssg_archive_sha256: the pin all scans share.
+  vars_files:
+    - cis/content.yml
+
   vars:
     openscap_profile: xccdf_org.ssgproject.content_profile_cis_level2_server
     # Tailoring deselects CIS rules that are genuinely not applicable to a
@@ -48,8 +52,6 @@
     # distribution's ssg-debderived datastream, which has none for 24.04.
     # "auto" and "upstream" are older names for "pinned".
     openscap_content_source: pinned
-    openscap_ssg_version: "0.1.83"
-    openscap_ssg_archive_sha256: "9537dee6d6a8e64d4869a5d6b3acb2ed0a2748230ac671c9800bc9304621fd03"
     openscap_ssg_archive_name: "scap-security-guide-{{ openscap_ssg_version }}.zip"
     openscap_ssg_archive_url: "https://github.com/ComplianceAsCode/content/releases/download/v{{ openscap_ssg_version }}/{{ openscap_ssg_archive_name }}"
     openscap_ssg_cache_dir: "/var/cache/openscap/{{ openscap_ssg_version }}"

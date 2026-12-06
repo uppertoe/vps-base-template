@@ -40,6 +40,7 @@ docker-prune.timer               always                                         
 vps-disk-watch.timer             var:notify_disk_watch_enabled:true                     2h
 vps-sqlite-watch.timer           var:notify_sqlite_watch_enabled:true                   26h
 vps-image-age.timer              var:notify_image_age_enabled:true                      7h
+vps-cis-scan.timer               var:notify_cis_scan_enabled:false                      8d
 vps-container-watch.timer        var:notify_container_watch_enabled:true                1h
 vps-notify-retry.timer           always                                                 1h
 vps-notify-selftest.timer        var:notify_selftest_enabled:true                       32d

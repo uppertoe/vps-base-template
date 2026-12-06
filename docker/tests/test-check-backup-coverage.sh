@@ -4,6 +4,9 @@
 # check only ever warns, and that check-server-files.sh carries the warnings
 # without failing.
 set -euo pipefail
+# CI runs this under GitHub Actions; the checks below set GITHUB_ACTIONS
+# themselves where they want the annotations.
+unset GITHUB_ACTIONS
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CHECK="$REPO/scripts/server/check-backup-coverage.py"

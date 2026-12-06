@@ -76,8 +76,6 @@ notify_deadman_accept_none: true
 notify_alerts_accept_none: true
 log_export_accept_none: true
 EOF
-# The crash record reserves RAM with memmap=, which only x86 kernels honour.
-[[ $ARCH == x86_64 ]] || echo "notify_crash_record_enabled: false" >>"$WORK/vars.yml"
 limactl copy "$WORK/scaffold.tgz" "$WORK/vars.yml" "$VM:/tmp/" >/dev/null
 guest bash -c 'set -e; rm -rf /root/vps-base-template; mkdir -m 0700 /root/vps-base-template
   tar --warning=no-unknown-keyword -xzf /tmp/scaffold.tgz -C /root/vps-base-template; install -m 0600 /tmp/vars.yml /root/cis-scan-vars.yml

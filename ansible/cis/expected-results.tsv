@@ -405,7 +405,7 @@ package_xorg-x11-server-common_removed	pass	any
 package_ypserv_removed	pass	any
 partition_for_dev_shm	pass	any
 partition_for_tmp	pass	any
-permissions_local_var_log	fail	any	Open: on a new server apt's history.log and AIDE's aideinit.log are written at 0644 after the role normalises /var/log; a later play tightens them. Fix the task order, then expect pass.
+permissions_local_var_log	pass	any
 postfix_network_listening_disabled	notapplicable	any
 root_path_all_dirs	pass	any
 root_path_no_dot	pass	any

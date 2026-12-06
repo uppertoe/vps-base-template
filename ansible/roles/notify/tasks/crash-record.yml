@@ -7,6 +7,24 @@
 # options is recorded as a pending reboot and alerted once; the next patch
 # window or an operator applies it.
 
+# memmap= is an x86 kernel parameter. On another architecture the region is
+# never reserved, and ramoops then writes into live RAM at boot: an arm64
+# test VM hung (2026-12-06 bake-off). There the crash record is left off,
+# and the removal below runs instead.
+- name: Decide whether this host keeps a crash record
+  ansible.builtin.set_fact:
+    notify_crash_record_active: >-
+      {{ (notify_crash_record_enabled | bool) and ansible_facts['architecture'] == 'x86_64' }}
+
+- name: Say why the crash record is off on this architecture
+  ansible.builtin.debug:
+    msg: >-
+      The crash record (ramoops) needs the x86 memmap= kernel parameter, so it
+      stays off on {{ ansible_facts['architecture'] }}.
+  when:
+    - notify_crash_record_enabled | bool
+    - not notify_crash_record_active
+
 - name: Check the crash record sizes fit the region
   ansible.builtin.assert:
     that:
@@ -20,7 +38,7 @@
       notify_crash_record_record_size_kib plus notify_crash_record_console_size_kib
       must fit inside notify_crash_record_size_mib (in 4 KiB units), and the region
       must be at least 1 MiB because the memmap= reservation is expressed in MiB.
-  when: notify_crash_record_enabled | bool
+  when: notify_crash_record_active | bool
 
 - name: Install crash record scripts
   ansible.builtin.copy:
@@ -74,7 +92,7 @@
 
 - name: Configure the ramoops reservation
   when:
-    - notify_crash_record_enabled | bool
+    - notify_crash_record_active | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
@@ -356,7 +374,7 @@
 
 - name: Remove the ramoops reservation
   when:
-    - not (notify_crash_record_enabled | bool)
+    - not (notify_crash_record_active | bool)
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest

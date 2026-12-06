@@ -18,7 +18,11 @@
     - cis:package_audit_installed
     - cis:package_pam_pwquality_installed
   ansible.builtin.apt:
-    name: "{{ ['aide', 'apparmor-utils', 'libpam-pwquality', 'rsyslog', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
+    # acl provides chacl and setfacl, whose use the CIS audit rules record
+    # (privileged.rules names them by path). Canonical's server image does not
+    # ship it, and auditctl stops loading the ruleset at a rule whose file is
+    # missing, so without it nothing after that rule, -e 2 included, loaded.
+    name: "{{ ['acl', 'aide', 'apparmor-utils', 'libpam-pwquality', 'rsyslog', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
     state: present
     update_cache: true
 
@@ -571,6 +575,45 @@
     # Deployed only when the host opts in with baseline_cis_l2_audit_rules, as
     # group_vars and docs/08 describe; until 2026-11-04 the task ran ungated, so
     # Level 1 hosts carried the immutable flag and the setuid audit as well.
+    # The rules files are written for x86. On another architecture some of
+    # their syscalls do not exist (aarch64 has no open, creat, chmod and
+    # others), auditctl refuses the line, and augenrules stops loading
+    # there, so the later rules and the final -e 2 never load. Each file is
+    # filtered through this host's own syscall tables (b64 against the
+    # native table, b32 against the 32-bit one); on x86_64 every syscall
+    # exists and the files are written unchanged.
+    - name: Read this host's syscall tables for the audit rules
+      ansible.builtin.shell: |
+        set -o pipefail
+        case "$(uname -m)" in
+          x86_64) b64=x86_64 b32=i386 ;;
+          aarch64) b64=aarch64 b32=arm ;;
+          *) b64=$(uname -m) b32= ;;
+        esac
+        printf 'b64'; ausyscall "$b64" --dump | awk 'NR > 1 { printf " %s", $2 }'; echo
+        printf 'b32'; [ -z "$b32" ] || ausyscall "$b32" --dump 2>/dev/null | awk 'NR > 1 { printf " %s", $2 }'; echo
+      args:
+        executable: /bin/bash
+      register: baseline_audit_syscalls
+      changed_when: false
+      check_mode: false
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
+    - name: Check which files named by the audit rules exist on this host
+      ansible.builtin.command:
+        argv: >-
+          {{ ['bash', '-c', 'for p in "$@"; do [ -e "$p" ] && printf "%s\n" "$p"; done; true', 'exists']
+             + (query('file', *query('fileglob', 'cis-l2-audit.d/*.rules')) | join('\n')
+                | regex_findall('-F path=(\S+)') | unique) }}
+      register: baseline_audit_rule_paths
+      changed_when: false
+      check_mode: false
+      when:
+        - os_auditd_enabled | bool
+        - baseline_cis_l2_audit_rules | bool
+
     - name: Deploy CIS L2 audit ruleset
       tags:
         - cis:audit_rules_dac_modification_chmod
@@ -630,7 +673,11 @@
         - cis:audit_rules_usergroup_modification_shadow
         - cis:audit_sudo_log_events
       ansible.builtin.copy:
-        src: "{{ item }}"
+        content: >-
+          {{ lookup('file', item, rstrip=False)
+             | audit_rules_for_host(baseline_audit_syscalls.stdout_lines[0].split()[1:],
+                                    baseline_audit_syscalls.stdout_lines[1].split()[1:],
+                                    baseline_audit_rule_paths.stdout_lines) }}
         dest: "/etc/audit/rules.d/{{ item | basename }}"
         owner: root
         group: root
@@ -1063,6 +1110,20 @@
     - { path: /var/lib/aide, group: _aide }
   loop_control:
     label: "{{ item.path }}"
+  when:
+    - baseline_enable_aide | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# aideinit writes its logs at 0644 when the database is first built, after
+# the /var/log normalisation above has run, so a new server failed the CIS
+# check on /var/log permissions until its next play.
+- name: Keep AIDE's logs at 0640 or stricter
+  tags:
+    - cis:permissions_local_var_log
+  ansible.builtin.command:
+    argv: [find, /var/log/aide, -type, f, -perm, /0137, -exec, chmod, "g-wx,o-rwx", "{}", +, -print]
+  register: baseline_aide_log_modes
+  changed_when: baseline_aide_log_modes.stdout | length > 0
   when:
     - baseline_enable_aide | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

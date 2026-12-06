@@ -190,6 +190,41 @@ comes from the servers' own scans.
 from a server, with the reason: Lima's own login user, and Lima reinstalling
 rsync at every boot. `make cis-scan` applies those rows; a server does not.
 
+#### The CIS v2.0.0 scorer
+
+ComplianceAsCode implements CIS Ubuntu 24.04 v1.0.0 only, and CIS published
+v2.0.0 in June 2026. Until ComplianceAsCode catches up, `make cis-scan` scores
+the same VM a second time, against v2.0.0, with Ansible Lockdown's audit
+(`UBUNTU24-CIS-Audit`, branch `benchmark_v2.0.0`) run by syver, a maintained
+continuation of goss. It compares the result with
+`ansible/cis/expected-results-v2.tsv`, keyed by recommendation number, and
+fails the run on any difference, as for OpenSCAP. `--no-v2` skips it.
+
+The audit and syver are pinned in `ansible/cis/content.yml`: the audit by
+commit, syver by version and by SHA-256 for each architecture. The laptop
+fetches both, checks the SHA-256, and when gpg is installed also checks the
+release's signed `SHA256SUMS` against the project key's fingerprint, then
+keeps them in `~/.cache/vps-cis-scan`. The VM never fetches them itself.
+`ansible/cis/lockdown-v2-overrides.yml` holds the few settings that differ
+from the audit's defaults. Among them, recommendation 1.1.1.11 is switched
+off, because its check runs a script from `/var` as root.
+
+The audit runs only on `make cis-scan` VMs and on the drill box, never on a
+production server. syver is young, has few users and runs as root, and the
+servers' score of record remains the OpenSCAP scan. To score the drill box,
+run `bash scripts/cis/lockdown-v2.sh remote <drill-box-admin-alias> reports/`
+from a laptop. It copies the checked files to the box, runs the audit there
+through sudo, brings the report back and removes everything it put on the
+box; compare the report with the command it prints.
+
+Lockdown's checks are sometimes stricter than the benchmark's own audit: some
+look for a file by a fixed name, or for a value the benchmark gives only as
+an example. The benchmark's wording is the standard. Where a check fails a
+setting that the benchmark accepts, its row in `expected-results-v2.tsv`
+expects `fail` and the note says what the benchmark asks for and why the
+setting meets it. `ansible/cis/expected-lima-v2.tsv` lists where the VM
+differs from a server.
+
 ### The weekly scan on a server
 
 A server can scan itself once a week and compare the result with the same

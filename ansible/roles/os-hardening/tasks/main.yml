@@ -92,7 +92,9 @@
   ansible.builtin.lineinfile:
     path: /etc/login.defs
     regexp: '^\s*#?\s*PASS_MIN_DAYS\b'
-    line: "PASS_MIN_DAYS     1"
+    # One space, as the benchmark's example writes it: Lockdown's v2.0.0
+    # audit matches a single whitespace character after the name.
+    line: "PASS_MIN_DAYS 1"
     insertafter: '^PASS_MAX_DAYS\b'
 
 # The benchmark's second check: an account that has a password must carry a

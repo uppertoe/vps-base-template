@@ -184,7 +184,30 @@ auth_check() {
   fi
 }
 auth_check | tee -a "$OUT/live-state.txt"
-grep -qE '^FAIL (ssh-|auth)' "$OUT/live-state.txt" && live=1
+
+# Containers and the host (docs/08, "Host firewall"): from a container on the
+# default bridge and one on a compose-style network, the host's SSH is
+# refused; a port the host publishes (443, as Caddy does) answers; DNS and
+# allowlisted egress work through the gateway, and a port outside the egress
+# allowlist does not. Throwaway containers, removed afterwards.
+# shellcheck disable=SC2016  # expands in the guest
+guest bash -c '
+  set -u; img=busybox:1.37.0
+  docker pull -q "$img" >/dev/null 2>&1 || { echo "FAIL container-host: could not pull $img"; exit 0; }
+  host=$(ip -4 -o route get 1.1.1.1 | sed -n "s/.* src \([0-9.]*\).*/\1/p")
+  gw=$(docker network inspect bridge -f "{{(index .IPAM.Config 0).Gateway}}")
+  docker network create cis-scan-net >/dev/null
+  docker run -d --rm --name cis-scan-pub -p 443:443 "$img" httpd -f -p 443 >/dev/null
+  t() { docker run --rm --network "$1" "$img" sh -c "$2" >/dev/null 2>&1 && echo yes || echo no; }
+  ssh_gw=$(t bridge "nc -z -w3 $gw 22"); ssh_host=$(t cis-scan-net "nc -z -w3 $host 22")
+  pub=$(t cis-scan-net "nc -z -w3 $host 443"); dns=$(t cis-scan-net "nslookup -timeout=3 ubuntu.com")
+  egress=$(t bridge "nc -z -w5 github.com 443"); odd=$(t bridge "nc -z -w5 github.com 22")
+  docker rm -f cis-scan-pub >/dev/null 2>&1; docker network rm cis-scan-net >/dev/null 2>&1
+  d="ssh-via-gateway=$ssh_gw ssh-via-host=$ssh_host published-443=$pub dns=$dns egress-443=$egress egress-ssh=$odd"
+  if [ "$ssh_gw/$ssh_host/$pub/$dns/$egress/$odd" = "no/no/yes/yes/yes/no" ]; then
+    echo "PASS container-host: containers cannot reach the host'"'"'s SSH; published ports, DNS and allowlisted egress work ($d)"
+  else echo "FAIL container-host: $d"; fi' | tee -a "$OUT/live-state.txt"
+grep -qE '^FAIL (ssh-|auth|container-host)' "$OUT/live-state.txt" && live=1
 
 log "comparing with ansible/cis/expected-results.tsv ($ARCH)"
 python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/results.xml" | tee "$OUT/summary.txt"

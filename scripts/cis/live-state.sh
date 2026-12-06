@@ -23,7 +23,8 @@
 #             update-motd script shows the dynamic, OS-naming motd
 #   firewall  UFW is active with deny in, out and routed, and the loaded rules
 #             accept no mDNS or UPnP multicast and none of the ICMPv6 types
-#             the firewall role removes
+#             the firewall role removes, and on a Docker host refuse
+#             containers' connections to the host itself
 #
 # --pam-probe also signs in as a throwaway user (created and removed here,
 # with pamtester installed if missing): a correct password succeeds, enough
@@ -379,6 +380,17 @@ firewall_check() {
     grep -q '^Default: deny (incoming), deny (outgoing), deny (routed)' <<<"$st" \
       || probs+=("defaults: $(grep '^Default:' <<<"$st")")
     grep -qE -- '--dport (5353|1900) ' <<<"$rules" && probs+=("mDNS or UPnP multicast is accepted")
+    # Containers may not open connections to the host (docs/08, "Host
+    # firewall"): a REJECT for TCP from each Docker bridge, ahead of the user
+    # rules. Checked only where Docker runs.
+    if command -v docker >/dev/null && ip link show docker0 >/dev/null 2>&1; then
+      for chain in "iptables -S ufw-before-input" "ip6tables -S ufw6-before-input"; do
+        $chain 2>/dev/null | grep -qE -- '^-A ufw6?-before-input -i docker0 -p tcp .*-j REJECT' \
+          || probs+=("${chain%% *}: containers can open connections to the host (no REJECT from docker0)")
+        $chain 2>/dev/null | grep -qE -- '^-A ufw6?-before-input -i br\+ -p tcp .*-j REJECT' \
+          || probs+=("${chain%% *}: containers on compose networks can open connections to the host (no REJECT from br+)")
+      done
+    fi
     grep -qE -- '-A ufw6-before-input .*--icmpv6-type (133|router-solicitation|131|132|141|142|143|144|145|146|147|148|149|151|152|153) ' \
       <<<"$rules" && probs+=("an ICMPv6 type the firewall role removes is accepted inbound")
     if (( ${#probs[@]} == 0 )); then pass firewall "ufw active, deny in/out/routed, no multicast discovery or surplus ICMPv6 accepted"

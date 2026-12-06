@@ -332,6 +332,21 @@ DHCP replies, neighbour discovery, router advertisements and multicast
 listener queries stay, because IPv4 and IPv6 need them. The live-state checks
 report a server whose loaded rules still accept the removed traffic.
 
+Containers may not open connections to the host itself, except on the ports
+the host publishes to the internet, less SSH (by default 80 and 443 over TCP,
+and 443 over UDP, which Caddy publishes and an app may reach through the
+host's own address). Until 2026-12-06 any container could reach the host's
+sshd through its bridge gateway, because UFW's rule for port 22 accepts every
+source, the Docker bridges included. The firewall role now refuses TCP and UDP
+from `docker0` and `br+` to the host ahead of UFW's user rules
+(`firewall_container_to_host_tcp_ports`, `_udp_ports`). Traffic a container
+sends to the host never reaches `DOCKER-USER`, which filters only forwarded
+traffic, so the rule lives in UFW's own INPUT chain. Containers need nothing
+else from the host: Docker's embedded resolver answers DNS inside each
+container, and the members networks join containers to containers. `make
+cis-scan` proves it from two containers, and the live-state checks report a
+server without the rule.
+
 SSH has no rate limit in UFW. fail2ban bans an address after repeated failed
 sign-ins, and SSH accepts keys only. `ufw limit` would refuse an address
 that opens six or more connections within 30 seconds, which a site play from

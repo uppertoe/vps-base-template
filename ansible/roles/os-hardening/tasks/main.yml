@@ -7,6 +7,41 @@
 # See: https://github.com/dev-sec/ansible-collection-hardening/blob/master/roles/os_hardening/README.md
 
 - name: Apply OS hardening via dev-sec.io
+  tags:
+    - cis:accounts_maximum_age_login_defs
+    - cis:accounts_umask_etc_login_defs
+    - cis:disable_users_coredumps
+    - cis:file_permissions_cron_d
+    - cis:file_permissions_cron_daily
+    - cis:file_permissions_cron_hourly
+    - cis:file_permissions_cron_monthly
+    - cis:file_permissions_cron_weekly
+    - cis:file_permissions_crontab
+    - cis:mount_option_dev_shm_nodev
+    - cis:mount_option_dev_shm_noexec
+    - cis:mount_option_dev_shm_nosuid
+    - cis:mount_option_tmp_nodev
+    - cis:mount_option_tmp_noexec
+    - cis:mount_option_tmp_nosuid
+    - cis:partition_for_tmp
+    - cis:sysctl_fs_suid_dumpable
+    - cis:sysctl_kernel_randomize_va_space
+    - cis:sysctl_net_ipv4_conf_all_accept_redirects
+    - cis:sysctl_net_ipv4_conf_all_accept_source_route
+    - cis:sysctl_net_ipv4_conf_all_secure_redirects
+    - cis:sysctl_net_ipv4_conf_all_send_redirects
+    - cis:sysctl_net_ipv4_conf_default_accept_redirects
+    - cis:sysctl_net_ipv4_conf_default_accept_source_route
+    - cis:sysctl_net_ipv4_conf_default_secure_redirects
+    - cis:sysctl_net_ipv4_conf_default_send_redirects
+    - cis:sysctl_net_ipv4_tcp_syncookies
+    - cis:sysctl_net_ipv6_conf_all_accept_ra
+    - cis:sysctl_net_ipv6_conf_all_accept_redirects
+    - cis:sysctl_net_ipv6_conf_all_accept_source_route
+    - cis:sysctl_net_ipv6_conf_all_forwarding
+    - cis:sysctl_net_ipv6_conf_default_accept_ra
+    - cis:sysctl_net_ipv6_conf_default_accept_redirects
+    - cis:sysctl_net_ipv6_conf_default_accept_source_route
   ansible.builtin.include_role:
     name: devsec.hardening.os_hardening
   vars:
@@ -31,6 +66,11 @@
     # Docker hosts. IPv6 forwarding stays 0 — container networking is v4-only.
     sysctl_overwrite:
       net.ipv4.ip_forward: 1
+    # baseline-hardening owns the PAM stack and faillock.conf. devsec's PAM
+    # tasks wrote their own faillock profiles and faillock.conf on every run,
+    # in a form the CIS checks fail, and baseline-hardening then wrote its
+    # own over them, so each play changed both files twice.
+    os_pam_enabled: false
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 # devsec only manages mounts whose path already IS a mountpoint (plus a
@@ -39,6 +79,10 @@
 # here: fstab entry + immediate mount (safe — this module's payload lives in
 # /tmp, which this mount does not touch).
 - name: Configure and mount hardened /var/tmp (devsec skips non-mountpoints)
+  tags:
+    - cis:mount_option_var_tmp_nodev
+    - cis:mount_option_var_tmp_noexec
+    - cis:mount_option_var_tmp_nosuid
   ansible.posix.mount:
     path: /var/tmp
     src: tmpfs

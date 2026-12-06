@@ -41,6 +41,180 @@ CI refuses an entry without the line, and a pull request that changes the host
 layer (`ansible/`) without adding an entry.
 
 ---
+## 2026-12-06 — A weekly CIS scan on each server, for servers that switch it on
+
+Auto-apply: yes
+
+A server can now scan itself each week with the pinned CIS content and
+compare every rule with `ansible/cis/expected-results.tsv`. Monday's digest
+carries the result, and a rule that newly fails raises one ntfy alert
+(docs/06, "The weekly scan on a server"). It is off by default
+(`notify_cis_scan_enabled: false`), because a scan holds about 300 MiB for half
+a minute. The ComplianceAsCode pin now lives in `ansible/cis/content.yml`,
+which every scan reads.
+
+**Operator actions.** None until a server switches the scan on. To switch it
+on for a 2 GB server, set `notify_cis_scan_enabled: true` for it in the
+inventory and run the site play; the first result arrives after the next
+Sunday's scan, or at once with `sudo systemctl start vps-cis-scan.service`.
+
+## 2026-12-06 — The audit ruleset loads in full on any architecture, and three gaps a fresh build exposed
+
+Auto-apply: no — run the site play, reboot in the patch window so the full audit ruleset loads, then check that `sudo auditctl -s` shows `enabled 2`
+
+`make cis-scan` and the new live-state checks found four defects on a fresh
+server:
+
+- **The CIS audit rules stopped loading part-way.** `privileged.rules` names
+  `/usr/bin/chacl` and `/usr/bin/setfacl`, from the `acl` package, which
+  Canonical's server image does not install. auditctl stops at a rule whose
+  file is missing, so every later rule, including the final `-e 2` that
+  locks the set, never loaded. baseline-hardening now installs `acl`. A
+  server built from Canonical's image may be in this state today; the
+  smoke test's "Live state" section shows it as a failed audit check.
+- **On a non-x86 server the rules named syscalls that do not exist** (`open`,
+  `creat`, `chmod` and others on arm64), with the same effect. Each rules file
+  is now filtered through the host's own syscall tables and drops rules for
+  binaries the host lacks; on x86_64 the files are written unchanged.
+- **The crash record (ramoops) hung an arm64 server at boot,** because
+  `memmap=` is an x86 kernel parameter. It now stays off on other
+  architectures, with a message saying so.
+- **AIDE's first-run logs were left at 0644,** so a new server failed the CIS
+  check on `/var/log` permissions until its next play. They are now 0640.
+
+**Operator actions.** Run the site play. The audit rules are locked at
+boot, so the full set loads only after the next reboot: let the patch window
+reboot the server, or reboot it yourself at a quiet time. Then run
+`sudo auditctl -s` and check that it shows `enabled 2`, and that
+`sudo auditctl -l | wc -l` matches `sudo grep -c '^-[aw] ' /etc/audit/audit.rules`.
+
+## 2026-12-06 — Live-state checks in the smoke test and make cis-scan
+
+Auto-apply: yes
+
+`scripts/cis/live-state.sh` checks what is in force on a server rather than
+what its files say: the loaded audit rules against the rules on disk, with the
+set locked; every sysctl against the running kernel; `sshd -T` against the
+SSH policy; the PAM stack's shape, and that cron ran a job without a
+credential failure; and AppArmor in enforce mode. The post-provision smoke
+test now runs it, and `make cis-scan` runs it with a throwaway user that signs
+in, locks and unlocks.
+
+**Operator actions.** None on the servers. The next smoke test shows the new
+"Live state" section; a failure there names what differs.
+
+## 2026-12-06 — make cis-scan checks the hardening on a fresh VM
+
+Auto-apply: yes
+
+`make cis-scan` builds a fresh Ubuntu 24.04 VM with Lima, applies the scaffold
+inside it with the servers' own pinned Ansible, scans it with the pinned CIS
+content, compares every rule with `ansible/cis/expected-results.tsv` and
+deletes the VM (docs/06, "Checking a hardening change"). A pull request that
+changes the hardening updates the expected results in the same pull request.
+
+**Operator actions.** None. Nothing on a server changes.
+
+## 2026-12-06 — The SSH socket switch no longer leaves sshd untracked on a new server
+
+Auto-apply: no — run the site play; on a running server the socket is already masked, so the switch does not run and SSH is unchanged
+
+On fresh Ubuntu 24.04 VMs, the switch from socket activation to a plain
+`ssh.service` (2026-12-06, #249) failed in three builds out of four. The
+daemon-reload inside `systemctl enable`, coming after the socket had stopped,
+made systemd drop the sshd the socket had started, so `ssh.service` read
+inactive while that sshd kept port 22, and starting the service failed. The
+switch now enables the service first, while the socket still runs it, so no
+reload follows the socket's stop. If the service is still not active, the play
+fails with that sshd still answering on port 22 and says to reboot; nothing in
+the switch ever stops an sshd.
+
+**Operator actions.** Run the site play when convenient. A running server's
+socket is already masked, so the switch does not run there; the change
+matters when a new server is provisioned.
+
+## 2026-12-06 — The CIS rule map, and a tailoring file generated from it
+
+Auto-apply: no — run the site play; it changes nothing on the server, but the hardening roles' task files are on the needs-person list
+
+`ansible/cis/rule-map.tsv` now records how the scaffold answers each of the
+510 rules in the CIS Level 2 Server profile: implemented by a role, met by
+Ubuntu's defaults, excepted, not applicable, or open. Every hardening task
+that implements a rule carries the tag `cis:<rule>`. CI fails when a selected
+rule is missing from the map, when a tag names a rule the map does not list,
+or when an implemented rule has no tagged task. The OpenSCAP tailoring file
+and the exceptions in docs/08 are now generated from the map
+(`python3 scripts/cis/rule-map.py write`) and must not be edited by hand.
+
+The Level 2 tailoring deselects the same 17 rules as before. The Level 1
+profile no longer deselects ten mount-option rules for partitions the servers
+do not have, nor three stand-alone nftables rules; a Level 1 scan now reports
+them as not applicable (or, for `set_nftables_base_chain`, as a scanner
+error) rather than as deselected. No rule changes from pass to fail.
+
+**Operator actions.** Run the site play when convenient. The tags change
+nothing that a play does, so it should report the same changes as any routine
+run.
+
+## 2026-12-06 — The OpenSCAP audit uses ComplianceAsCode 0.1.83, pinned, at Level 2
+
+Auto-apply: no — run the site play; the SSH role's only change is the console banner in /etc/issue, so no second session is needed
+
+`audit-openscap.yml` now scans with ComplianceAsCode 0.1.83, downloaded from
+the project's GitHub release and refused unless its SHA-256 matches the pin
+in the play. The play no longer asks GitHub for the latest release, and it no
+longer reads `reports/openscap-source.json` to choose one: each run writes
+that file as a record of the release it used. The default profile is now the
+tailored CIS Level 2 profile, the scaffold's target; pass
+`-e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps`
+for a Level 1 scan.
+
+0.1.83 fixes two checks that failed through no fault of the servers.
+`grub2_audit_backlog_limit_argument` now accepts the scaffold's backlog of
+16384, and `aide_build_database` now reads AIDE 0.18's `database_in=`
+directive, so the tailoring selects it again.
+
+0.1.83 also checks that the console banner, `/etc/issue`, does not name the
+operating system (`banner_etc_issue_cis`, CIS 1.7.5). Ubuntu's banner reads
+"Ubuntu 24.04.5 LTS", which 0.1.81 did not catch. The SSH role now writes the
+same warning text to `/etc/issue` as it writes to `/etc/issue.net`.
+
+**Operator actions.** Run the site play, which rewrites `/etc/issue`; nothing
+else on the server changes. The next audit reports against 0.1.83 at Level 2.
+Compare it with the last report through the rule-level changes listed in the
+pull request rather than through the totals alone.
+## 2026-12-06 — PAM faillock in the form the CIS checks expect
+
+Auto-apply: no — run the site play with a second SSH session open, then confirm that a new SSH session as admin works and that cron logs no credential failures
+
+Since the PAM fix of 2026-12-02, OpenSCAP has failed four CIS rules:
+`accounts_passwords_pam_faillock_enabled`, `_deny`, `_unlock_time` and
+`_root_unlock_time`. The lockout itself worked. The checks look for the
+line `auth [default=die] pam_faillock.so authfail`, and devsec's profile
+wrote `required` in place of `[default=die]`.
+
+baseline-hardening is now the only role that writes the PAM stack. devsec's
+PAM tasks are switched off (`os_pam_enabled: false`), which also stops devsec
+and baseline-hardening rewriting `/etc/security/faillock.conf` in turn on
+every play. The role writes the two faillock profiles in the CIS form, as
+ansible-lockdown's UBUNTU24-CIS role writes them: `requisite` for the
+preauth line and `[default=die]` for the authfail line, with every setting in
+`faillock.conf`. The role also adds `no_pass_expiry` to pam_unix in
+`common-account` itself, as devsec did.
+
+The first play after the bump regenerates `/etc/pam.d/common-auth`,
+`common-account`, `common-password` and `common-session` once, with
+`pam-auth-update --force`, and then removes `nullok` again and puts back the
+pwquality, pwhistory and `no_pass_expiry` edits in the same run. A hand edit in any of those four
+files is replaced at that point. Later plays leave the files alone unless the
+faillock lines are wrong again.
+
+**Operator actions.** Keep a second SSH session open while the site play
+runs. Once it has finished, open a new SSH session as admin and run
+`sudo -n true`. Then run
+`sudo journalctl --since -1h -g "Failure setting user credentials"`, which
+should print nothing once cron has run a job. The next OpenSCAP audit should
+show the four faillock rules passing.
 ## 2026-12-06 — No app-manage rule without verbs, and admin leaves the docker group
 
 Auto-apply: no — run `site-quick.yml` by hand with a second admin session open; afterwards admin runs Docker as `sudo docker`

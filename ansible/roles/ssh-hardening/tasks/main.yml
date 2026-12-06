@@ -10,6 +10,8 @@
 # role default so it reliably takes effect. DisableForwarding overrides
 # AllowTcp/Agent/X11/StreamLocal forwarding in one directive.
 - name: Append DisableForwarding to sshd_custom_options for CIS L2
+  tags:
+    - cis:sshd_disable_forwarding
   ansible.builtin.set_fact:
     sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['DisableForwarding yes'] }}"
   when:
@@ -19,6 +21,8 @@
 # CIS sshd_disable_gssapi_auth wants the directive EXPLICIT in sshd_config;
 # devsec disables GSSAPI by default but omits the line entirely.
 - name: Append explicit GSSAPIAuthentication no to sshd_custom_options
+  tags:
+    - cis:sshd_disable_gssapi_auth
   ansible.builtin.set_fact:
     sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['GSSAPIAuthentication no'] }}"
   when: "'GSSAPIAuthentication no' not in (sshd_custom_options | default([]))"
@@ -32,10 +36,31 @@
     - ansible_facts.service_mgr | default('') == 'systemd'
 
 - name: Apply SSH hardening via dev-sec.io
+  tags:
+    - cis:disable_host_auth
+    - cis:file_permissions_sshd_config
+    - cis:sshd_disable_empty_passwords
+    - cis:sshd_disable_rhosts
+    - cis:sshd_disable_root_login
+    - cis:sshd_do_not_permit_user_env
+    - cis:sshd_enable_warning_banner_net
+    - cis:sshd_limit_user_access
+    - cis:sshd_set_idle_timeout
+    - cis:sshd_set_keepalive
+    - cis:sshd_set_login_grace_time
+    - cis:sshd_set_loglevel_info
+    - cis:sshd_set_max_auth_tries
+    - cis:sshd_set_max_sessions
+    - cis:sshd_set_maxstartups
+    - cis:sshd_use_strong_ciphers
+    - cis:sshd_use_strong_kex
+    - cis:sshd_use_strong_macs
   ansible.builtin.include_role:
     name: devsec.hardening.ssh_hardening
 
 - name: Install SSH login banner
+  tags:
+    - cis:banner_etc_issue_net_cis
   ansible.builtin.copy:
     dest: /etc/issue.net
     owner: root
@@ -44,6 +69,20 @@
     content: |
       Authorized uses only. Activity may be monitored and reported.
   notify: Restart ssh
+
+# The console's banner. Ubuntu's names the release ("Ubuntu 24.04.5 LTS"),
+# which CIS 1.7.5 forbids; ComplianceAsCode 0.1.83 and later check for it
+# (banner_etc_issue_cis).
+- name: Install the console login banner
+  tags:
+    - cis:banner_etc_issue_cis
+  ansible.builtin.copy:
+    dest: /etc/issue
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Authorized uses only. Activity may be monitored and reported.
 
 # NOTE: devsec writes a self-contained /etc/ssh/sshd_config with NO
 # `Include /etc/ssh/sshd_config.d/*.conf`, so drop-in files there are never read.

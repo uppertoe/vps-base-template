@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# cis-scan.sh: build a fresh Ubuntu 24.04 VM, apply this scaffold, scan it with
+# the pinned CIS content and compare every rule with the expected results.
+# `make cis-scan` runs it. docs/06, "Checking a hardening change", says when.
+#
+#   scripts/cis/cis-scan.sh [--keep] [--update-expected]
+#
+#   --keep             leave the VM running afterwards (it is deleted otherwise)
+#   --update-expected  rewrite ansible/cis/expected-results.tsv from this scan
+#                      for this architecture, keeping the notes
+#
+# Needs Lima (limactl) and python3. The VM has one vCPU and 2 GiB, like the
+# smallest server, and nothing from this machine is mounted into it: the
+# working tree is copied in, and the plays run inside the VM with -c local,
+# using the same checksum-pinned Ansible and collections as a server's
+# host-apply. The deploy and admin keys are generated for this run and thrown
+# away. Exit status: 0 when every rule matches, 1 when any differs, 2 when the
+# run itself failed.
+set -euo pipefail
+
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+KEEP=0 UPDATE=0
+for a in "$@"; do
+  case $a in
+    --keep) KEEP=1 ;;
+    --update-expected) UPDATE=1 ;;
+    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "cis-scan: unknown option $a" >&2; exit 2 ;;
+  esac
+done
+for c in limactl python3 ssh-keygen git tar; do
+  command -v "$c" >/dev/null || { echo "cis-scan: needs $c" >&2; exit 2; }
+done
+
+VM=${CIS_SCAN_VM:-cis-scan-$(date +%H%M%S)}
+OUT=${CIS_SCAN_OUT:-$REPO/reports/cis-scan-$(date +%Y%m%d-%H%M%S)}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cis-scan.XXXXXX")
+mkdir -p "$OUT"
+log() { printf '%s cis-scan: %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT/cis-scan.log" >&2; }
+# shellcheck disable=SC2329  # called by the EXIT trap
+cleanup() {
+  rc=$?
+  rm -rf "$WORK"
+  if [[ $KEEP == 0 ]] && limactl list -q 2>/dev/null | grep -qx "$VM"; then
+    limactl delete -f "$VM" >/dev/null 2>&1 && log "deleted the VM $VM"
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+guest() { limactl shell --workdir / "$VM" sudo "$@"; }
+step() { local name=$1; shift; log "$name"; "$@" >>"$OUT/$name.log" 2>&1 || { log "$name failed: see $OUT/$name.log"; exit 2; }; }
+
+log "creating the VM $VM (results in $OUT)"
+step create limactl create --tty=false --name "$VM" "$REPO/scripts/cis/lima.yaml"
+step start limactl start "$VM"
+ARCH=$(guest uname -m)
+
+# The working tree as git sees it, uncommitted changes included, so a change
+# can be scanned before it is committed. Ignored files are left out.
+git -C "$REPO" ls-files -z --cached --others --exclude-standard \
+  | (cd "$REPO" && tar --null -T - -czf "$WORK/scaffold.tgz")
+ssh-keygen -q -t ed25519 -N '' -C cis-scan-deploy -f "$WORK/deploy"
+ssh-keygen -q -t ed25519 -N '' -C cis-scan-admin -f "$WORK/admin"
+cat >"$WORK/vars.yml" <<EOF
+# Throwaway settings for a cis-scan VM; nothing here reaches a server.
+deploy_user_public_key: "$(cat "$WORK/deploy.pub")"
+deploy_admin_public_key: "$(cat "$WORK/admin.pub")"
+# Lima's own user stays able to sign in, as CI's runner user does.
+ssh_allow_users: "deploy admin lima"
+common_run_safe_upgrade: true
+baseline_cis_l2_audit_rules: true
+deploy_restricted_mode: true
+deploy_restricted_checkout_ok: true
+deploy_restricted_unsigned_ok: true
+notify_deadman_accept_none: true
+notify_alerts_accept_none: true
+log_export_accept_none: true
+EOF
+limactl copy "$WORK/scaffold.tgz" "$WORK/vars.yml" "$VM:/tmp/" >/dev/null
+guest bash -c 'set -e; rm -rf /root/vps-base-template; mkdir -m 0700 /root/vps-base-template
+  tar --warning=no-unknown-keyword -xzf /tmp/scaffold.tgz -C /root/vps-base-template; install -m 0600 /tmp/vars.yml /root/cis-scan-vars.yml
+  rm -f /tmp/scaffold.tgz /tmp/vars.yml'
+
+# Bring the image up to date first, as a provider's image would be, and boot
+# the new kernel. Lima's arm64 image keeps zram in linux-modules-extra.
+step upgrade guest bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get full-upgrade -y -qq'
+step reboot-1 limactl restart "$VM"
+if [[ $ARCH == aarch64 ]]; then
+  # shellcheck disable=SC2016  # expands in the guest
+  step modules guest bash -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)"'
+fi
+step toolchain guest bash /root/vps-base-template/scripts/cis/vm-apply.sh toolchain
+step bootstrap guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play bootstrap
+# On a fresh 24.04 image the SSH socket switch can find that systemd has
+# dropped the socket-started sshd; the play then stops and asks for a reboot
+# (roles/ssh-hardening/tasks/socket-activation.yml). Do what it asks, once.
+if ! guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-first-run >>"$OUT/site-first-run.log" 2>&1; then
+  if grep -q 'reboot the server (ssh.service is enabled and the socket disabled)' "$OUT/site-first-run.log"; then
+    log "site-first-run asked for a reboot after the SSH socket switch; rebooting and running it again"
+    step reboot-ssh limactl restart "$VM"
+    step site-first-run-2 guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-first-run
+  else
+    log "site-first-run failed: see $OUT/site-first-run.log"; exit 2
+  fi
+fi
+# Kernel arguments, the immutable audit rules and the tmpfs mounts take
+# effect only from the next boot, as on a new server.
+step reboot-2 limactl restart "$VM"
+step scan guest bash /root/vps-base-template/scripts/cis/vm-apply.sh scan
+for f in results.xml report.html openscap-source.json; do limactl copy "$VM:/home/lima/$f" "$OUT/$f" >/dev/null; done
+
+# What is in force, not only what the files say: loaded audit rules, the
+# running kernel's sysctls, sshd -T, the PAM stack (with a throwaway user
+# that signs in, locks and unlocks) and AppArmor (scripts/cis/live-state.sh).
+log "live-state checks"
+live=0
+guest bash -s -- --pam-probe <"$REPO/scripts/cis/live-state.sh" | tee "$OUT/live-state.txt" || live=1
+
+log "comparing with ansible/cis/expected-results.tsv ($ARCH)"
+python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/results.xml" | tee "$OUT/summary.txt"
+if [[ $UPDATE == 1 ]]; then
+  python3 -I "$REPO/scripts/cis/cis-results.py" update "$OUT/results.xml" "$REPO/ansible/cis/expected-results.tsv" \
+    --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima.tsv"
+fi
+status=$live
+python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/results.xml" "$REPO/ansible/cis/expected-results.tsv" \
+  --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima.tsv" | tee "$OUT/compare.txt" || status=1
+[[ $KEEP == 1 ]] && log "the VM $VM is still running: limactl shell $VM; limactl delete -f $VM when done"
+exit "$status"

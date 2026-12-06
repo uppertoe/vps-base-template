@@ -12,9 +12,9 @@
 #   standalone: ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml
 #   scaffold:   ansible-playbook -i ansible/hosts scaffold/ansible/audit-all.yml
 #
-# The OpenSCAP profile follows audit-openscap.yml's default (tailored CIS L1);
-# add -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
-# for an L2 measurement run.
+# The OpenSCAP profile follows audit-openscap.yml's default (tailored CIS L2);
+# add -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
+# for a Level 1 run.
 
 - name: Host evidence captures
   hosts: all

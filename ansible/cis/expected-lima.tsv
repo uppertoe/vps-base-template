@@ -1,0 +1,7 @@
+# Where `make cis-scan`'s Lima VM differs from a server, and why. The scan
+# applies these rows over expected-results.tsv, which describes a server; the
+# weekly scan on a server ignores this file. Same columns as
+# expected-results.tsv: rule, result on the VM, architecture, note.
+accounts_user_dot_group_ownership	fail	any	Lima's own login user owns dot-files with its own group setup; a server has no such user.
+package_rsync_removed	fail	any	Lima reinstalls rsync at every boot for its file copies; the play removes it, and the scan runs after a reboot.
+service_rsyncd_disabled	fail	any	Lima reinstalls rsync at every boot; see package_rsync_removed.

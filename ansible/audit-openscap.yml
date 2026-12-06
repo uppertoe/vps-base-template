@@ -1,9 +1,10 @@
 ---
 # audit-openscap.yml — CIS Benchmark compliance scan via OpenSCAP
 #
-# OpenSCAP implements NIST's SCAP standard. The scap-security-guide package
-# provides official CIS Benchmark profiles for Ubuntu and Debian.
-# Reports are in XCCDF format — machine-readable and accepted by auditors.
+# OpenSCAP implements NIST's SCAP standard. ComplianceAsCode (the upstream of
+# the scap-security-guide package) provides the CIS Benchmark profiles for
+# Ubuntu. Reports are in XCCDF format, machine-readable and accepted by
+# auditors.
 #
 # Usage:
 #   standalone: ansible-playbook -i ansible/inventory/myserver ansible/audit-openscap.yml
@@ -13,10 +14,16 @@
 # repo-root reports/ directory in either layout.
 # Open the HTML report in a browser for a readable view of pass/fail rules.
 #
-# Profiles available (Ubuntu 24.04):
-#   xccdf_org.ssgproject.content_profile_cis_level1_server   ← recommended
-#   xccdf_org.ssgproject.content_profile_cis_level2_server   ← stricter
-#   xccdf_org.ssgproject.content_profile_stig                ← DISA STIG
+# The scan uses one pinned ComplianceAsCode release (cis/content.yml),
+# downloaded from the project's GitHub release and checked against
+# openscap_ssg_archive_sha256 before use. Ubuntu's ssg-debderived package
+# carries no 24.04 datastream, so the pinned release is the default.
+# Moving the pin is a pull request of its own, with a re-scan (docs/06).
+#
+# Profiles (Ubuntu 24.04), each with a tailored "_cloud_vps" variant in
+# files/openscap/ssg-ubuntu2404-tailoring.xml:
+#   xccdf_org.ssgproject.content_profile_cis_level2_server   <- the scaffold's target (default)
+#   xccdf_org.ssgproject.content_profile_cis_level1_server
 #
 # NOTE: Run against a real VPS. OpenSCAP checks kernel parameters, mount
 # options, and other host-level settings that don't exist in containers.
@@ -27,19 +34,27 @@
   gather_facts: true
   become: true
 
+  # openscap_ssg_version and openscap_ssg_archive_sha256: the pin all scans share.
+  vars_files:
+    - cis/content.yml
+
   vars:
-    openscap_profile: xccdf_org.ssgproject.content_profile_cis_level1_server
+    openscap_profile: xccdf_org.ssgproject.content_profile_cis_level2_server
     # Tailoring deselects CIS rules that are genuinely not applicable to a
-    # single-disk, single-tenant cloud VPS (separate-partition mount options,
+    # single-disk, single-tenant Docker host (separate-partition mount options,
     # GRUB bootloader passwords) so the report separates real residual failures
     # from documented exceptions. Each deselection is recorded in
     # docs/08-security-model.md. Set openscap_tailoring_file: "" to scan against
-    # the untailored CIS L1 Server profile instead.
+    # the untailored openscap_profile instead.
     openscap_tailoring_file: "{{ playbook_dir }}/files/openscap/ssg-ubuntu2404-tailoring.xml"
-    openscap_tailoring_profile: xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
-    openscap_content_source: auto
-    openscap_refresh_upstream_content: false
-    openscap_upstream_release_api: https://api.github.com/repos/ComplianceAsCode/content/releases/latest
+    openscap_tailoring_profile: xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+    # "pinned" (the default) downloads the release below; "package" uses the
+    # distribution's ssg-debderived datastream, which has none for 24.04.
+    # "auto" and "upstream" are older names for "pinned".
+    openscap_content_source: pinned
+    openscap_ssg_archive_name: "scap-security-guide-{{ openscap_ssg_version }}.zip"
+    openscap_ssg_archive_url: "https://github.com/ComplianceAsCode/content/releases/download/v{{ openscap_ssg_version }}/{{ openscap_ssg_archive_name }}"
+    openscap_ssg_cache_dir: "/var/cache/openscap/{{ openscap_ssg_version }}"
     openscap_report_dir: /tmp/openscap
     remote_tailoring_path: /tmp/openscap/tailoring.xml
     local_reports_root: >-
@@ -53,52 +68,12 @@
     scap_content_dir: /usr/share/xml/scap/ssg/content
 
   tasks:
-    - name: Install OpenSCAP scanner and security guide
-      ansible.builtin.apt:
-        name:
-          - openscap-scanner
-          - ssg-base
-          - ssg-debderived
-        state: present
-        update_cache: true
-
     - name: Fail if OpenSCAP content source is invalid
       ansible.builtin.fail:
         msg: >-
-          openscap_content_source must be one of 'auto', 'package', or 'upstream'.
+          openscap_content_source must be 'pinned' or 'package'.
           Found '{{ openscap_content_source }}'.
-      when: openscap_content_source not in ['auto', 'package', 'upstream']
-
-    - name: Set SCAP datastream naming facts
-      ansible.builtin.set_fact:
-        scap_content_prefix: "{{ 'ubuntu' if ansible_facts['distribution'] == 'Ubuntu' else 'debian' }}"
-        scap_content_version: "{{ ansible_facts['distribution_version'] | regex_replace('[^0-9]', '') }}"
-        scap_datastream_name: >-
-          ssg-{{ 'ubuntu' if ansible_facts['distribution'] == 'Ubuntu' else 'debian' }}{{ ansible_facts['distribution_version'] | regex_replace('[^0-9]', '') }}-ds.xml
-      when:
-        - ansible_facts['distribution'] in ['Ubuntu', 'Debian']
-
-    - name: Set packaged SCAP content path
-      ansible.builtin.set_fact:
-        scap_packaged_content_path: "{{ scap_content_dir }}/{{ scap_datastream_name }}"
-      when:
-        - ansible_facts['distribution'] in ['Ubuntu', 'Debian']
-
-    - name: Find available packaged SCAP content for distro
-      ansible.builtin.find:
-        paths: "{{ scap_content_dir }}"
-        patterns: "ssg-{{ scap_content_prefix }}*-ds.xml"
-        file_type: file
-      register: scap_content_candidates
-      when:
-        - ansible_facts['distribution'] in ['Ubuntu', 'Debian']
-
-    - name: Verify packaged SCAP content file exists
-      ansible.builtin.stat:
-        path: "{{ scap_packaged_content_path }}"
-      register: scap_packaged_content_stat
-      when:
-        - ansible_facts['distribution'] in ['Ubuntu', 'Debian']
+      when: openscap_content_source not in ['pinned', 'package', 'auto', 'upstream']
 
     - name: Fail if distro is unsupported
       ansible.builtin.fail:
@@ -106,6 +81,58 @@
           OpenSCAP audit currently supports Ubuntu and Debian only. Found
           {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
       when: ansible_facts['distribution'] not in ['Ubuntu', 'Debian']
+
+    - name: Set SCAP datastream naming facts
+      ansible.builtin.set_fact:
+        scap_content_source_used: "{{ 'package' if openscap_content_source == 'package' else 'pinned' }}"
+        scap_datastream_name: >-
+          ssg-{{ 'ubuntu' if ansible_facts['distribution'] == 'Ubuntu' else 'debian' }}{{ ansible_facts['distribution_version'] | regex_replace('[^0-9]', '') }}-ds.xml
+
+    - name: Install the OpenSCAP scanner
+      ansible.builtin.apt:
+        name: >-
+          {{ ['openscap-scanner']
+             + (['ssg-base', 'ssg-debderived'] if scap_content_source_used == 'package' else ['unzip']) }}
+        state: present
+        update_cache: true
+
+    - name: Set SCAP content path to the packaged datastream
+      ansible.builtin.set_fact:
+        scap_content_path: "{{ scap_content_dir }}/{{ scap_datastream_name }}"
+      when: scap_content_source_used == 'package'
+
+    - name: Set SCAP content path to the pinned release
+      ansible.builtin.set_fact:
+        scap_content_path: "{{ openscap_ssg_cache_dir }}/{{ scap_datastream_name }}"
+      when: scap_content_source_used == 'pinned'
+
+    - name: Create the cache directory for the pinned release
+      ansible.builtin.file:
+        path: "{{ openscap_ssg_cache_dir }}"
+        state: directory
+        mode: "0755"
+      when: scap_content_source_used == 'pinned'
+
+    # get_url refuses the file unless its SHA-256 matches the pin, so a
+    # tampered or substituted archive never reaches the scanner.
+    - name: Download the pinned ComplianceAsCode release
+      ansible.builtin.get_url:
+        url: "{{ openscap_ssg_archive_url }}"
+        dest: "{{ openscap_ssg_cache_dir }}/{{ openscap_ssg_archive_name }}"
+        checksum: "sha256:{{ openscap_ssg_archive_sha256 }}"
+        mode: "0644"
+      when: scap_content_source_used == 'pinned'
+
+    - name: Extract the datastream from the pinned release
+      ansible.builtin.shell:
+        cmd: >-
+          unzip -p {{ (openscap_ssg_cache_dir ~ '/' ~ openscap_ssg_archive_name) | quote }}
+          {{ ('scap-security-guide-' ~ openscap_ssg_version ~ '/' ~ scap_datastream_name) | quote }}
+          > {{ scap_content_path | quote }}.tmp
+          && mv {{ scap_content_path | quote }}.tmp {{ scap_content_path | quote }}
+      args:
+        creates: "{{ scap_content_path }}"
+      when: scap_content_source_used == 'pinned'
 
     - name: Ensure local reports directory exists
       ansible.builtin.file:
@@ -115,248 +142,22 @@
       delegate_to: localhost
       become: false
 
-    - name: Check for cached upstream OpenSCAP metadata
-      ansible.builtin.stat:
-        path: "{{ local_upstream_metadata_file }}"
-      register: openscap_metadata_file_stat
-      delegate_to: localhost
-      become: false
-
-    - name: Read cached upstream OpenSCAP metadata
-      ansible.builtin.slurp:
-        src: "{{ local_upstream_metadata_file }}"
-      register: openscap_metadata_file_raw
-      delegate_to: localhost
-      become: false
-      when:
-        - openscap_metadata_file_stat.stat.exists
-        - not openscap_refresh_upstream_content
-
-    - name: Parse cached upstream OpenSCAP metadata
-      ansible.builtin.set_fact:
-        openscap_cached_metadata: "{{ openscap_metadata_file_raw.content | b64decode | from_json }}"
-      when:
-        - openscap_metadata_file_stat.stat.exists
-        - not openscap_refresh_upstream_content
-
-    - name: Determine whether cached upstream metadata can be reused
-      ansible.builtin.set_fact:
-        openscap_use_cached_metadata: >-
-          {{
-            openscap_metadata_file_stat.stat.exists
-            and not openscap_refresh_upstream_content
-            and (openscap_cached_metadata.datastream_name | default('')) == scap_datastream_name
-            and (openscap_cached_metadata.archive_url | default('')) | length > 0
-            and (openscap_cached_metadata.archive_checksum | default('')) | length > 0
-            and (openscap_cached_metadata.archive_member | default('')) | length > 0
-          }}
-
-    - name: Set upstream facts from cached metadata
-      ansible.builtin.set_fact:
-        openscap_upstream_release_tag: "{{ openscap_cached_metadata.release_tag }}"
-        openscap_upstream_archive_url: "{{ openscap_cached_metadata.archive_url }}"
-        openscap_upstream_archive_checksum: "{{ openscap_cached_metadata.archive_checksum }}"
-        openscap_upstream_archive_name: "{{ openscap_cached_metadata.archive_name }}"
-        openscap_upstream_archive_member: "{{ openscap_cached_metadata.archive_member }}"
-      when: openscap_use_cached_metadata
-
-    - name: Query latest ComplianceAsCode release metadata
-      ansible.builtin.uri:
-        url: "{{ openscap_upstream_release_api }}"
-        return_content: true
-      register: openscap_release_api
-      delegate_to: localhost
-      become: false
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-
-    - name: Set upstream OpenSCAP release tag
-      ansible.builtin.set_fact:
-        openscap_upstream_release_tag: "{{ openscap_release_api.json.tag_name }}"
-        openscap_upstream_archive_asset: {}
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-
-    - name: Select upstream OpenSCAP zip archive asset
-      ansible.builtin.set_fact:
-        openscap_upstream_archive_asset: "{{ item }}"
-      loop: "{{ openscap_release_api.json.assets | default([]) }}"
-      loop_control:
-        label: "{{ item.name | default('unnamed-asset') }}"
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-        - item.name is defined
-        - item.name.endswith('.zip')
-
-    - name: Fail if no upstream OpenSCAP archive asset was found
-      ansible.builtin.fail:
-        msg: >-
-          Could not find a ComplianceAsCode zip release asset via
-          {{ openscap_upstream_release_api }}.
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-        - (openscap_upstream_archive_asset | length) == 0
-
-    - name: Set upstream OpenSCAP archive facts
-      ansible.builtin.set_fact:
-        openscap_upstream_archive_url: "{{ openscap_upstream_archive_asset.browser_download_url | default('') }}"
-        openscap_upstream_archive_checksum: "{{ openscap_upstream_archive_asset.digest | default('') }}"
-        openscap_upstream_archive_name: "{{ openscap_upstream_archive_asset.name | default('') }}"
-        openscap_upstream_archive_member: "{{ openscap_upstream_archive_asset.name | regex_replace('\\.zip$', '') }}/{{ scap_datastream_name }}"
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-
-    - name: Fail if upstream OpenSCAP archive metadata was incomplete
-      ansible.builtin.fail:
-        msg: >-
-          ComplianceAsCode release metadata did not include the expected zip
-          asset fields. Resolved asset:
-          {{ openscap_upstream_archive_asset | to_nice_json }}.
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-        - openscap_upstream_archive_url | length == 0
-          or openscap_upstream_archive_checksum | length == 0
-          or openscap_upstream_archive_name | length == 0
-
-    - name: Cache upstream OpenSCAP metadata locally
+    - name: Record the content this scan used
       ansible.builtin.copy:
         dest: "{{ local_upstream_metadata_file }}"
         mode: "0644"
         content: |
           {
-            "source": "ComplianceAsCode",
-            "release_tag": {{ openscap_upstream_release_tag | to_json }},
-            "archive_name": {{ openscap_upstream_archive_name | to_json }},
-            "archive_url": {{ openscap_upstream_archive_url | to_json }},
-            "archive_checksum": {{ openscap_upstream_archive_checksum | to_json }},
-            "archive_member": {{ openscap_upstream_archive_member | to_json }},
+            "source": {{ ('ComplianceAsCode' if scap_content_source_used == 'pinned' else 'ssg-debderived package') | to_json }},
+            "release_tag": {{ ('v' ~ openscap_ssg_version if scap_content_source_used == 'pinned' else '') | to_json }},
+            "archive_name": {{ (openscap_ssg_archive_name if scap_content_source_used == 'pinned' else '') | to_json }},
+            "archive_url": {{ (openscap_ssg_archive_url if scap_content_source_used == 'pinned' else '') | to_json }},
+            "archive_checksum": {{ ('sha256:' ~ openscap_ssg_archive_sha256 if scap_content_source_used == 'pinned' else '') | to_json }},
             "datastream_name": {{ scap_datastream_name | to_json }},
-            "resolved_at": {{ ansible_date_time.iso8601 | to_json }}
+            "profile": {{ (openscap_tailoring_profile if (openscap_tailoring_file | length > 0) else openscap_profile) | to_json }}
           }
       delegate_to: localhost
       become: false
-      when:
-        - openscap_content_source in ['auto', 'upstream']
-        - not openscap_use_cached_metadata
-        - openscap_content_source == 'upstream'
-          or not scap_packaged_content_stat.stat.exists
-
-    - name: Fail if matching packaged SCAP content not found
-      ansible.builtin.fail:
-        msg: >-
-          No SCAP content matched {{ ansible_facts['distribution'] }}
-          {{ ansible_facts['distribution_version'] }} at {{ scap_packaged_content_path }}.
-          Available {{ scap_content_prefix }} datastreams:
-          {{
-            scap_content_candidates.files
-            | map(attribute='path')
-            | sort
-            | join(', ')
-            | default('none found', true)
-          }}.
-          Set openscap_content_source=upstream to resolve and cache a pinned
-          upstream datastream automatically, or install a matching distro package.
-      when:
-        - openscap_content_source == 'package'
-        - not scap_packaged_content_stat.stat.exists
-
-    - name: Set SCAP content path to packaged datastream
-      ansible.builtin.set_fact:
-        scap_content_path: "{{ scap_packaged_content_path }}"
-        scap_content_source_used: package
-      when:
-        - openscap_content_source == 'package'
-          or (
-            openscap_content_source == 'auto'
-            and not openscap_use_cached_metadata
-            and scap_packaged_content_stat.stat.exists
-          )
-
-    - name: Ensure upstream OpenSCAP cache directory exists
-      ansible.builtin.file:
-        path: /var/cache/openscap
-        state: directory
-        mode: "0755"
-      when:
-        - openscap_content_source == 'upstream'
-          or openscap_use_cached_metadata
-          or (
-            openscap_content_source == 'auto'
-            and not scap_packaged_content_stat.stat.exists
-          )
-
-    - name: Install unzip for upstream OpenSCAP archive extraction
-      ansible.builtin.apt:
-        name: unzip
-        state: present
-        update_cache: true
-      when:
-        - openscap_content_source == 'upstream'
-          or openscap_use_cached_metadata
-          or (
-            openscap_content_source == 'auto'
-            and not scap_packaged_content_stat.stat.exists
-          )
-
-    - name: Download upstream OpenSCAP release archive
-      ansible.builtin.get_url:
-        url: "{{ openscap_upstream_archive_url }}"
-        dest: "/var/cache/openscap/{{ openscap_upstream_archive_name }}"
-        checksum: "{{ openscap_upstream_archive_checksum }}"
-        mode: "0644"
-      when:
-        - openscap_content_source == 'upstream'
-          or openscap_use_cached_metadata
-          or (
-            openscap_content_source == 'auto'
-            and not scap_packaged_content_stat.stat.exists
-          )
-
-    - name: Extract upstream OpenSCAP datastream from release archive
-      ansible.builtin.shell:
-        cmd: >-
-          unzip -p /var/cache/openscap/{{ openscap_upstream_archive_name }}
-          {{ openscap_upstream_archive_member | quote }}
-          > /var/cache/openscap/{{ scap_datastream_name | quote }}
-      args:
-        creates: "/var/cache/openscap/{{ scap_datastream_name }}"
-      when:
-        - openscap_content_source == 'upstream'
-          or openscap_use_cached_metadata
-          or (
-            openscap_content_source == 'auto'
-            and not scap_packaged_content_stat.stat.exists
-          )
-
-    - name: Set SCAP content path to upstream datastream
-      ansible.builtin.set_fact:
-        scap_content_path: "/var/cache/openscap/{{ scap_datastream_name }}"
-        scap_content_source_used: upstream
-      when:
-        - openscap_content_source == 'upstream'
-          or openscap_use_cached_metadata
-          or (
-            openscap_content_source == 'auto'
-            and not scap_packaged_content_stat.stat.exists
-          )
 
     - name: Verify selected SCAP content file exists
       ansible.builtin.stat:
@@ -369,24 +170,6 @@
           SCAP datastream was expected at {{ scap_content_path }}, but it was
           not found after resolution.
       when: not scap_content_stat.stat.exists
-
-    - name: Refresh metadata file status after write
-      ansible.builtin.stat:
-        path: "{{ local_upstream_metadata_file }}"
-      register: openscap_metadata_file_stat
-      delegate_to: localhost
-      become: false
-      when:
-        - scap_content_source_used == 'upstream'
-
-    - name: Fail if upstream OpenSCAP metadata was not recorded locally
-      ansible.builtin.fail:
-        msg: >-
-          Expected cached upstream metadata at {{ local_upstream_metadata_file }},
-          but it was not created.
-      when:
-        - scap_content_source_used == 'upstream'
-        - not openscap_metadata_file_stat.stat.exists
 
     - name: Create report directory on server
       ansible.builtin.file:
@@ -442,13 +225,15 @@
       ansible.builtin.debug:
         msg:
           - "Open {{ local_report_dir }}/report.html in a browser for full results"
-          - "SCAP content source: {{ scap_content_source_used }}"
+          - >-
+            SCAP content source: {{ scap_content_source_used }}{{
+            (' (ComplianceAsCode ' ~ openscap_ssg_version ~ ')') if scap_content_source_used == 'pinned' else '' }}
           - "SCAP datastream: {{ scap_content_path }}"
           - >-
             Tailoring: {{ 'ON — ' ~ openscap_tailoring_profile
             if (openscap_tailoring_file | length > 0)
             else 'OFF (untailored ' ~ openscap_profile ~ ')' }}
-          - "Cached upstream metadata: {{ local_upstream_metadata_file }}"
-          - "Failed rules are CIS Benchmark Level 1 requirements not currently met"
+          - "Content record: {{ local_upstream_metadata_file }}"
+          - "Failed rules are CIS Benchmark requirements not currently met"
           - "Each rule links to the CIS control ID and remediation guidance"
           - "Deselected (notselected) rules are documented exceptions — see docs/08-security-model.md"

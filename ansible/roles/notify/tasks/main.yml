@@ -215,6 +215,9 @@
     mode: "0644"
   notify: Reload systemd
 
+- name: The weekly CIS scan
+  ansible.builtin.import_tasks: cis-scan.yml
+
 - name: Enable watcher timers
   ansible.builtin.systemd:
     name: "{{ item.unit }}"

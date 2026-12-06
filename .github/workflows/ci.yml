@@ -45,7 +45,7 @@ jobs:
       - name: Shellcheck role scripts and repo tooling
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' \
+          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' \
             | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
           echo "$files"
           # shellcheck disable=SC2086
@@ -61,6 +61,7 @@ jobs:
           python3 -m py_compile scripts/server/inventory-to-ini.py
           python3 -m py_compile scripts/server/sops-server-key.py
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
+          python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py scripts/cis/cis-results.py scripts/cis/test_cis_results.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -185,6 +186,17 @@ jobs:
 
       - name: Install ansible-core
         run: python -m pip install --quiet ansible-core==2.21.7
+
+      # Every rule the pinned CIS Level 2 profile selects is in
+      # ansible/cis/rule-map.tsv, every implemented rule has a tagged task,
+      # and the tailoring file and docs/08's exceptions are what the map
+      # generates (docs/08, "The CIS rule map").
+      - name: CIS rule map
+        run: |
+          python3 scripts/cis/test_rule_map.py
+          python3 scripts/cis/test_cis_results.py
+          python3 scripts/tests/test_audit_rules_filter.py
+          bash scripts/cis/check-rule-map.sh
 
       # notify.env and deploy-trigger.env are sourced as shell by root: render
       # both templates with URLs full of shell metacharacters and check every

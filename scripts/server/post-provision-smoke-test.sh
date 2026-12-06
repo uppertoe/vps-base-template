@@ -229,6 +229,7 @@ check_remote "SSH banner points at /etc/issue.net" "sudo sshd -T | grep -Fx 'ban
 check_remote "sshd uses benchmark MACs" "sudo sshd -T | grep -Fx 'macs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com' >/dev/null"
 check_remote "The never-read SSH drop-in has been removed" "[[ ! -e /etc/ssh/sshd_config.d/00-vps-scaffold-hardening.conf ]]"
 check_remote "SSH banner file is present" "[[ -f /etc/issue.net ]]"
+check_remote "console banner names no release" "[[ -s /etc/issue ]] && ! grep -qiE 'ubuntu|\\\\[vrms]' /etc/issue"
 check_remote "Root password is locked" "sudo passwd -S root | awk '{print \$2}' | grep -qx 'L'"
 check_remote "fail2ban is active" "sudo systemctl is-active --quiet fail2ban"
 check_remote "fail2ban is enabled" "sudo systemctl is-enabled --quiet fail2ban"
@@ -245,7 +246,7 @@ check_remote "apparmor-utils is installed" "dpkg -s apparmor-utils >/dev/null 2>
 check_remote "faillock config is present" "[[ -f /etc/security/faillock.conf ]]"
 check_remote "faillock config uses expected values" "grep -F 'deny = 4' /etc/security/faillock.conf >/dev/null && grep -F 'fail_interval = 900' /etc/security/faillock.conf >/dev/null && grep -F 'unlock_time = 900' /etc/security/faillock.conf >/dev/null"
 check_remote "faillock config is silent and audited" "grep -qx silent /etc/security/faillock.conf && grep -qx audit /etc/security/faillock.conf"
-check_remote "pam_faillock runs once around pam_unix, without inline parameters" "grep -q 'pam_faillock.so preauth' /etc/pam.d/common-auth && [[ \$(grep -c 'pam_faillock.so authfail' /etc/pam.d/common-auth) == 1 ]] && ! grep -E 'pam_faillock\\.so .*(deny=|fail_interval=|unlock_time=)' /etc/pam.d/common-auth >/dev/null"
+check_remote "pam_faillock runs once around pam_unix, in the CIS form, without inline parameters" "[[ \$(grep -cE '^auth\\s+requisite\\s+pam_faillock\\.so\\s+preauth\\s*\$' /etc/pam.d/common-auth) == 1 && \$(grep -cE '^auth\\s+\\[default=die\\]\\s+pam_faillock\\.so\\s+authfail\\s*\$' /etc/pam.d/common-auth) == 1 && \$(grep -cE '^auth\\s.*pam_faillock\\.so' /etc/pam.d/common-auth) == 2 && \$(grep -cE '^account\\s+required\\s+pam_faillock\\.so\\s*\$' /etc/pam.d/common-account) == 1 ]]"
 check_remote "a correct password in common-auth reaches pam_permit" "awk '\$1 == \"auth\" { n++; line[n] = \$0; if (\$0 ~ /pam_unix\\.so/) unix = n } END { if (!unix) exit 1; jump = 0; if (match(line[unix], /success=[0-9]+/)) jump = substr(line[unix], RSTART + 8, RLENGTH - 8) + 0; exit !(line[unix + jump + 1] ~ /pam_permit\\.so/) }' /etc/pam.d/common-auth"
 check_remote "TMOUT and umask are configured" "grep -F 'umask 027' /etc/profile.d/99-vps-scaffold-session.sh >/dev/null && grep -F 'TMOUT=900' /etc/profile.d/tmout.sh >/dev/null && grep -F 'readonly TMOUT' /etc/profile.d/tmout.sh >/dev/null && grep -F 'export TMOUT' /etc/profile.d/tmout.sh >/dev/null"
 check_remote "/etc/profile includes umask" "grep -F 'umask 027' /etc/profile >/dev/null"
@@ -448,6 +449,24 @@ if remote 'test -f /opt/deploy/secrets/recovery.sops || test -f /opt/deploy/ansi
   fi
 else
   soft_note "No recovery set in the repo (neither ansible/inventory.yml nor secrets/recovery.sops): restore.sh cannot rebuild this box. Move the inventory and secrets into the repo (docs/13-secrets.md, UPGRADING.md 2026-12-05)"
+fi
+
+header "Live state"
+# What is in force on the server, not only in its files: loaded audit rules,
+# runtime sysctls, sshd -T, the PAM stack and AppArmor (scripts/cis/live-state.sh).
+LIVE_STATE="$(dirname "$0")/../cis/live-state.sh"
+if [[ -r "$LIVE_STATE" ]]; then
+  # SSH_OPTS[0] is -n (stdin from /dev/null); the script arrives on stdin here.
+  live_out="$(ssh "${SSH_OPTS[@]:1}" "$HOST_ALIAS" "sudo bash -s" <"$LIVE_STATE" 2>&1 || true)"
+  while IFS= read -r line; do
+    case "$line" in
+      "PASS "*) pass "live state: ${line#PASS }" ;;
+      "FAIL "*) fail "live state: ${line#FAIL }" ;;
+    esac
+  done <<<"$live_out"
+  grep -qE "^(PASS|FAIL) " <<<"$live_out" || fail "live state: the checks did not run (${live_out:0:200})"
+else
+  fail "live state: $LIVE_STATE is missing"
 fi
 
 header "Summary"

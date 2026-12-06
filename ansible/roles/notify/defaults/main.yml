@@ -190,3 +190,18 @@ notify_crash_record_log_buf_len: 1M
 # Where update-grub writes the menu; the play reads it back to prove the
 # memmap= reservation came through GRUB's $ quoting intact.
 notify_crash_record_grub_cfg: /boot/grub/grub.cfg
+
+# The weekly CIS scan (tasks/cis-scan.yml, docs/06): OpenSCAP with the pinned
+# content and the scaffold's tailoring, compared with the expected results;
+# the differences go in the weekly digest, and a rule that newly fails raises
+# one ntfy alert. Off by default: a scan holds about 300 MiB for half a
+# minute (measured on a 1 GiB VM), which suits a 2 GB server but not a 1 GB
+# one running apps. The expected results assume the CIS Level 2 audit rules
+# (baseline_cis_l2_audit_rules: true), as the production servers have.
+notify_cis_scan_enabled: false
+# Sunday 18:20 UTC is Monday 05:20 in Melbourne: clear of the hourly backups,
+# the host apply (13:10), the AIDE check (14:30), the security updates
+# (15:30) and the reboot window (17:00), and before Monday's digest (08:05).
+notify_cis_scan_schedule: "Sun *-*-* 18:20:00"
+notify_cis_scan_memory_high: 450M
+notify_cis_scan_memory_max: 600M

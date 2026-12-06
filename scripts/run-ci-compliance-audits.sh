@@ -126,7 +126,8 @@ done
 # apt on the runner) can appear looser than the 0640 the CIS rule requires.
 sudo find /var/log -type f -perm /0137 -exec chmod g-w,o-rwx {} + 2>/dev/null || true
 
-ansible-playbook -i "$INVENTORY_FILE" ansible/audit-openscap.yml
+ansible-playbook -i "$INVENTORY_FILE" ansible/audit-openscap.yml \
+  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 # Keep the L1 report distinct, then audit the L2 deployment-target profile too.
 for d in "$REPO_ROOT"/reports/openscap-*; do
   [[ -d "$d" && "$d" != *-l1 && "$d" != *-l2 ]] && mv "$d" "${d}-l1"

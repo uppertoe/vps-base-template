@@ -93,57 +93,121 @@ directory in either layout.
 Open
 `report.html` in a browser for a readable pass/fail view of every CIS rule.
 
-The playbook defaults to `openscap_content_source=auto`:
-- use the distro-packaged datastream when there is an exact match
-- otherwise resolve the latest upstream ComplianceAsCode release archive,
-  extract the matching datastream, and cache its URL/checksum metadata in
-  `reports/openscap-source.json`
+The playbook scans with one pinned ComplianceAsCode release, set by
+`openscap_ssg_version` and `openscap_ssg_archive_sha256` in
+`ansible/cis/content.yml`, which every CIS scan shares. The server downloads the release from the
+project's GitHub page and refuses it unless the SHA-256 matches the pin, so
+every audit of every server uses the same rules. Ubuntu's `ssg-debderived`
+package carries no 24.04 datastream; `-e openscap_content_source=package`
+selects it on a release that has one. Each run writes the release it used to
+`reports/openscap-source.json`.
 
-Once that metadata file exists, later runs reuse it so the audit stays
-reproducible unless you deliberately refresh it.
-
-If you want to bypass packaged content and force the cached upstream path
-immediately:
-
-```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e "openscap_content_source=upstream"
-```
-
-To deliberately refresh the pinned upstream source metadata:
-
-```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e "openscap_refresh_upstream_content=true"
-```
-
-That keeps the default path conservative while still giving you a reproducible,
-first-run-discovered upstream fallback when packaged content is behind.
+Moving the pin is a pull request of its own. Take the new version and its
+SHA-256 from the release page (the `.zip` asset's digest, which also matches
+the release's `.sha512` file), run the scan against a test box with both the
+old and the new release, and record in the pull request which rules changed
+result. A rule that changes is not always a change in the server: newer
+content often fixes a check.
 
 ### Profiles
 
-The playbook defaults to **CIS Level 1 Server** — the practical baseline for
-servers. Level 2 is stricter and appropriate for high-security environments.
+The playbook defaults to the tailored **CIS Level 2 Server** profile, the
+scaffold's target, using the same tailoring as every other run.
 
 | Profile | Use case |
 |---------|----------|
-| `cis_level1_server` | Recommended baseline (default) |
-| `cis_level2_server` | High-security environments |
+| `cis_level2_server` | The scaffold's target (default) |
+| `cis_level1_server` | The practical baseline, also measured in CI |
 | `stig` | US government / DISA compliance |
 
 Tailoring is on by default, and a tailored scan uses
-`openscap_tailoring_profile`, so to measure Level 2 pass the tailored L2
+`openscap_tailoring_profile`, so to measure Level 1 pass the tailored L1
 profile:
 
 ```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/audit-openscap.yml \
-  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 ```
 
 `openscap_profile` takes effect only when `openscap_tailoring_file` is set to
 an empty string, which scans against the untailored benchmark and reports the
 accepted exceptions as failures. Overriding `openscap_profile` alone changes
-nothing, and the report it produces is still Level 1.
+nothing, and the report it produces is still the tailored Level 2 one.
+
+### Checking a hardening change
+
+`make cis-scan` checks the whole hardening layer from a laptop in about twenty
+minutes. It builds a fresh Ubuntu 24.04 VM with Lima (one vCPU and 2 GiB,
+Canonical's cloud image pinned by digest), copies in the working tree with any
+uncommitted changes, and runs `bootstrap.yml` and `site-first-run.yml` inside
+the VM with the same checksum-pinned Ansible and collections a server uses. It
+then reboots the VM, scans it with the pinned ComplianceAsCode release and the
+tailored Level 2 profile, compares every rule with
+`ansible/cis/expected-results.tsv`, and deletes the VM. The command exits
+non-zero when any rule differs. Nothing from a server is used: the deploy and
+admin keys are generated for the run, and notify, the deadman and log export
+are declared absent.
+
+If the first run stops after the SSH socket switch and asks for a reboot (a
+fresh 24.04 image can do this; the role's comments say why), the
+scan reboots the VM and runs the play again, once, as an operator would.
+
+After the scan, `scripts/cis/live-state.sh` checks what is in force rather
+than what the files say: the loaded audit rules match the rules on disk and
+are locked (`enabled 2`), every sysctl in `/etc/sysctl.d` is what the running
+kernel holds, `sshd -T` shows the SSH policy, a throwaway user's correct
+password succeeds and four wrong ones lock the account, cron has run a job
+without a credential failure, and every AppArmor profile is in enforce mode.
+A failed check also fails the run. The post-provision smoke test runs the same
+checks on a server, without the throwaway user.
+
+Lima and python3 are the only requirements (`brew install lima`). The report,
+the scan results and each step's log are written to `reports/cis-scan-<time>/`.
+`scripts/cis/cis-scan.sh --keep` leaves the VM running for a look inside.
+
+A pull request that changes the hardening also updates the expected results,
+in the same pull request. Run `make cis-scan-update`, which rewrites the file
+for this machine's architecture from the scan, keeping the notes and the other
+architecture's rows, then read the diff of `expected-results.tsv`: every line
+that changed should be one the pull request meant to change.
+
+#### Expected results
+
+`ansible/cis/expected-results.tsv` lists the result each selected rule should
+give on a server: the rule, the result, the architecture the row applies to
+(`any`, `x86_64` or `aarch64`) and a note. The servers are x86_64, and a Mac
+builds aarch64 VMs. Nine audit rules name syscalls (`open`, `creat`, `chmod`
+and others) that exist only in the x86 tables, so the scanner judges them not
+applicable on aarch64; their rows name each architecture, and the x86_64 result
+comes from the servers' own scans.
+
+`ansible/cis/expected-lima.tsv` lists the few rules where the Lima VM differs
+from a server, with the reason: Lima's own login user, and Lima reinstalling
+rsync at every boot. `make cis-scan` applies those rows; a server does not.
+
+### The weekly scan on a server
+
+A server can scan itself once a week and compare the result with the same
+expected results. Set `notify_cis_scan_enabled: true` for the server in the
+inventory and run the site play. The play installs the OpenSCAP scanner, the
+pinned ComplianceAsCode release (refused unless its SHA-256 matches), the
+tailoring, the expected results and `vps-cis-scan`, and starts
+`vps-cis-scan.timer`. The scan runs on Sunday at 18:20 UTC (Monday 05:20 in
+Melbourne) at idle CPU and IO priority, in the background slice, and takes
+about half a minute.
+
+Monday's weekly digest carries one line from the scan: the counts, and the
+rules whose result differs from the expected results. A rule that newly fails
+or errors, and is not expected to, also raises one ntfy alert; a difference
+that persists is not alerted again. The latest results, the differences and
+the previous week's are in `/var/lib/vps-notify/cis-scan/`.
+
+The scan is off by default because it holds about 300 MiB while it runs
+(measured on a 1 GiB VM). That suits a 2 GB server, but a 1 GB server running
+apps is better left to `make cis-scan` and the occasional `audit-openscap.yml`.
+The expected results assume the CIS Level 2 audit rules
+(`baseline_cis_l2_audit_rules: true`), as the production servers have; on a
+server without them, the audit rules show as differences every week.
 
 ### Interpreting failures
 
@@ -365,9 +429,9 @@ docker-bench, the compose audit, and the Trivy scan.
 ```bash
 ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml
 
-# L2 measurement run
+# Level 1 run
 ansible-playbook -i ansible/inventory/myserver ansible/audit-all.yml \
-  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level2_server_cloud_vps
+  -e openscap_tailoring_profile=xccdf_org.ssgproject.content_profile_cis_level1_server_cloud_vps
 ```
 
 Run it before a review or attestation; `reports/<...>-<date>/` plus the

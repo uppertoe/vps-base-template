@@ -67,6 +67,10 @@ fi
 if [ -r /var/lib/vps-conformance/summary ]; then
   add "$(head -c 300 /var/lib/vps-conformance/summary | head -1)"
 fi
+# --- CIS scan (vps-cis-scan, weekly, where it is switched on) ----------------
+if [ -r /var/lib/vps-notify/cis-scan/summary ]; then
+  add "$(head -c 400 /var/lib/vps-notify/cis-scan/summary | head -1)"
+fi
 [ -r /var/lib/vps-site-applied ] && [ -L /opt/deploy ] && {
   dep="$(sed -n 's/^scaffold=//p' /opt/deploy/.release 2>/dev/null | head -1)"
   app="$(head -c 64 /var/lib/vps-site-applied | tr -d '[:space:]')"

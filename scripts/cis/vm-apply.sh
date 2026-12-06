@@ -3,7 +3,8 @@
 #
 #   vm-apply.sh toolchain   install the Ansible the servers use, from the same
 #                           checksum-pinned files as the host-apply role
-#   vm-apply.sh play NAME   run ansible/NAME.yml against this VM with -c local
+#   vm-apply.sh play NAME [ARGS...]
+#                           run ansible/NAME.yml against this VM with -c local
 #   vm-apply.sh scan        run ansible/audit-openscap.yml (the pinned content)
 #
 # The scaffold is unpacked at /root/vps-base-template and the throwaway variables are
@@ -58,7 +59,7 @@ run() {
 
 case "${1:-}" in
   toolchain) toolchain ;;
-  play) run "$2.yml" -e ansible_user=root ;;
+  play) name=$2; shift 2; run "$name.yml" -e ansible_user=root "$@" ;;
   scan)
     rm -rf "$SRC/reports"
     run audit-openscap.yml

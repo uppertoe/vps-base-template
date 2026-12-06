@@ -36,6 +36,7 @@ provides everything specific to that VPS.
 | `ansible/roles/log-export` | Hourly journal, audit and Caddy log export to an Object-Locked bucket |
 | `ansible/roles/trim` | The packages a server does not need, derived from Canonical's signed minimal image manifest: a weekly report, removed where the inventory says so |
 | `ansible/roles/notify` | ntfy delivery, dead-man's switch, panic guard, crash record, weekly digest |
+| `ansible/image-verify.yml` | Verifies a new server's image against Ubuntu's archive before bootstrap; read-only on an existing server |
 | `ansible/bootstrap.yml` | Run once as root — creates the deploy and admin users |
 | `ansible/site-first-run.yml` | Heavier first-run/compliance pass — includes safe upgrade + AIDE init |
 | `ansible/site-quick.yml` | Explicit fast day-to-day apply path |

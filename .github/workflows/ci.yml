@@ -45,7 +45,7 @@ jobs:
       - name: Shellcheck role scripts and repo tooling
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' \
+          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'scripts/host/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' \
             | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
           echo "$files"
           # shellcheck disable=SC2086
@@ -61,6 +61,7 @@ jobs:
           python3 -m py_compile scripts/server/inventory-to-ini.py
           python3 -m py_compile scripts/server/sops-server-key.py
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
+          python3 -m py_compile scripts/server/rotate.py docker/tests/rotate-fakes/fake.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -164,6 +165,10 @@ jobs:
           python3 docker/tests/test_aws_setup_scripts.py
           bash docker/tests/test-inventory-to-ini.sh
           bash docker/tests/test-restore-rekey.sh
+          # Credential rotation (docs/17) against a fake box: once with the
+          # test's stand-in sops, once with the real sops and age above.
+          bash docker/tests/test-rotate.sh
+          ROTATE_TEST_REAL_SOPS=1 bash docker/tests/test-rotate.sh
 
       # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
       # failed gate is listed at once and every stage is still previewed. After

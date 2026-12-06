@@ -141,6 +141,7 @@
     - vps-boot-check
     - vps-log-digest
     - vps-panic-guard
+    - vps-rotation-due
   notify: Re-apply panic guard settings
 
 - name: Create watcher state directory
@@ -195,6 +196,26 @@
     - vps-image-age.timer
   notify: Reload systemd
 
+# The monthly credential rotation reminder (docs/17) reads the deployed
+# rotation.yaml with the scaffold's rotate.py, which needs PyYAML.
+- name: Install PyYAML for the rotation reminder
+  ansible.builtin.apt:
+    name: python3-yaml
+    state: present
+  when: notify_rotation_reminder_enabled | bool
+
+- name: Install the rotation reminder units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-rotation-due.service
+    - vps-rotation-due.timer
+  notify: Reload systemd
+
 - name: Install vps-sqlite-watch.timer
   ansible.builtin.template:
     src: vps-sqlite-watch.timer.j2
@@ -234,6 +255,8 @@
       want: "{{ notify_selftest_enabled | bool }}"
     - unit: vps-log-digest.timer
       want: "{{ notify_log_digest_enabled | bool }}"
+    - unit: vps-rotation-due.timer
+      want: "{{ notify_rotation_reminder_enabled | bool }}"
     - unit: vps-notify-retry.timer
       want: true
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

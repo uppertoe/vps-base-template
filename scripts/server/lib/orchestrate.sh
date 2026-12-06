@@ -71,10 +71,15 @@ ensure_galaxy() {
 # ans <play-relpath> [extra ansible-playbook args...]
 # Sets the resilient transport config explicitly (ansible.cfg only auto-loads
 # from cwd) and limits to HOST_ALIAS.
+# A failed play returns 1, never ansible-playbook's own status: its 2 ("a
+# host failed") would otherwise reach the orchestrators' exit trap, which
+# reads 2 as a checkpoint for a person, and send the operator looking for a
+# manual step that does not exist (seen on the drill box, 2026-12-06).
 ans() {
-  local play="$1"; shift
+  local play="$1" rc=0; shift
   run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg \
-    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@"
+    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@" || rc=$?
+  ((rc == 0)) || { warn "$play failed (ansible-playbook exit $rc); the task that failed is named above."; return 1; }
 }
 
 # --- ssh -------------------------------------------------------------------

@@ -20,6 +20,17 @@ image_provenance: true
 # unset, only images under this repository's owner count.
 # first_party_owners: example-org
 
+# Before each deploy, the server compares each image's declaration with
+# what it allows (scaffold/scripts/server/check-app-declarations.py, and
+# docs/04 "What an app may declare"). A host the image sends information to
+# that the app's scaffold-egress marker does not list is a warning while
+# this is false, and holds the image back once it is true.
+egress_enforced: false
+# A first-party image with no declaration is a warning while this is false,
+# and is held back once it is true. Turn it on with image signing; this
+# check does not verify signatures itself.
+image_signing_enforced: false
+
 # Secrets are SOPS-encrypted under secrets/ (docs/13-secrets.md): fail CI if
 # any plaintext secret or env file is tracked.
 secrets_sops: false

@@ -170,7 +170,7 @@ cfg="$ROOT_DIR/.scaffold-server.yml"
 if [[ -f "$cfg" ]]; then
   if ! cfg_errors="$(python3 - "$cfg" <<'PY'
 import re, sys
-booleans = ("gateway_chain", "image_provenance", "secrets_sops")
+booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced", "image_signing_enforced")
 known = set(booleans) | {"gateway_ref", "first_party_owners"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
@@ -230,6 +230,16 @@ if [[ -n "$renovate_cfg" ]]; then
     note "  (--fix does not edit the Renovate config; correct it by hand)"
     drift=1
   fi
+fi
+
+# The server's own markers that the app declaration check reads
+# (check-app-declarations.py, docs/04 "What an app may declare"): a
+# scaffold-data or scaffold-egress marker it cannot read would hold that
+# app's next image back on the box, so it fails here first. The images
+# themselves are compared in the server CI, which can read the registry.
+if ! python3 "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
+  note "invalid: a scaffold-data or scaffold-egress marker (above); --fix does not edit snippets, so correct it by hand"
+  drift=1
 fi
 
 # An app's named volume that no backup service covers, and that

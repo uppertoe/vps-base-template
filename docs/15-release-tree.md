@@ -74,7 +74,10 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    carry a top-level `name: deploy`: without either, a caller with no `PWD`
    names the project after the release directory.
 8. **Run.** Images are pulled before the switch, so an unreachable registry
-   fails the deploy with the running release in place. App hooks and `docker
+   fails the deploy with the running release in place. Each pulled image's
+   declaration is then compared with what the server allows, and an image
+   that asks for more is held back while the rest deploys (docs/04, "What an
+   app may declare"). App hooks and `docker
    compose up --wait` then run, as today, from `/opt/deploy`. The first
    switch from a checkout recreates every container once, so none keeps a
    mount opened in the old checkout; later deploys recreate only the services

@@ -113,6 +113,75 @@ record_deployed() {  # record_deployed HEAD
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
 }
 
+# App declarations (docs/04 "What an app may declare"). After the pull and
+# before anything changes, check-app-declarations.py from the scaffold of the
+# release being deployed reads each image's declaration (the label
+# org.vps-app-kit.declaration) by digest, without running the image, and
+# compares it with what this server allows. An image that asks for more is
+# held back: the services that run it keep the containers they have, its
+# app's deploy hook is skipped, and one alert names each app and the reason.
+# The rest of the deploy goes ahead. The check runs with python3 -I, so that
+# nothing beside the script is imported, and its hold list is read strictly.
+# A check that cannot run at all refuses the deploy, as a failed pull does.
+held_services=() held_apps=()
+name_re='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+check_declarations() {  # check_declarations STACK_DIR
+  local dir="$1" checker="$1/scaffold/scripts/server/check-app-declarations.py"
+  local holds rc=0 app svcs why s summary="" names=()
+  if [[ ! -f "$checker" ]]; then
+    echo "vps-deploy: this release's scaffold has no app declaration check; deploying without it."
+    return 0
+  fi
+  holds="$(mktemp /run/vps-deploy.holds.XXXXXX)"
+  (cd "$dir" && python3 -I "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    while IFS=$'\t' read -r app svcs why; do
+      read -r -a names <<< "$svcs"
+      if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then rc=2; break; fi
+      for s in "${names[@]}"; do
+        if [[ ! "$s" =~ $name_re ]]; then rc=2; break 2; fi
+        held_services+=("$s")
+      done
+      held_apps+=("$app")
+      summary+="$app: $why"$'\n\n'
+    done < "$holds"
+    [[ -n "${held_apps[*]:-}" ]] || rc=2
+  fi
+  rm -f "$holds"
+  if [[ "$rc" -ne 0 && "$rc" -ne 1 ]]; then
+    echo "vps-deploy: the app declaration check could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
+    /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
+"vps-deploy has not deployed ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The running release has not changed. The deploy log has the check's own message." \
+      high warning || true
+    exit 1
+  fi
+  if [[ "$rc" -eq 1 ]]; then
+    echo "vps-deploy: holding back ${held_apps[*]} (services ${held_services[*]}); deploying the rest."
+    /usr/local/bin/vps-notify "Deploy did not update ${held_apps[*]}" \
+"vps-deploy is deploying ${new_head:0:7} without updating these apps, because each new image declares more than this server allows:
+
+${summary}The services that run each held image keep the containers they had before this deploy, and a service that was not running is not started. The rest of the deploy goes ahead.
+
+If the new declaration is intended, change what the server allows in the server repo (scaffold/docs/04-server-repo.md, \"What an app may declare\"), then push. If it is not intended, correct the app and publish a new image." \
+      high warning || true
+  fi
+}
+# is_held_app APP and not_held (service names on stdin, those not held back
+# printed) read the lists check_declarations filled.
+is_held_app() {
+  local a
+  for a in "${held_apps[@]}"; do [[ "$a" == "$1" ]] && return 0; done
+  return 1
+}
+not_held() {
+  local s h
+  while IFS= read -r s; do
+    [[ -n "$s" ]] || continue
+    for h in "${held_services[@]}"; do [[ "$s" == "$h" ]] && continue 2; done
+    echo "$s"
+  done
+}
+
 {% if deploy_release_tree | default(false) | bool %}
 # Release tree (docs/15-release-tree.md). Root fetches the server repo into its
 # own mirror, verifies the tip, exports it into /opt/deploy-releases/<commit>
@@ -181,6 +250,7 @@ done
 # the running release is still in place.
 rewind_guard "$new_head"
 (cd "$release" && docker compose pull --policy always)
+check_declarations "$release"
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
 # commit arrives; any other deploy clears the hold.
@@ -442,6 +512,7 @@ if [[ -d secrets ]]; then
 fi
 
 docker compose pull --policy always
+check_declarations /opt/deploy
 
 # Keep server and app env files locked down. Only chmod files that are not
 # already 600 — an unconditional chmod bumps ctime on every deploy and trips
@@ -482,6 +553,11 @@ runuser -u {{ deploy_user }} -- find ./apps ./scaffold ./.generated ./Caddyfile 
 
 for hook in ./apps/*/deploy.sh; do
   if [[ -x "$hook" ]]; then
+    hook_app="${hook#./apps/}"
+    if is_held_app "${hook_app%/deploy.sh}"; then
+      echo "Skipping the deploy hook of ${hook_app%/deploy.sh}, whose image is held back."
+      continue
+    fi
     echo "Running app deploy hook: ${hook#./}"
     "$hook" 9>&-
   fi
@@ -612,9 +688,21 @@ compose_up() {
 # networks first, then the stack, then the services whose mounted files
 # changed. Returns non-zero when a compose up failed twice.
 bring_up() {
-  local netrecreate recreate
-  mapfile -t netrecreate < <(services_on_changed_networks)
-  mapfile -t recreate < <(services_with_changed_mounts "$1" "$2" "$3" "$4")
+  local netrecreate recreate all scope=()
+  # With an image held back, every compose up names the other services and
+  # passes --no-deps, so compose neither recreates a held service nor starts
+  # it as another's dependency.
+  if [[ -n "${held_services[*]:-}" ]]; then
+    all="$(docker compose config --services)" || return 1
+    mapfile -t scope < <(not_held <<< "$all")
+    if [[ -z "${scope[*]:-}" ]]; then
+      echo "vps-deploy: every service is held back; nothing to bring up."
+      return 0
+    fi
+    scope=(--no-deps "${scope[@]}")
+  fi
+  mapfile -t netrecreate < <(services_on_changed_networks | not_held)
+  mapfile -t recreate < <(services_with_changed_mounts "$1" "$2" "$3" "$4" | not_held)
   # (Not an array length test: that would open a Jinja comment in this template.)
   if [[ -n "${netrecreate[*]:-}" ]]; then
     echo "vps-deploy: recreating services on networks whose definition changed: ${netrecreate[*]}"
@@ -624,12 +712,12 @@ bring_up() {
   # The first deploy from a release replaces a checkout: recreate everything
   # once, so no container keeps a mount opened in the old checkout.
   if [[ "$1" == none ]]; then
-    compose_up --force-recreate || return 1
+    compose_up --force-recreate "${scope[@]}" || return 1
   else
-    compose_up || return 1
+    compose_up "${scope[@]}" || return 1
   fi
 {% else %}
-  compose_up || return 1
+  compose_up "${scope[@]}" || return 1
 {% endif %}
   if [[ -n "${recreate[*]:-}" ]]; then
     echo "vps-deploy: recreating services whose mounted files changed: ${recreate[*]}"
@@ -744,6 +832,9 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
     hold_note=""
     /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
     cd /opt/deploy
+    # The previous release is brought back whole: its images were checked
+    # when it was deployed.
+    held_services=() held_apps=()
     if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
       record_deployed "$rollback_head"
       rolled_back=1

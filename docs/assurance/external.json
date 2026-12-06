@@ -1,0 +1,13 @@
+{
+  "gateway": {
+    "commit": "f4da8007ddf67120863883516c82d0fba4bcdfd6"
+  },
+  "kit": {
+    "access_matrix": true,
+    "commit": "bb25aa71fca36eb544ee052d641f2f062005cd29",
+    "kitlint": true,
+    "kitmutate": true,
+    "test_files": 34,
+    "test_functions": 140
+  }
+}

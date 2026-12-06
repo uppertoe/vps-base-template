@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2015  # ok() cannot fail, so A && ok || bad is if-then-else here
-# Tests for vps-site-lock against a real systemd: the CI runner, as root.
-# Installs the helper at /usr/local/sbin/vps-site-lock, so run it only on a
-# throwaway machine:  sudo bash ansible/roles/host-apply/files/test_vps_site_lock.sh
+# Tests for vps-site-lock and vps-heavy-lock against a real systemd: the CI
+# runner, as root. Installs both helpers under /usr/local/sbin, so run it only
+# on a throwaway machine:  sudo bash ansible/roles/host-apply/files/test_vps_site_lock.sh
 # Skips (exit 0) where there is no systemd or no root.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,9 @@ fi
 if [[ ! -d /run/systemd/system ]]; then echo "test_vps_site_lock: skipped (no systemd)"; exit 0; fi
 
 install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
+install -m 0755 "$HERE/vps-heavy-lock" /usr/local/sbin/vps-heavy-lock
 L=/usr/local/sbin/vps-site-lock
+H=/usr/local/sbin/vps-heavy-lock
 pass=0; fail=0
 ok() { pass=$((pass + 1)); }
 bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
@@ -37,9 +39,9 @@ rc=0; $L release --token 00000000000000000000000000000000 >/dev/null 2>&1 || rc=
 # A process holding the flock without the helper also blocks an acquire.
 $L release --token "$t1" >/dev/null && ok || bad "release with the token"
 [[ "$($L status)" == free ]] && ok || bad "status after release: $($L status)"
-( flock /run/vps-site-play.lock sleep 5 ) &
+( flock /run/vps-heavy.lock sleep 5 ) &
 sleep 0.5
-rc=0; $L acquire >/dev/null 2>&1 || rc=$?
+rc=0; $L acquire --wait 1 >/dev/null 2>&1 || rc=$?
 [[ $rc -eq 75 ]] && ok || bad "a raw flock holder should block the acquire (rc=$rc)"
 wait
 
@@ -58,5 +60,79 @@ systemctl show vps-site-play-lock.service -p RuntimeMaxUSec --value | grep -q '1
 $L release --force >/dev/null
 [[ ! -e /run/vps-site-play.owner ]] && ok || bad "the owner record should go with the lock"
 
-echo "vps-site-lock tests: $pass passed, $fail failed"
+# --- vps-heavy-lock --------------------------------------------------------
+trap '$L release --force >/dev/null 2>&1 || true; systemctl stop vps-heavy-test.service >/dev/null 2>&1 || true; rm -f /run/systemd/system/vps-heavy-test.service; systemctl daemon-reload' EXIT
+[[ "$($H status)" == free ]] && ok || bad "heavy status when free: $($H status)"
+
+# run: the command runs holding the lock, its status comes back, and the
+# holder is named while it runs.
+out="$($H run --owner "test job" --wait 5 -- sh -c 'vps-heavy-lock status; exit 7')" && rc=0 || rc=$?
+[[ $rc -eq 7 ]] && ok || bad "run should pass the command's status back (rc=$rc)"
+[[ "$out" == "held by test job since "* ]] && ok || bad "status inside a run: $out"
+[[ "$($H status)" == free ]] && ok || bad "the lock should be free after a run: $($H status)"
+
+# A run waits for the holder, then gives up with 75 and names it.
+$H run --owner "long job" --wait 5 -- sleep 4 &
+sleep 1
+rc=0; err="$($H run --owner "second job" --wait 1 -- true 2>&1)" || rc=$?
+[[ $rc -eq 75 && "$err" == *"long job"* ]] && ok || bad "a run under a holder should give up with 75 naming it (rc=$rc: $err)"
+rc=0; $H run --owner "patient job" --wait 10 -- true || rc=$?
+[[ $rc -eq 0 ]] && ok || bad "a run should get the lock once the holder finishes (rc=$rc)"
+wait
+
+# A run inside a run, and a run inside a site play holding its token, go
+# straight through: a holder never waits for itself.
+rc=0; timeout 20 $H run --owner outer --wait 5 -- $H run --owner inner --wait 5 -- true || rc=$?
+[[ $rc -eq 0 ]] && ok || bad "a nested run should not wait for its own holder (rc=$rc)"
+out="$($L acquire --owner "test play")"; tp="${out#acquired }"
+rc=0; $H run --owner "a deploy" --wait 1 -- true 2>/dev/null || rc=$?
+[[ $rc -eq 75 ]] && ok || bad "a deploy should wait while a site play holds the lock (rc=$rc)"
+rc=0; VPS_HEAVY_LOCK_TOKEN="$tp" timeout 20 $H run --owner "a deploy from the play" --wait 1 -- true || rc=$?
+[[ $rc -eq 0 ]] && ok || bad "a deploy carrying the play's token should not wait for the play (rc=$rc)"
+VPS_HEAVY_LOCK_TOKEN="$tp" $H held && ok || bad "held with the play's token"
+VPS_HEAVY_LOCK_TOKEN="$(printf "%032d" 0)" $H held && bad "held with a wrong token" || ok
+[[ "$($H status)" == "held by a site play (test play) since "* ]] && ok || bad "heavy status during a play: $($H status)"
+$L release --token "$tp" >/dev/null
+
+# A site play waits for a shorter job, within --wait, and gives up after it.
+$H run --owner "a backup" --wait 5 -- sleep 3 &
+sleep 0.5
+rc=0; out="$($L acquire --owner "waiting play" --wait 1 2>&1)" || rc=$?
+[[ $rc -eq 75 && "$out" == *"a backup"* ]] && ok || bad "a site play should give up after --wait, naming the job (rc=$rc: $out)"
+rc=0; out="$($L acquire --owner "patient play" --wait 15 2>&1)" || rc=$?
+[[ $rc -eq 0 && "$out" == acquired\ * ]] && ok || bad "a site play should get the lock once the job finishes (rc=$rc: $out)"
+wait
+$L release --force >/dev/null
+
+# hold-for: a unit holds the lock for its whole run through ExecCondition=+,
+# and gives it back when it stops. With a site play holding the lock, skip
+# skips the run without failing it, and fail fails it.
+unit_with() {  # unit_with ON_TIMEOUT
+  cat > /run/systemd/system/vps-heavy-test.service <<UNIT
+[Service]
+Type=oneshot
+ExecCondition=+$H hold-for %n --owner "the test unit" --wait 2 --max-seconds 60 --on-timeout $1
+ExecStart=/bin/sh -c '$H status > /run/vps-heavy-test.out; sleep 1'
+UNIT
+  systemctl daemon-reload
+  rm -f /run/vps-heavy-test.out
+}
+unit_with fail
+systemctl start vps-heavy-test.service && ok || bad "the test unit failed with the lock free"
+[[ "$(cat /run/vps-heavy-test.out 2>/dev/null)" == "held by the test unit since "* ]] && ok || bad "the unit did not hold the lock while it ran: $(cat /run/vps-heavy-test.out 2>/dev/null)"
+for _ in $(seq 1 20); do [[ "$($H status)" == free ]] && break; sleep 0.2; done
+[[ "$($H status)" == free ]] && ok || bad "the lock was not given back when the unit stopped: $($H status)"
+out="$($L acquire --owner "test play")"; tp="${out#acquired }"
+rm -f /run/vps-heavy-test.out
+rc=0; systemctl start vps-heavy-test.service 2>/dev/null || rc=$?
+[[ $rc -ne 0 && ! -e /run/vps-heavy-test.out ]] && ok || bad "on-timeout fail should fail the run while a play holds the lock (rc=$rc)"
+systemctl reset-failed vps-heavy-test.service 2>/dev/null || true
+unit_with skip
+rc=0; systemctl start vps-heavy-test.service || rc=$?
+[[ $rc -eq 0 && ! -e /run/vps-heavy-test.out ]] && ok || bad "on-timeout skip should skip the run without failing it (rc=$rc)"
+[[ "$(systemctl show -p ExecMainStatus --value vps-heavy-test.service)" == 0 ]] && ok || bad "a skipped run should not record a failure"
+VPS_HEAVY_LOCK_TOKEN="$tp" $H held && ok || bad "the play should still hold the lock after the units gave up"
+$L release --token "$tp" >/dev/null
+
+echo "vps-site-lock and vps-heavy-lock tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

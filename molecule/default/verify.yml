@@ -1212,7 +1212,7 @@
       ansible.builtin.stat:
         path: "/usr/local/sbin/{{ item }}"
       register: host_apply_helpers
-      loop: [vps-site-lock, vps-host-apply, vps-conformance]
+      loop: [vps-site-lock, vps-heavy-lock, vps-host-apply, vps-conformance]
 
     - name: Assert the pinned Ansible and the helpers are in place
       ansible.builtin.assert:

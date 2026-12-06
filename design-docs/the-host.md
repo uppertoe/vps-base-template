@@ -27,6 +27,13 @@ against one published benchmark.
 | Containers | CIS Docker section 5 | The block every container carries, which the server's CI and the on-server audit both check. |
 | Images | Trivy's vulnerability findings | Every image is pinned by digest, Renovate proposes each new digest, and a daily scan on the server reports what the running images contain. |
 
+A new server is trimmed to what it needs. Every installed package that is
+absent from Canonical's signed minimal image and that nothing in the
+scaffold depends on is removed, apart from a small debugging toolbox; on a
+running server the same list is a weekly report until the owner switches
+the trim on for that server (CIS Ubuntu 24.04 section 2, NIST SP 800-53
+CM-7).
+
 Security patches install themselves through unattended upgrades, and the
 server reboots at a set hour when a patch needs it. After any reboot, a
 check waits for the containers to come back healthy and reports the result

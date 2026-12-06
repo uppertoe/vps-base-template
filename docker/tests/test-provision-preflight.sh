@@ -60,6 +60,8 @@ done
 [[ "$out" == *"11/11 Verify"* && "$out" == *"would run: scripts/post-provision-smoke-test.sh"* ]] \
   && ok_ "--dry-run previews every stage past the gates" || bad "--dry-run previews every stage past the gates"
 [[ "$out" == *"Dry run:"*"gate(s) would stop a real run"* ]] && ok_ "--dry-run ends with the list of gates" || bad "--dry-run ends with the list of gates"
+[[ "$out" == *"site-first-run.yml -e trim_apply=true"* ]] \
+  && ok_ "--dry-run applies the trim on the new server" || bad "--dry-run applies the trim on the new server"
 
 # --- a real run stops at the gates and lists them all
 rc=0

@@ -174,11 +174,10 @@ baseline_faillock_root_unlock_time: 60
 
 # CIS Level 2 opt-in. When true, baseline-hardening deploys the full CIS L2
 # audit ruleset (files in roles/baseline-hardening/files/cis-l2-audit.d/) and
-# the audit=1/audit_backlog_limit grub args, and ssh-hardening adds
-# `DisableForwarding yes`. Default off so L1-targeting hosts are unaffected;
-# enable per host in the inventory. See docs/08-security-model.md.
-# (When true, ssh-hardening also appends `DisableForwarding yes` to devsec's
-# sshd_custom_options — see roles/ssh-hardening/tasks/main.yml.)
+# the audit=1/audit_backlog_limit grub args. Default off so L1-targeting hosts
+# are unaffected; enable per host in the inventory. See
+# docs/08-security-model.md. (`DisableForwarding yes` no longer depends on it:
+# every server gets it, roles/ssh-hardening/tasks/main.yml.)
 baseline_cis_l2_audit_rules: false
 baseline_disabled_kernel_modules:
   - cramfs

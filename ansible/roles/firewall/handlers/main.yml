@@ -7,3 +7,11 @@
   when:
     - docker_firewall_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# A reload re-reads the rules files; established connections, SSH included,
+# are kept, and Docker's chains are not ufw's to touch.
+- name: Reload ufw
+  ansible.builtin.command:
+    cmd: ufw reload
+  changed_when: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

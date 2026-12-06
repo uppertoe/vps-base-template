@@ -97,6 +97,24 @@
     proto: udp
   loop: "{{ firewall_allowed_outbound_udp_ports }}"
 
+# UFW's shipped before.rules and before6.rules accept traffic ahead of every
+# rule above: mDNS and UPnP multicast, and ICMPv6 types only a router, a
+# multicast router or a mobile-IPv6 node needs. The lines in
+# firewall_ufw_drop_default_lines are commented out, each under a note giving
+# the reason, and ufw reloads. A line that is not there (another ufw version,
+# or already commented) is left alone. The SSH, HTTP and HTTPS allows are
+# user rules, which this does not touch.
+- name: Comment out UFW's shipped allows that a server does not need
+  ansible.builtin.replace:
+    path: "{{ item.file }}"
+    regexp: "^{{ item.line | regex_escape }}$"
+    replace: "# vps-scaffold (firewall role): {{ item.why }}\n# {{ item.line }}"
+  loop: "{{ firewall_ufw_drop_default_lines }}"
+  loop_control:
+    label: "{{ item.file | basename }}: {{ item.line }}"
+  notify: Reload ufw
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
 - name: Enable ufw (non-destructive — existing SSH session is preserved)
   tags:
     - cis:check_ufw_active

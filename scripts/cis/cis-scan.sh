@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # cis-scan.sh: build a fresh Ubuntu 24.04 VM, apply this scaffold, scan it with
 # the pinned CIS content and compare every rule with the expected results.
+# Two scorers run: OpenSCAP with ComplianceAsCode (CIS v1.0.0, the score of
+# record, compared with ansible/cis/expected-results.tsv) and Ansible
+# Lockdown's audit run by syver (CIS v2.0.0, compared with
+# ansible/cis/expected-results-v2.tsv).
 # `make cis-scan` runs it. docs/06, "Checking a hardening change", says when.
 #
-#   scripts/cis/cis-scan.sh [--keep] [--update-expected]
+#   scripts/cis/cis-scan.sh [--keep] [--update-expected] [--no-v2]
 #
 #   --keep             leave the VM running afterwards (it is deleted otherwise)
-#   --update-expected  rewrite ansible/cis/expected-results.tsv from this scan
-#                      for this architecture, keeping the notes
+#   --update-expected  rewrite ansible/cis/expected-results.tsv (and -v2.tsv)
+#                      from this scan for this architecture, keeping the notes
+#   --no-v2            skip the CIS v2.0.0 scorer
 #
 # Needs Lima (limactl) and python3. The VM has one vCPU and 2 GiB, like the
 # smallest server, and nothing from this machine is mounted into it: the
@@ -19,16 +24,17 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-KEEP=0 UPDATE=0
+KEEP=0 UPDATE=0 V2=1
 for a in "$@"; do
   case $a in
     --keep) KEEP=1 ;;
     --update-expected) UPDATE=1 ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-v2) V2=0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cis-scan: unknown option $a" >&2; exit 2 ;;
   esac
 done
-for c in limactl python3 ssh-keygen git tar; do
+for c in limactl python3 ssh-keygen git tar curl; do
   command -v "$c" >/dev/null || { echo "cis-scan: needs $c" >&2; exit 2; }
 done
 
@@ -162,5 +168,29 @@ fi
 status=$live
 python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/results.xml" "$REPO/ansible/cis/expected-results.tsv" \
   --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima.tsv" | tee "$OUT/compare.txt" || status=1
+# The second scorer: Ansible Lockdown's CIS v2.0.0 audit, run by syver, both
+# pinned in ansible/cis/content.yml and fetched and checked on this machine
+# (scripts/cis/lockdown-v2.sh); the VM never fetches them. The audit runs as
+# root inside the throwaway VM only; it never runs on a production server.
+if [[ $V2 == 1 ]]; then
+  log "CIS v2.0.0 scan (Lockdown's audit, syver)"
+  if bash "$REPO/scripts/cis/lockdown-v2.sh" fetch "$ARCH" "$WORK/v2" >>"$OUT/scan-v2.log" 2>&1 \
+     && guest bash -c 'rm -rf /tmp/lockdown-v2 && mkdir -m 0700 /tmp/lockdown-v2' \
+     && limactl copy "$WORK/v2/syver" "$WORK/v2/audit.tgz" "$WORK/v2/lockdown-vars.yml" "$VM:/tmp/" >/dev/null \
+     && guest bash -c 'mv /tmp/syver /tmp/audit.tgz /tmp/lockdown-vars.yml /tmp/lockdown-v2/' \
+     && guest bash -c "$(bash "$REPO/scripts/cis/lockdown-v2.sh" guest-run)" >>"$OUT/scan-v2.log" 2>&1; then
+    guest cat /tmp/lockdown-v2/lockdown-v2.json >"$OUT/lockdown-v2.json"
+    log "comparing with ansible/cis/expected-results-v2.tsv ($ARCH)"
+    python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/lockdown-v2.json" | tee "$OUT/summary-v2.txt"
+    if [[ $UPDATE == 1 ]]; then
+      python3 -I "$REPO/scripts/cis/cis-results.py" update "$OUT/lockdown-v2.json" "$REPO/ansible/cis/expected-results-v2.tsv" \
+        --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima-v2.tsv"
+    fi
+    python3 -I "$REPO/scripts/cis/cis-results.py" compare "$OUT/lockdown-v2.json" "$REPO/ansible/cis/expected-results-v2.tsv" \
+      --arch "$ARCH" --overrides "$REPO/ansible/cis/expected-lima-v2.tsv" | tee "$OUT/compare-v2.txt" || status=1
+  else
+    log "the CIS v2.0.0 scan failed: see $OUT/scan-v2.log"; status=1
+  fi
+fi
 [[ $KEEP == 1 ]] && log "the VM $VM is still running: limactl shell $VM; limactl delete -f $VM when done"
 exit "$status"

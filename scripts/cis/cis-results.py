@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""cis-results: compare an OpenSCAP results file with the expected results.
+"""cis-results: compare a CIS scan with the expected results.
+
+RESULTS is either an OpenSCAP XCCDF results file (RESULTS.xml), keyed by
+ComplianceAsCode rule id, or the JSON report of Ansible Lockdown's CIS
+Ubuntu 24.04 v2.0.0 audit run by syver (RESULTS.json), keyed by the
+benchmark's recommendation number. A syver report has many checks per
+recommendation; they fold into one result for the number: "fail" when any
+check fails, "pass" when none fails and at least one passes, and "skip" when
+every check was skipped.
 
     cis-results.py compare RESULTS.xml EXPECTED.tsv [--arch ARCH] [--overrides FILE] [--json]
         Print every rule whose result differs from EXPECTED.tsv, and exit 1
@@ -57,7 +65,41 @@ HEADER = """\
 """
 
 
+def read_syver(path: str) -> dict[str, str]:
+    with open(path, encoding="utf-8") as fh:
+        report = json.load(fh)
+    seen: dict[str, set[str]] = {}
+    for check in report.get("results", []):
+        ids = (check.get("meta") or {}).get("CIS_ID")
+        if ids is None:
+            continue  # the audit's own metadata checks carry no number
+        for cis_id in [ids] if isinstance(ids, (str, int, float)) else ids:
+            state = "skip" if check.get("skipped") else ("pass" if check.get("successful") else "fail")
+            seen.setdefault(str(cis_id), set()).add(state)
+    if not seen:
+        raise SystemExit(f"cis-results: {path} has no results with a CIS_ID")
+    return {k: "fail" if "fail" in v else ("pass" if "pass" in v else "skip") for k, v in seen.items()}
+
+HEADER_V2 = """\
+# The result Ansible Lockdown's CIS Ubuntu 24.04 v2.0.0 audit (run by syver)
+# is expected to give for each recommendation, by number, on a server built by
+# this scaffold. `make cis-scan` scores its VM with that audit and compares the
+# result with this file; the audit never runs on a production server. Results
+# are pass, fail or skip. A row that expects fail says why in its note: a
+# docs/08 exception, or a check that is stricter than the benchmark's own
+# audit (the benchmark's wording, not the audit's, is the standard).
+#
+# Columns, tab-separated: recommendation number, expected result,
+# architecture ("any", "x86_64" or "aarch64"), note. Regenerate the rows for
+# one architecture with
+#   python3 scripts/cis/cis-results.py update RESULTS.json ansible/cis/expected-results-v2.tsv
+# which keeps the notes and the other architecture's rows.
+"""
+
+
 def read_results(path: str) -> dict[str, str]:
+    if path.endswith(".json"):
+        return read_syver(path)
     root = ET.parse(path).getroot()
     test = root.find(f".//{XCCDF}TestResult")
     if test is None:
@@ -143,6 +185,7 @@ def compare(args) -> int:
 
 def update(args) -> int:
     results = read_results(args.results)
+    header = HEADER_V2 if args.results.endswith(".json") else HEADER
     arch = norm_arch(args.arch)
     rows = read_expected(args.expected) if os.path.exists(args.expected) else []
     if args.overrides:
@@ -175,7 +218,7 @@ def update(args) -> int:
         else:
             cur[arch] = (got, cur.get(other, ("", ""))[1])
     with open(args.expected, "w", encoding="utf-8") as fh:
-        fh.write(HEADER)
+        fh.write(header)
         for rule in sorted(by_rule):
             for row_arch in ARCHES:
                 if row_arch in by_rule[rule]:

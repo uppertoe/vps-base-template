@@ -23,7 +23,7 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
 
 | Layer | Governing benchmark | Enforced by | Verified by |
 |-------|--------------------|-------------|-------------|
-| **Host OS** | CIS Ubuntu 24.04 LTS **Level 2 – Server** (v1.0.0), tailored for a Docker host | `os-hardening`, `ssh-hardening`, `baseline-hardening`, `common`, `firewall` roles (devsec.hardening + custom) | `audit-openscap.yml` (OpenSCAP + SSG + tailoring) |
+| **Host OS** | CIS Ubuntu 24.04 LTS **Level 2 – Server** (v1.0.0), tailored for a Docker host; v2.0.0 as well since 2026-12-06 | `os-hardening`, `ssh-hardening`, `baseline-hardening`, `common`, `firewall` roles (devsec.hardening + custom) | `audit-openscap.yml` (OpenSCAP + SSG + tailoring), the score of record; v2.0.0 by Lockdown's audit under syver in `make cis-scan` |
 | **Host (2nd opinion)** | Lynis hardening index (not a benchmark — a drift signal) | same roles | `audit-lynis.yml` |
 | **Docker daemon / host** | CIS Docker Benchmark **§1–4** | `docker` + `firewall` + `baseline-hardening` roles | `audit-docker.yml` (docker-bench-security) |
 | **Containers (runtime)** | CIS Docker Benchmark **§5** | per-service compose declarations (`caddy.base.yml`, `apps/*/docker-compose.yml`) | `audit-compose.yml` on the host; the server repo's compose smoke test runs the same checker over the declared compose config and again on the containers it starts; KICS lints the scaffold's own compose files in `compliance-audits.yml` |

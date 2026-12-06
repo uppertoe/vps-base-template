@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for cis-results.py: compare, update, overrides and architecture rows."""
 
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +17,16 @@ def results_xml(d: str, results: dict) -> str:
     with open(path, "w") as fh:
         fh.write('<Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2"><TestResult>'
                  f"{rr}</TestResult></Benchmark>")
+    return path
+
+
+def results_json(d: str, checks: list) -> str:
+    """A syver report: (CIS_ID or list of them, successful, skipped) per check."""
+    path = os.path.join(d, "results.json")
+    with open(path, "w") as fh:
+        json.dump({"results": [{"meta": {"CIS_ID": i}, "successful": ok, "skipped": sk, "title": "t"}
+                               for i, ok, sk in checks] + [{"meta": {}, "successful": False, "skipped": False}],
+                   "summary": {}}, fh)
     return path
 
 
@@ -67,6 +78,19 @@ def main() -> int:
         expect("update leaves overridden rules alone", "lima\tpass\tany" in text, text)
         code, out = run("compare", xml2, exp, "--arch", "aarch64", "--overrides", ovr)
         expect("the updated file matches the scan", code == 0, out)
+
+        js = results_json(d, [("1.1.1", True, False), ("1.1.1", False, False), ("1.2", True, False),
+                              ("1.2", False, True), ("1.3", False, True), (["2.1", "2.2"], True, False)])
+        code, out = run("summary", js)
+        expect("syver checks fold by number: any failure fails, all skipped skips",
+               code == 0 and "fail=1 pass=3 skip=1" in out and "fail: 1.1.1" in out, out)
+        v2 = tsv(d, "v2.tsv", [("1.1.1", "fail", "any", "stricter than the benchmark"), ("1.2", "pass", "any"),
+                               ("1.3", "skip", "any"), ("2.1", "pass", "any"), ("2.2", "pass", "any")])
+        code, out = run("compare", js, v2, "--arch", "x86_64")
+        expect("a syver report compares by recommendation number", code == 0, out)
+        code, out = run("update", js, os.path.join(d, "new-v2.tsv"), "--arch", "x86_64")
+        text = open(os.path.join(d, "new-v2.tsv")).read()
+        expect("update writes a v2 file with the v2 header", "Lockdown" in text and "1.1.1\tfail\tany" in text, text)
 
         bad_tsv = tsv(d, "bad.tsv", [("a", "pass", "any"), ("a", "fail", "x86_64")])
         code, out = run("compare", xml, bad_tsv)

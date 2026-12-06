@@ -10,6 +10,7 @@
 # a person, and external. A column with no evidence is an empty list, and the
 # page shows it as missing. Text in braces is filled in from the register:
 # {cis_total}, {compose_controls} and the like (matrix.py, REGISTER_FIELDS).
+# `register` may be a list, when a row draws on more than one register.
 # Every path in `evidence` must exist in this repository; `evidence_external`
 # names evidence held in another repository.
 
@@ -82,10 +83,30 @@ components:
       - "{asvs_person}"
     external: []
 
+  - name: Web layer
+    standard: The OWASP ASVS 5.0.0 requirements met at the Caddy layer (headers, TLS, identity headers, access logs), mapped in docs/21
+    register: asvs-map
+    evidence:
+      - docs/21-asvs.md
+      - docs/assurance/asvs.yaml
+      - docker/render-caddy-routes.sh
+      - scripts/server/ci-forward-auth-test.sh
+    ci:
+      - The forward-auth test and the route renderer's tests
+    box:
+      - The daily vulnerability scan of the running images, and the hourly export of the logs to an Object-Locked bucket
+    person:
+      - "Requirements mapped in docs/21: {web_asvs_total} ({web_asvs_construction} by construction, {web_asvs_tested} tested, {web_asvs_duty} left to an app not built on the kit, {web_asvs_excepted} excepted)"
+    external: []
+
   - name: App kit
-    standard: The applicable OWASP ASVS 5.0.0 requirements (access control, validation and data protection among them)
-    register: kit-tests
-    evidence: []
+    standard: The applicable OWASP ASVS 5.0.0 requirements (access control, validation and data protection among them), mapped in docs/21
+    register:
+      - kit-tests
+      - asvs-map
+    evidence:
+      - docs/21-asvs.md
+      - docs/assurance/asvs.yaml
     evidence_external:
       - uppertoe/vps-app-kit, its Go tests, cmd/kitlint, cmd/kitmutate and testkit
     ci:
@@ -93,6 +114,7 @@ components:
     box: []
     person:
       - The kit's design docs, which say what the app author decides
+      - "Requirements mapped in docs/21: {kit_asvs_total} ({kit_asvs_construction} by construction, {kit_asvs_tested} tested in each app's CI, {kit_asvs_duty} left to the app's author, with a checklist)"
     external: []
 
   - name: Integrated platform

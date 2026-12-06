@@ -21,6 +21,14 @@ from each component's own register:
                     through the snapshot in docs/assurance/external.json
     kit-tests       uppertoe/vps-app-kit's Go tests, kitlint, kitmutate and
                     the testkit access matrix, through the same snapshot
+    asvs-map        docs/assurance/asvs.yaml: the ASVS requirements the kit
+                    and the web layer meet, test, or leave to each app
+
+A component may name more than one register, as a list.
+
+`write` and `check` also cover the generated parts of docs/21-asvs.md: the
+summary by chapter, the kit's and the web layer's maps, and the app author's
+duties, each between its own pair of markers.
 
 `check` runs offline, so CI never depends on another repository; `refresh`
 is the only step that reads the network, and its result is committed. The
@@ -52,9 +60,15 @@ COMPOSE_AUDIT = os.path.join(REPO, "ansible/files/compose-audit/check-compose-ha
 GATEWAY_REPO = "uppertoe/vps-scaffold-auth"
 GATEWAY_REGISTER = "security/asvs/register.yaml"
 KIT_REPO = "uppertoe/vps-app-kit"
+ASVS_MAP = os.path.join(REPO, "docs/assurance/asvs.yaml")
+ASVS_PAGE = os.path.join(REPO, "docs/21-asvs.md")
 
 CIS_STATUSES = ("implemented", "default", "excepted", "notapplicable", "open")
 ASVS_STATUSES = ("automated", "reviewed", "excepted", "not-applicable", "fail", "unverified")
+# How the kit and the web layer stand towards a requirement (docs/21-asvs.md).
+MAP_STATUSES = ("construction", "tested", "app-duty", "excepted")
+MAP_PARTS = {"kit": "kit", "scaffold": "web"}
+OUTSIDE_TARGET = "Outside target level."
 # A word the page must never use: the matrix shows evidence, and no body has
 # certified any component.
 FORBIDDEN = re.compile(r"certif", re.IGNORECASE)
@@ -147,9 +161,71 @@ def kit_fields(ext: dict) -> dict[str, str]:
     return {"kit_ci": "; ".join(parts) + f" (kit at {k['commit'][:7]})"}
 
 
+# --- The ASVS map (docs/assurance/asvs.yaml) ---------------------------------
+
+ASVS_ID = re.compile(r"V(\d+)\.\d+\.\d+")
+
+
+def load_asvs_map() -> dict:
+    """Read and check the map: known chapters, well-formed and unique IDs, a
+    known status, evidence for every claim, a note for every exception, and
+    every repository path it cites present."""
+    with open(ASVS_MAP, encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    if FORBIDDEN.search(yaml.safe_dump(data)):
+        raise MatrixError("asvs.yaml uses a forbidden word (certif...)")
+    chapters = data.get("chapters") or {}
+    problems = []
+    for part in MAP_PARTS:
+        seen = set()
+        for e in data.get(part) or []:
+            rid = str(e.get("id", ""))
+            m = ASVS_ID.fullmatch(rid)
+            where = f"asvs.yaml {part} {rid or '(no id)'}"
+            if not m or f"V{m.group(1)}" not in chapters:
+                problems.append(f"{where}: not an ASVS 5.0.0 requirement ID in a listed chapter")
+                continue
+            if rid in seen:
+                problems.append(f"{where}: listed twice")
+            seen.add(rid)
+            status = e.get("status")
+            if status not in MAP_STATUSES:
+                problems.append(f"{where}: unknown status {status!r}")
+            evidence = e.get("evidence") or []
+            if status in ("construction", "tested") and not evidence:
+                problems.append(f"{where}: a {status} entry names no evidence")
+            if not str(e.get("note") or "").strip():
+                problems.append(f"{where}: no note")
+            if status == "app-duty" and not str(e.get("duty") or "").strip():
+                problems.append(f"{where}: an app-duty entry states no duty")
+            for ev in evidence:
+                kind, _, rest = str(ev).partition(" ")
+                if kind == "file":
+                    if not os.path.exists(os.path.join(REPO, rest.split(" ")[0])):
+                        problems.append(f"{where}: evidence path {rest} does not exist")
+                elif kind not in ("kit", "gateway"):
+                    problems.append(f"{where}: evidence {ev!r} is not file, kit or gateway")
+    if problems:
+        raise MatrixError("\n".join(problems))
+    return data
+
+
+def asvs_map_fields() -> dict[str, str]:
+    data = load_asvs_map()
+    fields = {}
+    for part, prefix in MAP_PARTS.items():
+        entries = data.get(part) or []
+        fields[f"{prefix}_asvs_total"] = str(len(entries))
+        for status in MAP_STATUSES:
+            key = status.replace("app-", "")
+            fields[f"{prefix}_asvs_{key}"] = str(sum(1 for e in entries if e["status"] == status))
+    return fields
+
+
 REGISTER_FIELDS = {
     "cis-rule-map": cis_fields,
     "audit-compose": compose_fields,
+    "asvs-map": asvs_map_fields,
 }
 
 
@@ -184,7 +260,10 @@ def render() -> str:
     ext = load_external()
     rows, problems = [], []
     for c in data["components"]:
-        fields = fields_for(c.get("register", "none"), ext)
+        registers = c.get("register", "none")
+        fields = {}
+        for register in registers if isinstance(registers, list) else [registers]:
+            fields.update(fields_for(register, ext))
         for p in c.get("evidence") or []:
             if not os.path.exists(os.path.join(REPO, p)):
                 problems.append(f"{c['name']}: evidence path {p} does not exist")
@@ -243,6 +322,75 @@ def render() -> str:
     return page
 
 
+# --- docs/21-asvs.md ----------------------------------------------------------
+
+def count_phrase(counts: dict, order: tuple, labels: dict | None = None) -> str:
+    labels = labels or {}
+    parts = [f"{counts[s]} {labels.get(s, s)}" for s in order if counts.get(s)]
+    return ", ".join(parts) if parts else "None mapped."
+
+
+MAP_LABELS = {"construction": "by construction", "tested": "tested", "app-duty": "app's duty",
+              "excepted": "excepted"}
+
+
+def asvs_sections(ext: dict) -> dict[str, str]:
+    data = load_asvs_map()
+    chapters = data["chapters"]
+    by_chapter = (ext.get("gateway") or {}).get("by_chapter") or {}
+    rows = ["| Chapter | Gateway, within its target | App kit | Web layer (Caddy) |", "|---|---|---|---|"]
+    for ch, name in chapters.items():
+        cells = []
+        g = by_chapter.get(ch)
+        cells.append(count_phrase(g, ASVS_STATUSES) if g else "Not read yet.")
+        for part in MAP_PARTS:
+            counts: dict[str, int] = {}
+            for e in data.get(part) or []:
+                if e["id"].split(".")[0] == ch:
+                    counts[e["status"]] = counts.get(e["status"], 0) + 1
+            cells.append(count_phrase(counts, MAP_STATUSES, MAP_LABELS))
+        rows.append(f"| {ch} {name} | " + " | ".join(cells) + " |")
+    sections = {"summary": "\n".join(rows)}
+
+    for part in MAP_PARTS:
+        lines = ["| Requirement | Status | Evidence | Note |", "|---|---|---|---|"]
+        for e in sorted(data.get(part) or [], key=lambda e: [int(n) for n in e["id"][1:].split(".")]):
+            ev = "<br>".join(f"`{x}`" for x in e.get("evidence") or []) or MISSING
+            note = " ".join(str(e["note"]).split()).replace("|", "\\|")
+            lines.append(f"| {e['id']} | {MAP_LABELS[e['status']]} | {ev} | {note} |")
+        sections[part] = "\n".join(lines)
+
+    duties = []
+    for part, heading in (("kit", "Every app built from the template"),
+                          ("scaffold", "An app not built on the kit, as well as the above")):
+        items = sorted((e for e in data.get(part) or [] if e.get("duty")),
+                       key=lambda e: [int(n) for n in e["id"][1:].split(".")])
+        duties += [f"**{heading}**", ""]
+        duties += [f"- [ ] {' '.join(str(e['duty']).split())} ({e['id']})" for e in items]
+        duties.append("")
+    sections["duties"] = "\n".join(duties).rstrip("\n")
+    return sections
+
+
+def apply_sections(text: str, sections: dict[str, str]) -> str:
+    for name, body in sections.items():
+        begin, end = f"<!-- asvs:{name}:begin -->", f"<!-- asvs:{name}:end -->"
+        pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end), re.DOTALL)
+        if len(pattern.findall(text)) != 1:
+            raise MatrixError(f"docs/21-asvs.md must hold exactly one {begin} ... {end} pair")
+        text = pattern.sub(lambda _: f"{begin}\n{body}\n{end}", text)
+    return text
+
+
+def render_asvs_page() -> tuple[str, str]:
+    with open(ASVS_PAGE, encoding="utf-8") as f:
+        current = f.read()
+    page = apply_sections(current, asvs_sections(load_external()))
+    if FORBIDDEN.search(page):
+        raise MatrixError("docs/21-asvs.md uses a forbidden word (certif...)")
+    return current, page
+
+
 # --- Refresh from GitHub -----------------------------------------------------
 
 def http_get(url: str) -> bytes | None:
@@ -294,14 +442,21 @@ def fetch_external() -> dict:
     if body is not None:
         entries = asvs_entries(yaml.safe_load(body))
         counts: dict[str, int] = {}
+        chapters: dict[str, dict[str, int]] = {}
         for e in entries:
             s = str(e["status"]).strip().lower()
             if s not in ASVS_STATUSES:
                 raise MatrixError(f"the gateway's register uses an unknown status {s!r}")
             counts[s] = counts.get(s, 0) + 1
+            m = ASVS_ID.fullmatch(str(e.get("id", "")))
+            if m and str(e.get("note", "")).strip() != OUTSIDE_TARGET:
+                ch = chapters.setdefault(f"V{m.group(1)}", {})
+                ch[s] = ch.get(s, 0) + 1
         if not counts:
             raise MatrixError("the gateway's register holds no entries with a status")
         gateway["statuses"] = {s: counts[s] for s in ASVS_STATUSES if s in counts}
+        gateway["by_chapter"] = {c: {s: v[s] for s in ASVS_STATUSES if s in v}
+                                 for c, v in sorted(chapters.items(), key=lambda kv: int(kv[0][1:]))}
     ext["gateway"] = gateway
 
     sha = head_commit(KIT_REPO)
@@ -354,21 +509,25 @@ def main() -> int:
         with open(COMPONENTS, encoding="utf-8") as f:
             if FORBIDDEN.search(f.read()):
                 raise MatrixError("components.yaml uses a forbidden word (certif...)")
+        asvs_current, asvs_page = render_asvs_page()
         if a.action == "check":
             try:
                 with open(PAGE, encoding="utf-8") as f:
                     current = f.read()
             except FileNotFoundError:
                 current = ""
-            if current != page:
-                print("matrix: docs/17-assurance-matrix.md is stale; run python3 scripts/assurance/matrix.py write",
-                      file=sys.stderr)
+            stale = [p for p, ok in ((PAGE, current == page), (ASVS_PAGE, asvs_current == asvs_page)) if not ok]
+            if stale:
+                print("matrix: " + " and ".join(os.path.relpath(p, REPO) for p in stale)
+                      + " stale; run python3 scripts/assurance/matrix.py write", file=sys.stderr)
                 return 1
-            print("matrix: docs/17-assurance-matrix.md matches its registers")
+            print("matrix: docs/17-assurance-matrix.md and docs/21-asvs.md match their registers")
             return 0
         with open(PAGE, "w", encoding="utf-8") as f:
             f.write(page)
-        print(f"matrix: wrote {os.path.relpath(PAGE, REPO)}")
+        with open(ASVS_PAGE, "w", encoding="utf-8") as f:
+            f.write(asvs_page)
+        print(f"matrix: wrote {os.path.relpath(PAGE, REPO)} and {os.path.relpath(ASVS_PAGE, REPO)}")
         return 0
     except (MatrixError, OSError, ValueError, KeyError) as e:
         print(f"matrix: {e}", file=sys.stderr)

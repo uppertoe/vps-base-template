@@ -48,3 +48,52 @@
       ansible.builtin.assert:
         that: ssh_socket_switch is skipped
         fail_msg: the switch ran on a masked ssh.socket
+
+# A fresh box where systemd has lost track of the socket-started sshd: the
+# socket is still enabled, ssh.service reads inactive, and an sshd that
+# ssh.service does not own holds port 22. The switch must not stop that sshd:
+# it fails, and port 22 still answers.
+- name: Verify the switch leaves port 22 answering when systemd lost track of sshd
+  hosts: socket_activated
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Leave an untracked sshd on port 22 with the socket enabled
+      ansible.builtin.shell: |
+        set -eu
+        systemctl unmask ssh.socket
+        systemctl disable --now ssh.service
+        mkdir -p /run/sshd
+        /usr/sbin/sshd
+        systemctl enable ssh.socket
+        systemctl daemon-reload
+        ss -Hltnp 'sport = :22' | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u | head -1
+      register: stray
+      changed_when: true
+
+    - name: Run the socket-activation switch
+      block:
+        - name: Include the switch
+          ansible.builtin.include_role:
+            name: ssh-hardening
+            tasks_from: socket-activation.yml
+      rescue:
+        - name: Record that the switch failed
+          ansible.builtin.set_fact:
+            switch_failed: true
+
+    - name: Read the state after the switch
+      ansible.builtin.shell: |
+        echo "stray=$(kill -0 {{ stray.stdout | int }} 2>/dev/null && echo alive || echo gone)"
+        echo "banner=$(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22; head -c 7 <&3')"
+      register: after
+      changed_when: false
+
+    - name: Assert the switch failed and left the untracked sshd answering
+      ansible.builtin.assert:
+        that:
+          - stray.stdout | int > 1
+          - switch_failed | default(false)
+          - "'stray=alive' in after.stdout_lines"
+          - "'banner=SSH-2.0' in after.stdout_lines"
+        fail_msg: "{{ after.stdout_lines }}"

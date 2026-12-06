@@ -126,6 +126,33 @@ log "live-state checks"
 live=0
 guest bash -s -- --pam-probe <"$REPO/scripts/cis/live-state.sh" | tee "$OUT/live-state.txt" || live=1
 
+# Sign in over SSH with the run's own keys, as the servers' two accounts do:
+# admin's sudo, and deploy's sudo to the deploy wrapper (a sudo refusal would
+# say "sudo:").
+# These cover the SSH and sudo PAM stacks after every hardening change.
+login_check() {
+  local user=$1 cmd=$2 out rc=0
+  # A fresh connection every time: Lima's ssh.config multiplexes over one
+  # master connection as Lima's own user, which would skip the sign-in.
+  out=$(ssh -F "$HOME/.lima/$VM/ssh.config" -o ControlMaster=no -o ControlPath=none -o LogLevel=ERROR \
+        -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+        -i "$WORK/$user" -l "$user" "lima-$VM" "$cmd" 2>&1) || rc=$?
+  # The first line is the account the session runs as, so a connection that
+  # signed in as anyone else cannot pass.
+  if [[ $(head -1 <<<"$out") != "$user" ]]; then
+    echo "FAIL ssh-$user: the session did not run as $user (rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' '))"; live=1
+  elif [[ $user == admin && $rc == 0 ]] || [[ $user == deploy && $rc != 255 && $out != *"sudo:"* ]]; then
+    echo "PASS ssh-$user: a key login works and sudo runs ($cmd)"
+  else
+    echo "FAIL ssh-$user: rc=$rc: $(head -c 300 <<<"$out" | tr '\n' ' ')"; live=1
+  fi
+}
+login_check admin 'id -un && sudo -n true' | tee -a "$OUT/live-state.txt"
+# The wrapper waits for apt and for a server repo the VM does not have, so it
+# is stopped after 20 seconds; reaching it is what the check needs.
+login_check deploy 'id -un; timeout 20 sudo -n /usr/local/sbin/vps-deploy' | tee -a "$OUT/live-state.txt"
+grep -q '^FAIL ssh-' "$OUT/live-state.txt" && live=1
+
 log "comparing with ansible/cis/expected-results.tsv ($ARCH)"
 python3 -I "$REPO/scripts/cis/cis-results.py" summary "$OUT/results.xml" | tee "$OUT/summary.txt"
 if [[ $UPDATE == 1 ]]; then

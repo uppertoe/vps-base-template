@@ -125,7 +125,7 @@ auditd_data_retention_max_log_file_action	implemented	baseline-hardening
 auditd_data_retention_space_left_action	excepted	docs/08#availability-over-halting-on-a-full-audit-disk
 banner_etc_issue_cis	implemented	ssh-hardening
 banner_etc_issue_net_cis	implemented	ssh-hardening
-banner_etc_motd_cis	default		Ubuntu 24.04 meets it as installed, and no task changes it.
+banner_etc_motd_cis	implemented	ssh-hardening
 check_ufw_active	implemented	firewall
 chronyd_configure_pool_and_server	notapplicable		Time is kept by systemd-timesyncd; chrony is not installed.
 chronyd_run_as_chrony_user	notapplicable		Time is kept by systemd-timesyncd; chrony is not installed.
@@ -165,7 +165,7 @@ file_groupowner_etc_group	default		Ubuntu 24.04 meets it as installed, and no ta
 file_groupowner_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_groupowner_etc_issue	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_groupowner_etc_issue_net	default		Ubuntu 24.04 meets it as installed, and no task changes it.
-file_groupowner_etc_motd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
+file_groupowner_etc_motd	implemented	ssh-hardening
 file_groupowner_etc_passwd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_groupowner_etc_security_opasswd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_groupowner_etc_security_opasswd_old	default		Ubuntu 24.04 meets it as installed, and no task changes it.
@@ -209,7 +209,7 @@ file_owner_etc_group	default		Ubuntu 24.04 meets it as installed, and no task ch
 file_owner_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_owner_etc_issue	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_owner_etc_issue_net	default		Ubuntu 24.04 meets it as installed, and no task changes it.
-file_owner_etc_motd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
+file_owner_etc_motd	implemented	ssh-hardening
 file_owner_etc_passwd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_owner_etc_security_opasswd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_owner_etc_security_opasswd_old	default		Ubuntu 24.04 meets it as installed, and no task changes it.
@@ -261,7 +261,7 @@ file_permissions_etc_group	default		Ubuntu 24.04 meets it as installed, and no t
 file_permissions_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_permissions_etc_issue	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_permissions_etc_issue_net	default		Ubuntu 24.04 meets it as installed, and no task changes it.
-file_permissions_etc_motd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
+file_permissions_etc_motd	implemented	ssh-hardening
 file_permissions_etc_passwd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_permissions_etc_security_opasswd	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 file_permissions_etc_security_opasswd_old	default		Ubuntu 24.04 meets it as installed, and no task changes it.

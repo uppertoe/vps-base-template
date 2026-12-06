@@ -1,0 +1,356 @@
+# Cases for security.guard, run by `cfn-guard test` in scripts/cfn/check.sh.
+# Each FAIL case is a small template that breaks exactly one property, so a
+# rule that stopped refusing it would turn CI red.
+---
+- name: an access key is refused
+  input:
+    Resources:
+      Key:
+        Type: AWS::IAM::AccessKey
+        Properties:
+          UserName: someone
+  expectations:
+    rules:
+      no_access_keys: FAIL
+
+- name: a user with inline Policies is refused
+  input:
+    Resources:
+      User:
+        Type: AWS::IAM::User
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          UserName: someone
+          Policies:
+            - PolicyName: extra
+              PolicyDocument: {}
+  expectations:
+    rules:
+      users_have_no_other_rights: FAIL
+      users_retained: PASS
+
+- name: a managed policy is refused
+  input:
+    Resources:
+      Extra:
+        Type: AWS::IAM::ManagedPolicy
+        Properties:
+          PolicyDocument: {}
+  expectations:
+    rules:
+      only_user_policies: FAIL
+
+- name: a user without Retain is refused
+  input:
+    Resources:
+      User:
+        Type: AWS::IAM::User
+        Properties:
+          UserName: someone
+  expectations:
+    rules:
+      users_retained: FAIL
+
+- name: a bucket without Retain is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        UpdateReplacePolicy: Retain
+        Properties:
+          VersioningConfiguration: {Status: Enabled}
+  expectations:
+    rules:
+      buckets_retained: FAIL
+
+- name: a bucket with one public-access block off is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          PublicAccessBlockConfiguration:
+            BlockPublicAcls: true
+            BlockPublicPolicy: false
+            IgnorePublicAcls: true
+            RestrictPublicBuckets: true
+  expectations:
+    rules:
+      buckets_block_public_access: FAIL
+
+- name: an unversioned, unencrypted bucket is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          VersioningConfiguration: {Status: Suspended}
+  expectations:
+    rules:
+      buckets_versioned: FAIL
+      buckets_encrypted: FAIL
+      buckets_acls_disabled: FAIL
+
+- name: a bucket without a TLS-only policy is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties: {}
+  expectations:
+    rules:
+      buckets_tls_only: FAIL
+
+- name: a bucket policy that does not deny plain HTTP is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties: {}
+      Policy:
+        Type: AWS::S3::BucketPolicy
+        Properties:
+          Bucket: {Ref: Bucket}
+          PolicyDocument:
+            Statement:
+              - Effect: Deny
+                Principal: "*"
+                Action: "s3:*"
+                Resource: ["arn:aws:s3:::b"]
+                Condition:
+                  Bool:
+                    aws:SecureTransport: "true"
+  expectations:
+    rules:
+      buckets_tls_only: FAIL
+
+- name: a bucket policy that allows is refused
+  input:
+    Resources:
+      Policy:
+        Type: AWS::S3::BucketPolicy
+        Properties:
+          Bucket: b
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Principal: "*"
+                Action: "s3:GetObject"
+                Resource: ["arn:aws:s3:::b/*"]
+  expectations:
+    rules:
+      bucket_policies_only_deny: FAIL
+
+- name: a COMPLIANCE lock is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          ObjectLockEnabled: true
+          ObjectLockConfiguration:
+            ObjectLockEnabled: Enabled
+            Rule:
+              DefaultRetention: {Mode: COMPLIANCE, Days: 90}
+  expectations:
+    rules:
+      object_lock_is_governance: FAIL
+
+- name: a COMPLIANCE lock behind a condition is refused
+  input:
+    Resources:
+      Bucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          ObjectLockConfiguration:
+            Fn::If:
+              - LockOn
+              - ObjectLockEnabled: Enabled
+                Rule:
+                  DefaultRetention: {Mode: COMPLIANCE, Days: 90}
+              - Ref: AWS::NoValue
+  expectations:
+    rules:
+      object_lock_is_governance: FAIL
+
+- name: a wildcard action is refused
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: ["s3:Get*"]
+                Resource: ["arn:aws:s3:::b/*"]
+  expectations:
+    rules:
+      user_policies_no_wildcards: FAIL
+
+- name: a bare wildcard resource is refused
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: ["ses:SendRawEmail"]
+                Resource: ["*"]
+  expectations:
+    rules:
+      user_policies_no_wildcards: FAIL
+
+- name: an action given as a string is refused
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: "s3:*"
+                Resource: ["arn:aws:s3:::b/*"]
+  expectations:
+    rules:
+      user_policies_no_wildcards: FAIL
+
+- name: NotAction is refused
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                NotAction: ["s3:DeleteObject"]
+                Action: ["s3:GetObject"]
+                Resource: ["arn:aws:s3:::b/*"]
+  expectations:
+    rules:
+      user_policies_no_wildcards: FAIL
+
+- name: the governance bypass is refused to any user
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: ["s3:PutObject", "s3:BypassGovernanceRetention"]
+                Resource: ["arn:aws:s3:::b/*"]
+  expectations:
+    rules:
+      no_dangerous_rights: FAIL
+
+- name: deleting a version is refused to any user
+  input:
+    Resources:
+      Policy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: ["s3:DeleteObjectVersion"]
+                Resource: ["arn:aws:s3:::b/*"]
+  expectations:
+    rules:
+      no_dangerous_rights: FAIL
+
+- name: a log writer that can delete is refused
+  input:
+    Resources:
+      LogWriterPolicy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: ["s3:PutObject", "s3:DeleteObject"]
+                Resource: ["arn:aws:s3:::b/logs/*"]
+  expectations:
+    rules:
+      log_writer_write_only: FAIL
+      no_dangerous_rights: PASS
+
+- name: a log writer that can read is refused
+  input:
+    Resources:
+      LogWriterPolicy:
+        Type: AWS::IAM::UserPolicy
+        Properties:
+          UserName: someone
+          PolicyName: p
+          PolicyDocument:
+            Statement:
+              - Effect: Allow
+                Action: ["s3:PutObject", "s3:GetObject"]
+                Resource: ["arn:aws:s3:::b/logs/*"]
+  expectations:
+    rules:
+      log_writer_write_only: FAIL
+
+- name: a log bucket with a short lock is refused
+  input:
+    Resources:
+      LogBucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          ObjectLockEnabled: true
+          ObjectLockConfiguration:
+            ObjectLockEnabled: Enabled
+            Rule:
+              DefaultRetention: {Mode: GOVERNANCE, Days: 30}
+  expectations:
+    rules:
+      log_bucket_locked: FAIL
+      object_lock_is_governance: PASS
+
+- name: a log bucket without a lock is refused
+  input:
+    Resources:
+      LogBucket:
+        Type: AWS::S3::Bucket
+        DeletionPolicy: Retain
+        UpdateReplacePolicy: Retain
+        Properties:
+          VersioningConfiguration: {Status: Enabled}
+  expectations:
+    rules:
+      log_bucket_locked: FAIL

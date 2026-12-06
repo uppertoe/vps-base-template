@@ -1,0 +1,10 @@
+[
+  {"ResourceType": "AWS::SES::ConfigurationSet", "LogicalResourceId": "ConfigurationSet",
+   "ResourceIdentifier": {"Name": "<existing-configuration-set>"}},
+  {"ResourceType": "AWS::SES::EmailIdentity", "LogicalResourceId": "EmailIdentity",
+   "ResourceIdentifier": {"EmailIdentity": "<existing-domain>"}},
+  {"ResourceType": "AWS::IAM::User", "LogicalResourceId": "SenderUser",
+   "ResourceIdentifier": {"UserName": "<existing-smtp-user>"}},
+  {"ResourceType": "AWS::IAM::UserPolicy", "LogicalResourceId": "SenderPolicy",
+   "ResourceIdentifier": {"PolicyName": "<existing-smtp-inline-policy>", "UserName": "<existing-smtp-user>"}}
+]

@@ -73,14 +73,16 @@ a submodule and includes the backup configuration structure.
 | [docs/15-release-tree.md](docs/15-release-tree.md) | The release tree: root fetches, verifies and exports each deploy |
 | [docs/16-working-on-a-server.md](docs/16-working-on-a-server.md) | Setting an app's settings, knowing a deploy has finished, and one-off commands on a server |
 | [docs/17-assurance-matrix.md](docs/17-assurance-matrix.md) | Each component, the standard it is judged against, and where the evidence lives (generated) |
+| [docs/18-external-services.md](docs/18-external-services.md) | The CloudFormation templates for the backup bucket, the log bucket and SES, and adopting existing resources into them |
 
 ## CI
 
-GitHub Actions runs four jobs on pushes to `main` and on pull requests:
+GitHub Actions runs these jobs, among others, on pushes to `main` and on pull requests:
 - lint (shellcheck, python, the renderer and secrets checks, playbook syntax)
 - Molecule `default`
 - Molecule `backup`
 - `backup/tests/integration/run_tests.sh`
+- the CloudFormation checks (`scripts/cfn/check.sh`: cfn-lint, cfn-guard and the policy unit test)
 
 A separate `Compliance Audits` workflow runs on GitHub-hosted Ubuntu 24.04,
 applies `bootstrap.yml` plus `site-first-run.yml`, then publishes OpenSCAP and

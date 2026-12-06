@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """
+SUPERSEDED by cloudformation/audit.yaml (docs/18). Kept, unchanged in what it
+does, until the owner has imported the existing buckets and users into
+stacks; cloudformation/tests/test_templates.py holds this script's policy
+and the template's to the same rights meanwhile.
+
 Provision the AWS destination for off-host log export (scaffold log-export role).
 
 This script is intended to run on your local machine, not on the VPS.
@@ -436,6 +441,7 @@ def main(argv=None) -> int:
         sys.exit("boto3 is not installed. Run: pip install boto3")
 
     print(f"\n{BOLD}AWS log-export setup{RESET}")
+    print(f"  {YELLOW}!{RESET} Superseded by cloudformation/audit.yaml (docs/18); kept until the existing resources are imported.")
     print(f"  Bucket:    {args.bucket}")
     print(f"  IAM user:  {args.iam_user}")
     print(f"  Region:    {args.region}")

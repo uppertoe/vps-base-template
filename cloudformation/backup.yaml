@@ -1,0 +1,178 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Backbar backup destination for one server: a versioned, encrypted, private
+  S3 bucket for the restic repositories, and an IAM user whose inline policy
+  gives restic exactly the rights it needs. No access key is created here;
+  scripts/rotate.sh creates and rotates the key into SOPS (docs/18).
+
+# Kept in step with scripts/server/aws-backup-setup.py (Object Lock round two)
+# until the owner has imported the existing buckets; the unit test in
+# cloudformation/tests/test_templates.py compares the two.
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: >-
+      The backup bucket's name. When adopting an existing bucket, give its
+      exact current name.
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    ConstraintDescription: an S3 bucket name (3 to 63 lower-case letters, digits, dots or hyphens).
+  UserName:
+    Type: String
+    Description: >-
+      The IAM user the server's restic uses. When adopting an existing user,
+      give its exact current name.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  PolicyName:
+    Type: String
+    Description: >-
+      The name of the user's inline policy. When adopting an existing user,
+      give the name of the inline policy it already has, so the template
+      replaces that policy instead of adding a second one.
+    Default: backup-bucket-access
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,128}$"
+  ObjectLock:
+    Type: String
+    Description: >-
+      Enabled holds every new version for 90 days in GOVERNANCE mode.
+      Disabled is only for adopting a bucket whose lock has not been turned on
+      yet; turning the lock on cannot be undone (docs/09, "Object Lock on the
+      backup bucket").
+    AllowedValues: [Enabled, Disabled]
+    Default: Enabled
+
+Conditions:
+  LockOn: !Equals [!Ref ObjectLock, Enabled]
+
+Resources:
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      VersioningConfiguration:
+        Status: Enabled
+      # The lock (90 days) must never exceed the noncurrent expiry (90 days).
+      # A privacy promise about backup copies can rest on the expiry, and with
+      # the lock no longer than it nothing is kept longer. Change both
+      # together, and only with the owner (the unit test holds them equal).
+      ObjectLockEnabled: !If [LockOn, true, !Ref AWS::NoValue]
+      ObjectLockConfiguration: !If
+        - LockOn
+        - ObjectLockEnabled: Enabled
+          Rule:
+            DefaultRetention:
+              Mode: GOVERNANCE
+              Days: 90
+        - !Ref AWS::NoValue
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-incomplete-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+          - Id: expire-old-noncurrent-versions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 90
+
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BackupBucket.Arn
+              - !Sub "${BackupBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  BackupUser:
+    Type: AWS::IAM::User
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserName: !Ref UserName
+
+  # The box may add, read and delete current objects under backups/ (a delete
+  # only adds a delete marker in a versioned bucket), and list and read old
+  # versions for the quarterly version drill. It may never delete a version
+  # or change the bucket's versioning, lifecycle, lock or policy.
+  BackupUserPolicy:
+    Type: AWS::IAM::UserPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserName: !Ref BackupUser
+      PolicyName: !Ref PolicyName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: BackupBucketObjects
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+            Resource:
+              - !Sub "${BackupBucket.Arn}/backups/*"
+          - Sid: BackupBucketList
+            Effect: Allow
+            Action:
+              - s3:ListBucket
+              - s3:GetBucketLocation
+            Resource:
+              - !GetAtt BackupBucket.Arn
+            Condition:
+              StringLike:
+                s3:prefix: backups/*
+          - Sid: BackupVersionsRead
+            Effect: Allow
+            Action:
+              - s3:GetObjectVersion
+            Resource:
+              - !Sub "${BackupBucket.Arn}/backups/*"
+          - Sid: BackupVersionsList
+            Effect: Allow
+            Action:
+              - s3:ListBucketVersions
+            Resource:
+              - !GetAtt BackupBucket.Arn
+            Condition:
+              StringLike:
+                s3:prefix: backups/*
+
+Outputs:
+  BucketName:
+    Description: The backup bucket's name.
+    Value: !Ref BackupBucket
+  BucketArn:
+    Description: The backup bucket's ARN.
+    Value: !GetAtt BackupBucket.Arn
+  UserName:
+    Description: The IAM user whose key rotate.sh manages.
+    Value: !Ref BackupUser
+  UserArn:
+    Description: The IAM user's ARN.
+    Value: !GetAtt BackupUser.Arn

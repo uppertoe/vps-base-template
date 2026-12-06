@@ -260,8 +260,16 @@ DEPLOY_URL="$(inv_value deploy_repo_url)"
 ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY}), deploying $DEPLOY_URL"
 
 # --- 3/11 bootstrap (the prompt) ---------------------------------------------
+# The box is not asked whether the deploy account exists until this rebuild
+# has bootstrapped it (the marker records that): before bootstrap the account
+# does not exist, each attempt is a failed sign-in, and fail2ban, which
+# bootstrap installs, counts the ones from the 10 minutes before it started
+# (drill 2: a dry run and a real run made six, and the laptop was banned).
 stage "3/11 Bootstrap the fresh box"
-if deploy_reachable; then
+BOOTSTRAPPED=0
+grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null && BOOTSTRAPPED=1
+if ((BOOTSTRAPPED)); then
+  deploy_reachable || die "this rebuild bootstrapped $NEW_IP earlier, but $(connect_user) cannot sign in with sudo now. $FAIL2BAN_NOTE. If the box has been reinstalled since, delete the line bootstrapped=$NEW_IP from $MARKER and re-run."
   skip "$(connect_user) reachable with sudo — bootstrap already done"
 elif [[ -n "$ROOT_KEY" ]]; then
   # The root key replaces the inventory's key for this play only. The deploy
@@ -293,6 +301,13 @@ elif [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run bootstrap.yml --ask-pass against $NEW_IP"
 else
   ans scaffold/ansible/bootstrap.yml --ask-pass
+fi
+if ((BOOTSTRAPPED == 0)) && [[ "$DRY_RUN" != "1" ]]; then
+  printf 'bootstrapped=%s\n' "$NEW_IP" >> "$MARKER"
+  BOOTSTRAPPED=1
+  deploy_reachable_reset
+elif ((BOOTSTRAPPED == 0)); then
+  info "[dry-run] the box is not signed in to before bootstrap, so a dry run spends none of fail2ban's 5 failed sign-ins"
 fi
 
 # --- 4/11 re-key, commit, and the commit on the deployed branch --------------
@@ -340,9 +355,9 @@ fi
 # The first site play copies the key to /etc/vps-scaffold/deploy-key, so it
 # is made before that play (docs/15 §9).
 stage "5/11 Read-only deploy key"
-if remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
+if ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
   skip "root's deploy key is in place"
-elif [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+elif [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
   info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
 else
   ensure_deploy_key "$DEPLOY_URL"
@@ -350,7 +365,7 @@ fi
 
 # --- 6/11 site hardening -------------------------------------------------------
 stage "6/11 Site hardening (full first-run, release tree)"
-if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+if [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
   info "[dry-run] would run site-first-run.yml"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
   skip "AIDE DB present — hardening already applied"
@@ -379,7 +394,7 @@ fi
 # The record of the restore lives in root's state, never in the release,
 # which never changes after its export.
 stage "9/11 Restore data from backups"
-if [[ "$FORCE_DATA" != "1" ]] && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
+if [[ "$FORCE_DATA" != "1" ]] && ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
   skip "data already restored this rebuild (--force-data to repeat)"
 elif [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"

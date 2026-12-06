@@ -164,12 +164,16 @@ hosts="$repo/ansible/hosts"
   && ok "ansible/hosts carries the drill settings and the release tree as the inventory says" || bad "ansible/hosts: $(cat "$hosts")"
 grep -q '^mode=drill$' "$repo/.restore-decrypted" && grep -q "^branch=$branch\$" "$repo/.restore-decrypted" \
   && ok "the marker records the drill and its branch" || bad "the marker records the drill: $(cat "$repo/.restore-decrypted")"
+grep -qx 'bootstrapped=192.0.2.20' "$repo/.restore-decrypted" \
+  && ok "the marker records that this rebuild bootstrapped the box" || bad "the marker records the bootstrap: $(cat "$repo/.restore-decrypted")"
 rc=0; out="$(restore "$repo" "$drill_scaffold" --real 192.0.2.20)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"part way through a --drill run"* ]] && ok "a clone part way through a drill refuses --real" || bad "a drill clone refuses --real (rc $rc): $out"
 git -C "$repo" switch -q main
 rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
 [[ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" == "$branch" && "$out" == *"already placed"* ]] \
   && ok "a re-run carries on, on the same drill branch" || bad "a re-run carries on on the drill branch (rc $rc): $out"
+[[ $rc -ne 0 && "$out" == *"bootstrapped 192.0.2.20 earlier, but admin cannot sign in"*"fail2ban-client set sshd unbanip"* && "$out" != *"Bootstrap"*"would run bootstrap"* ]] \
+  && ok "a re-run after bootstrap does not bootstrap again, and names the fail2ban wait-out when it cannot sign in" || bad "a re-run after bootstrap (rc $rc): $out"
 
 # --- a drill refuses a branch left from an earlier one -------------------------
 repo2="$work/drill2"; new_repo "$repo2" "$drill_scaffold"

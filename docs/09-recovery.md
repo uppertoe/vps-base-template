@@ -102,7 +102,11 @@ stops twice for a person: once until the re-key is on the deployed branch
 (for a drill, `restore.sh` pushes it itself), and once to register the new
 box's read-only deploy key on GitHub. A dry run works on a fresh clone,
 because it previews from `ansible/inventory.yml` without decrypting
-anything. The script is resumable: re-run the same command after a
+anything, and it does not sign in to the box before bootstrap, so it spends
+none of fail2ban's five failed sign-ins (docs/03, Step 4). `restore.sh`
+records in `.restore-decrypted` that it has bootstrapped the box, and only
+then asks the box whether the `deploy` account answers. The script is
+resumable: re-run the same command after a
 checkpoint or a failure, and completed stages skip. A clone part way through
 a drill cannot carry on as a real rebuild, or the other way round. Delete
 `ansible/hosts` once the box serves, because it holds the host secrets in

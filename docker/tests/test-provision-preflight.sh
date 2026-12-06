@@ -116,9 +116,23 @@ out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.tx
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
-grep -v '^-G ' "$work/ssh.log" | grep -q -- "-i $work/id_deploy -o IdentitiesOnly=yes" \
-  && ok_ "restore.sh's ssh calls use the inventory key" || bad "restore.sh's ssh calls use the inventory key: $(cat "$work/ssh.log")"
-if grep -v '^-G ' "$work/ssh.log" | grep -qv -- "-i $work/id_deploy"; then bad "every ssh call from restore.sh names the inventory key"; else ok_ "every ssh call from restore.sh names the inventory key"; fi
+# Before bootstrap the deploy account does not exist, so every sign-in would
+# be a failure that fail2ban counts once bootstrap starts it (drill 2). A
+# dry run before bootstrap signs in to nothing.
+if [[ -f "$work/ssh.log" ]] && grep -qv '^-G ' "$work/ssh.log"; then bad "a dry run before bootstrap signs in to nothing: $(cat "$work/ssh.log")"; else ok_ "a dry run before bootstrap signs in to nothing"; fi
+[[ "$out" == *"spends none of fail2ban's 5 failed sign-ins"* ]] && ok_ "the dry run says it spent no failed sign-ins" || bad "the dry run says it spent no failed sign-ins"
+# Once a box answers, the ssh calls use the inventory's key.
+(
+  # shellcheck source=/dev/null
+  source "$here/scripts/server/lib/orchestrate.sh"
+  INVENTORY_FILE="$work/rt-identity" HOST_ALIAS=clinic
+  printf '[servers]\nclinic ansible_host=192.0.2.20 ansible_ssh_private_key_file=%s\n' "$work/id_deploy" > "$INVENTORY_FILE"
+  export INVENTORY_FILE
+  use_inventory_identity
+  SSH_TARGET=deploy@192.0.2.20 SSH_LOG="$work/ssh-id.log" remote_test true || true
+)
+grep -q -- "-i $work/id_deploy -o IdentitiesOnly=yes" "$work/ssh-id.log" \
+  && ok_ "restore.sh's ssh calls use the inventory key" || bad "restore.sh's ssh calls use the inventory key: $(cat "$work/ssh-id.log" 2>/dev/null)"
 
 rc=0
 out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?

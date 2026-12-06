@@ -132,10 +132,25 @@ run_box() {
 # deploy_reachable — true once bootstrap ran and the deploy user has sudo. The
 # honest "bootstrap already done" signal; also correct after hardening disables
 # root login (so we never retry a now-refused root connection).
+# A "no" is remembered for the rest of the run (deploy_reachable_reset clears
+# it after bootstrap): every failed sign-in counts towards fail2ban's ban,
+# and before bootstrap the account does not exist, so asking again only adds
+# failures. Drill 2 (2026-12-06) banned the laptop with six of them.
+_DEPLOY_REACHABLE=""
 deploy_reachable() {
-  ssh -G "$(_target)" >/dev/null 2>&1 || return 1
-  remote_test 'sudo -n true'
+  [[ "$_DEPLOY_REACHABLE" == no ]] && return 1
+  [[ "$_DEPLOY_REACHABLE" == yes ]] && return 0
+  if ssh -G "$(_target)" >/dev/null 2>&1 && remote_test 'sudo -n true'; then
+    _DEPLOY_REACHABLE=yes; return 0
+  fi
+  _DEPLOY_REACHABLE=no; return 1
 }
+deploy_reachable_reset() { _DEPLOY_REACHABLE=""; }
+
+# FAIL2BAN_NOTE — what the operator needs to know when a run is refused at
+# sign-in. Kept in one place for both orchestrators and the docs.
+# shellcheck disable=SC2034  # read by provision.sh and restore.sh
+FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this laptop from the provider's console: sudo fail2ban-client set sshd unbanip <this laptop's public address>"
 
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).

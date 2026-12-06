@@ -40,6 +40,18 @@ firewall_allowed_outbound_udp_ports:
 host_ufw_logging: "off"
 
 docker_firewall_enabled: true
+# Containers may open connections to the host itself only on the ports the
+# host publishes to the internet, less SSH: by default 80 and 443 over TCP and
+# 443 over UDP, which Caddy publishes and an app may reach through the host's
+# own address. Every other TCP or UDP connection from a Docker bridge to the
+# host is refused, so a compromised container cannot reach sshd or any other
+# host listener. Containers need nothing else from the host: Docker's embedded
+# resolver answers DNS inside each container, and the members networks join
+# containers to containers. Replies to connections the host opens are not
+# affected.
+firewall_container_to_host_tcp_ports: "{{ firewall_allowed_tcp_ports | map('string') | reject('equalto', '22') | list }}"
+firewall_container_to_host_udp_ports: "{{ firewall_allowed_udp_ports | map('string') | list }}"
+
 docker_firewall_bridge_interfaces:
   - docker0
   - br+

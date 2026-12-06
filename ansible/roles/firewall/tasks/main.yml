@@ -116,6 +116,31 @@
   notify: Reload ufw
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
+# INPUT, not DOCKER-USER: traffic a container sends to the host's own
+# addresses (its bridge gateway, the public address) is delivered locally and
+# never reaches the FORWARD chain. The lines go into ufw's before.rules, after
+# its RELATED,ESTABLISHED accept, so the user rules that open SSH to the
+# internet are never reached from a bridge.
+- name: Refuse container connections to the host, except to its public ports
+  ansible.builtin.blockinfile:
+    path: "/etc/ufw/{{ item.file }}"
+    marker: "# {mark} vps-scaffold: containers may not open connections to the host"
+    insertafter: '^-A {{ item.chain }} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT$'
+    block: |
+      {% for iface in docker_firewall_bridge_interfaces %}
+      -A {{ item.chain }} -i {{ iface }} -p tcp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_tcp_ports | join(','))) if firewall_container_to_host_tcp_ports else '' }} -j REJECT --reject-with tcp-reset
+      -A {{ item.chain }} -i {{ iface }} -p udp {{ ('-m multiport ! --dports ' ~ (firewall_container_to_host_udp_ports | join(','))) if firewall_container_to_host_udp_ports else '' }} -j REJECT --reject-with {{ item.unreach }}
+      {% endfor %}
+  loop:
+    - {file: before.rules, chain: ufw-before-input, unreach: icmp-port-unreachable}
+    - {file: before6.rules, chain: ufw6-before-input, unreach: icmp6-port-unreachable}
+  loop_control:
+    label: "{{ item.file }}"
+  notify: Reload ufw
+  when:
+    - docker_firewall_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
 - name: Enable ufw (non-destructive — existing SSH session is preserved)
   tags:
     - cis:check_ufw_active

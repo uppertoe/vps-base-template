@@ -62,7 +62,12 @@ CONTENT_ADDRESSED = ("data/", "index/", "snapshots/", "keys/")
 RESTIC_NAME = re.compile(r"^(config|(keys|index|snapshots|locks)/[0-9a-f]{64}|data/[0-9a-f]{2}/[0-9a-f]{64})$")
 SKIPPED = ("locks/",)
 REPO_DIRS = ("data", "index", "keys", "locks", "snapshots")
-AWS_HOST = re.compile(r"^s3([.-][a-z0-9-]+)*\.amazonaws\.com$")
+
+
+def aws_host(host: str) -> bool:
+    """s3.amazonaws.com, or a regional form such as s3.ap-southeast-2.amazonaws.com."""
+    return (host.startswith(("s3.", "s3-")) and host.endswith(".amazonaws.com")
+            and all(c.isalnum() or c in ".-" for c in host))
 
 
 class Refused(Exception):
@@ -102,7 +107,7 @@ def parse_repo(spec: str) -> Repo:
         raise Refused(f"{spec!r} does not name a host and a bucket")
     host, bucket = parts[0], parts[1]
     prefix = parts[2].strip("/") if len(parts) == 3 else ""
-    endpoint = None if AWS_HOST.match(host) and scheme == "https" else f"{scheme}://{host}"
+    endpoint = None if aws_host(host) and scheme == "https" else f"{scheme}://{host}"
     return Repo(endpoint, bucket, prefix)
 
 

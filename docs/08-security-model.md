@@ -389,6 +389,99 @@ control over HTTPS. Widening the list for one app is a reviewable change to
 the inventory. A drill box blocks container egress altogether
 (`docker_firewall_block_egress`, docs/09).
 
+## Least functionality: the trim
+
+The `trim` role removes the Ubuntu packages a server does not need. The
+published basis is CIS Ubuntu Linux 24.04, section 2 (services and clients
+that are not in use, and only approved services listening on a network
+interface), and NIST SP 800-53 Rev. 5 CM-7, Least Functionality: CM-7(a) asks
+that a system provide only the capabilities its mission needs, and CM-7(1)(b)
+asks that unneeded functions and services be disabled or removed. Most of the
+packages concerned have no individual CIS recommendation, so the list is
+derived from a published source rather than chosen by hand.
+
+**How the list is derived.** The source is Canonical's Ubuntu 24.04 minimal
+cloud image manifest for the server's architecture. `scripts/trim/update-manifest.sh`
+downloads it, checks the signature on Canonical's `SHA256SUMS` against the UEC
+Image Automatic Signing Key (`D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81`),
+checks the manifest against `SHA256SUMS`, and records the manifest and its
+SHA-256 in the repository; CI checks both again on every pull request. On the
+server, `vps-trim` lists every installed package that is absent from the
+manifest, then takes off the dependency closure (Depends, Pre-Depends and
+Recommends, with every installed alternative and provider) of the following:
+
+- every package the scaffold's Ansible installs, which
+  `scripts/trim/role-packages.py` reads from the apt tasks into
+  `ansible/roles/trim/files/role-packages.txt`, with CI failing when the file
+  is stale;
+- the debugging toolbox below, `needrestart`, the Ubuntu Pro client, the
+  audit tools the audit plays install, and anything in the server's
+  `trim_keep`;
+- storage tools that a mounted filesystem or an active device uses.
+
+Every package in the minimal image, every package with Priority required or
+important (as the archive records it, since the cloud image's own records
+call sudo optional), and every package that booting needs (kernels and their
+metapackages, boot loaders, initramfs, microcode and firmware) is kept with
+what it depends on, but not with what it only recommends. The kernel's
+recommendations alone (bpftrace, bcc, linux-tools and the compiler libraries
+behind them) come to several hundred MiB that no server here uses. sudo and
+openssh-server are named as keeps as well, because every person reaches the
+server through them.
+
+snapd, lxd-installer, lxd-agent-loader, pollinate and apport are listed as
+well, although Canonical's minimal image carries them. No snap is used here,
+and CIS Level 2 recommends disabling the squashfs module that snaps mount with
+(1.1.1.7 in CIS Ubuntu 24.04 v1.0.0); CIS requires automatic error reporting
+to be off (1.5.5); the other three serve LXD and seeding the random pool from
+Canonical's server, which these servers do not use. The Ubuntu Pro client
+stays, because it carries Livepatch and ESM should a server ever be attached,
+and removing it also removes the `ubuntu-minimal` metapackage.
+
+Before anything is removed, every protected package is marked as installed
+by hand, so that neither the trim's autoremove nor a later one can take it,
+and apt simulates the whole transaction, the purge and the autoremove after
+it. `vps-trim` refuses the trim, and removes nothing,
+when apt's plan would take a protected package that was not already due for
+autoremove, or would install anything. The report then says which package was
+at stake.
+
+**Report first.** On a running server the role only reports. Each week
+`vps-trim report` writes the list to `/var/lib/vps-notify/trim/report.txt`,
+Monday's digest carries a one-line summary, and the evidence bundle carries
+the full report. A server is trimmed only when its inventory sets
+`trim_apply: true`, and an inventory change always waits for a person rather
+than being applied overnight. A new manifest changes the list on every
+trimmed server, so the manifests are on `ansible/host-apply-needs-person.tsv`
+and a refresh waits for a person as well. `provision.sh` and `restore.sh`
+apply the trim to a new server directly. When reading a server's first report, look for a
+package that someone installed on purpose, a provider's agent you rely on,
+or storage the server uses in a way the checks above did not detect. Add any
+of those to `trim_keep` for that server before setting `trim_apply: true`.
+
+**The debugging toolbox.** A small set of tools stays installed so that a
+fault can be diagnosed without installing anything during an incident. Each
+package was checked on a fresh Ubuntu 24.04 server for setuid or setgid files
+(`dpkg -L` with `find -perm /6000`), file capabilities (`getcap`), systemd
+units, cron jobs and other hooks, and listening sockets. None adds any of
+them, so none was dropped.
+
+| Package | Why it stays | setuid or setgid | Capabilities | Units, cron or hooks | Listens |
+|---|---|---|---|---|---|
+| curl | HTTP from the server: health checks, certificates, egress tests | none | none | none | no |
+| bind9-dnsutils | `dig` and `nslookup`, for DNS faults and certificate issuance | none | none | none | no |
+| lsof | Which process holds a file, a port or a deleted file | none | none | none | no |
+| strace | What a stuck process is doing | none | none | none | no |
+| iproute2 | `ip` and `ss`: addresses, routes and listening sockets | none | none | none (`arpd` is shipped but has no unit and never runs) | no |
+| less | Paging through logs and reports | none | none | none | no |
+| vim-tiny | An editor that is always present | none | none | none | no |
+
+strace adds no privilege of its own. Ubuntu sets `kernel.yama.ptrace_scope`
+to 1, which the CIS benchmark accepts, so an ordinary account can trace only
+its own child processes, and attaching to any other process needs root. The
+login accounts here reach root only through sudo, which the audit rules
+record, so strace gives a person nothing that root does not already have.
+
 ## Unattended updates (change-management position)
 
 Two sanctioned unattended-change channels exist, both modelled on the

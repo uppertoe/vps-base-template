@@ -90,3 +90,26 @@ func TestUnchangedReleaseIsUnchanged(t *testing.T) {
 		t.Fatalf("moving to a new release directory alone is not a change: %+v", s)
 	}
 }
+
+func TestIncludedApps(t *testing.T) {
+	root := "include:\n  - scaffold/docker/caddy.base.yml\n  - .generated/caddy/networks.yml\n  - apps/web/docker-compose.yml\n" +
+		"  # - apps/caffeine/docker-compose.yml\n  #- apps/old/docker-compose.yml\n  - apps/planka/docker-compose.yml   \n" +
+		"  - apps/x/docker-compose.override.yml\n"
+	got := IncludedApps([]byte(root))
+	if len(got) != 2 || !got["web"] || !got["planka"] {
+		t.Fatalf("included %v", got)
+	}
+}
+
+func TestSharedCaddyTakesNoPerAppStrategy(t *testing.T) {
+	o, _ := Parse([]byte(`{"services":{"caddy":{"image":"caddy@sha256:01"}}}`), "")
+	n, _ := Parse([]byte(`{"services":{"caddy":{"image":"caddy@sha256:02","labels":{"vps-scaffold.deploy.strategy":"blue-green"}}}}`), "")
+	p := Build(o, n, Inputs{})
+	if s := p.Service("caddy"); s.Strategy != "refuse" || len(p.Refusals) != 1 {
+		t.Fatalf("caddy %+v", s)
+	}
+	n2, _ := Parse([]byte(`{"services":{"caddy":{"image":"caddy@sha256:02"}}}`), "")
+	if s := Build(o, n2, Inputs{}).Service("caddy"); s.Strategy != Recreate {
+		t.Fatalf("a plain caddy change is the stack's recreate: %+v", s)
+	}
+}

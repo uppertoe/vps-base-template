@@ -114,7 +114,16 @@ image's own labels.
 | `vps-scaffold.deploy.port` | the port Caddy dials, when the routes do not say | from Caddy |
 
 The plan refuses a blue/green service that publishes a port or uses its
-own network mode, and any value it does not recognise.
+own network mode, and any value it does not recognise. It also refuses any
+of these labels on the shared `caddy` and `caddy-init` services, which serve
+every app and which several apps' compose files extend (planka, cms-auth,
+orchestrator): no per-app step acts on them, and a change to Caddy is the
+stack's own recreate, as before.
+
+An app's `deploy.sh` hook runs only while the root `docker-compose.yml`
+includes the app, by the rule the route renderer uses (an uncommented
+`- apps/<name>/docker-compose.yml` line). The hook of a removed or
+quarantined app is not run, and the log says so.
 
 ## 5. Blue/green
 

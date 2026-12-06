@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -107,5 +108,39 @@ func TestReleasesReadFileStaysInside(t *testing.T) {
 	}
 	if _, err := x.ReadFile("/etc", "passwd"); err == nil {
 		t.Fatal("a directory that is not a release was read")
+	}
+}
+
+func TestRunHooksOnlyForIncludedApps(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "ran")
+	for _, a := range []string{"web", "gone", "notexec"} {
+		if err := os.MkdirAll(filepath.Join(dir, "apps", a), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mode := os.FileMode(0o755)
+		if a == "notexec" {
+			mode = 0o644
+		}
+		script := "#!/bin/sh\necho " + a + " >>" + log + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "apps", a, "deploy.sh"), []byte(script), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := "include:\n  - apps/web/docker-compose.yml\n  # - apps/gone/docker-compose.yml\n  - apps/notexec/docker-compose.yml\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(root), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	h := &Host{R: &Runner{Out: &out}}
+	if err := h.RunHooks(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	if string(b) != "web\n" {
+		t.Fatalf("hooks that ran: %q", b)
+	}
+	if !strings.Contains(out.String(), "Not running apps/gone/deploy.sh: apps/gone is not in docker-compose.yml's include list.") {
+		t.Fatalf("log: %s", out.String())
 	}
 }

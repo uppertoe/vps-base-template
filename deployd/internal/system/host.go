@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/uppertoe/vps-base-template/deployd/internal/plan"
 )
 
 // Host is the machine: disk, memory, hooks, the notifier and the locks.
@@ -52,7 +54,13 @@ func (h *Host) MemAvailable() (int64, error) {
 // RunHooks runs every executable apps/*/deploy.sh of the live release as
 // root, from the stack directory, as the shell wrapper did. A release is
 // root-owned and verified, so these are reviewed files.
+//
+// Only an app the root docker-compose.yml includes runs its hook
+// (plan.IncludedApps), so a removed or quarantined app whose folder is still
+// in the repo cannot recreate its container that way.
 func (h *Host) RunHooks(dir string) error {
+	root, _ := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
+	included := plan.IncludedApps(root)
 	hooks, _ := filepath.Glob(filepath.Join(dir, "apps", "*", "deploy.sh"))
 	sort.Strings(hooks)
 	for _, hk := range hooks {
@@ -61,6 +69,11 @@ func (h *Host) RunHooks(dir string) error {
 			continue
 		}
 		rel := strings.TrimPrefix(hk, dir+"/")
+		app := filepath.Base(filepath.Dir(hk))
+		if !included[app] {
+			fmt.Fprintf(h.R.Out, "Not running %s: apps/%s is not in docker-compose.yml's include list.\n", rel, app)
+			continue
+		}
 		fmt.Fprintf(h.R.Out, "Running app deploy hook: %s\n", rel)
 		if err := h.R.Stream(30*time.Minute, dir, nil, nil, filepath.Join(dir, rel)); err != nil {
 			return err

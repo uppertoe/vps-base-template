@@ -262,6 +262,10 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		return
 	}
 	declared := n.Labels[LabelStrategy]
+	if Shared[n.Name] && (declared != "" || n.Labels[LabelMigration] != "" || n.Labels[LabelDrain] != "") {
+		c.Strategy, c.Reason = "refuse", "the shared "+n.Name+" service serves every app, so it takes no per-app deploy strategy"
+		return
+	}
 	c.Readiness = n.Labels[LabelReadiness]
 	if declared == BlueGreen {
 		if c.Readiness == "" {

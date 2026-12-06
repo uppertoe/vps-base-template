@@ -197,7 +197,10 @@ GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
 EMAIL_BACKEND=off
 EOF
   done
+  # Readable by the non-root containers, as the deploy wrapper leaves a
+  # release, with the .env files, which only Compose reads, kept private.
   chmod -R go+rX "$SRV/apps" "$SRV/scaffold" "$SRV/Caddyfile"
+  find "$SRV" -name .env -exec chmod 0600 {} +
   (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the lab's apps"
 }
 

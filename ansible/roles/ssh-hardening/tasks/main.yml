@@ -84,6 +84,78 @@
     content: |
       Authorized uses only. Activity may be monitored and reported.
 
+# The message of the day (CIS v2.0.0 1.6.1, 1.6.4, 1.6.6, 1.6.9). Ubuntu's
+# dynamic motd runs the scripts in /etc/update-motd.d at every console login
+# and shows their output, which names the release; the benchmark forbids that.
+# The server's motd is now the same warning as the banners, in a static
+# /etc/motd. SSH logins do not show a motd at all (devsec removes pam_motd from
+# /etc/pam.d/sshd and sets PrintMotd no), so only the console login changes:
+# its two pam_motd lines become one that shows /etc/motd and runs no scripts.
+# Pending updates and "restart required" reach the operator by ntfy instead.
+- name: Install the message of the day
+  tags:
+    - cis:banner_etc_motd_cis
+    - cis:file_groupowner_etc_motd
+    - cis:file_owner_etc_motd
+    - cis:file_permissions_etc_motd
+    - cisv2:1.6.1
+    - cisv2:1.6.6
+    - cisv2:1.6.9
+  ansible.builtin.copy:
+    dest: /etc/motd
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      Authorized uses only. Activity may be monitored and reported.
+
+# Only the session lines that load pam_motd change; the auth, account and
+# password stacks, and every other session line, are left exactly as they
+# are, so faillock, cron, sudo and su are untouched (docs/08, the 2026-12-03
+# faillock jump fault). The edit is checked with pamtester by make cis-scan.
+- name: Point the console login's pam_motd at the static motd only
+  tags:
+    - cisv2:1.6.4
+  block:
+    - name: Remove the dynamic motd lines from /etc/pam.d/login
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/login
+        regexp: '^\s*session\s+optional\s+pam_motd\.so\s+(motd=/run/motd\.dynamic|noupdate)\s*$'
+        state: absent
+
+    - name: Show /etc/motd at console login without running update-motd
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/login
+        regexp: '^\s*session\s+optional\s+pam_motd\.so\b'
+        line: "session    optional   pam_motd.so motd=/etc/motd noupdate"
+        insertafter: '^# and a static \(admin-editable\) part from /etc/motd\.'
+
+# With pam_motd no longer running them, the scripts in /etc/update-motd.d do
+# nothing, and those that name the release fail the benchmark's check of that
+# directory (1.6.1). They are removed. dpkg does not restore a deleted
+# configuration file on upgrade, and a new script that names the release is
+# removed by the next play.
+- name: Find update-motd scripts that name the operating system
+  ansible.builtin.shell: |
+    set -o pipefail
+    os_id="$(. /etc/os-release && printf '%s' "$ID")"
+    grep -lPsi -- "(\\\\v|\\\\r|\\\\m|\\\\s|\\b${os_id}\\b)" /etc/update-motd.d/* || true
+  args:
+    executable: /bin/bash
+  register: ssh_motd_scripts
+  changed_when: false
+  check_mode: false
+  tags:
+    - cisv2:1.6.1
+
+- name: Remove update-motd scripts that name the operating system
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ ssh_motd_scripts.stdout_lines }}"
+  tags:
+    - cisv2:1.6.1
+
 # NOTE: devsec writes a self-contained /etc/ssh/sshd_config with NO
 # `Include /etc/ssh/sshd_config.d/*.conf`, so drop-in files there are never read.
 # CIS L2 `DisableForwarding yes` is therefore injected via devsec's own

@@ -156,10 +156,15 @@ After the scan, `scripts/cis/live-state.sh` checks what is in force rather
 than what the files say: the loaded audit rules match the rules on disk and
 are locked (`enabled 2`), every sysctl in `/etc/sysctl.d` is what the running
 kernel holds, `sshd -T` shows the SSH policy, a throwaway user's correct
-password succeeds and four wrong ones lock the account, cron has run a job
-without a credential failure, and every AppArmor profile is in enforce mode.
-A failed check also fails the run. The post-provision smoke test runs the same
-checks on a server, without the throwaway user.
+password succeeds and four wrong ones lock the account, a console login
+session opens and closes and `su` accepts the password, cron has run a job
+without a credential failure, the message of the day is static and names no
+OS, UFW is active with deny in, out and routed and accepts none of the
+traffic the firewall role removes, and every AppArmor profile is in enforce
+mode. The scan also signs in over SSH as admin and as deploy with the run's
+own keys and runs their sudo. A failed check also fails the run. The
+post-provision smoke test runs the same checks on a server, without the
+throwaway user and the SSH sign-ins.
 
 Lima and python3 are the only requirements (`brew install lima`). The report,
 the scan results and each step's log are written to `reports/cis-scan-<time>/`.

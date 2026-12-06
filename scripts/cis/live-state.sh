@@ -15,6 +15,8 @@
 #             password reaches pam_permit; cron ran a job in the last two
 #             hours and logged no credential failure in the last day
 #   apparmor  AppArmor is on and every loaded profile is in enforce mode
+#   motd      /etc/motd is static and names no OS, and no PAM service or
+#             update-motd script shows the dynamic, OS-naming motd
 #   firewall  UFW is active with deny in, out and routed, and the loaded rules
 #             accept no mDNS or UPnP multicast and none of the ICMPv6 types
 #             the firewall role removes
@@ -148,10 +150,31 @@ if [[ $PROBE == 1 ]]; then
   for _ in $(seq 1 "${deny:-4}"); do try wrong-password; done
   try "$pw" || r2=yes
   faillock --user "$u" --reset; try "$pw" && r3=yes
+  # A console login session opens and closes (pam_motd and the rest of the
+  # session stack), and su asks for and accepts the user's password.
+  r4=no r5=no
+  echo "$pw" | pamtester login "$u" authenticate open_session close_session >/dev/null 2>&1 && r4=yes
+  echo "$pw" | pamtester su "$u" authenticate acct_mgmt >/dev/null 2>&1 && r5=yes
   userdel -r "$u" >/dev/null 2>&1
   if [[ $r1/$r2/$r3 == yes/yes/yes ]]; then pass pam-probe "a correct password succeeds, $deny wrong ones lock the account, a reset unlocks it"
   else fail pam-probe "correct=$r1 locked-after-$deny=$r2 after-reset=$r3"; fi
+  if [[ $r4/$r5 == yes/yes ]]; then pass pam-session "a console login session opens and closes, and su accepts the password"
+  else fail pam-session "login-session=$r4 su=$r5"; fi
 fi
+
+# --- motd ----------------------------------------------------------------------
+# CIS v2.0.0 1.6.1, 1.6.4, 1.6.9: the motd names no OS, pam_motd shows only a
+# static file, and no update-motd script names the OS.
+# shellcheck disable=SC1091  # the host's own file
+os_id=$(. /etc/os-release && printf '%s' "$ID")
+probs=()
+[[ $(stat -c '%U:%G %a' /etc/motd 2>/dev/null) == "root:root 644" ]] || probs+=("/etc/motd is missing or not root 0644")
+grep -qiP "(\\\\v|\\\\r|\\\\m|\\\\s|\\b${os_id}\\b)" /etc/motd 2>/dev/null && probs+=("/etc/motd names the OS")
+grep -lsP '^\s*session\s+\S+\s+pam_motd\.so\b.*(motd=/run/motd\.dynamic|pam_motd\.so\s+noupdate)' \
+  /etc/pam.d/sshd /etc/pam.d/login /etc/pam.d/su >/dev/null && probs+=("a PAM service still shows the dynamic motd")
+grep -lsiP "(\\\\v|\\\\r|\\\\m|\\\\s|\\b${os_id}\\b)" /etc/update-motd.d/* >/dev/null && probs+=("an update-motd script names the OS")
+if (( ${#probs[@]} == 0 )); then pass motd "a static /etc/motd that names no OS, and pam_motd shows only that"
+else fail motd "$(IFS=';'; echo "${probs[*]}")"; fi
 
 # --- firewall ------------------------------------------------------------------
 if command -v ufw >/dev/null; then

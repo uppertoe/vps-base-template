@@ -10,9 +10,10 @@
 #
 # One of --drill or --real is required, and the run refuses to start without:
 #   --drill  a rebuild drill while production still serves. The re-key and the
-#            drill settings (vps_drill_box=true, which keeps the backup timers
-#            off and blocks container egress, the dead-man URL blanked with
-#            notify_deadman_accept_none=true, and deploy_branch) go in one
+#            drill settings (vps_drill_box=true, which keeps the backup timers,
+#            the deploy trigger, log export and the dead-man ping off and blocks
+#            container egress; the dead-man URL and log bucket blanked;
+#            deploy_push_trigger=false; and deploy_branch) go in one
 #            signed commit on a new branch, drill/<date>, which this run
 #            pushes and the box deploys. main is never touched, so production
 #            keeps decrypting its own secrets.
@@ -37,7 +38,8 @@
 # Manual bookend: for --real, cut DNS over to the new IP (stage 10 says so).
 #
 # Usage:
-#   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE] <new-ip>
+#   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE]
+#                      [--scaffold COMMIT] [--stop-before-deploy] <new-ip>
 #     --dry-run        print what would run; mutate nothing. Works on a fresh
 #                      clone: the preview reads ansible/inventory.yml without
 #                      decrypting anything
@@ -46,6 +48,15 @@
 #                      asking for the root password (a provider that gives a
 #                      root key)
 #     --from-sops      accepted for older instructions; SOPS is the only source
+#     --scaffold COMMIT  (--drill only) drill this scaffold commit instead of
+#                      the one main pins, such as an unmerged pull request's.
+#                      The commit must be on a branch of the scaffold's
+#                      origin, because the box fetches it from there. The
+#                      submodule pointer goes into the drill commit; main is
+#                      not touched
+#     --stop-before-deploy  stop after the site play and the backup units,
+#                      before the first deploy starts any app, and report the
+#                      drill box's isolation (re-run without it to carry on)
 #
 # Every ssh call, and Ansible, uses the inventory's ansible_ssh_private_key_file.
 set -euo pipefail
@@ -58,8 +69,9 @@ cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
 
-DRY_RUN=0 FORCE_DATA=0
-NEW_IP="" ROOT_KEY="" MODE=""
+ORIG_ARGS=("$@")
+DRY_RUN=0 FORCE_DATA=0 STOP_BEFORE_DEPLOY=0
+NEW_IP="" ROOT_KEY="" MODE="" SCAFFOLD_COMMIT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -68,6 +80,8 @@ while [[ $# -gt 0 ]]; do
       MODE="${1#--}" ;;
     --dry-run) DRY_RUN=1 ;;
     --force-data) FORCE_DATA=1 ;;
+    --stop-before-deploy) STOP_BEFORE_DEPLOY=1 ;;
+    --scaffold) [[ $# -ge 2 ]] || die "--scaffold needs a scaffold commit"; SCAFFOLD_COMMIT="$2"; shift ;;
     --from-sops) ;;
     --root-key) [[ $# -ge 2 ]] || die "--root-key needs the path of the root private key"; ROOT_KEY="$2"; shift ;;
     --list) die "--list read a recovery bundle, which is retired; the recovery set is in secrets/ (scaffold/docs/09-recovery.md)" ;;
@@ -81,6 +95,8 @@ export DRY_RUN
 # A drill and a real rebuild differ in what they may change, so the operator
 # names one before anything runs.
 [[ -n "$MODE" ]] || die "restore.sh needs --drill or --real. Pass --drill to rebuild on a spare box while production still serves (main is not touched), or --real when the production server is gone and this box replaces it (scaffold/docs/09-recovery.md)."
+[[ -z "$SCAFFOLD_COMMIT" || "$MODE" == drill ]] || die "--scaffold is for a drill only. A real rebuild deploys main, with the scaffold main pins; merge the scaffold change and bump the pointer first."
+[[ -z "$SCAFFOLD_COMMIT" || "$SCAFFOLD_COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || die "--scaffold takes a commit id (hex), got '$SCAFFOLD_COMMIT'"
 [[ "$NEW_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the argument must be the new box IP (got: '${NEW_IP:-}'); a recovery bundle is no longer read (scaffold/docs/09-recovery.md)"
 [[ -f secrets/recovery.sops || -f ansible/inventory.yml ]] || die "restore.sh needs ansible/inventory.yml (with secrets/host/) or secrets/recovery.sops in this repo"
 
@@ -97,12 +113,44 @@ fi
 if [[ "$MODE" == drill && -z "$DRILL_BRANCH" ]]; then
   DRILL_BRANCH="drill/$(date -u +%F)"
 fi
+if [[ -f "$MARKER" ]]; then
+  prev_scaffold="$(sed -n 's/^scaffold=//p' "$MARKER" | head -1)"
+  [[ -z "$prev_scaffold" || -z "$SCAFFOLD_COMMIT" || "$prev_scaffold" == "$SCAFFOLD_COMMIT"* ]] \
+    || die "this drill began with --scaffold $prev_scaffold; carry on with the same one, or start again from a fresh clone"
+  [[ -n "$SCAFFOLD_COMMIT" || -z "$prev_scaffold" ]] || SCAFFOLD_COMMIT="$prev_scaffold"
+fi
+
+# --scaffold: the commit must be on a branch of the scaffold's origin, because
+# the box fetches the scaffold from there (vps-release). When the submodule is
+# not at it yet, check it out and run that commit's own restore.sh from the
+# start. The switch and the exec are one function, which bash has read in
+# full before it runs, so nothing is read from this file after the submodule
+# changes under it.
+scaffold_commit_on_origin() {  # prints the full id, or stops the run
+  local full
+  git -C scaffold fetch -q origin '+refs/heads/*:refs/remotes/origin/*' || die "could not fetch the scaffold's branches from its origin"
+  full="$(git -C scaffold rev-parse -q --verify "$1^{commit}")" || die "--scaffold $1 is not a commit in the scaffold's origin"
+  [[ -n "$(git -C scaffold branch -r --contains "$full" 2>/dev/null)" ]] \
+    || die "--scaffold $full is on no branch of the scaffold's origin, and the box fetches the scaffold from there. Push it to a branch first."
+  printf %s "$full"
+}
+switch_scaffold_and_rerun() {
+  git -C scaffold -c advice.detachedHead=false checkout -q "$1" || die "could not check out the scaffold at $1"
+  info "the scaffold is now at $1; running that commit's restore.sh"
+  exec bash "$PWD/scaffold/scripts/server/restore.sh" "${ORIG_ARGS[@]}"
+}
+if [[ -n "$SCAFFOLD_COMMIT" && "$DRY_RUN" != "1" ]]; then
+  SCAFFOLD_COMMIT="$(scaffold_commit_on_origin "$SCAFFOLD_COMMIT")"
+  [[ "$(git -C scaffold rev-parse HEAD 2>/dev/null || true)" == "$SCAFFOLD_COMMIT" ]] || switch_scaffold_and_rerun "$SCAFFOLD_COMMIT"
+fi
 [[ -z "$DRILL_BRANCH" || "$DRILL_BRANCH" =~ ^drill/[A-Za-z0-9._-]+$ ]] || die "unexpected drill branch '$DRILL_BRANCH' in $MARKER"
 
 # The drill settings, written into the tracked inventory on the drill branch.
 # vps_drill_box makes the site play write /etc/vps-scaffold/drill-box, which
-# keeps the backup timers off and blocks container egress for the life of the
-# box, whatever a later inventory says (docs/09).
+# keeps the backup timers, the deploy-trigger subscriber, log export and the
+# dead-man heartbeat off and blocks container egress for the life of the box,
+# whatever a later inventory says (docs/09). The settings below say the same
+# in the inventory, so the box is isolated even before the marker exists.
 DRILL_SETTINGS=(
   "deploy_branch=$DRILL_BRANCH"
   vps_drill_box=true
@@ -110,6 +158,9 @@ DRILL_SETTINGS=(
   docker_firewall_block_egress=true
   notify_deadman_url=
   notify_deadman_accept_none=true
+  deploy_push_trigger=false
+  log_export_s3_uri=
+  log_export_accept_none=true
 )
 
 PREVIEW_INVENTORY=""
@@ -159,6 +210,9 @@ if [[ "$MODE" == drill ]]; then
 fi
 ensure_galaxy
 git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it"
+# A private image needs a login in secrets/registry/, or the first deploy
+# (stage 8) fails long after bootstrap and the site play (drill 2, 2026-12-06).
+if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 check_signing
 check_signer_allowed ansible/inventory.yml
 gates_report
@@ -178,6 +232,7 @@ if [[ -f "$MARKER" ]]; then
 elif [[ "$DRY_RUN" == "1" ]]; then
   if [[ "$MODE" == drill ]]; then
     info "[dry-run] would create the branch $DRILL_BRANCH from origin/main and write into ansible/inventory.yml: ansible_host=$NEW_IP ${DRILL_SETTINGS[*]}"
+    [[ -z "$SCAFFOLD_COMMIT" ]] || info "[dry-run] would check out the scaffold at $SCAFFOLD_COMMIT, run that commit's restore.sh, and carry the submodule pointer in the drill commit"
   elif [[ -f ansible/inventory.yml ]]; then
     info "[dry-run] would write ansible_host=$NEW_IP into ansible/inventory.yml"
   fi
@@ -188,7 +243,9 @@ elif [[ "$DRY_RUN" == "1" ]]; then
   fi
 else
   if [[ "$MODE" == drill ]]; then
-    { git diff --quiet && git diff --cached --quiet; } || die "this clone has uncommitted changes; a drill starts from a clean clone of main"
+    # With --scaffold, the scaffold submodule has been moved on purpose.
+    clean_paths=(.); [[ -z "$SCAFFOLD_COMMIT" ]] || clean_paths=(. ':!scaffold')
+    { git diff --quiet -- "${clean_paths[@]}" && git diff --cached --quiet -- "${clean_paths[@]}"; } || die "this clone has uncommitted changes; a drill starts from a clean clone of main"
     git fetch -q origin main || die "could not fetch main from origin"
     if git rev-parse --verify --quiet "refs/heads/$DRILL_BRANCH" >/dev/null \
        || git ls-remote --exit-code origin "refs/heads/$DRILL_BRANCH" >/dev/null 2>&1; then
@@ -205,7 +262,7 @@ else
     fi
     recovery_set_from_sops --set vps_drill_box=false
   fi
-  printf 'mode=%s\nbranch=%s\n' "$MODE" "$DRILL_BRANCH" > "$MARKER"
+  printf 'mode=%s\nbranch=%s\nscaffold=%s\n' "$MODE" "$DRILL_BRANCH" "$SCAFFOLD_COMMIT" > "$MARKER"
 fi
 
 # --- 2/11 point inventory at the new IP --------------------------------------
@@ -251,8 +308,16 @@ DEPLOY_URL="$(inv_value deploy_repo_url)"
 ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_IDENTITY}), deploying $DEPLOY_URL"
 
 # --- 3/11 bootstrap (the prompt) ---------------------------------------------
+# The box is not asked whether the deploy account exists until this rebuild
+# has bootstrapped it (the marker records that): before bootstrap the account
+# does not exist, each attempt is a failed sign-in, and fail2ban, which
+# bootstrap installs, counts the ones from the 10 minutes before it started
+# (drill 2: a dry run and a real run made six, and the laptop was banned).
 stage "3/11 Bootstrap the fresh box"
-if deploy_reachable; then
+BOOTSTRAPPED=0
+grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null && BOOTSTRAPPED=1
+if ((BOOTSTRAPPED)); then
+  deploy_reachable || die "this rebuild bootstrapped $NEW_IP earlier, but $(connect_user) cannot sign in with sudo now. $FAIL2BAN_NOTE. If the box has been reinstalled since, delete the line bootstrapped=$NEW_IP from $MARKER and re-run."
   skip "$(connect_user) reachable with sudo — bootstrap already done"
 elif [[ -n "$ROOT_KEY" ]]; then
   # The root key replaces the inventory's key for this play only. The deploy
@@ -285,6 +350,13 @@ elif [[ "$DRY_RUN" == "1" ]]; then
 else
   ans scaffold/ansible/bootstrap.yml --ask-pass
 fi
+if ((BOOTSTRAPPED == 0)) && [[ "$DRY_RUN" != "1" ]]; then
+  printf 'bootstrapped=%s\n' "$NEW_IP" >> "$MARKER"
+  BOOTSTRAPPED=1
+  deploy_reachable_reset
+elif ((BOOTSTRAPPED == 0)); then
+  info "[dry-run] the box is not signed in to before bootstrap, so a dry run spends none of fail2ban's 5 failed sign-ins"
+fi
 
 # --- 4/11 re-key, commit, and the commit on the deployed branch --------------
 # The box renders its own env files from secrets/ at every deploy, with its
@@ -296,6 +368,9 @@ stage "4/11 Re-key the secrets to the new box and commit"
 REKEY_EXTRA_PATHS=()
 # shellcheck disable=SC2034
 git ls-files --error-unmatch ansible/inventory.yml >/dev/null 2>&1 && REKEY_EXTRA_PATHS=(ansible/inventory.yml)
+# --scaffold: the drill commit carries the submodule pointer, so the box
+# exports the scaffold under test.
+[[ -z "$SCAFFOLD_COMMIT" || "$MODE" != drill ]] || REKEY_EXTRA_PATHS+=(scaffold)
 if [[ "$DRY_RUN" == "1" ]]; then
   if [[ "$MODE" == drill ]]; then
     info "[dry-run] would re-key secrets/ to the drill box's key, commit it with the drill settings on $DRILL_BRANCH, and push only that branch"
@@ -305,7 +380,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
 elif [[ "$MODE" == drill ]]; then
   [[ "$(git rev-parse --abbrev-ref HEAD)" == "$DRILL_BRANCH" ]] || die "this clone is not on $DRILL_BRANCH"
   # shellcheck disable=SC2034  # read by rekey_secrets_to_box
-  REKEY_COMMIT_MESSAGE="drill: re-key the secrets to the drill box and set the drill settings ($HOST_ALIAS at $NEW_IP)"
+  REKEY_COMMIT_MESSAGE="drill: re-key the secrets to the drill box and set the drill settings ($HOST_ALIAS at $NEW_IP${SCAFFOLD_COMMIT:+, scaffold ${SCAFFOLD_COMMIT:0:12}})"
   rekey_secrets_to_box
   # Only the drill branch is pushed, and never with force.
   if ! secrets_on_branch "$SERVER_AGE_PUB" "$DRILL_BRANCH" \
@@ -331,9 +406,9 @@ fi
 # The first site play copies the key to /etc/vps-scaffold/deploy-key, so it
 # is made before that play (docs/15 §9).
 stage "5/11 Read-only deploy key"
-if remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
+if ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /etc/vps-scaffold/deploy-key'; then
   skip "root's deploy key is in place"
-elif [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+elif [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
   info "[dry-run] would make the box's read-only deploy key and stop for a person to register it"
 else
   ensure_deploy_key "$DEPLOY_URL"
@@ -341,7 +416,7 @@ fi
 
 # --- 6/11 site hardening -------------------------------------------------------
 stage "6/11 Site hardening (full first-run, release tree)"
-if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
+if [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
   info "[dry-run] would run site-first-run.yml"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
   skip "AIDE DB present — hardening already applied"
@@ -357,6 +432,29 @@ fi
 stage "7/11 Install restic and the backup units"
 ans ansible/backup.yml
 
+# --stop-before-deploy: nothing has started an app yet, so this is the moment
+# to confirm a drill box is cut off from production.
+if ((STOP_BEFORE_DEPLOY)); then
+  stage "Stopped before the first deploy (--stop-before-deploy)"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    info "[dry-run] would stop here and report the box's isolation"
+  else
+    report_isolation() {  # report_isolation <what> <command that must succeed>
+      if remote_test "$2"; then ok "$1"; else warn "NOT so: $1"; fi
+    }
+    if [[ "$MODE" == drill ]]; then
+      report_isolation "the drill-box marker is present" 'sudo -n test -e /etc/vps-scaffold/drill-box'
+      for u in deploy-trigger.service log-export.timer vps-deadman.timer backup.timer backup-verify.timer; do
+        report_isolation "$u is not running" "! sudo -n systemctl is-active --quiet $u"
+      done
+      report_isolation "container egress is blocked" "sudo -n grep -q '^# Container egress is BLOCKED' /usr/local/sbin/vps-scaffold-docker-firewall"
+      report_isolation "no deploy-trigger settings are on the box" '! sudo -n test -e /etc/vps-scaffold/deploy-trigger.env'
+    fi
+    info "No app has started. Check anything else you want to, then re-run the same command without --stop-before-deploy to deploy."
+  fi
+  exit 0
+fi
+
 # --- 8/11 the first deploy (Postgres must be up before the data restore) -------
 stage "8/11 First deploy from the release tree (sudo vps-deploy)"
 run_box 'sudo -n vps-deploy'
@@ -370,7 +468,7 @@ fi
 # The record of the restore lives in root's state, never in the release,
 # which never changes after its export.
 stage "9/11 Restore data from backups"
-if [[ "$FORCE_DATA" != "1" ]] && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
+if [[ "$FORCE_DATA" != "1" ]] && ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
   skip "data already restored this rebuild (--force-data to repeat)"
 elif [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"

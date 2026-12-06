@@ -5,6 +5,9 @@ Documentation=file:/usr/local/sbin/deploy-trigger
 After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/vps-scaffold/deploy-trigger.env
+# A drill box never runs this (docs/09, "Drills and rebuilds before cutover"):
+# the drill-box marker stops systemd starting it, whatever the inventory says.
+ConditionPathExists=!/etc/vps-scaffold/drill-box
 # Persistent crash-looping (bad token, ntfy gone) should page, not spin
 # silently: cap the restarts, then fail into the notify hook. These three
 # are [Unit] directives; in [Service] systemd logs "Unknown key name" and

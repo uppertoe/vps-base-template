@@ -99,6 +99,19 @@
     mode: "0644"
   notify: Reload systemd
 
+# A drill box must never ping production's monitor, which would hide a real
+# outage of production (docs/09). The drill-box marker keeps the timer off.
+- name: Check whether this box is marked as a drill box
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/drill-box
+  register: notify_drill_marker
+
+- name: Decide whether the dead-man heartbeat runs
+  ansible.builtin.set_fact:
+    notify_deadman_run: >-
+      {{ (notify_deadman_url | length > 0)
+         and not ((vps_drill_box | default(false) | bool) or notify_drill_marker.stat.exists) }}
+
 - name: Enable and start dead-man's-switch heartbeat
   ansible.builtin.systemd:
     name: vps-deadman.timer
@@ -106,18 +119,18 @@
     state: started
     daemon_reload: true
   when:
-    - notify_deadman_url | length > 0
+    - notify_deadman_run | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
 
-- name: Disable dead-man's-switch heartbeat when unconfigured
+- name: Disable dead-man's-switch heartbeat when unconfigured or on a drill box
   ansible.builtin.systemd:
     name: vps-deadman.timer
     enabled: false
     state: stopped
   when:
-    - notify_deadman_url | length == 0
+    - not (notify_deadman_run | bool)
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   failed_when: false
   tags:

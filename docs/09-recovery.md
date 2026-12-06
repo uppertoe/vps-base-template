@@ -19,7 +19,8 @@ a pet with no vet.
    without it the offsite backups are undecryptable). A server that keeps its
    secrets in SOPS ([13-secrets.md](13-secrets.md)) holds all of this in the
    repository as ciphertext: the env files under `secrets/`, the restic
-   configuration under `secrets/backup/`, and the inventory in
+   configuration under `secrets/backup/`, the login the server pulls its
+   private images with under `secrets/registry/`, and the inventory in
    `secrets/recovery.sops`, which is encrypted to the owner and recovery keys
    only. The recovery set is then the repository plus either of those two age
    keys, and the **recovery key in the password manager** is the one thing to
@@ -69,8 +70,9 @@ the two may change different things:
   one signed commit on that branch, which it pushes. The drill settings go
   into the tracked inventory: the new address, `deploy_branch` set to the
   drill branch, `vps_drill_box: true`, `backup_timers_enabled: false`,
-  `docker_firewall_block_egress: true`, and an empty `notify_deadman_url`
-  with `notify_deadman_accept_none: true`. The drill box deploys that branch
+  `docker_firewall_block_egress: true`, an empty `notify_deadman_url`
+  with `notify_deadman_accept_none: true`, `deploy_push_trigger: false`, and
+  an empty `log_export_s3_uri` with `log_export_accept_none: true`. The drill box deploys that branch
   through the release tree as production deploys `main`, and its nightly host
   play reads the same settings from its own release. A drill needs the
   tracked inventory (`ansible/inventory.yml`, docs/05 "Where the inventory
@@ -100,11 +102,32 @@ stops twice for a person: once until the re-key is on the deployed branch
 (for a drill, `restore.sh` pushes it itself), and once to register the new
 box's read-only deploy key on GitHub. A dry run works on a fresh clone,
 because it previews from `ansible/inventory.yml` without decrypting
-anything. The script is resumable: re-run the same command after a
+anything, and it does not sign in to the box before bootstrap, so it spends
+none of fail2ban's five failed sign-ins (docs/03, Step 4). `restore.sh`
+records in `.restore-decrypted` that it has bootstrapped the box, and only
+then asks the box whether the `deploy` account answers. The script is
+resumable: re-run the same command after a
 checkpoint or a failure, and completed stages skip. A clone part way through
 a drill cannot carry on as a real rebuild, or the other way round. Delete
 `ansible/hosts` once the box serves, because it holds the host secrets in
 plain text.
+
+Two options help a drill. `--stop-before-deploy` stops after the site play
+and the backup units, before the first deploy starts any app, and reports
+whether the drill box is cut off from production: the drill-box marker, no
+deploy trigger, log export, dead-man heartbeat or backup timer running, and
+container egress blocked. Re-run the same command without the option to
+carry on. `--scaffold <commit>` drills a scaffold commit that `main` does not
+pin yet, such as an unmerged pull request's: `restore.sh` checks the commit
+out in the submodule, runs that commit's own `restore.sh`, and carries the
+submodule pointer in the drill commit, so the box exports the scaffold under
+test. The commit must be on a branch of the scaffold's origin, because the
+box fetches it from there, and the option is refused for `--real`.
+
+The re-key commit is marked `[skip ci]`: it changes only recipients, and
+`restore.sh` deploys it itself. The deploy key follows
+`deploy_release_key_source` when the inventory sets it (markbot's is
+`gh-deploy`), and must be a file in the deploy account's home.
 
 After a drill, destroy the drill box at the provider, delete the drill branch
 (`git push origin --delete drill/<date>`), and remove the drill box's deploy
@@ -195,20 +218,34 @@ the same position for its whole life.
 Set these in the rebuild's inventory before site-first-run (`restore.sh
 --drill` writes them into the drill branch's tracked inventory):
 
-- `vps_drill_box=true` marks the box as a drill box. The site play writes
-  `/etc/vps-scaffold/drill-box`, and while that file exists the backup timers
-  stay off and containers cannot reach the internet. The marker stays on the
-  box, so a later play from production's tracked inventory, including the
-  nightly `vps-host-apply`, leaves both in force.
+- `vps_drill_box=true` marks the box as a drill box. Bootstrap and the site
+  play write `/etc/vps-scaffold/drill-box`, and while that file exists the
+  backup timers stay off, containers cannot reach the internet, and the
+  deploy-trigger subscriber, the log export and the dead-man heartbeat do not
+  run. Their units carry `ConditionPathExists=!/etc/vps-scaffold/drill-box`,
+  so systemd will not start them even by hand, and each script stops when it
+  sees the marker. The marker stays on the box, so a later play from
+  production's tracked inventory, including the nightly `vps-host-apply`,
+  leaves all of this in force.
 - `notify_deadman_url=''` with `notify_deadman_accept_none=true` stops the
   box pinging production's dead-man check. The ping leaves from the host, not
   from a container, so the egress block does not stop it, and a drill box
   pinging production's check would hide a real outage of production.
+- `deploy_push_trigger=false` stops the box subscribing to production's
+  deploy topic. During drill 2 bootstrap started the subscriber before any
+  other setting could stop it.
+- `log_export_s3_uri=''` with `log_export_accept_none=true` stops the box
+  writing its logs into production's Object-Locked bucket, where nobody can
+  remove them.
 
 Two narrower settings do one half each. `backup_timers_enabled=false` keeps
 the backup, verify (`restic check` and prune), freshness and restore-drill
 timers installed but disabled and stopped. `docker_firewall_block_egress=true`
 blocks container egress and changes nothing else.
+
+`vps-conformance` does not expect the dead-man or log-export timers on a
+drill box, and the smoke test reports both, and the deploy trigger, as off
+on purpose.
 
 With the backup timers off, the box makes no scheduled backup, check, prune
 or restore drill, and sends no freshness alert. The backup role records this

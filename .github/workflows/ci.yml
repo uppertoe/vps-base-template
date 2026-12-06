@@ -81,6 +81,8 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 scripts/tests/test_host_expectations.py
           python3 scripts/tests/test_no_log_secrets.py
+          python3 scripts/tests/test_check_registry_access.py
+          bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
@@ -165,6 +167,7 @@ jobs:
           python3 docker/tests/test_aws_setup_scripts.py
           bash docker/tests/test-inventory-to-ini.sh
           bash docker/tests/test-restore-rekey.sh
+          bash docker/tests/test-fleet-set-secret.sh
 
       # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
       # failed gate is listed at once and every stage is still previewed. After

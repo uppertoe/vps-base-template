@@ -161,7 +161,7 @@ echo "checked ${checked} first-party image(s), ${unread} unreadable"
 if (( checked > 0 && unread == checked )); then
   if (( ! DRY )); then
     "$NOTIFY" "The image age check cannot read the registry" \
-"None of the ${checked} first-party images could be read from GHCR. The pull credential in /root/.docker/config.json may have expired; the server will also fail to pull new images until it is renewed." \
+"None of the ${checked} first-party images could be read from GHCR. The pull credential in /root/.docker/config.json may have expired; the server will also fail to pull new images until it is renewed. Set a new token with fleet-set-secret.sh --registry ghcr.io TOKEN (docs/13, Registry logins)." \
       high warning || true
   fi
   exit 0

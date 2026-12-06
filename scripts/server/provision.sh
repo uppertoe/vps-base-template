@@ -119,6 +119,8 @@ check_sops_ready
 check_root_settings
 check_data_class
 validate_gates
+# A private image needs a login in secrets/registry/ before the first deploy.
+if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 if [[ "$SKIP_DNS" == "1" ]]; then
   warn "--skip-dns-check: DNS is not checked; Caddy cannot obtain certificates until every site host points at $BOX_IP"
 elif [[ -n "$DOMAIN_VALUE" ]]; then
@@ -139,13 +141,18 @@ else
   askpass=()
   if [[ "$FORCE_ASK_PASS" == "1" ]]; then
     askpass=(--ask-pass)
+  elif [[ "$DRY_RUN" == "1" ]]; then
+    # A dry run does not try root's key: a refused try is a failed sign-in
+    # that fail2ban counts once bootstrap starts it.
+    info "[dry-run] would try root's key, then fall back to the root password"
   else
     if ! ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 "root@$BOX_IP" true 2>/dev/null; then
       askpass=(--ask-pass)
       info "root key login unavailable — will prompt for the root password"
     fi
   fi
-  ans scaffold/ansible/bootstrap.yml "${askpass[@]}"
+  ans scaffold/ansible/bootstrap.yml ${askpass[@]+"${askpass[@]}"}
+  deploy_reachable_reset
 fi
 
 # --- 2/11 deploy-access gate ----------------------------------------------
@@ -155,7 +162,7 @@ if deploy_reachable; then
 elif [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would verify $(connect_user)'s sudo once the box is bootstrapped"
 else
-  die "$(connect_user) cannot sudo on $HOST_ALIAS — refusing to harden (would lock you out). Check bootstrap output."
+  die "$(connect_user) cannot sudo on $HOST_ALIAS — refusing to harden (would lock you out). Check bootstrap output. $FAIL2BAN_NOTE."
 fi
 
 # --- 3/11 AWS setup --------------------------------------------------------

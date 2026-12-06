@@ -71,10 +71,15 @@ ensure_galaxy() {
 # ans <play-relpath> [extra ansible-playbook args...]
 # Sets the resilient transport config explicitly (ansible.cfg only auto-loads
 # from cwd) and limits to HOST_ALIAS.
+# A failed play returns 1, never ansible-playbook's own status: its 2 ("a
+# host failed") would otherwise reach the orchestrators' exit trap, which
+# reads 2 as a checkpoint for a person, and send the operator looking for a
+# manual step that does not exist (seen on the drill box, 2026-12-06).
 ans() {
-  local play="$1"; shift
+  local play="$1" rc=0; shift
   run env ANSIBLE_CONFIG=scaffold/ansible/ansible.cfg \
-    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@"
+    ansible-playbook -i "${INVENTORY_FILE:-ansible/hosts}" -l "$HOST_ALIAS" "$play" "$@" || rc=$?
+  ((rc == 0)) || { warn "$play failed (ansible-playbook exit $rc); the task that failed is named above."; return 1; }
 }
 
 # --- ssh -------------------------------------------------------------------
@@ -132,10 +137,25 @@ run_box() {
 # deploy_reachable — true once bootstrap ran and the deploy user has sudo. The
 # honest "bootstrap already done" signal; also correct after hardening disables
 # root login (so we never retry a now-refused root connection).
+# A "no" is remembered for the rest of the run (deploy_reachable_reset clears
+# it after bootstrap): every failed sign-in counts towards fail2ban's ban,
+# and before bootstrap the account does not exist, so asking again only adds
+# failures. Drill 2 (2026-12-06) banned the laptop with six of them.
+_DEPLOY_REACHABLE=""
 deploy_reachable() {
-  ssh -G "$(_target)" >/dev/null 2>&1 || return 1
-  remote_test 'sudo -n true'
+  [[ "$_DEPLOY_REACHABLE" == no ]] && return 1
+  [[ "$_DEPLOY_REACHABLE" == yes ]] && return 0
+  if ssh -G "$(_target)" >/dev/null 2>&1 && remote_test 'sudo -n true'; then
+    _DEPLOY_REACHABLE=yes; return 0
+  fi
+  _DEPLOY_REACHABLE=no; return 1
 }
+deploy_reachable_reset() { _DEPLOY_REACHABLE=""; }
+
+# FAIL2BAN_NOTE — what the operator needs to know when a run is refused at
+# sign-in. Kept in one place for both orchestrators and the docs.
+# shellcheck disable=SC2034  # read by provision.sh and restore.sh
+FAIL2BAN_NOTE="fail2ban on the box bans an address for an hour after 5 failed sign-ins within 10 minutes, and once bootstrap starts it, it counts failures from the 10 minutes before. If a run is refused at sign-in after bootstrap, wait an hour, or unban this laptop from the provider's console: sudo fail2ban-client set sshd unbanip <this laptop's public address>"
 
 # --- inventory (INI) -------------------------------------------------------
 # First non-comment host alias (first token of the host line under [servers]).
@@ -290,6 +310,29 @@ check_signer_allowed() {
   [[ -n "${pub// /}" ]] || return 0
   grep -qF -- "$pub" "$inv" \
     || gate_fail "this laptop signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
+}
+
+# check_registry_access [--no-decrypt] — every image the compose stack names
+# can be pulled: a public one anonymously, a private one with the login in
+# secrets/registry/<host>.env.sops (docs/13, "Registry logins"). A missing or
+# failing login is a gate, so the run stops before bootstrap rather than at
+# the first deploy. --no-decrypt (a dry run) checks only that the login file
+# exists. Reads manifests only; prints no token.
+check_registry_access() {
+  local out rc=0 kind image why n=0
+  out="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/../check-registry-access.py" "$@" . 2>&1)" || rc=$?
+  if ((rc == 2)); then
+    gate_fail "could not list the images in docker-compose.yml: ${out##*$'\t'}"
+    return 0
+  fi
+  while IFS=$'\t' read -r kind image why; do
+    case "$kind" in
+      OK) n=$((n + 1)) ;;
+      WARN) warn "registry: $image $why" ;;
+      FAIL) gate_fail "registry: $image $why" ;;
+    esac
+  done <<< "$out"
+  ((rc != 0)) || ok "registry: the server can pull every image the stack names ($n checked)"
 }
 
 # --- SOPS ------------------------------------------------------------------
@@ -524,6 +567,9 @@ rekey_secrets_to_box() {
     git add .sops.yaml secrets ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"}
     local msg="secrets: encrypt to the server's age key ($HOST_ALIAS)"
     [[ -z "${REKEY_COMMIT_MESSAGE:-}" ]] || msg="$REKEY_COMMIT_MESSAGE"
+    # The re-key changes only recipients, and the run deploys it itself, so
+    # CI and the push-to-deploy ping have nothing to do.
+    [[ "$msg" == *"[skip ci]"* ]] || msg="$msg [skip ci]"
     git commit -q -m "$msg" \
       || die "git commit failed; is commit signing set up? (bash scripts/setup.sh signing)"
     ok "committed the re-key"
@@ -617,33 +663,50 @@ deploy_cmd() {
   if [[ "$(connect_user)" == deploy ]]; then printf %s "$1"; else printf 'sudo -n -u deploy -H bash -c %q' "$1"; fi
 }
 
+# deploy_key_path — the deploy key's path on the box: the inventory's
+# deploy_release_key_source (the deploy-user role copies the key from there),
+# or the role's default. It must be a file in the deploy account's home,
+# because the key is made as that account. Fails for anything else.
+deploy_key_path() {
+  local k
+  k="$(inv_value deploy_release_key_source)"
+  k="${k//\{\{ deploy_user \}\}/deploy}"; k="${k//\{\{deploy_user\}\}/deploy}"
+  [[ -n "$k" ]] || k=/home/deploy/.ssh/github-deploy
+  [[ "$k" =~ ^/home/deploy/[A-Za-z0-9._/-]+$ && "$k" != *..* && "$k" != */ ]] || return 1
+  printf %s "$k"
+}
+
 # ensure_deploy_key <ssh-url> — the release tree fetches the server repo with
-# a read-only deploy key. The key is made in the deploy account's home
-# (~deploy/.ssh/github-deploy, deploy_release_key_source), and the first site
-# play copies it to /etc/vps-scaffold/deploy-key, so it must exist before
-# that play. Make the key if missing, pin GitHub's host key, and test access.
-# When GitHub does not accept the key yet, print its public half and stop: a
-# person registers it.
+# a read-only deploy key. The key is made in the deploy account's home, at
+# deploy_release_key_source (default ~deploy/.ssh/github-deploy; markbot uses
+# its own name), and the first site play copies it to
+# /etc/vps-scaffold/deploy-key, so it must exist before that play. Make the
+# key if missing, pin GitHub's host key, and test access with that key
+# itself. When GitHub does not accept the key yet, print its public half and
+# stop: a person registers it.
 ensure_deploy_key() {
-  local url="$1" kh
+  local url="$1" kh key qk
   [[ "$url" == git@github.com:* ]] || die "the repo URL '$url' is not a GitHub SSH URL; the release tree needs git@github.com:<owner>/<repo>.git"
+  key="$(deploy_key_path)" || die "deploy_release_key_source in the inventory is '$(inv_value deploy_release_key_source)'. It must be a file in the deploy account's home, such as /home/deploy/.ssh/github-deploy."
+  qk="$(printf %q "$key")"
+  local test_cmd="GIT_SSH_COMMAND='ssh -i $qk -o IdentitiesOnly=yes' git ls-remote $url HEAD"
   if [[ "${DRY_RUN:-0}" == "1" ]]; then
-    if remote_test "$(deploy_cmd "git ls-remote $url HEAD")"; then ok "the box can read $url"; else info "[dry-run] would make ~deploy/.ssh/github-deploy on the box and stop for a person to register it as a read-only deploy key"; fi
+    if remote_test "$(deploy_cmd "$test_cmd")"; then ok "the box can read $url with $key"; else info "[dry-run] would make $key on the box and stop for a person to register it as a read-only deploy key"; fi
     return 0
   fi
   kh="$(dirname "${BASH_SOURCE[0]}")/../../../ansible/roles/deploy-user/files/github_known_hosts"
   [[ -f "$kh" ]] || die "GitHub's pinned host key is missing ($kh)"
   ssh "${_SSH_OPTS[@]}" "$(_target)" "$(deploy_cmd 'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/known_hosts; while IFS= read -r l; do case "$l" in github.com\ *) grep -qxF "$l" ~/.ssh/known_hosts || printf "%s\n" "$l" >> ~/.ssh/known_hosts;; esac; done')" < "$kh"
-  ssh_box "$(deploy_cmd 'umask 077; test -f ~/.ssh/github-deploy || ssh-keygen -q -t ed25519 -N "" -C "deploy@$(hostname) read-only" -f ~/.ssh/github-deploy; grep -q "^Host github.com" ~/.ssh/config 2>/dev/null || printf "Host github.com\n  IdentityFile ~/.ssh/github-deploy\n  IdentitiesOnly yes\n" >> ~/.ssh/config')" >/dev/null
-  if remote_test "$(deploy_cmd "git ls-remote $url HEAD")"; then
-    ok "the box can read $url with its deploy key"
+  ssh_box "$(deploy_cmd "umask 077; mkdir -p \"\$(dirname $qk)\"; test -f $qk || ssh-keygen -q -t ed25519 -N '' -C \"deploy@\$(hostname) read-only\" -f $qk; grep -q '^Host github.com' ~/.ssh/config 2>/dev/null || printf 'Host github.com\n  IdentityFile %s\n  IdentitiesOnly yes\n' $qk >> ~/.ssh/config")" >/dev/null
+  if remote_test "$(deploy_cmd "$test_cmd")"; then
+    ok "the box can read $url with its deploy key ($key)"
     return 0
   fi
   local pubkey repo
-  pubkey="$(ssh_box "$(deploy_cmd 'cat ~/.ssh/github-deploy.pub')")"
+  pubkey="$(ssh_box "$(deploy_cmd "cat $qk.pub")")"
   repo="${url#git@github.com:}"; repo="${repo%.git}"
   printf '\n%sCHECKPOINT (a person):%s register the server'"'"'s deploy key on GitHub, read-only.\n' "$_C_YELLOW" "$_C_RESET"
-  info "Repository $repo, Settings, Deploy keys, Add deploy key; leave 'Allow write access' unticked. The key:"
+  info "Repository $repo, Settings, Deploy keys, Add deploy key; leave 'Allow write access' unticked. The key ($key):"
   info "  $pubkey"
   info "Or, with the GitHub CLI signed in as a repository admin:"
   info "  gh repo deploy-key add - --repo $repo --title '$HOST_ALIAS read-only' <<< '$pubkey'"

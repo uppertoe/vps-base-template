@@ -418,7 +418,9 @@ rewind_guard "$new_head"
 # effect. When the repo carries the backup set under secrets/backup/, the
 # renderer also installs it into /etc/restic (root-only) and removes a service
 # file the repo no longer names, so the reviewed commit is the only source of
-# the restic configuration (docs/13-secrets.md, Decision 2).
+# the restic configuration (docs/13-secrets.md, Decision 2). The registry
+# logins in secrets/registry/ become root's Docker configuration, which the
+# pull below uses (docs/13, "Registry logins").
 if [[ -d secrets ]]; then
   while IFS= read -r -d '' f; do
     if ! rootgit --literal-pathspecs ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
@@ -438,7 +440,7 @@ if [[ -d secrets ]]; then
         fi ;;
     esac
   done < <(find ./secrets -type f -print0)
-  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic --docker-config /root/.docker/config.json
 fi
 
 docker compose pull --policy always

@@ -116,9 +116,24 @@ out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.tx
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"
-grep -v '^-G ' "$work/ssh.log" | grep -q -- "-i $work/id_deploy -o IdentitiesOnly=yes" \
-  && ok_ "restore.sh's ssh calls use the inventory key" || bad "restore.sh's ssh calls use the inventory key: $(cat "$work/ssh.log")"
-if grep -v '^-G ' "$work/ssh.log" | grep -qv -- "-i $work/id_deploy"; then bad "every ssh call from restore.sh names the inventory key"; else ok_ "every ssh call from restore.sh names the inventory key"; fi
+# Before bootstrap the deploy account does not exist, so every sign-in would
+# be a failure that fail2ban counts once bootstrap starts it (drill 2). A
+# dry run before bootstrap signs in to nothing.
+if [[ -f "$work/ssh.log" ]] && grep -qv '^-G ' "$work/ssh.log"; then bad "a dry run before bootstrap signs in to nothing: $(cat "$work/ssh.log")"; else ok_ "a dry run before bootstrap signs in to nothing"; fi
+[[ "$out" == *"spends none of fail2ban's 5 failed sign-ins"* ]] && ok_ "the dry run says it spent no failed sign-ins" || bad "the dry run says it spent no failed sign-ins"
+# Once a box answers, the ssh calls use the inventory's key.
+(
+  # shellcheck source=/dev/null
+  source "$here/scripts/server/lib/orchestrate.sh"
+  # shellcheck disable=SC2034  # HOST_ALIAS is read by the library
+  INVENTORY_FILE="$work/rt-identity" HOST_ALIAS=clinic
+  printf '[servers]\nclinic ansible_host=192.0.2.20 ansible_ssh_private_key_file=%s\n' "$work/id_deploy" > "$INVENTORY_FILE"
+  export INVENTORY_FILE
+  use_inventory_identity
+  SSH_TARGET=deploy@192.0.2.20 SSH_LOG="$work/ssh-id.log" remote_test true || true
+)
+grep -q -- "-i $work/id_deploy -o IdentitiesOnly=yes" "$work/ssh-id.log" \
+  && ok_ "restore.sh's ssh calls use the inventory key" || bad "restore.sh's ssh calls use the inventory key: $(cat "$work/ssh-id.log" 2>/dev/null)"
 
 rc=0
 out="$(cd "$repo" && SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run --root-key "$work/id_root" 192.0.2.20 2>&1)" || rc=$?
@@ -145,6 +160,22 @@ source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
 deadman_is_ip_literal "https://hc-ping.com/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+# A failed play is a failure (1), never ansible-playbook's 2, which the
+# orchestrators' exit trap reads as a checkpoint for a person.
+printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"
+rc=0; (HOST_ALIAS=clinic DRY_RUN=0 ans scaffold/ansible/site-quick.yml >/dev/null 2>&1) || rc=$?
+[[ $rc -eq 1 ]] && ok_ "a failed play returns 1, not a checkpoint's 2" || bad "a failed play returned $rc"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/ansible-playbook"
+# The deploy key's path follows deploy_release_key_source (markbot's is gh-deploy).
+for case in "|/home/deploy/.ssh/github-deploy" \
+            "/home/deploy/.ssh/gh-deploy|/home/deploy/.ssh/gh-deploy" \
+            "'/home/{{deploy_user}}/.ssh/gh-deploy'|/home/deploy/.ssh/gh-deploy" \
+            "/root/.ssh/key|" "/home/deploy/../root/k|" "/home/deploy/.ssh/a;b|"; do
+  src="${case%%|*}" want="${case#*|}"
+  printf '[servers]\nclinic ansible_host=192.0.2.10\n[servers:vars]\n%s\n' "${src:+deploy_release_key_source=$src}" > "$work/key-inv"
+  got="$(INVENTORY_FILE="$work/key-inv" deploy_key_path 2>/dev/null || true)"
+  [[ "$got" == "$want" ]] && ok_ "deploy_release_key_source '${src:-unset}' gives '${want:-a refusal}'" || bad "deploy_release_key_source '$src' gave '$got', not '$want'"
+done
 
 cd "$repo"
 # shellcheck disable=SC2016  # {$DOMAIN} is Caddy's placeholder, written literally

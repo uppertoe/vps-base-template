@@ -33,6 +33,14 @@ EXTRA_PATHS="${EXTRA_PATHS:-/var/log/audit:/var/lib/docker/volumes/caddy_logs/_d
 
 log() { echo "[$(date -u +%H:%M:%SZ)] $*"; }
 
+# A drill box holds production's settings, so it must not act on them
+# (docs/09): with the drill-box marker present this does nothing.
+DRILL_MARKER="${VPS_DRILL_MARKER:-/etc/vps-scaffold/drill-box}"
+if [[ -e "$DRILL_MARKER" ]]; then
+  log "this is a drill box ($DRILL_MARKER); nothing is exported, so production's bucket stays production's."
+  exit 0
+fi
+
 if [[ -z "$S3_URI" ]]; then
   log "LOG_EXPORT_S3_URI not set — log export is configured but inert."
   exit 0

@@ -25,8 +25,8 @@ backup.timer                     file:/etc/restic/config.env&!file:/etc/vps-scaf
 backup-freshness.timer           file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 2h
 backup-verify.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 8d
 restore-drill.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 35d
-log-export.timer                 var:log_export_enabled:true&!var:log_export_accept_none 2h
-vps-deadman.timer                !var:notify_deadman_accept_none                        1h
+log-export.timer                 var:log_export_enabled:true&!var:log_export_accept_none&!file:/etc/vps-scaffold/drill-box 2h
+vps-deadman.timer                !var:notify_deadman_accept_none&!file:/etc/vps-scaffold/drill-box 1h
 auto-deploy.timer                var:deploy_auto_update:false                           26h
 scaffold-drift.timer             var:scaffold_drift_check:true                          8d
 vps-host-apply.timer             release-tree&var:host_auto_apply:true                  26h

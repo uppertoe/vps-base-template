@@ -408,15 +408,13 @@ To flip a live host to restricted mode **without locking yourself out**:
    them; see above), and switch `ansible_user=admin`. The play also refuses
    to narrow deploy's sudo while it is connected as the deploy account.
 4. Re-run `site-quick.yml`. Deploy's sudoers becomes the wrapper allowlist and
-   it leaves the docker group. The play also propagates any registry
-   credentials from `~deploy/.docker/config.json` to root's docker config —
-   in restricted mode `compose pull` runs as root inside `vps-deploy`, and
-   without this every private-image pull fails "unauthorized". (If you
-   `docker login` to a new registry later, log in as deploy and re-run the
-   play, or copy the file to `/root/.docker/config.json` yourself.) Once the
-   root copy exists you can delete `~deploy/.docker/config.json`: deploy
-   cannot run docker anymore, so its copy of the registry token is pure
-   exposure — notably to anything that reaches uid-1000 file access.
+   it leaves the docker group. In restricted mode `compose pull` runs as
+   root inside `vps-deploy`, so a private image is pulled with root's
+   registry login, which the deploy writes from the repo's
+   `secrets/registry/` (docs/13, "Registry logins"). Put the login there
+   before the switch. Once the server has deployed with it, delete
+   `~deploy/.docker/config.json`: deploy cannot run docker any more, so its
+   copy of the token is pure exposure.
 5. Verify: `bash scripts/post-provision-smoke-test.sh <admin-alias>` — the
    smoke test detects the mode from the user it CONNECTS as, so pass an SSH
    alias/host that connects as `admin`. Run against a deploy-user alias it

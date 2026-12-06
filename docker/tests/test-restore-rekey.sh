@@ -113,11 +113,33 @@ for f in "${files[@]}"; do
 done
 decrypts_with new "$r" secrets/recovery.sops && bad "recovery.sops is not encrypted to the server" || ok "recovery.sops is not encrypted to the server"
 [[ "$(git -C "$r" log --oneline | wc -l | tr -d ' ')" == 2 ]] && ok "the re-key is committed" || bad "the re-key is committed"
+[[ "$(git -C "$r" log -1 --format=%s)" == *"[skip ci]" ]] && ok "the re-key commit is marked [skip ci]" || bad "the re-key commit is marked [skip ci]: $(git -C "$r" log -1 --format=%s)"
 
 # --- a re-run changes nothing ---------------------------------------------
 out="$(rekey "$r")" && ok "a re-run succeeds" || bad "a re-run succeeds: $out"
 [[ "$out" == *"already names the server key"* ]] && ok "a re-run reports the key present" || bad "a re-run reports the key present: $out"
 [[ "$(git -C "$r" log --oneline | wc -l | tr -d ' ')" == 2 ]] && ok "a re-run makes no commit" || bad "a re-run makes no commit"
+
+# --- restore.sh --drill --scaffold: the submodule pointer rides in the commit
+sub="$work/scaffold-src"
+git init -q "$sub" && git -C "$sub" -c user.email=t@e -c user.name=t commit -q --allow-empty -m one
+git -C "$r" -c protocol.file.allow=always submodule add -q "$sub" scaffold 2>/dev/null
+git -C "$r" commit -q -m "add the scaffold"
+git -C "$r/scaffold" -c user.email=t@e -c user.name=t commit -q --allow-empty -m "unmerged change"
+want="$(git -C "$r/scaffold" rev-parse HEAD)"
+sed -i.bak "s/$NEW/$OLD/" "$r/.sops.yaml" && rm -f "$r/.sops.yaml.bak"
+out="$(
+  cd "$r"
+  export SOPS_AGE_KEY_FILE="$work/owner.txt" HOST_ALIAS=testbox DRY_RUN=0
+  # shellcheck disable=SC1091
+  source "$scaffold/scripts/server/lib/orchestrate.sh"
+  # shellcheck disable=SC2034,SC2329  # called by rekey_secrets_to_box
+  read_server_age_pub() { SERVER_AGE_PUB="$NEW"; }
+  # shellcheck disable=SC2034  # read by rekey_secrets_to_box
+  REKEY_EXTRA_PATHS=(scaffold)
+  rekey_secrets_to_box 2>&1
+)" || bad "a re-key carrying the scaffold pointer: $out"
+[[ "$(git -C "$r" rev-parse HEAD:scaffold)" == "$want" ]] && ok "the re-key commit carries the scaffold pointer named in REKEY_EXTRA_PATHS" || bad "the re-key commit carries the scaffold pointer"
 
 # --- a new repo with the template's placeholder ---------------------------
 r="$work/placeholder"

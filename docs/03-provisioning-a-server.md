@@ -184,6 +184,9 @@ Expected output: a series of green `ok` and yellow `changed` lines. No red
 > You'll be prompted for the root password.
 
 **What this does:**
+- Sets the server's host name to its name in the inventory (or
+  `vps_hostname`, if the inventory sets one), so alerts, the log export and
+  the audit evidence name the server rather than the provider's default
 - Updates all packages
 - Installs common tools (curl, git, fail2ban, etc.)
 - Creates the `deploy` user and the `admin` break-glass user
@@ -191,6 +194,15 @@ Expected output: a series of green `ok` and yellow `changed` lines. No red
 - Grants `deploy` passwordless sudo (default mode) and `admin` full sudo
 - Creates the server's age key and prints its public half (also kept in
   `/etc/vps-scaffold/age/key.pub`)
+
+Bootstrap also starts fail2ban, which bans an address for an hour after five
+failed sign-ins within ten minutes, and counts failures from the ten minutes
+before it started. Before bootstrap the `deploy` account does not exist, so
+every sign-in attempted as `deploy` is a failure. `provision.sh` and
+`restore.sh` therefore sign in as `deploy` at most once before bootstrap, and
+a dry run not at all. If you are refused at sign-in after bootstrap, wait an
+hour, or unban your address from the provider's console with
+`sudo fail2ban-client set sshd unbanip <your public address>`.
 
 ## Step 5 — Verify deploy user access
 

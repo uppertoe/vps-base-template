@@ -405,8 +405,20 @@ fi
 header "Monitoring & Alerting"
 # These layers the roles deploy but the box can technically run without; a prod
 # host should not. WARN by default, FAIL under --strict.
-check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet vps-deadman.timer"
-check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
+# A drill box keeps the dead-man heartbeat, log export and the deploy
+# trigger off on purpose (the drill-box marker; docs/09), so say so instead
+# of failing.
+drill_box=false
+if remote "sudo test -e /etc/vps-scaffold/drill-box" >/dev/null 2>&1; then
+  drill_box=true
+  warn "This is a drill box (/etc/vps-scaffold/drill-box): the dead-man heartbeat, off-host log export and the deploy trigger are off on purpose (docs/09-recovery.md)"
+  check_remote "Deadman heartbeat timer is off on the drill box" "! sudo systemctl is-active --quiet vps-deadman.timer"
+  check_remote "Off-host log export timer is off on the drill box" "! sudo systemctl is-active --quiet log-export.timer"
+  check_remote "Deploy trigger is not subscribed on the drill box" "! sudo systemctl is-active --quiet deploy-trigger.service"
+else
+  check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet vps-deadman.timer"
+  check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
+fi
 # A receiver on an IP address is usually a monitor on a home or office line,
 # which pages a false outage whenever that line drops. Only the host part is
 # read back, never the URL (a ping URL can carry its token). notify.env
@@ -426,8 +438,10 @@ check_soft "Notify channel is configured (ntfy URL/token set)" "sudo grep -qE '^
 check_soft "The dead-man receiver is a named service, not a bare IP address (if it is a home server, move the check to a hosted receiver such as healthchecks.io and set notify_deadman_url)" \
   "u=\$(sudo sed -n 's/^DEADMAN_URL=//p' /etc/vps-scaffold/notify.env 2>/dev/null | tr -d '\"'\"'\"); [[ -z \$u ]] && exit 0; h=\${u#*://}; h=\${h%%/*}; h=\${h##*@}; h=\${h%:*}; h=\${h#[}; h=\${h%]}; ! [[ \$h =~ ^[0-9.]+\$ || \$h == *:* ]]"
 check_soft "Notify self-test timer is active" "sudo systemctl is-active --quiet vps-notify-selftest.timer"
-check_soft "Off-host log export timer is active" "sudo systemctl is-active --quiet log-export.timer"
-check_soft "Off-host log export timer is enabled" "sudo systemctl is-enabled --quiet log-export.timer"
+if ! "$drill_box"; then
+  check_soft "Off-host log export timer is active" "sudo systemctl is-active --quiet log-export.timer"
+  check_soft "Off-host log export timer is enabled" "sudo systemctl is-enabled --quiet log-export.timer"
+fi
 check_soft "Vulnerability scan timer is active" "sudo systemctl is-active --quiet vuln-scan.timer"
 check_soft "AIDE daily integrity check timer is active" "sudo systemctl is-active --quiet dailyaidecheck.timer"
 check_soft "unattended-upgrades is enabled" "systemctl is-enabled --quiet unattended-upgrades"

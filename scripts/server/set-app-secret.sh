@@ -4,11 +4,13 @@
 #
 #   printf '%s' "$TOKEN" | bash scripts/set-app-secret.sh <app> <KEY>
 #   bash scripts/set-app-secret.sh --prompt <app> <KEY>      (typed, not echoed)
+#   bash scripts/set-app-secret.sh --which-file <app> <KEY>  (print the file only)
 #   ... --backup <service> <KEY>   a database's backup settings
 #   ... --root <KEY>               the root .env (DOMAIN, shared gateway values)
 #   ... --backup-config <KEY>      the shared restic settings (S3 keys, KEEP_*)
 #   ... --recovery <KEY>           the recovery set (the inventory, base64)
 #   ... --host <name>              a site-play variable (lower case, e.g. log_export_aws_secret_access_key)
+#   ... --registry <host> USERNAME|TOKEN   a registry login root's docker pulls with (e.g. ghcr.io)
 #
 # Run from the server repo, on the laptop that holds the owner's age key. The
 # value is read from stdin (or typed at --prompt) and written to
@@ -18,6 +20,7 @@
 #   secrets/backup/config.env.sops              (--backup-config)
 #   secrets/recovery.sops                       (--recovery; never rendered)
 #   secrets/host/vars.env.sops                  (--host; read only by the site play, docs/12)
+#   secrets/registry/<host>.env.sops            (--registry; root's Docker logins, docs/13)
 # replacing KEY if it is already there. A missing file is created, encrypted
 # to the recipients .sops.yaml names for that path. An app name with no
 # apps/<app>/ folder is refused, because nothing would render the file; a new
@@ -32,11 +35,12 @@ usage() {
     echo "       set-app-secret.sh [--prompt] --backup [--create] <service> <KEY>"
     echo "       set-app-secret.sh [--prompt] --root|--backup-config|--recovery <KEY>"
     echo "       set-app-secret.sh [--prompt] --host <variable>"
+    echo "       set-app-secret.sh [--prompt] --registry <registry host> USERNAME|TOKEN"
   } >&2
   exit 2
 }
 
-backup=0 prompt=0 create=0 target=app
+backup=0 prompt=0 create=0 target=app which=0
 args=()
 while (($#)); do
   case "$1" in
@@ -46,14 +50,24 @@ while (($#)); do
     --backup-config) target="backup-config" ;;
     --recovery) target=recovery ;;
     --host) target=host ;;
+    --registry) target=registry ;;
     -i|--prompt) prompt=1 ;;
+    --which-file) which=1 ;;
     -h|--help) usage ;;
     -*) echo "set-app-secret: unknown option $1" >&2; usage ;;
     *) args+=("$1") ;;
   esac
   shift
 done
-if [[ "$target" != app ]]; then
+if [[ "$target" == registry ]]; then
+  ((backup == 0)) || { echo "set-app-secret: --backup cannot be combined with --registry" >&2; usage; }
+  ((${#args[@]} == 2)) || usage
+  app="" registry="${args[0]}" key="${args[1]}"
+  # The file name is the registry's host, which vps-secrets-render reads back.
+  label='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+  [[ "$registry" =~ ^$label(\.$label)+$ ]] || { echo "set-app-secret: '$registry' is not a registry host name (lower case, with a dot, such as ghcr.io)" >&2; exit 2; }
+  [[ "$key" == USERNAME || "$key" == TOKEN ]] || { echo "set-app-secret: a registry login holds USERNAME and TOKEN only" >&2; exit 2; }
+elif [[ "$target" != app ]]; then
   ((backup == 0)) || { echo "set-app-secret: --backup cannot be combined with --$target" >&2; usage; }
   ((${#args[@]} == 1)) || usage
   app="" key="${args[0]}"
@@ -71,6 +85,8 @@ else
   [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || { echo "set-app-secret: '$key' is not a setting name (upper case, digits and underscores)" >&2; exit 2; }
 fi
 command -v sops >/dev/null || { echo "set-app-secret: sops is not installed" >&2; exit 2; }
+[[ "$(sops set --help 2>&1 || true)" == *--value-stdin* ]] \
+  || { echo "set-app-secret: this sops cannot read a value from stdin (sops set --value-stdin); install sops 3.10 or later" >&2; exit 2; }
 
 root="${SERVER_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 cd "$root"
@@ -80,6 +96,7 @@ case "$target" in
   backup-config) file="secrets/backup/config.env.sops" ;;
   recovery) file="secrets/recovery.sops" ;;
   host) file="secrets/host/vars.env.sops" ;;
+  registry) file="secrets/registry/$registry.env.sops" ;;
   app)
     if ((backup)); then
       file="secrets/backup/services/$app.env.sops"
@@ -103,6 +120,13 @@ case "$target" in
     ;;
 esac
 
+# --which-file: print the file this call would write, and read no value
+# (fleet-set-secret.sh uses it to compare before it writes).
+if ((which)); then
+  printf '%s\n' "$file"
+  exit 0
+fi
+
 # A recipient still reading "<... public key>" means .sops.yaml has not been
 # filled in; sops would stop with a parse error that does not say so.
 placeholders="$(grep -v '^[[:space:]]*#' .sops.yaml | grep -Eo '<[a-z ]*public key>' | sort -u | tr '\n' ' ' || true)"
@@ -124,41 +148,34 @@ else
 fi
 [[ -n "$value" ]] || { echo "set-app-secret: the value is empty; nothing written" >&2; exit 1; }
 [[ "$value" != *$'\n'* ]] || { echo "set-app-secret: the value spans several lines, which a .env file cannot hold" >&2; exit 1; }
+if [[ "$target" == registry ]]; then
+  # vps-secrets-render refuses anything else, so refuse it here first.
+  [[ "$value" =~ ^[!-~]+$ ]] || { echo "set-app-secret: a registry $key must be printable ASCII with no spaces" >&2; exit 1; }
+  [[ "$key" != USERNAME || "$value" != *:* ]] || { echo "set-app-secret: a registry USERNAME cannot hold a colon" >&2; exit 1; }
+fi
 
-work="$(umask 077 && mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-
-# The editor sops runs on the decrypted copy: drop any KEY= line and append
-# the new one. The value reaches it through the environment, never argv.
-cat > "$work/edit" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-f="$1"
-grep -v -e "^${SET_KEY}=" "$f" > "$f.new" || true
-[[ ! -s "$f.new" || -z "$(tail -c1 "$f.new")" ]] || printf '\n' >> "$f.new"
-printf '%s=%s\n' "$SET_KEY" "$SET_VALUE" >> "$f.new"
-cat "$f.new" > "$f"
-rm -f "$f.new"
-EOF
-chmod 700 "$work/edit"
-
+# The value travels only through pipes: sops reads it on stdin (set
+# --value-stdin, or the new file's plaintext), so it is never on a command
+# line or in a temporary file. JSON-encoding it for sops set happens in a
+# pipe too.
+json_value() { python3 -I -c 'import json, sys; sys.stdout.write(json.dumps(sys.stdin.read()))'; }
 if [[ -f "$file" ]]; then
+  before="$(cksum < "$file")"
   rc=0
-  SET_KEY="$key" SET_VALUE="$value" EDITOR="$work/edit" \
-    sops --input-type dotenv --output-type dotenv "$file" || rc=$?
-  # 200: the file already held this exact value.
-  if ((rc == 200)); then
+  printf '%s' "$value" | json_value \
+    | sops set --input-type dotenv --output-type dotenv --value-stdin --idempotent "$file" "[\"$key\"]" || rc=$?
+  ((rc == 0)) || { echo "set-app-secret: sops failed ($rc); $file is unchanged" >&2; exit "$rc"; }
+  if [[ "$(cksum < "$file")" == "$before" ]]; then
     echo "set-app-secret: $key in $file already had that value; nothing changed"
     exit 0
   fi
-  ((rc == 0)) || { echo "set-app-secret: sops failed ($rc); $file is unchanged" >&2; exit "$rc"; }
   echo "set-app-secret: $key set in $file"
 else
   mkdir -p "$(dirname "$file")"
-  printf '%s=%s\n' "$key" "$value" > "$work/plain"
-  sops --encrypt --input-type dotenv --output-type dotenv \
-    --filename-override "$file" "$work/plain" > "$work/enc"
-  mv "$work/enc" "$file"
+  enc="$(printf '%s=%s\n' "$key" "$value" \
+    | sops --encrypt --input-type dotenv --output-type dotenv --filename-override "$file" /dev/stdin)" \
+    || { echo "set-app-secret: sops could not encrypt $file; nothing written" >&2; exit 1; }
+  printf '%s\n' "$enc" > "$file"
   echo "set-app-secret: created $file with $key"
 fi
 echo "set-app-secret: commit $file and push; the next deploy applies it."

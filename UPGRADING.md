@@ -41,6 +41,102 @@ CI refuses an entry without the line, and a pull request that changes the host
 layer (`ansible/`) without adding an entry.
 
 ---
+## 2026-12-06 — restore.sh can drill an unmerged scaffold and stop before the first deploy
+
+Auto-apply: yes
+
+Four smaller fixes from rebuild drill 2, all on the laptop:
+
+- `restore.sh --drill --scaffold <commit>` drills a scaffold commit that
+  `main` does not pin yet, carrying the submodule pointer in the drill
+  commit. The commit must be on a branch of the scaffold's origin.
+- `restore.sh --stop-before-deploy` stops before the first deploy and
+  reports the drill box's isolation.
+- The re-key commit that `provision.sh` and `restore.sh` make is marked
+  `[skip ci]`.
+- The deploy key is made at the inventory's `deploy_release_key_source`
+  rather than always at `~deploy/.ssh/github-deploy`, so a server such as
+  markbot, whose key is `gh-deploy`, is rebuilt with the key its site play
+  copies.
+
+**Operator actions.** None.
+
+## 2026-12-06 — Rebuilds no longer trip fail2ban before bootstrap, and bootstrap sets the host name
+
+Auto-apply: yes
+
+During rebuild drill 2 fail2ban banned the laptop: a dry run and the real
+run each tried to sign in as `deploy` before bootstrap had made the account,
+and fail2ban, which bootstrap starts, counted the six failures. `restore.sh`
+now records that it has bootstrapped the box and signs in as `deploy` only
+afterwards; a dry run signs in to nothing before bootstrap. `provision.sh`
+remembers a refused sign-in for the rest of the run, and its dry run no
+longer tries root's key. A refusal after bootstrap names the wait-out and
+the unban command.
+
+The controller's address is deliberately not added to fail2ban's
+`ignoreip`. A laptop's public address is usually shared (a home router, a
+carrier's NAT or a hospital's egress), so exempting it would exempt everyone
+behind it, and a temporary exemption is a step that is easily left behind.
+With the stray sign-ins gone, a correct run makes none to exempt.
+
+Bootstrap now sets the host name to the inventory's name for the server (or
+`vps_hostname`). It runs only on a new box, so nothing changes on a running
+server.
+
+**Operator actions.** None.
+
+## 2026-12-06 — A drill box no longer subscribes to deploy pings, exports logs or pings the dead-man monitor
+
+Auto-apply: yes
+
+During rebuild drill 2 the drill box subscribed to production's deploy topic,
+because bootstrap started the deploy-trigger subscriber before any setting
+could stop it, and its log export pointed at production's Object-Locked
+bucket. `restore.sh --drill` now also sets `deploy_push_trigger: false`, an
+empty `log_export_s3_uri` and `log_export_accept_none: true`. The
+deploy-trigger, log-export and dead-man units now carry
+`ConditionPathExists=!/etc/vps-scaffold/drill-box`, their scripts stop when
+the marker is present, and their roles keep them off on a drill box whatever
+the inventory says. `vps-conformance` and the smoke test treat all three as
+off on purpose on a drill box.
+
+**Operator actions.** None. A production server has no drill-box marker, so
+the site play changes nothing there but the unit files.
+
+## 2026-12-06 — Registry logins live in SOPS, and one command sets a secret on every server
+
+Auto-apply: yes
+
+Rebuild drill 2 stopped at its first deploy because the recovery set held no
+registry login, so the new box could not pull the private images. Root's
+registry logins now come from the repo: `secrets/registry/<host>.env.sops`
+holds `USERNAME` and `TOKEN`, and every deploy writes them into
+`/root/.docker/config.json` (docs/13, "Registry logins"). The site play no
+longer copies logins from the deploy account's `~/.docker/config.json`.
+Nothing changes on a server until its repo holds a login, so a server keeps
+the root configuration it has today until then.
+
+`provision.sh` and `restore.sh` now check at preflight that every image the
+stack names can be pulled, and stop with the command to run when a private
+image has no working login. `scripts/fleet-set-secret.sh` is new: it reads a
+value once and writes it, signed and marked `[skip ci]`, into every server
+repo in `~/.config/backbar/fleet`. `set-app-secret.sh` gains `--registry`
+and now hands values to sops on stdin only, which needs sops 3.10 or later.
+
+**Operator actions.** After this pointer is on every server repo
+(`check-server-files.sh --fix` adds the `scripts/fleet-set-secret.sh` shim),
+make a classic token with the `read:packages` scope only, then run once on
+the laptop:
+
+```bash
+printf '%s' <account> | bash scripts/fleet-set-secret.sh --registry ghcr.io USERNAME
+pbpaste | bash scripts/fleet-set-secret.sh --deploy --registry ghcr.io TOKEN
+```
+
+Once each server has deployed, delete the deploy account's old copy as
+admin: `sudo rm /home/deploy/.docker/config.json`.
+
 ## 2026-12-06 — Containers can no longer reach the host's SSH
 
 Auto-apply: no — run the site play with a second SSH session open, then check that a new SSH session opens and that the apps still answer

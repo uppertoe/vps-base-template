@@ -189,9 +189,11 @@ do_prepare() {
     # Its progress lines go to stderr: this function's stdout is the path.
     # --restic-dir: a backup set under secrets/backup/ is installed into
     # /etc/restic by the same step, as in checkout mode (docs/13, Decision 2).
+    # --docker-config: the registry logins in secrets/registry/ become root's
+    # Docker configuration before vps-deploy pulls (docs/13, "Registry logins").
     # An explicit failure path, not only the ERR trap: a caller that tests
     # this function's result (as the test does) suppresses errexit and ERR.
-    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --restic-dir /etc/restic >&2 || {
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --restic-dir /etc/restic --docker-config /root/.docker/config.json >&2 || {
       rm -rf -- "$tmp"
       echo "vps-release: the secrets render failed; the release is not prepared." >&2
       exit 1

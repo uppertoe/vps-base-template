@@ -148,7 +148,8 @@ import sys, yaml
 v = yaml.safe_load(open(sys.argv[1]))["all"]["children"]["servers"]["hosts"]["myserver"]
 want = {"ansible_host": "192.0.2.20", "deploy_branch": sys.argv[2], "vps_drill_box": True,
         "backup_timers_enabled": False, "docker_firewall_block_egress": True,
-        "notify_deadman_url": "", "notify_deadman_accept_none": True, "deploy_release_tree": True}
+        "notify_deadman_url": "", "notify_deadman_accept_none": True, "deploy_release_tree": True,
+        "deploy_push_trigger": False, "log_export_s3_uri": "", "log_export_accept_none": True}
 bad = {k: v.get(k) for k, w in want.items() if v.get(k) != w}
 sys.exit(1 if bad else 0)
 PY
@@ -157,16 +158,22 @@ grep -q "^# A server repo's tracked inventory" "$inv" && grep -q "# In restricte
 hosts="$repo/ansible/hosts"
 [[ "$(inv_host_var "$hosts" vps_drill_box)" == true && "$(inv_host_var "$hosts" deploy_branch)" == "$branch" \
    && -z "$(inv_host_var "$hosts" notify_deadman_url)" && "$(inv_host_var "$hosts" ansible_user)" == admin \
+   && "$(inv_host_var "$hosts" deploy_push_trigger)" == false && -z "$(inv_host_var "$hosts" log_export_s3_uri)" \
+   && "$(inv_host_var "$hosts" log_export_accept_none)" == true \
    && "$(inv_host_var "$hosts" deploy_release_tree)" == true ]] \
   && ok "ansible/hosts carries the drill settings and the release tree as the inventory says" || bad "ansible/hosts: $(cat "$hosts")"
 grep -q '^mode=drill$' "$repo/.restore-decrypted" && grep -q "^branch=$branch\$" "$repo/.restore-decrypted" \
   && ok "the marker records the drill and its branch" || bad "the marker records the drill: $(cat "$repo/.restore-decrypted")"
+grep -qx 'bootstrapped=192.0.2.20' "$repo/.restore-decrypted" \
+  && ok "the marker records that this rebuild bootstrapped the box" || bad "the marker records the bootstrap: $(cat "$repo/.restore-decrypted")"
 rc=0; out="$(restore "$repo" "$drill_scaffold" --real 192.0.2.20)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"part way through a --drill run"* ]] && ok "a clone part way through a drill refuses --real" || bad "a drill clone refuses --real (rc $rc): $out"
 git -C "$repo" switch -q main
 rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
 [[ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" == "$branch" && "$out" == *"already placed"* ]] \
   && ok "a re-run carries on, on the same drill branch" || bad "a re-run carries on on the drill branch (rc $rc): $out"
+[[ $rc -ne 0 && "$out" == *"bootstrapped 192.0.2.20 earlier, but admin cannot sign in"*"fail2ban-client set sshd unbanip"* && "$out" != *"Bootstrap"*"would run bootstrap"* ]] \
+  && ok "a re-run after bootstrap does not bootstrap again, and names the fail2ban wait-out when it cannot sign in" || bad "a re-run after bootstrap (rc $rc): $out"
 
 # --- a drill refuses a branch left from an earlier one -------------------------
 repo2="$work/drill2"; new_repo "$repo2" "$drill_scaffold"
@@ -196,6 +203,62 @@ sed -i.bak 's/deploy_release_tree: true/deploy_release_tree: false/' "$repo/ansi
 rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"does not set deploy_release_tree=true"* && "$out" != *"3/11 Bootstrap"* ]] \
   && ok "a rebuild refuses an inventory that is not on the release tree" || bad "a rebuild refuses a checkout inventory (rc $rc): $out"
+
+# --- a private image with no registry login stops the run at preflight --------
+# The check itself is tested in scripts/tests/test_check_registry_access.py;
+# here a stand-in reports one private image without a login.
+reg_scaffold="$work/scaffold-registry"
+cp -R "$drill_scaffold" "$reg_scaffold"
+cat > "$reg_scaffold/scripts/server/check-registry-access.py" <<'EOF'
+import sys
+print("FAIL\tghcr.io/test-org/app:1\tcannot be read without a login; args=" + " ".join(sys.argv[1:]))
+sys.exit(1)
+EOF
+repo="$work/registry"; new_repo "$repo" "$reg_scaffold"
+rc=0; out="$(restore "$repo" "$reg_scaffold" --drill 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"registry: ghcr.io/test-org/app:1 cannot be read without a login"* && "$out" != *"1/11 Recover"* ]] \
+  && ok "a private image without a login stops a drill at preflight" || bad "a private image without a login (rc $rc): $out"
+[[ "$out" != *"--no-decrypt"* ]] && ok "a real run tries the login" || bad "a real run tries the login"
+rc=0; out="$(restore "$repo" "$reg_scaffold" --drill --dry-run 192.0.2.20)" || rc=$?
+[[ "$out" == *"args=--no-decrypt ."* && "$out" == *"11/11 Verify"* ]] \
+  && ok "a dry run reports the missing login without decrypting and carries on" || bad "a dry run and the registry check (rc $rc): $out"
+
+# --- --scaffold: drill an unmerged scaffold commit -------------------------------
+rc=0; out="$(restore "$work/registry" "$reg_scaffold" --real --scaffold abc1234 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"--scaffold is for a drill only"* ]] && ok "--scaffold is refused for a real rebuild" || bad "--scaffold with --real (rc $rc): $out"
+rc=0; out="$(restore "$work/registry" "$reg_scaffold" --drill --scaffold 'main;x' 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"takes a commit id"* ]] && ok "--scaffold refuses anything but a commit id" || bad "--scaffold with a bad value (rc $rc): $out"
+# A scaffold that is a real git checkout with an origin, with a pull
+# request's commit on a branch and a stray commit on none.
+src="$work/scaffold-git"
+cp -R "$drill_scaffold" "$src"
+git -C "$src" init -q -b main && git -C "$src" add -A && git -C "$src" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q -m base
+git init -q --bare -b main "$src.origin.git" && git -C "$src" remote add origin "$src.origin.git" && git -C "$src" push -q origin main
+git -C "$src" switch -q -c pr && echo "# the change under test" >> "$src/scripts/server/restore.sh" \
+  && git -C "$src" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q -am "an unmerged change" && git -C "$src" push -q origin pr
+pr_sha="$(git -C "$src" rev-parse pr)"
+git -C "$src" switch -q main
+repo="$work/scaffdrill"; new_repo "$repo" "$drill_scaffold"
+rm "$repo/scaffold"; git -C "$work" clone -q "$src.origin.git" "$repo/scaffold"
+git -C "$repo" add scaffold 2>/dev/null && git -C "$repo" commit -q -m "the scaffold as a checkout" && git -C "$repo" push -q origin main
+git -C "$repo/scaffold" switch -q --detach
+git -C "$repo/scaffold" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q --allow-empty -m stray
+stray="$(git -C "$repo/scaffold" rev-parse HEAD)"; git -C "$repo/scaffold" switch -q --detach origin/main
+rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "$stray" 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"is on no branch of the scaffold's origin"* ]] && ok "--scaffold refuses a commit the box could not fetch" || bad "--scaffold with a stray commit (rc $rc): $out"
+rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "$pr_sha" 192.0.2.20)" || rc=$?
+[[ "$out" == *"running that commit's restore.sh"* && "$(git -C "$repo/scaffold" rev-parse HEAD)" == "$pr_sha" ]] \
+  && ok "--scaffold checks the commit out and runs its own restore.sh" || bad "--scaffold switch (rc $rc): $out"
+[[ "$out" == *"3/11 Bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
+  && ok "a --scaffold drill runs on to the re-key" || bad "a --scaffold drill runs on (rc $rc): $out"
+grep -q "^scaffold=$pr_sha\$" "$repo/.restore-decrypted" && ok "the marker records the scaffold under test" || bad "the marker records the scaffold: $(cat "$repo/.restore-decrypted")"
+rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "${stray:0:12}" 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"began with --scaffold $pr_sha"* ]] && ok "a re-run cannot switch to another scaffold" || bad "a re-run with another scaffold (rc $rc): $out"
+
+# --- --stop-before-deploy ------------------------------------------------------------
+rc=0; out="$(cd "$work/plain" && SERVER_ROOT="$work/plain" bash "$drill_scaffold/scripts/server/restore.sh" --drill --dry-run --stop-before-deploy 192.0.2.20 2>&1)" || rc=$?
+[[ "$out" == *"Stopped before the first deploy"* && "$out" != *"8/11 First deploy"* ]] \
+  && ok "--stop-before-deploy stops before the first deploy" || bad "--stop-before-deploy (rc $rc): $out"
 
 # --- a signing key outside deploy_allowed_signers is refused before anything runs
 repo="$work/signer"; new_repo "$repo" "$here"

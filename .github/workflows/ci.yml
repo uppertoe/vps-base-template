@@ -58,7 +58,7 @@ jobs:
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
-          python3 -m py_compile scripts/server/inventory-to-ini.py
+          python3 -m py_compile scripts/server/inventory-to-ini.py scripts/server/check-app-declarations.py
           python3 -m py_compile scripts/server/sops-server-key.py
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
 
@@ -119,6 +119,12 @@ jobs:
       # that the coverage check only ever warns.
       - name: Backup coverage check tests
         run: bash docker/tests/test-check-backup-coverage.sh
+
+      # What the app declaration check refuses and what it only warns about,
+      # that a refusal holds back only the image concerned, and that a
+      # declaration it cannot read is refused (stub docker, no network).
+      - name: App declaration check tests
+        run: python3 docker/tests/test_check_app_declarations.py
 
       # Which images the provenance check treats as first-party, from
       # first_party_owners, with a stub docker (no network).
@@ -216,6 +222,7 @@ jobs:
       - name: Run the deploy wrapper checks
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
+            -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
             bash /t/files/test_vps_deploy.sh
       # The post-deploy acceptance probes, against a stub curl: bash and awk

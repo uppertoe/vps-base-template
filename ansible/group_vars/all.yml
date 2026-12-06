@@ -194,6 +194,11 @@ baseline_disabled_kernel_modules:
   - sctp
   - rds
   - tipc
+  # CIS v2.0.0 1.1.1.9 (FireWire), 3.2.1 (ATM) and 3.2.2 (CAN bus): hardware a
+  # KVM guest does not have.
+  - firewire-core
+  - atm
+  - can
 baseline_timesyncd_ntp_servers:
   - 0.ubuntu.pool.ntp.org
   - 1.ubuntu.pool.ntp.org
@@ -208,6 +213,14 @@ baseline_host_sysctls:
   net.ipv4.conf.default.log_martians: "1"
   net.ipv4.conf.all.rp_filter: "1"
   net.ipv4.conf.default.rp_filter: "1"
+  # CIS v2.0.0 1.5.5 and 3.3.2.2: both are already the running values, and the
+  # benchmark asks for them to be set in a file as well. 1.3.1.4: an
+  # unconfined process may not create an unprivileged user namespace. Docker
+  # runs as root and confines its containers with docker-default, so neither
+  # is affected (checked on the make cis-scan VM, 2026-12-06).
+  kernel.dmesg_restrict: "1"
+  net.ipv6.conf.default.forwarding: "0"
+  kernel.apparmor_restrict_unprivileged_unconfined: "1"
   # 10, not the distro's 60. These hosts are small, and their swap is
   # dm-crypt: every page faulted back costs a decrypt on a single vCPU, so an
   # app that sits idle between visitors has its working set evicted and the

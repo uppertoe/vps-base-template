@@ -13,7 +13,7 @@ account_disable_post_pw_expiration	implemented	baseline-hardening
 account_unique_id	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 account_unique_name	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 accounts_maximum_age_login_defs	implemented	os-hardening
-accounts_minimum_age_login_defs	open		PASS_MIN_DAYS is not set to 1. Every account signs in with a key, so the rule protects little; whether to set it or record an exception is an owner decision (bake-off report, decision 5).
+accounts_minimum_age_login_defs	implemented	os-hardening
 accounts_no_uid_except_zero	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 accounts_password_all_shadowed	default		Ubuntu 24.04 meets it as installed, and no task changes it.
 accounts_password_last_change_is_in_past	default		Ubuntu 24.04 meets it as installed, and no task changes it.

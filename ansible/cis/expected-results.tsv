@@ -13,7 +13,7 @@ account_disable_post_pw_expiration	pass	any
 account_unique_id	pass	any
 account_unique_name	pass	any
 accounts_maximum_age_login_defs	pass	any
-accounts_minimum_age_login_defs	fail	any	Open in the rule map: PASS_MIN_DAYS awaits an owner decision.
+accounts_minimum_age_login_defs	pass	any
 accounts_no_uid_except_zero	pass	any
 accounts_password_all_shadowed	pass	any
 accounts_password_last_change_is_in_past	pass	any

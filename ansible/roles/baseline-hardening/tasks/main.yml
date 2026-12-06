@@ -17,12 +17,16 @@
     - cis:package_audit-audispd-plugins_installed
     - cis:package_audit_installed
     - cis:package_pam_pwquality_installed
+    - cisv2:6.1.2.8
   ansible.builtin.apt:
     # acl provides chacl and setfacl, whose use the CIS audit rules record
     # (privileged.rules names them by path). Canonical's server image does not
     # ship it, and auditctl stops loading the ruleset at a rule whose file is
     # missing, so without it nothing after that rule, -e 2 included, loaded.
-    name: "{{ ['acl', 'aide', 'apparmor-utils', 'libpam-pwquality', 'rsyslog', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
+    # rsyslog-gnutls: CIS v2.0.0 6.1.2.8 (Level 2). Nothing forwards through
+    # rsyslog (log export ships the journal), so it is installed but unused;
+    # docs/08 excepts the forwarding items 6.1.2.9 and 6.1.2.10.
+    name: "{{ ['acl', 'aide', 'apparmor-utils', 'libpam-pwquality', 'rsyslog', 'rsyslog-gnutls', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
     state: present
     update_cache: true
 
@@ -424,6 +428,18 @@
     group: "{{ 'crontab' if crontab_group.ansible_facts.getent_group is defined else 'root' }}"
     mode: "0640"
 
+# CIS v2.0.0 2.4.1.7. devsec's os_hardening sets the other cron directories
+# (hourly, daily, weekly, monthly, cron.d) but not this one.
+- name: Restrict /etc/cron.yearly to root
+  tags:
+    - cisv2:2.4.1.7
+  ansible.builtin.file:
+    path: /etc/cron.yearly
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
 - name: Configure sudo logging
   tags:
     - cis:sudo_custom_logfile
@@ -463,7 +479,13 @@
     - Restart rsyslog
   when: baseline_enable_journald_syslog_forwarding | bool
 
+# Storage and Compress: CIS v2.0.0 6.1.1.1.6 and 6.1.1.1.7. Both are what
+# journald does here already (the directory /var/log/journal exists, and
+# compression is the default); the benchmark asks for them to be stated.
 - name: Configure journald retention limits
+  tags:
+    - cisv2:6.1.1.1.6
+    - cisv2:6.1.1.1.7
   ansible.builtin.copy:
     dest: /etc/systemd/journald.conf.d/99-vps-scaffold-retention.conf
     owner: root
@@ -471,6 +493,8 @@
     mode: "0644"
     content: |
       [Journal]
+      Storage=persistent
+      Compress=yes
       SystemMaxUse={{ baseline_journald_system_max_use }}
       SystemKeepFree={{ baseline_journald_system_keep_free }}
       MaxFileSec={{ baseline_journald_max_file_sec }}
@@ -658,6 +682,8 @@
         - cis:audit_rules_file_deletion_events_renameat
         - cis:audit_rules_file_deletion_events_unlink
         - cis:audit_rules_file_deletion_events_unlinkat
+        - cisv2:6.2.3.7
+        - cisv2:6.2.3.22
         - cis:audit_rules_immutable
         - cis:audit_rules_kernel_module_loading_create
         - cis:audit_rules_kernel_module_loading_delete
@@ -1341,6 +1367,35 @@
     - baseline_enable_serial_console | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
+# CIS v2.0.0 1.5.11 and 1.5.12. devsec writes Storage=none to custom.conf in
+# the same directory; this file states both settings under the name the
+# benchmark's examples use. Core dumps are already off for every user
+# (hard core 0) and apport is removed.
+- name: Configure systemd-coredump to keep nothing
+  tags:
+    - cisv2:1.5.11
+    - cisv2:1.5.12
+  block:
+    - name: Create the systemd-coredump drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/coredump.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the systemd-coredump drop-in
+      ansible.builtin.copy:
+        dest: /etc/systemd/coredump.conf.d/60-coredump.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (baseline-hardening). CIS v2.0.0 1.5.11, 1.5.12.
+          [Coredump]
+          ProcessSizeMax=0
+          Storage=none
+
 - name: Ensure modprobe.d directory exists
   ansible.builtin.file:
     path: /etc/modprobe.d
@@ -1362,6 +1417,9 @@
     - cis:kernel_module_tipc_disabled
     - cis:kernel_module_udf_disabled
     - cis:kernel_module_usb-storage_disabled
+    - cisv2:1.1.1.9
+    - cisv2:3.2.1
+    - cisv2:3.2.2
   ansible.builtin.copy:
     dest: "/etc/modprobe.d/{{ item }}.conf"
     owner: root

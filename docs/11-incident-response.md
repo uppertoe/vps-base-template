@@ -100,6 +100,8 @@ compromised machine's own story:
 
 - **Object-Locked S3 log bucket** (log-export role) — journal/auth/audit logs,
   tamper-evident, up to the last export. This is your primary timeline source.
+  Run `scripts/server/verify-log-chain.py --all` against it first (docs/06),
+  so you know the archives are the ones the box exported.
 - **AIDE report** — which files changed, against the last known-good baseline.
 - **The provider snapshot** from §2 — mount read-only on a clean machine if
   deeper forensics is needed.

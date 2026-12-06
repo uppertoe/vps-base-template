@@ -220,8 +220,10 @@ check_declarations() {  # check_declarations STACK_DIR
     exit 1
   fi
   if [[ "$rc" -eq 1 ]]; then
-    echo "vps-deploy: holding back ${held_apps[*]} (services ${held_services[*]}); deploying the rest."
-    /usr/local/bin/vps-notify "Deploy did not update ${held_apps[*]}" \
+    local listed
+    listed="$(printf '%s, ' "${held_apps[@]}")"
+    echo "vps-deploy: holding back ${listed%, } (services ${held_services[*]}); deploying the rest."
+    /usr/local/bin/vps-notify "Deploy did not update ${listed%, }" \
 "vps-deploy is deploying ${new_head:0:7} without updating these apps, because each new image declares more than this server allows:
 
 ${summary}The services that run each held image keep the containers they had before this deploy, and a service that was not running is not started. The rest of the deploy goes ahead.

@@ -59,6 +59,14 @@ once, which interrupts every site for a few seconds, as any change to Caddy
 does. A server repo whose own `Caddyfile` opens with a global block that
 sets `admin` must remove that line, because Caddy accepts only one.
 
+A `caddy` command that talks to the admin API now needs the socket's
+address, because its default is `localhost:2019`. For local development
+that means `docker compose exec caddy caddy trust --address
+unix//run/caddy-admin/admin.sock`. The scaffold's docs and examples say so;
+a server repo's own README, CLAUDE.md or `docker-compose.override.yml.example`
+that gives the bare command should be updated the same way (RCH and Journal
+Watch have one each).
+
 ## 2026-12-06 — restore.sh can drill an unmerged scaffold and stop before the first deploy
 
 Auto-apply: yes

@@ -11,7 +11,7 @@
 #   cp docker-compose.override.yml.example docker-compose.override.yml
 #   cp Caddyfile.local.example Caddyfile.local
 #   docker compose up -d caddy
-#   docker compose exec caddy caddy trust
+#   docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock
 #   # Enter your macOS password when prompted — adds local CA to keychain
 
 services:

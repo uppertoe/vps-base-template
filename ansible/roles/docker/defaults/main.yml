@@ -77,3 +77,8 @@ docker_daemon_config:
   # chain (docker-bench 2.13 / ISM centralised logging). `docker logs` and
   # `docker compose logs` still work with this driver.
   log-driver: journald
+
+# Docker's apt signing key, as Docker publishes it
+# (https://docs.docker.com/engine/install/ubuntu/). The play refuses a key in
+# /etc/apt/keyrings/docker.asc with any other fingerprint.
+docker_apt_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88

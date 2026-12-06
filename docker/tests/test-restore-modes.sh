@@ -137,7 +137,7 @@ repo="$work/drill"; new_repo "$repo" "$drill_scaffold"
 main_before="$(git -C "$repo" rev-parse main)"
 rc=0; out="$(restore "$repo" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
 branch="drill/$(date -u +%F)"
-[[ "$out" == *"3/11 Bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
+[[ "$out" == *"3/11 Verify the image, then bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
   && ok "a drill runs to the re-key, which needs the box" || bad "a drill runs to the re-key (rc $rc): $out"
 [[ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" == "$branch" ]] && ok "a drill works on $branch" || bad "a drill works on $branch (on $(git -C "$repo" rev-parse --abbrev-ref HEAD))"
 [[ "$(git -C "$repo" rev-parse main)" == "$main_before" && "$(git -C "$repo.origin.git" rev-parse main)" == "$main_before" ]] \
@@ -184,7 +184,7 @@ rc=0; out="$(restore "$repo2" "$drill_scaffold" --drill 192.0.2.20)" || rc=$?
 # --- a real rebuild, up to the re-key ------------------------------------------
 repo="$work/real"; new_repo "$repo" "$here"
 rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
-[[ "$out" == *"3/11 Bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
+[[ "$out" == *"3/11 Verify the image, then bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
   && ok "a real rebuild runs to the re-key" || bad "a real rebuild runs to the re-key (rc $rc): $out"
 [[ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" == main && -z "$(git -C "$repo" branch --list 'drill/*')" ]] \
   && ok "a real rebuild stays on main" || bad "a real rebuild stays on main"
@@ -201,7 +201,7 @@ rc=0; out="$(restore "$repo" "$here" --drill 192.0.2.20)" || rc=$?
 repo="$work/checkout"; new_repo "$repo" "$here"
 sed -i.bak 's/deploy_release_tree: true/deploy_release_tree: false/' "$repo/ansible/inventory.yml" && rm -f "$repo/ansible/inventory.yml.bak"
 rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
-[[ $rc -ne 0 && "$out" == *"does not set deploy_release_tree=true"* && "$out" != *"3/11 Bootstrap"* ]] \
+[[ $rc -ne 0 && "$out" == *"does not set deploy_release_tree=true"* && "$out" != *"3/11 Verify the image, then bootstrap"* ]] \
   && ok "a rebuild refuses an inventory that is not on the release tree" || bad "a rebuild refuses a checkout inventory (rc $rc): $out"
 
 # --- a private image with no registry login stops the run at preflight --------
@@ -249,7 +249,7 @@ rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "$stray" 192.0.
 rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "$pr_sha" 192.0.2.20)" || rc=$?
 [[ "$out" == *"running that commit's restore.sh"* && "$(git -C "$repo/scaffold" rev-parse HEAD)" == "$pr_sha" ]] \
   && ok "--scaffold checks the commit out and runs its own restore.sh" || bad "--scaffold switch (rc $rc): $out"
-[[ "$out" == *"3/11 Bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
+[[ "$out" == *"3/11 Verify the image, then bootstrap"* && "$out" == *"could not read the server's age key"* ]] \
   && ok "a --scaffold drill runs on to the re-key" || bad "a --scaffold drill runs on (rc $rc): $out"
 grep -q "^scaffold=$pr_sha\$" "$repo/.restore-decrypted" && ok "the marker records the scaffold under test" || bad "the marker records the scaffold: $(cat "$repo/.restore-decrypted")"
 rc=0; out="$(restore "$repo" "$repo/scaffold" --drill --scaffold "${stray:0:12}" 192.0.2.20)" || rc=$?

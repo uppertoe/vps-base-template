@@ -43,6 +43,13 @@
       tags: [docker]
     - role: vuln-scan
       tags: [docker, vuln-scan]
+    # trim before baseline-hardening, which renders the audit rules for the
+    # files that exist and takes the first AIDE baseline: both must see the
+    # trimmed system. The roles after it install a few packages of their own;
+    # on a first run, apt brings back any dependency of theirs that the trim
+    # took, and from then on those packages are installed and protected.
+    - role: trim
+      tags: [trim]
     - role: baseline-hardening
       tags: [hardening, baseline]
     - role: firewall

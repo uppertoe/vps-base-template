@@ -62,6 +62,12 @@
       - name: ssh-audit
         rows: "4"
         cmd: "(command -v ssh-audit >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ssh-audit >/dev/null 2>&1 || true); ssh-audit --no-colors 127.0.0.1 2>&1 || true"
+      - name: trim-report
+        rows: "1"
+        cmd: "cat /var/lib/vps-notify/trim/report.txt 2>/dev/null || echo 'no trim report yet (the trim role writes it on the next site play)'"
+      - name: image-verification
+        rows: "1"
+        cmd: "cat /var/lib/vps-image-verify/report.txt 2>/dev/null || echo 'no image verification on record: this server was built before the step existed, or not with provision.sh or restore.sh'"
       - name: docker-daemon
         rows: "2"
         cmd: "docker version --format 'engine {{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null; docker info --format '{{ '{{' }}json .SecurityOptions{{ '}}' }}' 2>/dev/null"

@@ -39,7 +39,8 @@
 #
 # Usage:
 #   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE]
-#                      [--scaffold COMMIT] [--stop-before-deploy] <new-ip>
+#                      [--scaffold COMMIT] [--stop-before-deploy]
+#                      [--image-findings-reviewed] <new-ip>
 #     --dry-run        print what would run; mutate nothing. Works on a fresh
 #                      clone: the preview reads ansible/inventory.yml without
 #                      decrypting anything
@@ -47,6 +48,9 @@
 #     --root-key FILE  bootstrap as root with this private key instead of
 #                      asking for the root password (a provider that gives a
 #                      root key)
+#     --image-findings-reviewed
+#                      carry on after reading the image verification report's
+#                      findings (stage 3 stops on them)
 #     --from-sops      accepted for older instructions; SOPS is the only source
 #     --scaffold COMMIT  (--drill only) drill this scaffold commit instead of
 #                      the one main pins, such as an unmerged pull request's.
@@ -70,7 +74,7 @@ cd "${SERVER_ROOT:-$SCRIPT_DIR/../../..}"
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'; }
 
 ORIG_ARGS=("$@")
-DRY_RUN=0 FORCE_DATA=0 STOP_BEFORE_DEPLOY=0
+DRY_RUN=0 FORCE_DATA=0 STOP_BEFORE_DEPLOY=0 IMAGE_REVIEWED=false
 NEW_IP="" ROOT_KEY="" MODE="" SCAFFOLD_COMMIT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -80,6 +84,7 @@ while [[ $# -gt 0 ]]; do
       MODE="${1#--}" ;;
     --dry-run) DRY_RUN=1 ;;
     --force-data) FORCE_DATA=1 ;;
+    --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --stop-before-deploy) STOP_BEFORE_DEPLOY=1 ;;
     --scaffold) [[ $# -ge 2 ]] || die "--scaffold needs a scaffold commit"; SCAFFOLD_COMMIT="$2"; shift ;;
     --from-sops) ;;
@@ -313,7 +318,15 @@ ok "host $HOST_ALIAS -> $NEW_IP (ssh as $SSH_TARGET${SSH_IDENTITY:+ with $SSH_ID
 # does not exist, each attempt is a failed sign-in, and fail2ban, which
 # bootstrap installs, counts the ones from the 10 minutes before it started
 # (drill 2: a dry run and a real run made six, and the laptop was banned).
-stage "3/11 Bootstrap the fresh box"
+# The fresh box's image is verified first (image-verify.yml, full mode), in
+# the same ansible-playbook call as bootstrap, so the root password is asked
+# for once; provision.sh stage 1 says what it does. A finding stops the run
+# before bootstrap until --image-findings-reviewed. The playbooks come first:
+# ansible-playbook takes its positional arguments together, before the
+# options.
+IMAGE_VERIFY_ARGS=(scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e image_verify_mode=full
+  -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" -e ansible_user=root)
+stage "3/11 Verify the image, then bootstrap the fresh box"
 BOOTSTRAPPED=0
 grep -qxF "bootstrapped=$NEW_IP" "$MARKER" 2>/dev/null && BOOTSTRAPPED=1
 if ((BOOTSTRAPPED)); then
@@ -332,7 +345,7 @@ elif [[ -n "$ROOT_KEY" ]]; then
   fi
   if [[ "$DRY_RUN" == "1" ]]; then
     what="$deploy_pub"; [[ -n "$what" ]] || what="deploy_user_public_key from the inventory"
-    info "[dry-run] would run bootstrap.yml as root with $ROOT_KEY against $NEW_IP, installing $what for deploy"
+    info "[dry-run] would run image-verify.yml (full) and bootstrap.yml as root with $ROOT_KEY against $NEW_IP, installing $what for deploy"
   else
     extra="$(umask 077 && mktemp)"
     python3 -I -c '
@@ -341,14 +354,14 @@ v = {"ansible_ssh_private_key_file": sys.argv[1]}
 if sys.argv[2]:
     v["deploy_user_public_key"] = open(sys.argv[2]).read().strip()
 json.dump(v, open(sys.argv[3], "w"))' "$ROOT_KEY" "$deploy_pub" "$extra"
-    rc=0; ans scaffold/ansible/bootstrap.yml -e "@$extra" || rc=$?
+    rc=0; ans "${IMAGE_VERIFY_ARGS[@]}" -e "@$extra" || rc=$?
     rm -f "$extra"
-    ((rc == 0)) || die "bootstrap.yml failed (exit $rc)"
+    ((rc == 0)) || die "image verification or bootstrap.yml failed (exit $rc); a finding in the image report stops here until --image-findings-reviewed"
   fi
 elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would run bootstrap.yml --ask-pass against $NEW_IP"
+  info "[dry-run] would run image-verify.yml (full) and bootstrap.yml --ask-pass against $NEW_IP"
 else
-  ans scaffold/ansible/bootstrap.yml --ask-pass
+  ans "${IMAGE_VERIFY_ARGS[@]}" --ask-pass
 fi
 if ((BOOTSTRAPPED == 0)) && [[ "$DRY_RUN" != "1" ]]; then
   printf 'bootstrapped=%s\n' "$NEW_IP" >> "$MARKER"
@@ -417,11 +430,12 @@ fi
 # --- 6/11 site hardening -------------------------------------------------------
 stage "6/11 Site hardening (full first-run, release tree)"
 if [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
-  info "[dry-run] would run site-first-run.yml"
+  info "[dry-run] would run site-first-run.yml -e trim_apply=true"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
   skip "AIDE DB present — hardening already applied"
 else
-  ans scaffold/ansible/site-first-run.yml
+  # A rebuilt server is trimmed directly, as a new one is (the trim role).
+  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
 fi
 
 # --- 7/11 backups (restic) -------------------------------------------------------

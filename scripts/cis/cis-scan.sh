@@ -7,12 +7,16 @@
 # ansible/cis/expected-results-v2.tsv).
 # `make cis-scan` runs it. docs/06, "Checking a hardening change", says when.
 #
-#   scripts/cis/cis-scan.sh [--keep] [--update-expected] [--no-v2]
+#   scripts/cis/cis-scan.sh [--keep] [--update-expected] [--no-v2] [--trim-apply]
+#                           [--image-verify]
 #
 #   --keep             leave the VM running afterwards (it is deleted otherwise)
 #   --update-expected  rewrite ansible/cis/expected-results.tsv (and -v2.tsv)
 #                      from this scan for this architecture, keeping the notes
 #   --no-v2            skip the CIS v2.0.0 scorer
+#   --trim-apply       build with trim_apply: true, as provision.sh does
+#   --image-verify     run image-verify.yml in full mode on the stock image
+#                      before bootstrap, as provision.sh does on a new server
 #
 # Needs Lima (limactl) and python3. The VM has one vCPU and 2 GiB, like the
 # smallest server, and nothing from this machine is mounted into it: the
@@ -24,13 +28,15 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-KEEP=0 UPDATE=0 V2=1
+KEEP=0 UPDATE=0 V2=1 TRIM_APPLY=false IMAGE_VERIFY=0
 for a in "$@"; do
   case $a in
     --keep) KEEP=1 ;;
     --update-expected) UPDATE=1 ;;
     --no-v2) V2=0 ;;
-    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --trim-apply) TRIM_APPLY=true ;;
+    --image-verify) IMAGE_VERIFY=1 ;;
+    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cis-scan: unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -84,6 +90,7 @@ deploy_restricted_unsigned_ok: true
 notify_deadman_accept_none: true
 notify_alerts_accept_none: true
 log_export_accept_none: true
+trim_apply: $TRIM_APPLY
 EOF
 limactl copy "$WORK/scaffold.tgz" "$WORK/vars.yml" "$VM:/tmp/" >/dev/null
 guest bash -c 'set -e; rm -rf /root/vps-base-template; mkdir -m 0700 /root/vps-base-template
@@ -93,8 +100,23 @@ guest bash -c 'set -e; rm -rf /root/vps-base-template; mkdir -m 0700 /root/vps-b
 # Bring the image up to date first, as a provider's image would be, and boot
 # the new kernel. Lima's arm64 image keeps zram in linux-modules-extra, which
 # it does not install; every kernel on the VM gets its extra modules, before
-# each reboot, because the play's own upgrade can bring a newer kernel.
-step upgrade guest bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get full-upgrade -y -qq'
+# each reboot, because the play's own upgrade can bring a newer kernel. With
+# --image-verify, the verification does the upgrade, from the stock image,
+# as it does on a new server; Lima's own user and guest agent are findings
+# by design, and the report is kept with the results.
+if [[ $IMAGE_VERIFY == 1 ]]; then
+  step toolchain guest bash /root/vps-base-template/scripts/cis/vm-apply.sh toolchain
+  step image-verify guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play image-verify \
+    -e image_verify_mode=full -e '{"image_verify_expected_users": ["lima"]}' -e image_verify_findings_reviewed=true
+  # The server now has new host keys. Lima pins the first key it saw and
+  # refuses a changed one, so its pin is cleared and it learns the new key on
+  # the restart below; on a real server the play pins the new key itself.
+  rm -f "$HOME/.lima/$VM/ssh.known_hosts"
+  step reboot-identity limactl restart "$VM"
+  guest cat /var/lib/vps-image-verify/report.txt >"$OUT/image-verify-report.txt"
+else
+  step upgrade guest bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get full-upgrade -y -qq'
+fi
 modules() {
   [[ $ARCH == aarch64 ]] || return 0
   # shellcheck disable=SC2016  # expands in the guest
@@ -103,7 +125,7 @@ modules() {
 }
 step reboot-1 limactl restart "$VM"
 modules 1
-step toolchain guest bash /root/vps-base-template/scripts/cis/vm-apply.sh toolchain
+[[ $IMAGE_VERIFY == 1 ]] || step toolchain guest bash /root/vps-base-template/scripts/cis/vm-apply.sh toolchain
 step bootstrap guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play bootstrap
 # On a fresh 24.04 image the SSH socket switch can find that systemd has
 # dropped the socket-started sshd; the play then stops and asks for a reboot

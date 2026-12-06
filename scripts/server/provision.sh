@@ -3,7 +3,7 @@
 # provision.sh — one-shot, idempotent, re-runnable full provision of a VPS.
 #
 # Chains the (already idempotent) scaffold plays + setup scripts into a single
-# converging run: preflight -> bootstrap -> AWS -> server key into SOPS ->
+# converging run: preflight -> image verification + bootstrap -> AWS -> server key into SOPS ->
 # deploy key -> hardening -> backups -> first deploy -> alerting -> recovery
 # set -> strict verify. Re-running skips completed stages by inspecting real
 # box/inventory/repo state. For a server that keeps its secrets in SOPS
@@ -37,6 +37,8 @@
 #     --aws-profile NAME        --aws-region NAME        (for the AWS steps)
 #     --skip-dns-check          do not require DNS to point at the box yet (a
 #                               migration whose DNS still points at the old one)
+#     --image-findings-reviewed carry on after reading the image verification
+#                               report's findings (stage 1 stops on them)
 #   HOST_ALIAS defaults to the first host in ansible/hosts.
 set -euo pipefail
 
@@ -53,6 +55,7 @@ FORCE_ASK_PASS=0
 AWS_BACKUP_BUCKET="" AWS_BACKUP_USER="" AWS_LOGS_BUCKET="" AWS_LOGS_USER=""
 AWS_PROFILE="" AWS_REGION=""
 SKIP_DNS=0
+IMAGE_REVIEWED=false
 HOST_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -67,6 +70,7 @@ while [[ $# -gt 0 ]]; do
     --aws-profile) AWS_PROFILE="$2"; shift ;;
     --aws-region) AWS_REGION="$2"; shift ;;
     --skip-dns-check) SKIP_DNS=1 ;;
+    --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --skip-bundle|--force-bundle) die "$1 is retired: provision.sh keeps the recovery set in SOPS (secrets/recovery.sops); there is no bundle." ;;
     --*) die "unknown option: $1 (see --help)" ;;
     *) HOST_ARG="$1" ;;
@@ -133,10 +137,16 @@ fi
 gates_report
 ok "host: $HOST_ALIAS ($BOX_IP)"
 
-# --- 1/11 bootstrap --------------------------------------------------------
-stage "1/11 Bootstrap (users, deploy helper, server age key)"
+# --- 1/11 image verification, then bootstrap ---------------------------------
+# A new server's image is verified before anything is built on it
+# (image-verify.yml, full mode): official sources and keys only, every
+# package reinstalled from the archive and checked, then new SSH host keys and
+# machine-id, which the play pins in known_hosts. The two plays run in one
+# ansible-playbook call, so a root password is asked for once. A finding stops
+# the run before bootstrap until --image-findings-reviewed.
+stage "1/11 Verify the image, then bootstrap (users, deploy helper, server age key)"
 if deploy_reachable; then
-  skip "$(connect_user) reachable with sudo — bootstrap already done"
+  skip "$(connect_user) reachable with sudo — the image was verified and bootstrap done on the first run"
 else
   askpass=()
   if [[ "$FORCE_ASK_PASS" == "1" ]]; then
@@ -151,7 +161,8 @@ else
       info "root key login unavailable — will prompt for the root password"
     fi
   fi
-  ans scaffold/ansible/bootstrap.yml ${askpass[@]+"${askpass[@]}"}
+  ans scaffold/ansible/image-verify.yml scaffold/ansible/bootstrap.yml -e ansible_user=root \
+    -e image_verify_mode=full -e "image_verify_findings_reviewed=$IMAGE_REVIEWED" ${askpass[@]+"${askpass[@]}"}
   deploy_reachable_reset
 fi
 
@@ -236,13 +247,15 @@ fi
 # --- 6/11 site hardening (release tree) -----------------------------------
 stage "6/11 Site hardening"
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would run site-first-run.yml (box not yet bootstrapped)"
+  info "[dry-run] would run site-first-run.yml -e trim_apply=true (box not yet bootstrapped)"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
   info "AIDE DB present — applying site-quick.yml"
-  ans scaffold/ansible/site-quick.yml
+  ans scaffold/ansible/site-quick.yml -e trim_apply=true
 else
-  info "first run — applying site-first-run.yml (safe apt upgrade + AIDE init)"
-  ans scaffold/ansible/site-first-run.yml
+  # A new server is trimmed directly (the trim role); later plays follow the
+  # inventory's trim_apply, which defaults to a report only.
+  info "first run — applying site-first-run.yml (safe apt upgrade, the trim, AIDE init)"
+  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
 fi
 
 # --- 7/11 backups ----------------------------------------------------------

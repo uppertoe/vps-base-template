@@ -38,8 +38,10 @@ its data at rest.
 ## Bringing a machine up
 
 The scaffold's provisioning script takes a fresh rented machine to a
-serving, hardened server in one command that can be re-run safely. It runs
-the bootstrap play as root once to create the deploy and admin accounts,
+serving, hardened server in one command that can be re-run safely. It first
+verifies the provider's image against Ubuntu's archive, reinstalling every
+package and giving the server new SSH host keys, then runs the bootstrap
+play as root once to create the deploy and admin accounts,
 sets up the backup and log buckets, encrypts the repository's secrets to the
 new server's key, has a person register the server's read-only deploy key,
 then runs the full hardening play, installs the backup configuration,

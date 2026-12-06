@@ -41,6 +41,73 @@ CI refuses an entry without the line, and a pull request that changes the host
 layer (`ansible/`) without adding an entry.
 
 ---
+## 2026-12-07 — The docker role refuses a Docker apt key that is not Docker's
+
+Auto-apply: no — run the site play; the docker role is on the needs-person list, and the play now stops if the Docker apt key on the server is not Docker's published key
+
+The docker role fetched Docker's apt signing key over HTTPS and trusted it
+without checking it. It now reads the key's fingerprint and refuses any key
+other than Docker's published one
+(`9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88`,
+`docker_apt_key_fingerprint`). The key already on a server is checked; nothing
+is downloaded again.
+
+**Operator actions.** Run the site play. If it stops at "Refuse a Docker apt
+key that is not Docker's", treat the server's key as suspect: remove
+`/etc/apt/keyrings/docker.asc`, run the play again, and if the fingerprint
+still differs, check Docker's installation page before changing
+`docker_apt_key_fingerprint`.
+
+## 2026-12-07 — New servers are verified against Ubuntu's archive before bootstrap
+
+Auto-apply: yes
+
+`provision.sh` and `restore.sh` now verify a new server's image before
+bootstrap, in the same `ansible-playbook` call, so a root password is still
+asked for once (`ansible/image-verify.yml`, full mode). The play keeps only
+Ubuntu's official APT sources and keys, upgrades and reinstalls every package
+from the archive, checks every package file with `dpkg --verify` and
+`debsums -c`, and lists packages beyond Canonical's minimal image, unknown
+accounts, keys, services and files. It then gives the server new SSH host keys
+and a new machine-id, which every copy of a provider's image otherwise shares,
+and pins the new host keys in the laptop's `known_hosts`. A finding stops the
+run before bootstrap until `--image-findings-reviewed`. The record stays on
+the server in `/var/lib/vps-image-verify`, and the evidence bundle carries it
+(docs/03, Step 4; docs/08, "Image verification").
+
+**Operator actions.** None on a running server, which is never reinstalled
+or given new host keys by the scaffold. To check one by hand, run
+`ansible-playbook -i ansible/hosts scaffold/ansible/image-verify.yml`, which
+is read-only and leaves nothing on the server; the report is written to
+`reports/image-verify-<host>-<date>/`.
+
+## 2026-12-07 — The trim: a weekly list of the packages a server does not need
+
+Auto-apply: yes
+
+A new role, `trim`, lists every installed package that is absent from
+Canonical's signed Ubuntu 24.04 minimal cloud image manifest and that no part
+of the scaffold needs, together with snapd, the LXD helpers, pollinate and
+apport. It keeps the scaffold's own packages and everything they depend on,
+required, important and boot packages, `needrestart`, the Ubuntu Pro client
+and a small debugging toolbox. The basis is CIS Ubuntu 24.04 section 2 and
+NIST SP 800-53 CM-7 (docs/08, "Least functionality: the trim").
+
+On a running server the role only reports: it writes the list to
+`/var/lib/vps-notify/trim/report.txt` each week, and Monday's digest and the
+evidence bundle carry it. Nothing is removed until the inventory sets
+`trim_apply: true` for that server. `provision.sh` and `restore.sh` apply the
+trim to a new server directly.
+
+**Operator actions.** None beyond the site play. The trim's manifests are on
+`ansible/host-apply-needs-person.tsv`, so a server waits for a person before
+it applies this change, and before any later change to the manifests; run
+the site play (it only reports). After that play, read each server's list
+with `sudo cat /var/lib/vps-notify/trim/report.txt` (docs/08 says what to look
+for). To trim a server, set `trim_apply: true` for it in the inventory and run
+the site play; an inventory change always waits for a person, so the nightly
+apply never makes this change by itself.
+
 ## 2026-12-07 — The platform mounts the gateway's key set into apps that verify signed identity
 
 Auto-apply: yes

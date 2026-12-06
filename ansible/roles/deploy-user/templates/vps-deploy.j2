@@ -744,6 +744,18 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
     hold_note=""
     /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
     cd /opt/deploy
+    # The previous release's hooks run before its containers come back, as
+    # they do under --rollback. A hook that brings state into line with the
+    # rendered settings (a database password, scaffold/docker/pg-password-sync.sh,
+    # docs/17) then puts that state back with them. The two releases' hooks
+    # are identical (rollback_risk), and hooks are idempotent. A failed hook
+    # does not stop the rollback; the alert names it.
+    for hook in ./apps/*/deploy.sh; do
+      if [[ -x "$hook" ]]; then
+        echo "Running app deploy hook for the rollback: ${hook#./}"
+        "$hook" 9>&- || hold_note="${hold_note} The deploy hook ${hook#./} failed while rolling back; the deploy log has its output."
+      fi
+    done
     if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
       record_deployed "$rollback_head"
       rolled_back=1

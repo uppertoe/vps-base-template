@@ -31,6 +31,7 @@ exact    scripts/provision.sh
 exact    scripts/setup.sh
 exact    scripts/restore.sh
 exact    scripts/set-app-secret.sh
+exact    scripts/rotate.sh
 exact    scripts/check-inventory.sh
 exact    scripts/site-play.sh
 exact    scripts/aws-backup-setup.py

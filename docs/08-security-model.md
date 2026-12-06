@@ -516,6 +516,8 @@ an existing server, `image-verify.yml` without `image_verify_mode=full` runs
 the same checks read-only and leaves nothing behind. On a built server the
 scaffold's own units, scripts under `/usr/local` and sudoers files are
 recorded as NOTE lines rather than flagged, because AIDE already watches them.
+The docker role refuses a Docker apt key whose fingerprint is not Docker's
+published one (`docker_apt_key_fingerprint`), and verify mode checks the same.
 
 ## Unattended updates (change-management position)
 

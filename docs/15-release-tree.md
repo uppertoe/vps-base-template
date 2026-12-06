@@ -162,10 +162,10 @@ names the release that `/opt/deploy` now points at, and asks for
   is renamed to `/opt/deploy-legacy` at the first switch and removed by hand
   once the server has deployed cleanly from releases. Until then it still
   holds the old plaintext `.env` files.
-- Root's Docker configuration holds only the registry logins taken from the
-  deploy account's `~/.docker/config.json`, never the rest of that file
-  (credential helpers, proxies and plugin directories would otherwise choose
-  what root's `docker` runs).
+- Root's Docker configuration holds only the registry logins in the repo's
+  `secrets/registry/`, which the renderer writes at every deploy, and nothing
+  else (a credential helper, proxy or plugin directory would otherwise choose
+  what root's `docker` runs). See docs/13, "Registry logins".
 - `sudo vps-git <args>` reads the root mirror (`git --git-dir
   /var/lib/vps-deploy/repo.git`), so `sudo vps-git log --oneline -5` still
   works; the helper is root-owned, mode `0750`, so it needs `sudo`.

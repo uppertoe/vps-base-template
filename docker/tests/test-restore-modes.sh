@@ -197,6 +197,25 @@ rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
 [[ $rc -ne 0 && "$out" == *"does not set deploy_release_tree=true"* && "$out" != *"3/11 Bootstrap"* ]] \
   && ok "a rebuild refuses an inventory that is not on the release tree" || bad "a rebuild refuses a checkout inventory (rc $rc): $out"
 
+# --- a private image with no registry login stops the run at preflight --------
+# The check itself is tested in scripts/tests/test_check_registry_access.py;
+# here a stand-in reports one private image without a login.
+reg_scaffold="$work/scaffold-registry"
+cp -R "$drill_scaffold" "$reg_scaffold"
+cat > "$reg_scaffold/scripts/server/check-registry-access.py" <<'EOF'
+import sys
+print("FAIL\tghcr.io/test-org/app:1\tcannot be read without a login; args=" + " ".join(sys.argv[1:]))
+sys.exit(1)
+EOF
+repo="$work/registry"; new_repo "$repo" "$reg_scaffold"
+rc=0; out="$(restore "$repo" "$reg_scaffold" --drill 192.0.2.20)" || rc=$?
+[[ $rc -ne 0 && "$out" == *"registry: ghcr.io/test-org/app:1 cannot be read without a login"* && "$out" != *"1/11 Recover"* ]] \
+  && ok "a private image without a login stops a drill at preflight" || bad "a private image without a login (rc $rc): $out"
+[[ "$out" != *"--no-decrypt"* ]] && ok "a real run tries the login" || bad "a real run tries the login"
+rc=0; out="$(restore "$repo" "$reg_scaffold" --drill --dry-run 192.0.2.20)" || rc=$?
+[[ "$out" == *"args=--no-decrypt ."* && "$out" == *"11/11 Verify"* ]] \
+  && ok "a dry run reports the missing login without decrypting and carries on" || bad "a dry run and the registry check (rc $rc): $out"
+
 # --- a signing key outside deploy_allowed_signers is refused before anything runs
 repo="$work/signer"; new_repo "$repo" "$here"
 ssh-keygen -q -t ed25519 -N "" -C other -f "$work/other" >/dev/null

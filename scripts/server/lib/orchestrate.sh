@@ -292,6 +292,29 @@ check_signer_allowed() {
     || gate_fail "this laptop signs with a key that is not in deploy_allowed_signers in $inv, so the box would refuse the re-key commit at its first deploy. Sign with an allowed key, or add this one to deploy_allowed_signers on main first."
 }
 
+# check_registry_access [--no-decrypt] — every image the compose stack names
+# can be pulled: a public one anonymously, a private one with the login in
+# secrets/registry/<host>.env.sops (docs/13, "Registry logins"). A missing or
+# failing login is a gate, so the run stops before bootstrap rather than at
+# the first deploy. --no-decrypt (a dry run) checks only that the login file
+# exists. Reads manifests only; prints no token.
+check_registry_access() {
+  local out rc=0 kind image why n=0
+  out="$(python3 -I "$(dirname "${BASH_SOURCE[0]}")/../check-registry-access.py" "$@" . 2>&1)" || rc=$?
+  if ((rc == 2)); then
+    gate_fail "could not list the images in docker-compose.yml: ${out##*$'\t'}"
+    return 0
+  fi
+  while IFS=$'\t' read -r kind image why; do
+    case "$kind" in
+      OK) n=$((n + 1)) ;;
+      WARN) warn "registry: $image $why" ;;
+      FAIL) gate_fail "registry: $image $why" ;;
+    esac
+  done <<< "$out"
+  ((rc != 0)) || ok "registry: the server can pull every image the stack names ($n checked)"
+}
+
 # --- SOPS ------------------------------------------------------------------
 owner_age_key_file() {
   local f

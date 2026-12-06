@@ -159,6 +159,9 @@ if [[ "$MODE" == drill ]]; then
 fi
 ensure_galaxy
 git remote get-url origin >/dev/null 2>&1 || gate_fail "this repo has no git 'origin' remote; the re-key commit is pushed to it"
+# A private image needs a login in secrets/registry/, or the first deploy
+# (stage 8) fails long after bootstrap and the site play (drill 2, 2026-12-06).
+if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 check_signing
 check_signer_allowed ansible/inventory.yml
 gates_report

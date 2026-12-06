@@ -119,6 +119,8 @@ check_sops_ready
 check_root_settings
 check_data_class
 validate_gates
+# A private image needs a login in secrets/registry/ before the first deploy.
+if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_registry_access; fi
 if [[ "$SKIP_DNS" == "1" ]]; then
   warn "--skip-dns-check: DNS is not checked; Caddy cannot obtain certificates until every site host points at $BOX_IP"
 elif [[ -n "$DOMAIN_VALUE" ]]; then

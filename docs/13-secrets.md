@@ -92,7 +92,9 @@ check and before `docker compose pull`:
    `secrets/backup/config.env.sops`, the renderer also installs the rendered
    backup set into `/etc/restic` (root-only, `--restic-dir`) and removes a
    service file there that the repo no longer names, so the reviewed commit
-   is the only source of the restic configuration.
+   is the only source of the restic configuration. The registry logins
+   under `secrets/registry/` become root's Docker configuration in the same
+   step ("Registry logins" below).
 4. If any file fails to decrypt or validate, nothing is written and the deploy
    stops before touching any container. A failed decrypt cannot take an app
    down. A file whose content has not changed is left untouched, so its ctime
@@ -185,6 +187,82 @@ sops --encrypt --filename-override "secrets/$f.sops" \
 The result is a small JSON document whose one `data` value is the encrypted
 file; `sops secrets/$f.sops` on the laptop opens it for editing as usual. The
 CI check accepts exactly that document, with age as its only key source.
+
+## Registry logins
+
+A server pulls its private images (most of ours are on `ghcr.io`) with a
+login that lives in the repo like any other secret, one file per registry:
+
+```text
+secrets/registry/ghcr.io.env.sops    USERNAME=<account>  TOKEN=<read-only token>
+```
+
+The renderer never writes this file into the deploy tree. At every deploy it
+writes the logins into root's Docker configuration,
+`/root/.docker/config.json` (mode `0600` in a `0700` directory), as Docker's
+`auths` and nothing else, before the images are pulled. The repo is the only
+source of root's logins: when the repo holds at least one login, the file
+holds exactly the repo's logins, and when the repo holds none, a file the
+renderer wrote earlier is removed. A live server and a rebuilt one are
+therefore configured the same way, and a rebuild can pull its images with
+nothing but the recovery set. Before 2026-12-06 the site play copied root's
+logins from the deploy account's `~/.docker/config.json`; that copy has gone.
+
+`provision.sh` and `restore.sh` check at preflight that every image the stack
+names can be pulled: a public image anonymously, and a private one with the
+login in the repo, which they decrypt on the laptop and try against the
+registry. A missing login, or one that cannot read an image, stops the run
+before anything touches the box, and the message names the command to run.
+
+**Making the token.** GitHub's container registry accepts only a classic
+personal access token, not a fine-grained one. Sign in as the account that
+will pull (a machine account with read access to the packages is better than
+your own), open Settings, Developer settings, Personal access tokens, Tokens
+(classic), and generate a token with the `read:packages` scope and nothing
+else. Give it an expiry you will notice, such as a year, and note the date in
+the password manager. Copy the token, and leave the page open until the next
+step is done.
+
+**Putting it in every server repo.** One command, run once on the laptop,
+sets the token in every repo in the fleet list:
+
+```bash
+printf '%s' <account> | bash scripts/fleet-set-secret.sh --registry ghcr.io USERNAME
+pbpaste | bash scripts/fleet-set-secret.sh --deploy --registry ghcr.io TOKEN
+```
+
+`fleet-set-secret.sh` reads the value once, from the pipe or from a hidden
+prompt with `--prompt`, and keeps it in memory: it is never shown, never on a
+command line and never in a temporary file. For each repo it works in a
+temporary worktree of `origin/main`, so your own checkout is never touched,
+writes the value encrypted to that repo's recipients, makes a signed commit
+marked `[skip ci]` and pushes it to `main`. A repo that already holds the
+value is left alone, so a second run does nothing. `--deploy` starts each
+server's deploy once its commit is on `main`; without it, a server picks the
+token up at its next deploy. The command prints one line per repo (set,
+unchanged or failed, with the reason) and exits non-zero if any repo failed,
+and a failure in one repo does not stop the others. It works for any setting
+`set-app-secret.sh` takes, not only the registry login.
+
+The fleet list is `~/.config/backbar/fleet`, one server per line: the local
+path of its repo, the SSH alias that deploys it, and `home` for a server that
+deploys with `~/deploy` rather than `auto-deploy.service`:
+
+```text
+~/Documents/developer/rch-server-image   prod-rch-vps-admin
+~/Documents/developer/mch-server-image   prod-mch-vps-admin
+~/Documents/developer/markbot-server     markbot-vps   home
+```
+
+A repo whose scaffold does not yet render `secrets/registry/` is refused,
+because its server would refuse the file and stop deploying; bump that
+repo's scaffold first. Once a server has deployed with the login, delete the
+deploy account's old copy: `sudo rm /home/deploy/.docker/config.json`, as
+admin.
+
+**Renewing it** is the same `TOKEN` command with the new token. The weekly
+image-age check alerts when no first-party image can be read, which is
+usually the first sign that the token has expired.
 
 ## Guards
 

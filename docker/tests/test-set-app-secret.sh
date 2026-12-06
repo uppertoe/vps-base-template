@@ -83,6 +83,20 @@ out="$(run 'x' --host LOUD_NAME || true)"
 [[ "$out" == *"not a site-play variable name"* ]] \
   && ok "--host refuses an upper-case name" || bad "--host refuses an upper-case name: $out"
 
+# A registry login: one file per registry host, USERNAME and TOKEN only.
+out="$(run 'github_pat_secretvalue' --registry ghcr.io TOKEN)" || bad "--registry writes a token"
+[[ "$out" != *github_pat_secretvalue* ]] && ok "--registry does not print the token" || bad "--registry printed the token"
+run 'example-bot' --registry ghcr.io USERNAME >/dev/null
+got="$(plain secrets/registry/ghcr.io.env.sops)"
+[[ "$got" == *"TOKEN=github_pat_secretvalue"* && "$got" == *"USERNAME=example-bot"* ]] \
+  && ok "--registry writes secrets/registry/<host>.env.sops" || bad "--registry writes secrets/registry/<host>.env.sops: $got"
+run 'x' --registry ghcr.io PASSWORD >/dev/null && bad "--registry refuses a name other than USERNAME and TOKEN" || ok "--registry refuses a name other than USERNAME and TOKEN"
+run 'x' --registry ../etc TOKEN >/dev/null && bad "--registry refuses a host with a path" || ok "--registry refuses a host with a path"
+run 'x' --registry ghcr TOKEN >/dev/null && bad "--registry refuses a host without a dot" || ok "--registry refuses a host without a dot"
+run 'a:b' --registry ghcr.io USERNAME >/dev/null && bad "--registry refuses a user name with a colon" || ok "--registry refuses a user name with a colon"
+run 'has space' --registry ghcr.io TOKEN >/dev/null && bad "--registry refuses a token with a space" || ok "--registry refuses a token with a space"
+[[ "$(plain secrets/registry/ghcr.io.env.sops)" == "$got" ]] && ok "a refused registry value leaves the file alone" || bad "a refused registry value leaves the file alone"
+
 # A placeholder recipient is refused with a message that names it.
 cp "$repo/.sops.yaml" "$repo/.sops.yaml.real"
 printf 'creation_rules:\n  - path_regex: ^secrets/.*\\.sops$\n    age: <owner public key>,%s\n' "$pub" > "$repo/.sops.yaml"

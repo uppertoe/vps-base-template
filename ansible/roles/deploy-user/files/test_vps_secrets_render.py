@@ -623,6 +623,147 @@ class HostVarsTests(Base):
         self.assertFalse(os.path.exists(out))
 
 
+class RegistryLoginTests(Base):
+    """secrets/registry/<host>.env.sops becomes root's Docker logins
+    (--docker-config), never a file in the deploy tree."""
+
+    def setUp(self):
+        super().setUp()
+        self.docker_dir = os.path.join(self.tmp, "root-docker")
+        self.config = os.path.join(self.docker_dir, "config.json")
+
+    def run_docker(self, *extra):
+        return self.run_render("--docker-config", self.config, *extra)
+
+    def auths(self):
+        import json
+        with open(self.config) as f:
+            return json.load(f)
+
+    def test_without_the_flag_the_logins_are_neither_read_nor_rendered(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=FAIL\n")
+        self.assertEqual(self.run_render(), 0)
+        self.assertFalse(os.path.exists(self.config))
+        self.assertFalse(self.exists("registry"))
+
+    def test_logins_become_auths_only_mode_600_in_a_700_directory(self):
+        import base64
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=github_pat_abc\n")
+        self.secret("registry/docker.io.env.sops", "USERNAME=hub\nTOKEN=dckr_pat_x\n")
+        self.assertEqual(self.run_docker(), 0)
+        conf = self.auths()
+        self.assertEqual(set(conf), {"auths"})
+        self.assertEqual(set(conf["auths"]), {"ghcr.io", "https://index.docker.io/v1/"})
+        self.assertEqual(base64.b64decode(conf["auths"]["ghcr.io"]["auth"]).decode(), "bot:github_pat_abc")
+        self.assertEqual(set(conf["auths"]["ghcr.io"]), {"auth"})
+        self.assertEqual(stat.S_IMODE(os.stat(self.config).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.docker_dir).st_mode), 0o700)
+        self.assertFalse(self.exists("registry"))
+        self.assertFalse(self.exists("secrets/registry/ghcr.io.env"))
+
+    def test_the_repo_replaces_logins_made_by_hand(self):
+        os.makedirs(self.docker_dir)
+        with open(self.config, "w") as f:
+            f.write('{"auths": {"old.example": {"auth": "eA=="}}, "credsStore": "pass"}')
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(set(self.auths()), {"auths"})
+        self.assertEqual(set(self.auths()["auths"]), {"ghcr.io"})
+
+    def test_an_unchanged_config_is_not_rewritten(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_docker(), 0)
+        ino = os.stat(self.config).st_ino
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(os.stat(self.config).st_ino, ino)
+
+    def test_a_repo_without_logins_leaves_a_hand_made_config_alone(self):
+        os.makedirs(self.docker_dir)
+        with open(self.config, "w") as f:
+            f.write('{"auths": {}}')
+        self.secret(".env.sops", "DOMAIN=example.org\n")
+        self.assertEqual(self.run_docker(), 0)
+        self.assertTrue(os.path.exists(self.config))
+
+    def test_a_config_this_step_wrote_is_removed_when_the_logins_leave_the_repo(self):
+        path = self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_docker(), 0)
+        os.unlink(path)
+        self.assertEqual(self.run_docker(), 0)
+        self.assertFalse(os.path.exists(self.config))
+        self.assertEqual(self.run_docker(), 0)
+
+    def test_a_link_at_the_config_is_replaced_not_followed(self):
+        os.makedirs(self.docker_dir)
+        victim = os.path.join(self.tmp, "victim")
+        with open(victim, "w") as f:
+            f.write("keep")
+        os.symlink(victim, self.config)
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_docker(), 0)
+        self.assertFalse(os.path.islink(self.config))
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep")
+
+    def test_a_linked_config_directory_is_refused(self):
+        real = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(real)
+        os.symlink(real, self.docker_dir)
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_docker(), 1)
+        self.assertEqual(os.listdir(real), [])
+
+    def test_bad_logins_are_refused_and_nothing_is_written(self):
+        cases = {
+            "registry/ghcr.io.env.sops": ["USERNAME=bot\n", "TOKEN=t\n", "USERNAME=bot\nTOKEN=t\nEXTRA=1\n",
+                                          "USERNAME=a:b\nTOKEN=t\n", "USERNAME=bot\nTOKEN=has space\n",
+                                          "USERNAME=bot\nTOKEN=t\nTOKEN=u\n", "USERNAME=bot\nTOKEN=\n"],
+        }
+        for rel, bodies in cases.items():
+            for body in bodies:
+                with self.subTest(body=body):
+                    self.secret(".env.sops", "DOMAIN=example.org\n")
+                    self.secret(rel, body)
+                    self.assertEqual(self.run_docker(), 1)
+                    self.assertFalse(os.path.exists(self.config))
+                    self.assertFalse(self.exists(".env"))
+
+    def test_a_badly_named_login_file_is_refused(self):
+        for name in ("ghcr.env.sops", "GHCR.IO.env.sops", "ghcr.io.sops", "x.env.sops"):
+            with self.subTest(name=name):
+                shutil.rmtree(os.path.join(self.repo, "secrets"), ignore_errors=True)
+                self.secret(f"registry/{name}", "USERNAME=bot\nTOKEN=t\n")
+                self.assertEqual(self.run_docker(), 1)
+                self.assertFalse(os.path.exists(self.config))
+
+    def test_two_logins_for_docker_hub_are_refused(self):
+        self.secret("registry/docker.io.env.sops", "USERNAME=a\nTOKEN=t\n")
+        self.secret("registry/index.docker.io.env.sops", "USERNAME=b\nTOKEN=u\n")
+        self.assertEqual(self.run_docker(), 1)
+
+    def test_a_link_in_the_registry_directory_is_refused(self):
+        target = self.secret("apps/planka/.env.sops", "A=1\n")
+        os.makedirs(os.path.join(self.repo, "secrets", "registry"))
+        os.symlink(target, os.path.join(self.repo, "secrets", "registry", "ghcr.io.env.sops"))
+        self.assertEqual(self.run_docker(), 1)
+        self.assertFalse(os.path.exists(self.config))
+
+    def test_a_token_is_never_printed(self):
+        import contextlib, io
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=github_pat_SECRET\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(self.run_docker(), 0)
+            self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=github_pat_SECRET\nBAD=github_pat_SECRET\n")
+            self.assertEqual(self.run_docker(), 1)
+        self.assertNotIn("github_pat_SECRET", out.getvalue() + err.getvalue())
+
+    def test_check_mode_writes_no_config(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_docker("--check"), 0)
+        self.assertFalse(os.path.exists(self.config))
+
+
 class RealSopsTests(Base):
     def test_round_trip_with_real_encryption(self):
         os.unlink(self.key)  # replace the stand-in key with a real one

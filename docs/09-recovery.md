@@ -19,7 +19,8 @@ a pet with no vet.
    without it the offsite backups are undecryptable). A server that keeps its
    secrets in SOPS ([13-secrets.md](13-secrets.md)) holds all of this in the
    repository as ciphertext: the env files under `secrets/`, the restic
-   configuration under `secrets/backup/`, and the inventory in
+   configuration under `secrets/backup/`, the login the server pulls its
+   private images with under `secrets/registry/`, and the inventory in
    `secrets/recovery.sops`, which is encrypted to the owner and recovery keys
    only. The recovery set is then the repository plus either of those two age
    keys, and the **recovery key in the password manager** is the one thing to

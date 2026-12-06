@@ -538,72 +538,12 @@
     group: root
     mode: "0750"
 
-# In restricted mode docker (and so `compose pull`) runs as root inside
-# vps-deploy, but private-registry credentials were logged in as the deploy
-# user (bootstrap flow) and live in ~deploy/.docker/config.json — root's pull
-# gets "unauthorized" and every deploy of a private image fails. Propagate the
-# credentials to root's docker config. Found flipping a live host with private
-# GHCR images.
-# Root's docker runs every compose command in restricted mode and under the
-# release tree. Root takes only the registry logins from the deploy account's
-# Docker config, never the rest of that file: credential helpers, proxies and
-# CLI plugin directories there would otherwise choose what root's docker runs.
-- name: Check for deploy-user registry credentials
-  ansible.builtin.stat:
-    path: "/home/{{ deploy_user }}/.docker/config.json"
-  register: deploy_docker_config
-  when: deploy_restricted_mode | bool or deploy_release_tree | bool
-
-- name: Read the deploy user's registry logins
-  ansible.builtin.slurp:
-    src: "/home/{{ deploy_user }}/.docker/config.json"
-  register: deploy_docker_config_raw
-  when:
-    - deploy_restricted_mode | bool or deploy_release_tree | bool
-    - deploy_docker_config.stat.exists
-
-- name: Keep only well-formed registry logins
-  ansible.builtin.set_fact:
-    root_docker_auths: >-
-      {%- set out = {} -%}
-      {%- set auths = ((deploy_docker_config_raw.content | b64decode | from_json).auths | default({})) -%}
-      {%- for registry, entry in auths.items()
-            if registry is match('^(https?://)?[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._/-]*)?$')
-            and entry is mapping and entry.auth is defined and entry.auth is string
-            and entry.auth is match('^[A-Za-z0-9+/=]+$') -%}
-        {%- set _ = out.update({registry: {'auth': entry.auth}}) -%}
-      {%- endfor -%}
-      {{ out }}
-  no_log: true
-  when:
-    - deploy_restricted_mode | bool or deploy_release_tree | bool
-    - deploy_docker_config.stat.exists
-
-- name: Ensure root docker config directory exists
-  ansible.builtin.file:
-    path: /root/.docker
-    state: directory
-    owner: root
-    group: root
-    mode: "0700"
-  when:
-    - deploy_restricted_mode | bool or deploy_release_tree | bool
-    - deploy_docker_config.stat.exists
-
-# Skipped when nothing passes the filter, so a login an administrator made as
-# root is not wiped by an empty file.
-- name: Give root the registry logins only
-  ansible.builtin.copy:
-    content: "{{ {'auths': root_docker_auths} | to_nice_json }}\n"
-    dest: /root/.docker/config.json
-    owner: root
-    group: root
-    mode: "0600"
-  no_log: true
-  when:
-    - deploy_restricted_mode | bool or deploy_release_tree | bool
-    - deploy_docker_config.stat.exists
-    - root_docker_auths | length > 0
+# Root's registry logins (docs/13, "Registry logins") come from the repo:
+# vps-secrets-render writes secrets/registry/<host>.env.sops into
+# /root/.docker/config.json at every deploy, on a live server and on a
+# rebuild alike. This role used to copy them from the deploy account's
+# ~/.docker/config.json; it no longer reads that file, and a root
+# configuration the copy wrote stays in place until the repo carries a login.
 
 - name: Install root-owned app-logs wrapper
   ansible.builtin.copy:

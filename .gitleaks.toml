@@ -17,4 +17,8 @@ paths = [
 regexes = [
   '''968479A1AFF927E37D1A566BB5690EEEBB952194''',
   '''5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23''',
+  # A made-up heavy-operation lock token that the lock tests use to show a
+  # token matching no holder is ignored (it is a coordination nonce, never a
+  # secret). Anchored, so it matches that exact value and nothing longer.
+  '''^0123456789abcdef0123456789abcdef$''',
 ]

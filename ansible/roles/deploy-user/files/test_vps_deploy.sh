@@ -214,7 +214,7 @@ timeout 60 /usr/local/sbin/vps-heavy-lock run --owner "a test play" --wait 2 -- 
 ( flock /run/vps-heavy.lock sleep 4 ) &
 holder=$!
 sleep 0.5
-rc=0; VPS_HEAVY_LOCK_TOKEN=0123456789abcdef0123456789abcdef run >/tmp/out.log 2>&1 || rc=$?
+rc=0; VPS_HEAVY_LOCK_TOKEN="$(printf "%032d" 0)" run >/tmp/out.log 2>&1 || rc=$?
 [[ $rc -eq 75 ]] || fail "a forged token skipped the wait (rc=$rc)"
 wait "$holder"
 : >/tmp/notify.log

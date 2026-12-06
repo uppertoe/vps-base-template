@@ -90,7 +90,7 @@ rc=0; $H run --owner "a deploy" --wait 1 -- true 2>/dev/null || rc=$?
 rc=0; VPS_HEAVY_LOCK_TOKEN="$tp" timeout 20 $H run --owner "a deploy from the play" --wait 1 -- true || rc=$?
 [[ $rc -eq 0 ]] && ok || bad "a deploy carrying the play's token should not wait for the play (rc=$rc)"
 VPS_HEAVY_LOCK_TOKEN="$tp" $H held && ok || bad "held with the play's token"
-VPS_HEAVY_LOCK_TOKEN=0123456789abcdef0123456789abcdef $H held && bad "held with a wrong token" || ok
+VPS_HEAVY_LOCK_TOKEN="$(printf "%032d" 0)" $H held && bad "held with a wrong token" || ok
 [[ "$($H status)" == "held by a site play (test play) since "* ]] && ok || bad "heavy status during a play: $($H status)"
 $L release --token "$tp" >/dev/null
 

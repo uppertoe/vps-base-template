@@ -134,6 +134,48 @@ an empty string, which scans against the untailored benchmark and reports the
 accepted exceptions as failures. Overriding `openscap_profile` alone changes
 nothing, and the report it produces is still the tailored Level 2 one.
 
+### Checking a hardening change
+
+`make cis-scan` checks the whole hardening layer from a laptop in about twenty
+minutes. It builds a fresh Ubuntu 24.04 VM with Lima (one vCPU and 2 GiB,
+Canonical's cloud image pinned by digest), copies in the working tree with any
+uncommitted changes, and runs `bootstrap.yml` and `site-first-run.yml` inside
+the VM with the same checksum-pinned Ansible and collections a server uses. It
+then reboots the VM, scans it with the pinned ComplianceAsCode release and the
+tailored Level 2 profile, compares every rule with
+`ansible/cis/expected-results.tsv`, and deletes the VM. The command exits
+non-zero when any rule differs. Nothing from a server is used: the deploy and
+admin keys are generated for the run, and notify, the deadman and log export
+are declared absent.
+
+If the first run stops after the SSH socket switch and asks for a reboot (a
+fresh 24.04 image can do this; the role's comments say why), the
+scan reboots the VM and runs the play again, once, as an operator would.
+
+Lima and python3 are the only requirements (`brew install lima`). The report,
+the scan results and each step's log are written to `reports/cis-scan-<time>/`.
+`scripts/cis/cis-scan.sh --keep` leaves the VM running for a look inside.
+
+A pull request that changes the hardening also updates the expected results,
+in the same pull request. Run `make cis-scan-update`, which rewrites the file
+for this machine's architecture from the scan, keeping the notes and the other
+architecture's rows, then read the diff of `expected-results.tsv`: every line
+that changed should be one the pull request meant to change.
+
+#### Expected results
+
+`ansible/cis/expected-results.tsv` lists the result each selected rule should
+give on a server: the rule, the result, the architecture the row applies to
+(`any`, `x86_64` or `aarch64`) and a note. The servers are x86_64, and a Mac
+builds aarch64 VMs. Nine audit rules name syscalls (`open`, `creat`, `chmod`
+and others) that exist only in the x86 tables, so the scanner judges them not
+applicable on aarch64; their rows name each architecture, and the x86_64 result
+comes from the servers' own scans.
+
+`ansible/cis/expected-lima.tsv` lists the few rules where the Lima VM differs
+from a server, with the reason: Lima's own login user, and Lima reinstalling
+rsync at every boot. `make cis-scan` applies those rows; a server does not.
+
 ### Interpreting failures
 
 Not every failed rule is a problem. Some CIS controls conflict with running a

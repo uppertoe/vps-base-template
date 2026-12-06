@@ -61,7 +61,7 @@ jobs:
           python3 -m py_compile scripts/server/inventory-to-ini.py
           python3 -m py_compile scripts/server/sops-server-key.py
           python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
-          python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py
+          python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py scripts/cis/cis-results.py scripts/cis/test_cis_results.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -194,6 +194,7 @@ jobs:
       - name: CIS rule map
         run: |
           python3 scripts/cis/test_rule_map.py
+          python3 scripts/cis/test_cis_results.py
           bash scripts/cis/check-rule-map.sh
 
       # notify.env and deploy-trigger.env are sourced as shell by root: render

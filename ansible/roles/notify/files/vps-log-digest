@@ -67,6 +67,10 @@ fi
 if [ -r /var/lib/vps-conformance/summary ]; then
   add "$(head -c 300 /var/lib/vps-conformance/summary | head -1)"
 fi
+# --- trim (vps-trim-report, weekly, before this digest) ---------------------
+if [ -r /var/lib/vps-notify/trim/summary ]; then
+  add "$(head -c 300 /var/lib/vps-notify/trim/summary | head -1)"
+fi
 # --- CIS scan (vps-cis-scan, weekly, where it is switched on) ----------------
 if [ -r /var/lib/vps-notify/cis-scan/summary ]; then
   add "$(head -c 400 /var/lib/vps-notify/cis-scan/summary | head -1)"

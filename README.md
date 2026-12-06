@@ -34,6 +34,7 @@ provides everything specific to that VPS.
 | `ansible/roles/backup` | Hourly PostgreSQL → Restic backups + off-hour weekly verification + monthly restore drill |
 | `ansible/roles/vuln-scan` | Daily Trivy scan of the running images, with the fixable-CRITICAL alert |
 | `ansible/roles/log-export` | Hourly journal, audit and Caddy log export to an Object-Locked bucket |
+| `ansible/roles/trim` | The packages a server does not need, derived from Canonical's signed minimal image manifest: a weekly report, removed where the inventory says so |
 | `ansible/roles/notify` | ntfy delivery, dead-man's switch, panic guard, crash record, weekly digest |
 | `ansible/bootstrap.yml` | Run once as root — creates the deploy and admin users |
 | `ansible/site-first-run.yml` | Heavier first-run/compliance pass — includes safe upgrade + AIDE init |
@@ -107,6 +108,7 @@ vps-base-template/
 │   │   ├── backup/          # hourly PostgreSQL → Restic backups + weekly verification + restore drill
 │   │   ├── vuln-scan/       # daily Trivy scan of running images
 │   │   ├── log-export/      # hourly off-host log export (Object-Locked bucket)
+│   │   ├── trim/            # packages the server does not need (minimal-manifest derived)
 │   │   └── notify/          # ntfy, dead-man's switch, panic guard, crash record, digest
 │   ├── bootstrap.yml
 │   ├── site-first-run.yml

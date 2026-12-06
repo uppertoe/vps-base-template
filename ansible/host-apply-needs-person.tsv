@@ -18,3 +18,4 @@ ansible/roles/deploy-user/defaults/*	the deploy and admin accounts, their keys a
 ansible/roles/deploy-user/templates/sudoers*	the deploy account's sudoers
 ansible/roles/docker/*	the Docker daemon: a mistake stops every container
 ansible/roles/firewall/*	the firewall: a mistake can close SSH
+ansible/roles/trim/files/manifests/*	the minimal image manifests the trim list is derived from: a new manifest changes which packages a trimmed server removes

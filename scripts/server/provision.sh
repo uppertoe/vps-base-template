@@ -236,13 +236,15 @@ fi
 # --- 6/11 site hardening (release tree) -----------------------------------
 stage "6/11 Site hardening"
 if [[ "$DRY_RUN" == "1" ]] && ! deploy_reachable; then
-  info "[dry-run] would run site-first-run.yml (box not yet bootstrapped)"
+  info "[dry-run] would run site-first-run.yml -e trim_apply=true (box not yet bootstrapped)"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
   info "AIDE DB present — applying site-quick.yml"
-  ans scaffold/ansible/site-quick.yml
+  ans scaffold/ansible/site-quick.yml -e trim_apply=true
 else
-  info "first run — applying site-first-run.yml (safe apt upgrade + AIDE init)"
-  ans scaffold/ansible/site-first-run.yml
+  # A new server is trimmed directly (the trim role); later plays follow the
+  # inventory's trim_apply, which defaults to a report only.
+  info "first run — applying site-first-run.yml (safe apt upgrade, the trim, AIDE init)"
+  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
 fi
 
 # --- 7/11 backups ----------------------------------------------------------

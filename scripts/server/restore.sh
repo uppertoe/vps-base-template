@@ -417,11 +417,12 @@ fi
 # --- 6/11 site hardening -------------------------------------------------------
 stage "6/11 Site hardening (full first-run, release tree)"
 if [[ "$DRY_RUN" == "1" ]] && ! ((BOOTSTRAPPED)); then
-  info "[dry-run] would run site-first-run.yml"
+  info "[dry-run] would run site-first-run.yml -e trim_apply=true"
 elif remote_test 'sudo -n test -f /var/lib/aide/aide.db'; then
   skip "AIDE DB present — hardening already applied"
 else
-  ans scaffold/ansible/site-first-run.yml
+  # A rebuilt server is trimmed directly, as a new one is (the trim role).
+  ans scaffold/ansible/site-first-run.yml -e trim_apply=true
 fi
 
 # --- 7/11 backups (restic) -------------------------------------------------------

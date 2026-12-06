@@ -75,6 +75,13 @@ trim_also_remove:
   - apport
   - apport-core-dump-handler
 
+# On a virtual machine (systemd-detect-virt names a hypervisor), linux-firmware
+# and its split packages are not protected as boot packages: a virtual
+# machine loads no device firmware. They are still kept whenever a protected
+# package depends on them, as linux-image-generic does; the report says so.
+# On bare metal, or when detection fails, firmware stays protected.
+trim_vm_firmware: true
+
 # The manifest the list is derived from, one per architecture, with the
 # SHA-256 from Canonical's signed SHA256SUMS for that release. Written by
 # scripts/trim/update-manifest.sh; do not edit by hand.

@@ -17,6 +17,8 @@
 #   --out DIR       where the results go (default reports/containment-<time>)
 #   --keep          leave the stack (and with --lima, the VM) in place
 #   --target-class  how Monitor describes the box (default "fresh test VM")
+#   --sources FILE  pinned fixture files to use instead of sources.tsv, for
+#                   example a gateway catalogue from a pull request
 #
 # Needs Go (to build the probe), python3, tar and curl here; the box needs
 # the scaffold applied (Docker, the firewall, the slices). Results:
@@ -28,7 +30,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
-MODE="" VM="" DEST="" KEEP=0 OUT="" TARGET_CLASS="fresh test VM"
+MODE="" VM="" DEST="" KEEP=0 OUT="" TARGET_CLASS="fresh test VM" SOURCES=$HERE/sources.tsv
 SSH_OPTS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -39,7 +41,8 @@ while [[ $# -gt 0 ]]; do
     --out) OUT=$2; shift ;;
     --keep) KEEP=1 ;;
     --target-class) TARGET_CLASS=$2; shift ;;
-    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --sources) SOURCES=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
+    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -107,13 +110,14 @@ git -C "$REPO" ls-files -z --cached --others --exclude-standard \
   | (cd "$REPO" && COPYFILE_DISABLE=1 tar --null -T - -cf -) | tar -xf - -C "$SRV/scaffold" \
   || fail "could not copy the scaffold into the fixture"
 cp -R "$HERE/fixture/." "$SRV/"
+srcname=$(basename "$SOURCES")
 while IFS=$'\t' read -r dest url sum; do
   [[ -z $dest || $dest == \#* ]] && continue
   mkdir -p "$SRV/$(dirname "$dest")"
   curl -fsSL --proto '=https' -o "$SRV/$dest" "$url" || fail "could not fetch $url"
   got=$(python3 -I -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SRV/$dest")
-  [[ $got == "$sum" ]] || fail "$dest does not match its pinned SHA-256 in sources.tsv"
-done <"$HERE/sources.tsv"
+  [[ $got == "$sum" ]] || fail "$dest does not match its pinned SHA-256 in $srcname"
+done <"$SOURCES"
 # The gateway's catalogue is written for any Caddyfile; a server repo marks
 # its sign-in site public for the renderer, as this line does.
 python3 -I - "$SRV/apps/auth/auth.caddy" <<'PY'

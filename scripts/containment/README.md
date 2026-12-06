@@ -148,15 +148,105 @@ eight that were allowed are the seven findings below. `expected.tsv` names
 each probe's finding, and the probe keeps failing until the fix lands; the
 expected result is never changed to make a run pass.
 
-| Finding | Probe | What a compromised app can do | Proposed fix |
+| Finding | Probe | What a compromised app can do | Fix or status |
 |---|---|---|---|
-| F1 | `network.egress-any-https`, `network.egress-dns-direct` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | Enforce each app's declared egress: apps on internal networks whose only way out is an allowlisting proxy, driven by the egress marker the policy check (#259) already reads |
-| F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Drop `169.254.0.0/16` from the bridges in `VPS-SCAFFOLD-DOCKER-USER`, before the port rules, and the IPv6 metadata address likewise |
-| F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | Evaluate Docker's user-namespace remap (`userns-remap`) on the test VPS; existing volumes need their owners shifted once |
-| F4 | `privilege.shared-uid` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | A separate uid for each app, allocated in the server repo and checked for clashes by the renderer |
-| F5 | `resources.disk` | An app's volume shares the host's root file system with no quota, so one app can fill the disk and stop every app, the journal and the backups | Docker's data on a file system of its own, so a full disk stops containers but not the host, with a disk alert; per-volume quotas later if needed |
-| F6 | `integrity.log-suppression` | Every container's output reaches journald through dockerd, which journald rate-limits as one unit for each priority; one app's flood dropped the witness's next lines, and they never reached the journal or the log export | Give each container its own bounded log (Docker's `local` driver) and export those files, or another design that limits each container separately; Caddy's access log, a file of its own, was unaffected |
-| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | Add the three strips to `strip_public` in the gateway's catalogue, with a case in its catalogue test |
+| F1 | `network.egress-any-https`, `network.egress-dns-direct` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | An owner decision; the options are below |
+| F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Fixed by #PRNUM, which drops `169.254.0.0/16`, `fe80::/10` and `fd00:ec2::254` from the bridges ahead of the port rules; the probe is denied once it merges |
+| F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | An owner decision; the options are below |
+| F4 | `privilege.shared-uid` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | An owner decision; the options are below |
+| F5 | `resources.disk` | An app's volume shares the host's root file system with no quota, so one app can fill the disk and stop every app, the journal and the backups | An owner decision; the options are below |
+| F6 | `integrity.log-suppression` | Every container's output reaches journald through dockerd, which journald rate-limits as one unit for each priority; one app's flood dropped the witness's next lines, and they never reached the journal or the log export | An owner decision; the options are below. Caddy's access log, a file of its own, was unaffected |
+| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | With the gateway session, which owns the catalogue: three strips in `strip_public` and a case in its catalogue test |
+
+## Options for the owner's decisions
+
+Each paragraph below gives the options for one open finding, what each costs
+in memory and complexity, what it closes, and a recommendation. The costs
+are estimates for a 2 GB server unless a measurement is named.
+
+**F1, egress by port.** The first option is an allowlisting forward proxy:
+apps join `internal: true` networks whose only way out is a small proxy
+that admits the hosts each app declares in its egress marker, which the
+policy check (#259) already reads. A small Go proxy needs about 10–20 MB of
+memory and Squid about 40 MB. The proxy closes HTTPS to undeclared hosts,
+but every app that calls out must honour `HTTPS_PROXY` (Go's `net/http`
+does, and some third-party images do not), and mail needs a narrow relay
+of its own because SMTP is not HTTP. The second option is a per-app set of
+allowed addresses in the firewall, refreshed from DNS by a timer; it costs
+no memory, but shared CDN addresses make it porous and changing addresses
+make it break. The third option is to drop port 53 from the bridges, which
+stops direct DNS to public resolvers at no cost, provided Docker's embedded
+resolver still reaches the host's resolver; that needs one check on the test
+VM before it is relied on. The recommendation is the third option first, once
+checked, then the proxy for first-party apps as part of egress enforcement in the
+policy check, with third-party apps keeping port-based egress as recorded
+exceptions until each is moved.
+
+**F3, no user-namespace remap.** Docker's `userns-remap` maps every
+container's uids into a subordinate range on the host (for example from
+100000), so a process that escaped would own nothing on the host. It costs
+no memory. It costs disk and a migration: Docker keeps remapped images and
+volumes in a separate data root, so every image is pulled again (about 1–3
+GB on a server, with the old copies then pruned), and every named volume and
+bind-mounted file must have its owner shifted once. Any container that needs
+the host's namespaces must opt out with `userns_mode: host`, and the scaffold
+has none today. Rootless Docker would close the same gap but loses the
+client's address at Caddy, so it was ruled out in the runtime research. The
+recommendation is `userns-remap`, tried on the test VPS through one rebuild drill
+before any server moves, because it closes the largest consequence of an
+escape at no running cost.
+
+**F4, a uid shared by apps.** The fix is a uid for each app, written in the
+server repo's compose (for example from 10000 upward) and checked for clashes
+by the renderer. It costs no memory. Each kit app's volume then needs a
+one-shot owner change at start, as `caddy-init` does for Caddy, and an
+existing volume needs its owner changed once in a logged migration; the
+gateway moves to its own uid the same way. It closes an escaped app holding
+another app's files, which `userns-remap` alone does not, because every
+container shares one remapped range. The recommendation is to do it with F3, for new
+apps first and then the existing ones one at a time.
+
+**F5, no disk quota.** The cheapest step is an alert at 80% of the disk,
+which Monitor already measures; it costs nothing and detects a fill but does
+not stop one. The next step puts Docker's data root, volumes included, on a
+file system of its own: a fixed-size loop file or a separate block volume
+mounted at `/var/lib/docker`. A loop device costs no meaningful memory, but
+the space is reserved and resizing it means downtime. It closes a full disk
+stopping the journal, SSH and the backups, but one app can still fill the
+space the other apps share. Per-volume limits (XFS project quotas, or a
+fixed-size loop file for each volume) close that too, but XFS means
+rebuilding the server and loop files mean sizing every volume by hand. The
+recommendation is the alert now and Docker's own file system at the next rebuild,
+with per-volume limits only for an app whose data needs them.
+
+**F6, one app's log flood hides another's.** dockerd sends every
+container's output to journald as `docker.service`, and journald rate-limits
+each unit for each priority, so one app's flood uses up every app's
+allowance. On the test VM, journald accepted 27,497 of the probe's 200,000
+lines in one 30-second window and dropped the rest, together with the
+witness's next lines. Raising or removing journald's limit for
+`docker.service` (`LogRateLimitBurst=` and `LogRateLimitIntervalSec=` on the
+unit) costs no memory and no extra disk, because the journal stays within its
+cap (`SystemMaxUse`, 300 MB on the VM). That cap is the problem: a flood then
+rotates every app's older entries out of the journal before the hourly export
+reads them, so a higher limit only makes the attack slower. Docker's `local`
+log driver instead gives each container its own compressed, rotated files
+(`max-size` and `max-file`), so a flood rotates out only the flooding app's
+own lines. It costs no memory, and with 10 MB and three files it needs at
+most about 30 MB of disk for each container, or about 360 MB for twelve
+containers, beside the journal. The log export would then read each
+container's lines with `docker logs --since`, and `journalctl` would no
+longer show container output, so the export job, the alerts that match
+container lines and this suite's log check all change with it. A log shipper
+with a limit for each container, such as Fluent Bit, would also work but adds
+a daemon of about 15 MB. The recommendation is the `local` driver with its
+export, with the host's own logs staying in journald.
+
+| F6 option | Memory | Disk | What a flood can still do |
+|---|---|---|---|
+| Higher or no journald limit for `docker.service` | None | None beyond the journal's 300 MB cap | Rotate every app's older lines out of the journal before the hourly export |
+| Docker's `local` driver, exported per container | None | Up to about 30 MB per container (10 MB × 3 files, compressed when rotated) | Rotate out only its own older lines |
+| A log shipper with a limit for each container | About 15 MB | A small buffer | Lose only its own lines above its limit; one more daemon to keep |
 
 ## Adding a probe
 

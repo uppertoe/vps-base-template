@@ -100,8 +100,13 @@ common_desktop_apt_timers:
 common_disable_pro_apt_hooks: true
 
 common_packages:
+  # ca-certificates and openssh-client came as git's Recommends until apt
+  # stopped installing weak dependencies (CIS v2.0.0 1.2.1.2); the deploy key
+  # pulls over SSH, and curl and git need the CA bundle.
+  - ca-certificates
   - curl
   - git
+  - openssh-client
   - unattended-upgrades
   - apt-listchanges
   - fail2ban

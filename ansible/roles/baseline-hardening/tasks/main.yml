@@ -26,7 +26,12 @@
     # rsyslog-gnutls: CIS v2.0.0 6.1.2.8 (Level 2). Nothing forwards through
     # rsyslog (log export ships the journal), so it is installed but unused;
     # docs/08 excepts the forwarding items 6.1.2.9 and 6.1.2.10.
-    name: "{{ ['acl', 'aide', 'apparmor-utils', 'libpam-pwquality', 'rsyslog', 'rsyslog-gnutls', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
+    # aide-common (AIDE's configuration, aideinit and the update tools),
+    # logrotate (rsyslog's rotation) and cracklib-runtime (the dictionary
+    # pam_pwquality's dictcheck reads; without it every password change is
+    # refused, and CIS v2.0.0 5.3.1.4 asks for it) arrived as Recommends until
+    # apt stopped installing weak dependencies (common role, CIS v2.0.0 1.2.1.2).
+    name: "{{ ['acl', 'aide', 'aide-common', 'apparmor-utils', 'cracklib-runtime', 'libpam-pwquality', 'logrotate', 'rsyslog', 'rsyslog-gnutls', 'systemd-timesyncd'] + (['auditd', 'audispd-plugins'] if os_auditd_enabled | bool else []) }}"
     state: present
     update_cache: true
 

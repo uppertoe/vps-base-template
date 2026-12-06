@@ -295,6 +295,26 @@ sign-ins, and SSH accepts keys only. `ufw limit` would refuse an address
 that opens six or more connections within 30 seconds, which a site play from
 a laptop does, so it is not used.
 
+## Weak dependencies
+
+Since 2026-12-06 apt installs no Recommends or Suggests (CIS v2.0.0 1.2.1.2,
+`/etc/apt/apt.conf.d/60-no-weak-dependencies`, written by the common role
+before its first install). Every package a role needs is named in that role.
+A fresh build compared with one made before the change (both on `make
+cis-scan`, 2026-12-06) differs by ten packages. One was needed and is now
+named: `cracklib-runtime`, the dictionary `pam_pwquality` reads, without which
+every password change is refused. `aide-common` and `logrotate`, which also
+arrived as Recommends, were named before the comparison, and CI's container
+test showed that `openssh-client` and `ca-certificates` came only through
+git's Recommends on a minimal image, so the common role names them too. The other nine are
+not needed: `docker-ce-rootless-extras` (rootless Docker), `pigz` (Docker
+falls back to gzip), `python3-pyinotify` and `whois` (fail2ban reads the
+journal and sends no mail), and `libnsl2`, `libopendbx1-sqlite3`,
+`rpm-common`, `ssl-cert` and `wamerican` (libraries and a word list nothing
+here uses). An existing
+server keeps the recommended packages it already has, because apt still
+counts them as important when it autoremoves.
+
 ## Container egress policy
 
 The host's outbound policy is default-deny with a port allowlist, and

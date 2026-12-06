@@ -34,9 +34,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Digest-pinned images outside compose files: Ansible vars (Trivy scanner) and docker-run lines in workflows, the canonical server copies included — keeps A6-class pins fresh",
+      "description": "Digest-pinned images outside compose files: Ansible vars (Trivy scanner), Molecule test images and docker-run lines in workflows, the canonical server copies included — keeps A6-class pins fresh",
       "managerFilePatterns": [
         "/^ansible/.+\\.ya?ml$/",
+        "/^molecule/.+\\.ya?ml$/",
         "/^\\.github/workflows/.+\\.ya?ml$/",
         "/^server-files/\\.github/workflows/.+\\.ya?ml$/",
       ],

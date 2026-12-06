@@ -184,7 +184,12 @@ case "$REMOTE_USER" in
     check_remote "admin passwordless sudo works" "sudo -n true"
     check_remote "deploy sudoers is the wrapper allowlist" "sudo grep -q 'NOPASSWD:/usr/local/sbin/vps-deploy' /etc/sudoers.d/deploy && ! sudo grep -q 'NOPASSWD:ALL' /etc/sudoers.d/deploy"
     check_remote "deploy is not in the docker group" "! id -nG deploy | tr ' ' '\n' | grep -qx docker"
-    check_remote "wrapper entrypoints installed" "sudo test -x /usr/local/sbin/vps-deploy && sudo test -x /usr/local/sbin/vps-app-manage && sudo test -x /usr/local/sbin/vps-app-logs"
+    check_remote "wrapper entrypoints installed" "sudo test -x /usr/local/sbin/vps-deploy && sudo test -x /usr/local/sbin/vps-app-logs"
+    # vps-app-manage and its sudoers line exist only while the inventory sets
+    # deploy_allowed_app_manage_commands; the allowlist file is there exactly
+    # when the wrapper is.
+    check_remote "vps-app-manage is granted only with an allowlist" "if sudo test -s /etc/vps-scaffold/app-manage.allow; then sudo test -x /usr/local/sbin/vps-app-manage; else ! sudo test -e /usr/local/sbin/vps-app-manage && ! sudo grep -q vps-app-manage /etc/sudoers.d/deploy; fi"
+    check_soft "admin is not in the docker group (it uses sudo docker; docs/05)" "! id -nG admin | tr ' ' '\n' | grep -qx docker"
     check_remote "~deploy/deploy delegates to vps-deploy" "sudo grep -q 'sudo /usr/local/sbin/vps-deploy' /home/deploy/deploy"
     # Restricted mode keeps its promise only with the release tree and the
     # signature gate (docs/05, 2026-11-03 review); the play accepts the weaker

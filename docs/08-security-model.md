@@ -118,7 +118,7 @@ not an unmet control:
 | `package_ufw_removed`, `service_nftables_enabled`, `nftables_rules_permanent` | Host uses UFW, which *is* an nftables frontend (live `nft` ruleset is active and persistent). CIS's standalone-nftables path conflicts with that architecture. |
 | `kernel_module_overlayfs_disabled` | `overlay` backs Docker's `overlayfs` storage driver — disabling it breaks Docker. |
 | `sysctl_net_ipv4_ip_forward` | Docker requires `ip_forward=1` for container networking. |
-| `sudo_require_authentication` | Other half of the deploy root-equivalence risk (see the docker-group row above). Passwordless sudo is needed for unattended Ansible + `~/deploy` in default mode. **Closure implemented:** in `deploy_restricted_mode` the sudoers file becomes a three-line wrapper allowlist and site plays run as `admin`; this exception then applies to `admin` (break-glass) only. |
+| `sudo_require_authentication` | Other half of the deploy root-equivalence risk (see the docker-group row above). Passwordless sudo is needed for unattended Ansible + `~/deploy` in default mode. **Closure implemented:** in `deploy_restricted_mode` the sudoers file becomes a wrapper allowlist (two lines, three with app-manage verbs) and site plays run as `admin`; this exception then applies to `admin` (break-glass) only. |
 | `auditd_data_disk_error_action`, `auditd_data_disk_full_action`, `auditd_data_retention_space_left_action`, `auditd_data_retention_admin_space_left_action` | CIS wants `single`/`halt`, which drops a console-less remote VPS offline on a full audit disk (self-DoS). We keep `SUSPEND` + `SYSLOG` and rely on log rotation + monitoring. |
 
 > **Satisfied, not excepted** (driven to *pass* by `baseline_cis_l2_audit_rules`):

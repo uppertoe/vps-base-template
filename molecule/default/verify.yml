@@ -75,10 +75,31 @@
       ansible.builtin.assert:
         that:
           - "'NOPASSWD:/usr/local/sbin/vps-deploy' in (deploy_sudoers_raw.content | b64decode)"
-          - "'NOPASSWD:/usr/local/sbin/vps-app-manage *' in (deploy_sudoers_raw.content | b64decode)"
           - "'NOPASSWD:/usr/local/sbin/vps-app-logs *' in (deploy_sudoers_raw.content | b64decode)"
           - "'NOPASSWD:ALL' not in (deploy_sudoers_raw.content | b64decode)"
+          # No verb is set, so no app-manage rule: two rules in all.
+          - "'vps-app-manage' not in (deploy_sudoers_raw.content | b64decode)"
+          - >-
+            (deploy_sudoers_raw.content | b64decode).splitlines()
+            | reject('match', '^#') | select | list | length == 2
         msg: "deploy sudoers is not the restricted wrapper-only allowlist"
+
+    # The same template with one verb set grants the app-manage rule as well.
+    - name: Render the deploy sudoers with one app-manage verb set
+      ansible.builtin.set_fact:
+        deploy_sudoers_with_verb: >-
+          {{ lookup('ansible.builtin.template',
+                    playbook_dir ~ '/../../ansible/roles/deploy-user/templates/sudoers-deploy.j2',
+                    template_vars={'deploy_restricted_mode': true, 'deploy_user': 'deploy',
+                                   'deploy_allowed_app_manage_commands': {'migrate': 'true'}}) }}
+
+    - name: Assert one verb adds the app-manage rule and nothing else
+      ansible.builtin.assert:
+        that:
+          - "'deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-manage *' in deploy_sudoers_with_verb"
+          - "'NOPASSWD:ALL' not in deploy_sudoers_with_verb"
+          - deploy_sudoers_with_verb.splitlines() | reject('match', '^#') | select | list | length == 3
+        msg: "with a verb set the deploy sudoers must carry exactly the three wrapper rules"
 
     - name: Gather deploy group memberships
       ansible.builtin.command: id -nG deploy
@@ -115,8 +136,9 @@
         that:
           - "'admin' in admin_user_info.ansible_facts.getent_passwd"
           - "'admin ALL=(ALL) NOPASSWD:ALL' in (admin_sudoers_raw.content | b64decode)"
-          - "'docker' in admin_groups.stdout.split()"
-        msg: "admin break-glass account is missing sudo or docker access"
+          # admin uses sudo docker; prepare.yml put it in the group first.
+          - "'docker' not in admin_groups.stdout.split()"
+        msg: "admin must have full sudo and no docker group (deploy_allow_direct_docker_for_admin is off)"
 
     - name: Check wrapper entrypoints and allowlist
       ansible.builtin.stat:
@@ -125,11 +147,9 @@
       loop:
         - /usr/local/sbin/vps-deploy
         - /usr/local/sbin/vps-deploy-probes
-        - /usr/local/sbin/vps-app-manage
         - /usr/local/sbin/vps-app-logs
         - /usr/local/sbin/vps-git
         - /usr/local/sbin/vps-git-heal
-        - /etc/vps-scaffold/app-manage.allow
 
     - name: Assert wrappers are installed root-owned and non-writable
       ansible.builtin.assert:
@@ -143,11 +163,54 @@
       loop_control:
         label: "{{ item.item }}"
 
-    - name: Try a non-allowlisted vps-app-manage verb
-      ansible.builtin.command: /usr/local/sbin/vps-app-manage caddy not-a-verb
-      register: app_manage_reject
-      changed_when: false
-      failed_when: app_manage_reject.rc == 0
+    - name: Look for the app-manage wrapper and allowlist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: app_manage_files
+      loop:
+        - /usr/local/sbin/vps-app-manage
+        - /etc/vps-scaffold/app-manage.allow
+
+    - name: Assert no app-manage wrapper or allowlist without a verb
+      ansible.builtin.assert:
+        that: app_manage_files.results | selectattr('stat.exists') | list | length == 0
+        msg: "vps-app-manage is installed although deploy_allowed_app_manage_commands is empty"
+
+    # The wrapper itself still refuses an unlisted verb where an inventory
+    # does set verbs: run the role's copy against a one-verb allowlist.
+    - name: Exercise vps-app-manage with a one-verb allowlist
+      block:
+        - name: Install a test copy of vps-app-manage
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../ansible/roles/deploy-user/files/vps-app-manage"
+            dest: /usr/local/sbin/vps-app-manage
+            owner: root
+            group: root
+            mode: "0750"
+
+        - name: Write the one-verb allowlist
+          ansible.builtin.copy:
+            dest: /etc/vps-scaffold/app-manage.allow
+            content: "migrate true\n"
+            owner: root
+            group: root
+            mode: "0640"
+
+        - name: Try a non-allowlisted vps-app-manage verb
+          ansible.builtin.command: /usr/local/sbin/vps-app-manage caddy not-a-verb
+          register: app_manage_reject
+          changed_when: false
+          failed_when: >-
+            app_manage_reject.rc == 0
+            or 'not in the allowlist' not in app_manage_reject.stderr
+      always:
+        - name: Remove the test copy and allowlist
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /usr/local/sbin/vps-app-manage
+            - /etc/vps-scaffold/app-manage.allow
 
     - name: Read restricted ~/deploy helper
       ansible.builtin.slurp:
@@ -793,19 +856,9 @@
           - (daemon_json_raw.content | b64decode | from_json)['userland-proxy'] == false
         msg: "Docker daemon does not disable the userland proxy"
 
-    # deploy's docker-group membership is mode-dependent and asserted in the
-    # access-model section above (converge runs restricted: deploy NOT in the
-    # group, admin IS).
-    - name: Check admin user is in docker group
-      ansible.builtin.command: id admin
-      register: admin_id
-      changed_when: false
-
-    - name: Assert admin user is in docker group
-      ansible.builtin.assert:
-        that:
-          - "'docker' in admin_id.stdout"
-        msg: "admin user is not in the docker group"
+    # deploy's and admin's docker-group memberships are asserted in the
+    # access-model section above (converge runs restricted: neither is in the
+    # group; admin uses sudo docker).
 
     # -------------------------------------------------------------------------
     # Firewall

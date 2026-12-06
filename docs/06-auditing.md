@@ -240,7 +240,8 @@ The play clones the tool at a pinned commit (`docker_bench_commit` in
 `audit-docker.yml`), because the script runs as root on the host. Renovate
 opens a pull request when upstream `master` moves; read the upstream diff
 before merging it. The trusted-user list for check 1.1.2 is derived from the
-access model: `admin` where it keeps direct docker access, and `deploy` only
+access model: `admin` only where `deploy_allow_direct_docker_for_admin` is
+set (it is off by default, and `admin` uses `sudo docker`), and `deploy` only
 in the default model.
 
 The scaffold intentionally focuses on the host and daemon controls that can be

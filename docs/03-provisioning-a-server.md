@@ -476,8 +476,8 @@ reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
 Skip this step if the inventory set restricted mode from the start (Step 2).
 Otherwise, the `admin` break-glass account exists from bootstrap and the
 server is already on the release tree. Once the box serves and you have
-verified `ssh admin@host 'sudo -n true && docker ps'`, follow the runbook in
-[05-access-model.md](05-access-model.md): set `deploy_restricted_mode=true`
+verified `ssh admin@host 'sudo -n true && sudo docker ps'`, follow the runbook
+in [05-access-model.md](05-access-model.md): set `deploy_restricted_mode=true`
 with `deploy_verify_signature=true` (the play refuses restricted mode without
 it) and switch `ansible_user=admin`. Restricted mode retires the register's
 biggest exception.

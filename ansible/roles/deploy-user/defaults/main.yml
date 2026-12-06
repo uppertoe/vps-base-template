@@ -34,12 +34,16 @@ deploy_admin_public_key: "{{ deploy_user_public_key }}"
 # wrapper-only-sudo story collapses. In restricted mode, provisioning FAILS on a
 # shared key unless you accept the posture explicitly here (e.g. a staging box).
 deploy_admin_key_allow_shared: false
-# Give admin the docker group (docs/05 docker-access option 2).
-deploy_allow_direct_docker_for_admin: true
+# Give admin the docker group as well as full sudo. Off by default: the group
+# adds nothing admin cannot already do with sudo, and it is a root-equivalent
+# path that leaves no sudo record (the docker socket is not audit-watched).
+# admin runs `sudo docker ...` instead (docs/05 "Docker Access Model").
+deploy_allow_direct_docker_for_admin: false
 
 # Verb -> command map for vps-app-manage, rendered into root-owned
 # /etc/vps-scaffold/app-manage.allow. The command runs via
-# `docker compose exec <service> <command>`. Empty = nothing allowed.
+# `docker compose exec <service> <command>`. Empty (the default) installs
+# neither the wrapper nor its sudoers line, so deploy has no app-manage path.
 # Example:
 #   deploy_allowed_app_manage_commands:
 #     migrate: "python manage.py migrate --noinput"

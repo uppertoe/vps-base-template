@@ -24,10 +24,12 @@ restricted mode is its closure.
 
 In **restricted mode** (`deploy_restricted_mode: true`):
 
-- `deploy` keeps SSH, but its sudoers file becomes a three-line allowlist for
-  the root-owned wrappers `/usr/local/sbin/vps-deploy` (with no arguments:
-  `--rollback` and `--allow-rewind` are for the admin account), `vps-app-manage`,
-  `vps-app-logs` — and it is removed from the `docker` group.
+- `deploy` keeps SSH, but its sudoers file becomes an allowlist for the
+  root-owned wrappers `/usr/local/sbin/vps-deploy` (with no arguments:
+  `--rollback` and `--allow-rewind` are for the admin account) and
+  `vps-app-logs`, plus `vps-app-manage` only when the inventory sets
+  `deploy_allowed_app_manage_commands` — and it is removed from the `docker`
+  group.
 - Restricted mode requires the **release tree** (`deploy_release_tree: true`,
   [15-release-tree.md](15-release-tree.md)) and the **signature gate**
   (`deploy_verify_signature: true`). The play refuses the mode without them.
@@ -38,8 +40,8 @@ In **restricted mode** (`deploy_restricted_mode: true`):
   with `deploy_restricted_checkout_ok: true` or
   `deploy_restricted_unsigned_ok: true`; the smoke test reports it.
 - `admin` (created in both modes) is the break-glass operator: own key
-  (dedicated key recommended — defaults to the deploy key), full sudo, docker
-  group. **Ansible site plays must run as `admin`** (`ansible_user=admin`),
+  (dedicated key recommended — defaults to the deploy key) and full sudo. It
+  runs Docker as `sudo docker …`. **Ansible site plays must run as `admin`** (`ansible_user=admin`),
   since deploy can no longer become root.
 - `~/deploy` still works — it delegates to `sudo vps-deploy`. Under the
   release tree root fetches and verifies the commit in its own mirror and
@@ -48,7 +50,8 @@ In **restricted mode** (`deploy_restricted_mode: true`):
   run as root in both.
 - `vps-app-manage <service> <verb>` executes only verbs listed in root-owned
   `/etc/vps-scaffold/app-manage.allow` (templated from
-  `deploy_allowed_app_manage_commands`, default empty).
+  `deploy_allowed_app_manage_commands`, default empty). With no verb set, the
+  play installs neither the wrapper nor its sudoers line.
 
 ## Goal
 
@@ -131,7 +134,7 @@ Instead, `deploy` invokes the wrappers below, and anything else is done as
 The deploy-user role installs root-owned, audited entrypoints:
 
 - `/usr/local/sbin/vps-deploy`
-- `/usr/local/sbin/vps-app-manage`
+- `/usr/local/sbin/vps-app-manage` (only while verbs are set, below)
 - `/usr/local/sbin/vps-app-logs`
 
 These wrappers are the only supported way for `deploy` to trigger app-level
@@ -274,7 +277,10 @@ vps-app-manage journal-watch shell
 
 The wrapper maps only approved verbs to fixed `docker compose` commands, read
 from root-owned `/etc/vps-scaffold/app-manage.allow`. Unknown verbs are
-rejected.
+rejected. The verbs apply to every service the compose project runs, the
+database and Caddy included. While `deploy_allowed_app_manage_commands` is
+empty (the default), the play removes the wrapper, the allowlist and the
+sudoers line.
 
 This preserves operational usefulness without giving `deploy` arbitrary Docker
 control.
@@ -294,8 +300,14 @@ string after `vps-deploy` means the bare command only: `--rollback` and
 
 ```text
 deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy ""
-deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-manage *
 deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-logs *
+```
+
+With at least one verb in `deploy_allowed_app_manage_commands`, a third line
+grants `vps-app-manage`:
+
+```text
+deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-manage *
 ```
 
 `admin` has `admin ALL=(ALL) NOPASSWD:ALL` in both modes.
@@ -309,7 +321,8 @@ There are three practical choices:
    - weakest separation
    - this is default mode
 
-2. `deploy` loses `docker` group access, `admin` keeps it
+2. `deploy` loses `docker` group access, and `admin` reaches Docker through
+   `sudo docker`
    - the split-trust model
    - `admin` remains break-glass operator
    - this is restricted mode
@@ -319,6 +332,15 @@ There are three practical choices:
    - worst operational ergonomics for a small VPS
 
 For this project, option 2 is the model in use.
+
+`admin` is not in the `docker` group by default
+(`deploy_allow_direct_docker_for_admin: false`). The group gives `admin`
+nothing that `sudo` does not, but it is a second root-equivalent path that
+leaves no sudo record: the Docker socket is deliberately not audit-watched,
+so `docker run -v /:/host` by group membership would appear nowhere. Through
+`sudo docker`, every use lands in the sudo log and its `use_pty` session
+record. Setting the variable to `true` restores the group on the next play,
+and the docker-bench audit then lists `admin` as a trusted Docker user.
 
 ## Incident Response
 
@@ -374,9 +396,9 @@ Stages 1–3 of the original rollout plan (admin account, wrappers, the
 To flip a live host to restricted mode **without locking yourself out**:
 
 1. Run the site play as usual (`ansible_user=deploy`). This creates `admin`
-   with its key, full sudo and docker group — restricted mode still off.
+   with its key and full sudo — restricted mode still off.
 2. **Verify admin works before restricting anything:**
-   `ssh admin@<host> 'sudo -n true && docker ps >/dev/null && echo ADMIN-OK'`
+   `ssh admin@<host> 'sudo -n true && sudo docker ps >/dev/null && echo ADMIN-OK'`
    (set a dedicated `deploy_admin_public_key` in the inventory first if you
    want separate key material — recommended).
 3. In the inventory: set `deploy_restricted_mode=true` (as a host var or in
@@ -483,7 +505,8 @@ deploy_repo_url: ""                     # required by the release tree in restri
 deploy_admin_user: admin
 deploy_admin_public_key: "{{ deploy_user_public_key }}"   # set a dedicated key
 deploy_admin_key_allow_shared: false    # accept the shared key explicitly
-deploy_allowed_app_manage_commands: {}  # verb -> command, per app
+deploy_allow_direct_docker_for_admin: false  # admin uses sudo docker
+deploy_allowed_app_manage_commands: {}  # verb -> command; empty installs no wrapper
 ```
 
 `deploy_allowed_app_manage_commands` is a map from verb to the command the

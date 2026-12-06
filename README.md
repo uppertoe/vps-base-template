@@ -72,6 +72,7 @@ a submodule and includes the backup configuration structure.
 | [docs/14-server-tooling.md](docs/14-server-tooling.md) | The shared server tooling and CI workflows, carried by the pointer |
 | [docs/15-release-tree.md](docs/15-release-tree.md) | The release tree: root fetches, verifies and exports each deploy |
 | [docs/16-working-on-a-server.md](docs/16-working-on-a-server.md) | Setting an app's settings, knowing a deploy has finished, and one-off commands on a server |
+| [docs/17-assurance-matrix.md](docs/17-assurance-matrix.md) | Each component, the standard it is judged against, and where the evidence lives (generated) |
 
 ## CI
 

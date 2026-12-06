@@ -54,7 +54,7 @@ jobs:
       - name: Python compile checks
         run: |
           python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
-          python3 -m py_compile ansible/roles/notify/files/audit-notify
+          python3 -m py_compile ansible/roles/notify/files/audit-notify ansible/roles/notify/files/vps-peer-probe
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
           python3 -m py_compile scripts/server/check-renovate-config.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
@@ -134,6 +134,7 @@ jobs:
         run: |
           bash ansible/roles/notify/files/test_vps_container_watch.sh
           bash ansible/roles/notify/files/test_vps_boot_check.sh
+          python3 ansible/roles/notify/files/test_vps_peer_probe.py
 
       # vuln-scan.sh with a stub docker: one Trivy scan per image (to JSON,
       # with the socket), the table converted from it with no socket and no

@@ -95,6 +95,30 @@ notify_selftest_enabled: true
 # message, plus a dated journal record as review evidence.
 notify_log_digest_enabled: true
 
+# Cross-server probes (vps-peer-probe): this box watches the public face of
+# the other servers, so a server that is down, or whose certificate is about
+# to lapse, is reported by a peer through that peer's own ntfy. Each entry:
+#   name:           a short label used in alerts (mch)
+#   url:            a public https URL that should answer (any status < 500)
+#   signin_url:     optional; the sign-in page, which should answer 200
+#                   (https://auth.example.org/login; the gateway's own health
+#                   path is internal-only)
+#   protected_url:  optional; a gated route that should redirect to the
+#                   sign-in host, or refuse with 401 or 403, rather than
+#                   serve content
+# Empty installs nothing that runs. RCH and MCH name each other first.
+notify_peers: []
+notify_peer_interval_min: 5
+# Alert when a certificate has fewer days left than this.
+notify_peer_cert_days: 14
+# Consecutive failing runs before a check alerts, so a passing blip on either
+# box's line does not page.
+notify_peer_failures_before_alert: 2
+# Fetched before each run. If it fails too, this box's own connection is the
+# likely fault and the run counts nothing. Empty skips the control.
+notify_peer_control_url: "https://1.1.1.1/cdn-cgi/trace"
+notify_peer_timeout_secs: 15
+
 # Units whose failure should trigger a push (OnFailure=). Only units that exist
 # on the host get a drop-in; the rest are skipped. dailyaidecheck failing is the
 # AIDE "file integrity changed / scan errored" signal.
@@ -107,6 +131,7 @@ notify_onfailure_units:
   - backup.service
   - backup-verify.service
   - restore-drill.service
+  - vps-peer-probe.service
   - vuln-scan.service
   - pending-security-updates.service
   - log-export.service

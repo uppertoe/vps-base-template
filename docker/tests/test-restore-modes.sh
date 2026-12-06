@@ -233,7 +233,7 @@ rc=0; out="$(restore "$work/registry" "$reg_scaffold" --drill --scaffold 'main;x
 src="$work/scaffold-git"
 cp -R "$drill_scaffold" "$src"
 git -C "$src" init -q -b main && git -C "$src" add -A && git -C "$src" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q -m base
-git init -q --bare "$src.origin.git" && git -C "$src" remote add origin "$src.origin.git" && git -C "$src" push -q origin main
+git init -q --bare -b main "$src.origin.git" && git -C "$src" remote add origin "$src.origin.git" && git -C "$src" push -q origin main
 git -C "$src" switch -q -c pr && echo "# the change under test" >> "$src/scripts/server/restore.sh" \
   && git -C "$src" -c commit.gpgsign=false -c user.email=t@example.org -c user.name=t commit -q -am "an unmerged change" && git -C "$src" push -q origin pr
 pr_sha="$(git -C "$src" rev-parse pr)"

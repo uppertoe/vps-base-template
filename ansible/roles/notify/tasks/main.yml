@@ -287,6 +287,10 @@
       (vps-notify will no-op). Set notify_ntfy_url in the inventory to enable.
   when: notify_ntfy_url | length == 0
 
+# Cross-server probes: this box watches the other servers' public endpoints.
+- name: Configure the cross-server probes
+  ansible.builtin.import_tasks: peer-probe.yml
+
 # Earlier roles install units with a pending "Reload systemd" handler; flush
 # so systemctl sees them NOW — otherwise freshly installed units are missed on
 # the first run and the drop-ins below churn on the next (non-idempotence).

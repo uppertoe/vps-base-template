@@ -1,0 +1,16 @@
+# vps-peer-probe.timer — cross-server probes every
+# {{ notify_peer_interval_min }} minutes. Installed by the notify role.
+
+[Unit]
+Description=Cross-server probes every {{ notify_peer_interval_min }} minutes
+# NO Requires=<service> here: timers.target starts every timer at each boot, and
+# Requires= would start the service along with it. Unit= is the only link.
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec={{ notify_peer_interval_min }}min
+RandomizedDelaySec=30
+Unit=vps-peer-probe.service
+
+[Install]
+WantedBy=timers.target

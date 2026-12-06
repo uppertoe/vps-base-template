@@ -391,7 +391,27 @@ check at healthchecks.io (the free tier is enough) with a period of 5 minutes
 and a grace of 15, alerting by email or phone, never through this server's
 ntfy. Put its ping URL in the inventory as `notify_deadman_url`. A monitor
 on a home or office line pages a false outage whenever that line drops, and
-the smoke test warns when the URL is an IP address. Then apply:
+the smoke test warns when the URL is an IP address.
+
+Where you run more than one server, each server can also watch the others.
+List the other servers in the inventory as `notify_peers`, and every five
+minutes `vps-peer-probe` checks that each one answers over HTTPS, that its
+certificates have at least 14 days left, that its sign-in page answers, and
+that a protected route sends a visitor to sign in rather than serving the
+page. A failing check alerts through this server's ntfy after two failed
+runs in a row, once, and again when the check passes. If the probe cannot
+reach `notify_peer_control_url` either, the fault is most likely this
+server's own connection, and the run counts nothing.
+
+```yaml
+notify_peers:
+  - name: mch
+    url: https://mch-anaesthesia.org/
+    signin_url: https://auth.mch-anaesthesia.org/login
+    protected_url: https://handbook.mch-anaesthesia.org/
+```
+
+Then apply:
 
 ```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml

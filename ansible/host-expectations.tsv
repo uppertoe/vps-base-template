@@ -38,6 +38,7 @@ pending-security-updates.timer   var:common_patch_check_enabled:true            
 apt-daily-upgrade.timer          always                                                 26h
 docker-prune.timer               always                                                 8d
 vps-disk-watch.timer             var:notify_disk_watch_enabled:true                     2h
+vps-peer-probe.timer             file:/etc/vps-scaffold/peer-probe.json                 30min
 vps-sqlite-watch.timer           var:notify_sqlite_watch_enabled:true                   26h
 vps-image-age.timer              var:notify_image_age_enabled:true                      7h
 vps-container-watch.timer        var:notify_container_watch_enabled:true                1h

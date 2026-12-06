@@ -345,6 +345,9 @@
   loop: "{{ notify_existing_units }}"
   notify: Reload systemd
 
+- name: Record scheduled job runs and check their freshness
+  ansible.builtin.import_tasks: job-freshness.yml
+
 # Real-time audit -> ntfy bridge. auditd already watches the crown-jewel config
 # paths (sshd_config, sudoers, passwd/shadow) in real time, but its events only
 # accrue in the audit log -- the daily AIDE sweep would otherwise be first to

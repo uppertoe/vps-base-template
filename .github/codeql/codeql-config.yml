@@ -14,3 +14,9 @@ paths-ignore:
   - scripts/server/aws-backup-setup.py
   - scripts/server/aws-logs-setup.py
   - scripts/server/aws-ses-setup.py
+# docker/tests/rotate-fakes/ holds test stand-ins for a server (docker, psql,
+# ntfy, restic) and an argument recorder, used only by docker/tests/test-rotate.sh
+# against throwaway values. Emulating `docker compose config` means printing a
+# database password, and recording every argument list is how the test proves
+# that no real value reaches one. Nothing here ships to a server or a server repo.
+  - docker/tests/rotate-fakes/

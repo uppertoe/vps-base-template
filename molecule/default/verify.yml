@@ -897,6 +897,26 @@
           - (daemon_json_raw.content | b64decode | from_json)['icc'] == false
         msg: "Docker daemon does not disable inter-container communication"
 
+    - name: Assert each container logs to bounded files of its own
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['log-driver'] == 'local'
+          - (daemon_json_raw.content | b64decode | from_json)['log-opts']['max-size'] == '5m'
+          - (daemon_json_raw.content | b64decode | from_json)['log-opts']['max-file'] == '3'
+        msg: "Docker does not log each container to bounded files of its own (docs/08, Container logs)"
+
+    - name: Check the container log saver is installed
+      ansible.builtin.stat:
+        path: /usr/local/sbin/vps-container-logs
+      register: container_log_saver
+
+    - name: Assert the container log saver is installed
+      ansible.builtin.assert:
+        that:
+          - container_log_saver.stat.exists
+          - container_log_saver.stat.mode == '0750'
+        msg: "vps-container-logs is missing, so the log export ships no container lines"
+
     - name: Assert Docker userland proxy is disabled
       ansible.builtin.assert:
         that:

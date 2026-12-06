@@ -11,6 +11,9 @@
 #   2. Files under EXTRA_PATHS modified since the last run (raw audit.log
 #      rotations, Caddy JSON access logs, kernel crash records archived by
 #      systemd-pstore).
+#   2b. Each container's own log lines since the last save, one folder per
+#      app (vps-container-logs; containers log with Docker's local driver,
+#      so one app's flood can only fill its own files).
 #   3. tar --zstd → archive; SHA-256 chained onto the previous archive's
 #      hash in hash-chain.log (GENESIS for the first link).
 #   4. upload (boto3) to $LOG_EXPORT_S3_URI/<host>/<year>/ — an Object-Locked,
@@ -75,8 +78,15 @@ CURSOR="$STATE_DIR/journal.cursor"
 NEWER_STAMP="$STATE_DIR/last-run.stamp"
 NEXT_STAMP="$NEWER_STAMP.next"
 
+STAGE="$STATE_DIR/containers/staging"
 mkdir -p "$PENDING" "$WORK"
 chmod 750 "$STATE_DIR" "$PENDING" "$WORK"
+# Container lines a crashed run had taken from staging go back there first,
+# so they are not lost when the work directory is cleared.
+if [[ -d "$WORK/containers" ]]; then
+  mkdir -p "$STAGE"
+  cp -a "$WORK/containers/." "$STAGE/"
+fi
 rm -rf "${WORK:?}"/*
 
 # The next run's "newer than" mark is taken now, before the file trees are
@@ -130,7 +140,20 @@ for p in "${extra[@]}"; do
   fi
 done
 
-if [[ ! -s "$WORK/journal.export" ]] && ! find "$WORK/files" -type f ! -name EXTRA_PATHS.txt -print -quit 2>/dev/null | grep -q .; then
+# --- 2b. each container's own lines, one folder per app ---
+# vps-container-logs saves them under the lock it shares with the deploy
+# wrapper, which saves them too before it recreates a container; the staged
+# folder is then moved into this archive in one rename.
+SAVER="${VPS_CONTAINER_LOGS:-/usr/local/sbin/vps-container-logs}"
+if [[ -x "$SAVER" ]]; then
+  "$SAVER" save --state "$STATE_DIR" || log "vps-container-logs failed; staged container lines, if any, are still exported"
+  (
+    flock 9
+    if [[ -d "$STAGE" ]]; then mv "$STAGE" "$WORK/containers"; fi
+  ) 9>"$STATE_DIR/containers.lock"
+fi
+
+if [[ ! -s "$WORK/journal.export" ]] && ! find "$WORK/files" "$WORK/containers" -type f ! -name EXTRA_PATHS.txt -print -quit 2>/dev/null | grep -q .; then
   log "Nothing new to export."
   mv -f "$NEXT_STAMP" "$NEWER_STAMP"
   exit 0

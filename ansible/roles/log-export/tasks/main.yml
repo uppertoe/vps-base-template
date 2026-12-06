@@ -70,6 +70,16 @@
     group: root
     mode: "0750"
 
+# Saves each container's own log lines for the export, and is run by the
+# deploy wrapper before it recreates containers (docs/08, "Container logs").
+- name: Install the container log saver
+  ansible.builtin.copy:
+    src: vps-container-logs
+    dest: /usr/local/sbin/vps-container-logs
+    owner: root
+    group: root
+    mode: "0750"
+
 - name: Install log-export.service
   ansible.builtin.template:
     src: log-export.service.j2

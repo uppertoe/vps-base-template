@@ -791,11 +791,22 @@ runuser -u {{ deploy_user }} -- find ./apps ./scaffold ./.generated ./Caddyfile 
 
 {% endif %}
 
+# Only an app the stack includes runs its hook. An app is included by an
+# uncommented "- apps/<name>/docker-compose.yml" line in the root
+# docker-compose.yml, the same rule the route renderer uses, so a removed or
+# quarantined app whose folder is still in the repo cannot recreate its
+# container through its hook.
+included_apps="$(grep -E '^[[:space:]]*-[[:space:]]+apps/[^/]+/docker-compose\.yml[[:space:]]*$' docker-compose.yml 2>/dev/null \
+  | sed -E 's|.*apps/([^/]+)/docker-compose\.yml.*|\1|' || true)"
 for hook in ./apps/*/deploy.sh; do
   if [[ -x "$hook" ]]; then
-    hook_app="${hook#./apps/}"
-    if is_held_app "${hook_app%/deploy.sh}"; then
-      echo "Skipping the deploy hook of ${hook_app%/deploy.sh}, whose image is held back."
+    hook_app="${hook#./apps/}"; hook_app="${hook_app%/deploy.sh}"
+    if ! grep -qxF -- "$hook_app" <<<"$included_apps"; then
+      echo "Not running ${hook#./}: apps/$hook_app is not in docker-compose.yml's include list."
+      continue
+    fi
+    if is_held_app "$hook_app"; then
+      echo "Skipping the deploy hook of $hook_app, whose image is held back."
       continue
     fi
     echo "Running app deploy hook: ${hook#./}"

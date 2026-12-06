@@ -527,6 +527,17 @@ grep -q -- '--no-deps caddy notes$' /tmp/docker.log || fail "the uninspectable i
 grep -q '^notify: Deploy did not update board$' /tmp/notify.log || fail "the alert does not name board: $(cat /tmp/notify.log)"
 ok "release tree: an unreadable declaration or image holds back only that image"
 
+# 23b. Two images held in one deploy: one alert names both apps.
+: >/tmp/notify.log
+label notes "$(decl notes data_class='"health"' outbound='["api.example.org"]')"
+label board "$(decl board data_class='"health"')"
+echo twoheld >>/srv/work/docker-compose.yml && commit "rt-twoheld"
+run >/tmp/out.log 2>&1 || fail "a deploy with two held images failed: $(cat /tmp/out.log)"
+grep -q -- '--no-deps caddy$' /tmp/docker.log || fail "compose up did not leave out both held services: $(cat /tmp/docker.log)"
+[[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected one alert for two held images: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy did not update board, notes$' /tmp/notify.log || fail "the alert does not name both apps: $(cat /tmp/notify.log)"
+ok "release tree: two held images give one alert naming both"
+
 # 24. A check that cannot run at all refuses the deploy before the switch,
 #     with one alert, and the running release is untouched.
 : >/tmp/notify.log

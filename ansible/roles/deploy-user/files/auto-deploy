@@ -41,6 +41,9 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
      && [[ "$(cat "$retry_stamp" 2>/dev/null || true)" != "$local_head $last_deployed" ]]; then
     unfinished=1; retry_pair="$local_head $last_deployed"
   fi
+  # The live release is the commit last brought up, however it got there, so
+  # a retry recorded for an earlier pair is spent.
+  if [[ -n "$last_deployed" && "$local_head" == "$last_deployed" ]]; then rm -f "$retry_stamp"; fi
   [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.

@@ -1054,6 +1054,7 @@ rm -f /tmp/ad-rc
 echo $A1 >/var/lib/vps-deploy/last-deployed
 autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with the live release last brought up and nothing new"
+[[ ! -e /var/lib/vps-deploy/auto-retry ]] || fail "auto-deploy kept a spent retry record with the live release last brought up"
 # The reviewer's case: the marker with everything else caught up, and the
 # engine switched off or not the deploy path. Nothing runs.
 echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge

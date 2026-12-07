@@ -27,8 +27,11 @@ The invariants, each reported PASS or FAIL with the evidence:
   4. jobs: no one-shot job ran twice, and every acknowledged fiftieth record
      has run its job.
   5. reconciliation: no record is in the dump twice; no read returned a
-     number whose write had not yet started; with --forbid-release, no 2xx
-     came from that release.
+     number whose write had not yet started, or skipped one below it; with
+     --forbid-release, no 2xx came from that release.
+
+The request log is read one line at a time, and reads are kept only as
+loadgen's summary of them, so a long run's log is not held in memory.
 
 Exit 0 when every invariant holds, 1 when one does not, 2 on bad input.
 """
@@ -54,8 +57,9 @@ def ts(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s)
 
 
-def load_log(path: str) -> list[dict]:
-    out = []
+def read_log(path: str):
+    """Yield the request log's entries one at a time, so a long run's log is
+    never held in memory whole."""
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             line = line.strip()
@@ -68,8 +72,7 @@ def load_log(path: str) -> list[dict]:
                 print(f"note: request log line {n} is not JSON; skipped", file=sys.stderr)
                 continue
             e["_start"], e["_end"] = ts(e["start"]), ts(e["end"])
-            out.append(e)
-    return out
+            yield e
 
 
 def windows(journal: str, app: str, rollback: bool) -> list[tuple[dt.datetime, dt.datetime, str]]:
@@ -131,11 +134,10 @@ def main() -> int:
     ap.add_argument("--allow-lost", action="store_true", help="report lost writes but do not fail on them")
     a = ap.parse_args()
     try:
-        log = load_log(a.log)
         with open(a.dump, encoding="utf-8") as f:
             dump = json.load(f)
-    except (OSError, json.JSONDecodeError, KeyError, ValueError) as err:
-        print(f"check-continuity: cannot read the inputs: {err}", file=sys.stderr)
+    except (OSError, json.JSONDecodeError) as err:
+        print(f"check-continuity: cannot read the dump: {err}", file=sys.stderr)
         return 2
     wins = windows(a.journal, a.app, a.rollback_window)
     ok = True
@@ -145,36 +147,60 @@ def main() -> int:
         ok = ok and good
         print(f"{'PASS' if good else 'FAIL'} {n}. {name}: {detail}")
 
+    # One pass over the log; only what the invariants need is kept.
+    bad, excused, total, streams = [], 0, 0, 0
+    kinds = collections.Counter()
+    acked: set[tuple[str, int]] = set()
+    first_write: dict[tuple[str, int], dt.datetime] = {}
+    reads = []  # (start, end, client, seq_max, seq_count, seq_gaps)
+    forbidden = []
+    try:
+        for e in read_log(a.log):
+            total += 1
+            kinds[e["kind"]] += 1
+            if e["kind"] == "stream":
+                streams += 1
+            why = failed(e)
+            if why:
+                if any(s0 <= e["_end"] and e["_start"] <= t1 for s0, t1, _ in wins):
+                    excused += 1
+                elif len(bad) < 200:
+                    bad.append((e["start"], e["kind"], e["target"], e.get("client", ""), e.get("seq", ""), why))
+                else:
+                    bad.append(None)
+            if e["kind"] == "write":
+                k = (e["client"], e["seq"])
+                if k not in first_write or e["_start"] < first_write[k]:
+                    first_write[k] = e["_start"]
+                if e.get("status") in (201, 409):
+                    acked.add(k)
+            if e["kind"] == "read" and e.get("status") == 200:
+                reads.append((e["start"], e["_end"], e["client"], e.get("seq_max", 0), e.get("seq_count", 0), e.get("seq_gaps", 0)))
+            if e.get("release") in a.forbid_release and 200 <= e.get("status", 0) < 300 and len(forbidden) < 20:
+                forbidden.append((e["start"], e["kind"], e["release"]))
+    except (OSError, KeyError, ValueError) as err:
+        print(f"check-continuity: cannot read the request log: {err}", file=sys.stderr)
+        return 2
+
     # 1. availability
-    bad, excused = [], 0
-    for e in log:
-        why = failed(e)
-        if not why:
-            continue
-        if any(s <= e["_end"] and e["_start"] <= t for s, t, _ in wins):
-            excused += 1
-            continue
-        bad.append((e, why))
-    kinds = collections.Counter(e["kind"] for e in log)
-    streams = [e for e in log if e["kind"] == "stream"]
-    detail = f"{len(log)} requests ({dict(kinds)}), {len(streams)} streams, {len(wins)} declared windows, {excused} failures inside them, {len(bad)} outside"
-    for e, why in bad[:10]:
-        detail += f"\n    {e['start']} {e['kind']} {e['target']} {e.get('client', '')} {e.get('seq', '')}: {why}"
-    report(1, "availability", not bad, detail)
+    nbad = len(bad)
+    detail = f"{total} requests ({dict(kinds)}), {streams} streams, {len(wins)} declared windows, {excused} failures inside them, {nbad} outside"
+    for b_ in [x for x in bad if x][:10]:
+        detail += "\n    " + " ".join(str(x) for x in b_)
+    report(1, "availability", nbad == 0, detail)
 
     # 2. identity
     print("N/A  2. identity: the rig has no gateway; every client is anonymous")
 
     # 3. acknowledged writes
     stored = collections.Counter((r[0], int(r[1])) for r in dump.get("records") or [] if r[1] is not None)
-    acked = {(e["client"], e["seq"]) for e in log if e["kind"] == "write" and e.get("status") in (201, 409)}
     lost = sorted(acked - set(stored))
     unreadable = dump.get("error")
     detail = f"{len(acked)} acknowledged, {len(stored)} stored, {len(lost)} missing"
     if unreadable:
         detail += f"; the app could not list its records: {unreadable}"
-    for c, s in lost[:10]:
-        detail += f"\n    missing {c} {s}"
+    for c, s_ in lost[:10]:
+        detail += f"\n    missing {c} {s_}"
     good = not lost and not unreadable
     if a.allow_lost and not good:
         print(f"NOTE 3. acknowledged writes (reported only): {detail}")
@@ -184,7 +210,7 @@ def main() -> int:
     # 4. jobs
     runs = collections.Counter(r[0] for r in dump.get("job_runs") or [])
     twice = sorted(k for k, n in runs.items() if n > 1)
-    due = {f"{c}:{s}" for c, s in acked if s % 50 == 0}
+    due = {f"{c}:{s_}" for c, s_ in acked if s_ % 50 == 0}
     never = sorted(due - set(runs))
     detail = f"{len(due)} due, {len(runs)} ran, {len(twice)} ran twice, {len(never)} never ran"
     for k in twice[:10]:
@@ -193,28 +219,26 @@ def main() -> int:
         detail += f"\n    never ran: {k}"
     report(4, "jobs", not twice and not never, detail)
 
-    # 5. reconciliation
+    # 5. reconciliation: writers post 1, 2, 3 ... in turn, so a read is right
+    # when it returns 1..max with no gaps, and max's write had started.
     dups = sorted(k for k, n in stored.items() if n > 1)
-    first_write = {}
-    for e in log:
-        if e["kind"] == "write":
-            k = (e["client"], e["seq"])
-            if k not in first_write or e["_start"] < first_write[k]:
-                first_write[k] = e["_start"]
-    early = []
-    for e in log:
-        if e["kind"] == "read" and e.get("status") == 200:
-            for s in e.get("seqs") or []:
-                w = first_write.get((e["client"], s))
-                if w is None or w > e["_end"]:
-                    early.append((e, s))
-    forbidden = [e for e in log if e.get("release") in a.forbid_release and 200 <= e.get("status", 0) < 300]
-    detail = f"{len(dups)} duplicated, {len(early)} read before written, {len(forbidden)} answers from a forbidden release"
-    for e, s in early[:10]:
-        detail += f"\n    {e['start']} read {e['client']} returned {s}"
-    for e in forbidden[:5]:
-        detail += f"\n    {e['start']} {e['kind']} answered by {e['release']}"
-    report(5, "reconciliation", not dups and not early and not forbidden, detail)
+    early, gappy = [], []
+    for start, end, client, mx, count, gaps in reads:
+        if mx:
+            w = first_write.get((client, mx))
+            if w is None or w > end:
+                early.append((start, client, mx))
+        if gaps or count != mx:
+            gappy.append((start, client, mx, count, gaps))
+    detail = (f"{len(reads)} reads, {len(dups)} duplicated, {len(early)} read before written, "
+              f"{len(gappy)} reads with numbers missing, {len(forbidden)} answers from a forbidden release")
+    for x in early[:5]:
+        detail += f"\n    {x[0]} read {x[1]} returned {x[2]} before its write started"
+    for x in gappy[:5]:
+        detail += f"\n    {x[0]} read {x[1]}: max {x[2]}, {x[3]} returned, {x[4]} missing"
+    for x in forbidden[:5]:
+        detail += f"\n    {x[0]} {x[1]} answered by {x[2]}"
+    report(5, "reconciliation", not dups and not early and not gappy and not forbidden, detail)
 
     print("RESULT", "PASS" if ok else "FAIL")
     return 0 if ok else 1

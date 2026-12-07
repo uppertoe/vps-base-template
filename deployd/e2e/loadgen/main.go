@@ -12,7 +12,7 @@
 // SIGTERM. With -log, every request of every kind is also written there as
 // one JSON line: its start and end, its kind, its client and sequence number
 // where it has one, the status, the release that answered (X-Release), any
-// error, and for a read the sequence numbers it returned.
+// error, and for a read a summary of the sequence numbers it returned.
 //
 // -records names the records app (deployd/e2e/recordsapp). Each writer is a
 // client with a fresh name that posts seq 1, 2, 3 and so on, moving to the
@@ -65,7 +65,12 @@ type entry struct {
 	Status  int    `json:"status"`
 	Release string `json:"release,omitempty"`
 	Err     string `json:"error,omitempty"`
-	Seqs    []int  `json:"seqs,omitempty"`
+	// A read's answer, summarised: the highest number, how many there were,
+	// and how many of 1..max were missing. Writers post 1, 2, 3 ... in turn,
+	// so a complete answer is 1..max with no gaps.
+	SeqMax   int `json:"seq_max,omitempty"`
+	SeqCount int `json:"seq_count,omitempty"`
+	SeqGaps  int `json:"seq_gaps,omitempty"`
 	Lines   int    `json:"lines,omitempty"`
 	Done    bool   `json:"complete,omitempty"`
 }
@@ -279,7 +284,19 @@ func main() {
 						if err := json.Unmarshal(b, &body); err != nil {
 							e.Err = "unreadable answer: " + err.Error()
 						}
-						e.Seqs = body.Seqs
+						seen := map[int]bool{}
+						for _, n := range body.Seqs {
+							seen[n] = true
+							if n > e.SeqMax {
+								e.SeqMax = n
+							}
+						}
+						e.SeqCount = len(body.Seqs)
+						for n := 1; n <= e.SeqMax; n++ {
+							if !seen[n] {
+								e.SeqGaps++
+							}
+						}
 					}
 				}
 				e.End = stamp(time.Now())

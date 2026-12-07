@@ -46,7 +46,7 @@ fi
 # The tree the rig reads (setup.sh, recordsapp, the templates), without .git
 # and without macOS metadata files.
 on 'rm -rf /root/scaffold && mkdir -p /root/scaffold /root/e2e'
-COPYFILE_DISABLE=1 tar -C "$base" --exclude .git --exclude deployd/dist --exclude deployd/e2e/results -czf - . \
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$base" --exclude .git --exclude deployd/dist --exclude deployd/e2e/results -czf - . \
   | on 'tar -xzf - -C /root/scaffold'
 for b in vps-deployd-e2e vps-deployd-e2e-broken loadgen; do
   on "cat >/root/e2e/$b && chmod 0755 /root/e2e/$b" <"$base/deployd/dist/$b"

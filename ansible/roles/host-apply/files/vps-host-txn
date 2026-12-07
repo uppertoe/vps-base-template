@@ -1296,7 +1296,7 @@ cmd_rollback() {
   fi
   if [[ "$config_broken" == *"ssh ("* ]]; then
     place_reboot_hold "the installed sshd refuses the restored configuration after the rollback of scaffold ${txn_scaffold:0:7}"
-    origin_note="$origin_note sshd is still running the play's settings, which widen access. The installed sshd refuses the configuration on disk, so SSH will not start after the next reboot until the configuration is repaired. Automatic reboots are held until sudo sshd -t passes, and sudo vps-host-txn clear-reboot-hold releases the hold once it does."
+    origin_note="$origin_note sshd is still running the play's settings, which widen access. The installed sshd refuses the configuration on disk, so SSH will not start after the next reboot until the configuration is repaired. Automatic reboots are held until sudo sshd -t passes, and sudo vps-host-txn clear-reboot-hold releases the hold once sudo sshd -t passes."
   fi
   local ssh_down
   # Only a failed unit or login means SSH refuses logins now; a refused file

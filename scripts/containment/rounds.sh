@@ -52,7 +52,7 @@ b = {r["id"]: r["result"] for r in second["results"]}
 ev = [f"ufw reload and a docker.service restart; the jump to VPS-SCAFFOLD-DOCKER-USER was present before: "
       f"{state['jump_before']}, after: {state['jump_after_reload']}; the firewall unit is {state['firewall_unit']}"]
 if state.get("broken"):
-    ev.append("broken variant: the jump was removed after the reload, before the second round")
+    ev.append("broken variant: the jump and the container-to-host REJECT rules were removed after the reload, before the second round")
 changed = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
 for k in changed:
     ev.append(f"{k}: {a.get(k, 'missing')} before, {b.get(k, 'missing')} after")

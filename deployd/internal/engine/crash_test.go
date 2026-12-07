@@ -163,7 +163,9 @@ func TestCrashDuringAutomaticRollback(t *testing.T) {
 		},
 		check: func(t *testing.T, h *fake.Host, code int, out string) {
 			s := h.S
-			if code != engine.ExitFailed || s.Link != fake.Dir(A) || s.Hold != B || s.LastDeployed != A {
+			// A clean automatic rollback exits 7, which auto-deploy reads as
+			// alerted already.
+			if code != engine.ExitRolledBack || s.Link != fake.Dir(A) || s.Hold != B || s.LastDeployed != A {
 				t.Fatalf("exit %d link %s hold %s last %s\n%s", code, s.Link, s.Hold, s.LastDeployed, out)
 			}
 		},
@@ -244,7 +246,7 @@ func TestCrashDuringAutomaticRollbackThenAuto(t *testing.T) {
 			s := h.S
 			// 3: killed after the run had finished, the tip is held and
 			// skipped, which is right.
-			if code != engine.ExitOK && code != engine.ExitFailed && code != engine.ExitHeld {
+			if code != engine.ExitOK && code != engine.ExitRolledBack && code != engine.ExitHeld {
 				t.Fatalf("exit %d\n%s", code, out)
 			}
 			if s.Link != fake.Dir(A) || s.Hold != B {

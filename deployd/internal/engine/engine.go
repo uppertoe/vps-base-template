@@ -36,6 +36,11 @@ const (
 	// it was not rolled back, and that has been alerted. auto-deploy reads
 	// it as it reads 4, so the one alert is the only one.
 	ExitLiveChecksFailed = 6
+	// ExitRolledBack: a check after the deploy failed, the previous release
+	// is live again and its probes passed, and that has been alerted.
+	// auto-deploy reads it as it reads 4 and 6. A rollback that did not
+	// switch, did not come up, or whose probes failed too, exits 1 or 5.
+	ExitRolledBack = 7
 )
 
 // Config is the server's deploy settings (release.env), with test overrides.
@@ -1197,13 +1202,16 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		e.logf("cannot clear the bring-up marker: %v", err)
 	}
 	result := fmt.Sprintf("The previous release %s is live again and its probes passed.", short(prevHead))
+	code := ExitRolledBack
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
+		// Not a clean rollback: the run fails, so auto-deploy alerts as well.
+		code = ExitFailed
 	}
 	w.Host.Notify("Deploy checks failed: rolled back to "+short(prevHead), fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", why, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	e.housekeeping()
-	return stop(ExitFailed, journal.RolledBack, "the checks failed and the previous release %s is live again.", short(prevHead))
+	return stop(code, journal.RolledBack, "the checks failed and the previous release %s is live again.", short(prevHead))
 }
 
 func (e *Engine) mountedChanged(from, to, fromScaffold, toScaffold string) []string {

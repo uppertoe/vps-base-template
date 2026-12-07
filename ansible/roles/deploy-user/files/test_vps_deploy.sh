@@ -1033,6 +1033,10 @@ autodeploy || fail "exit 4 (live, an app held back) failed auto-deploy: $(cat /t
 echo 6 >/tmp/ad-rc
 autodeploy || fail "exit 6 (live, a check after the deploy failed and was alerted) failed auto-deploy: $(cat /tmp/ad-out.log)"
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "exit 6 was not the deploy's own"
+echo 7 >/tmp/ad-rc
+autodeploy || fail "exit 7 (rolled back cleanly, alerted) failed auto-deploy: $(cat /tmp/ad-out.log)"
+echo 1 >/tmp/ad-rc
+if autodeploy; then fail "exit 1 (a failed rollback) did not fail auto-deploy"; fi
 echo 5 >/tmp/ad-rc
 if autodeploy; then fail "exit 5 (a person must look) did not fail auto-deploy"; fi
 # The bring-up marker, or a live release that is not the commit last brought
@@ -1080,7 +1084,7 @@ if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last
 printf '%s\n' "$section_env" >/etc/vps-scaffold/release.env; rm -f /var/lib/vps-deploy/auto-retry
 mv -f /usr/local/sbin/vps-release.real /usr/local/sbin/vps-release
 mv -f /usr/local/sbin/vps-deploy.real /usr/local/sbin/vps-deploy
-ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 4, 5 and 6 rightly"
+ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 1, 4, 5, 6 and 7 rightly"
 
 echo "all vps-deploy checks passed"
 

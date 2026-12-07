@@ -436,7 +436,7 @@ func TestVerifyFailureRollsBackWhenNoImageChanged(t *testing.T) {
 	}
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed {
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	if r.last().State != journal.RolledBack || r.h.S.Link != fake.Dir(A) || r.h.S.Hold != B || r.h.S.LastDeployed != A {
@@ -586,4 +586,34 @@ func TestHookFailureMovesCaddyBack(t *testing.T) {
 		t.Fatalf("candidate %v dials %v", r.h.S.Containers, r.h.S.Dials)
 	}
 	r.noViolations()
+}
+
+// A clean automatic rollback exits 7, which auto-deploy reads as already
+// alerted. A rollback whose restored release fails its probes as well is not
+// clean: it exits 1, so auto-deploy alerts too.
+func TestAutomaticRollbackExitCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		prevFail bool
+		want     int
+	}{{"clean", false, engine.ExitRolledBack}, {"previous release fails too", true, engine.ExitFailed}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			b, a := r.h.S.Releases[fake.Dir(B)], r.h.S.Releases[fake.Dir(A)]
+			for n, s := range a.Services {
+				x := b.Services[n]
+				x.Image, x.Env = s.Image, s.Env
+				b.Services[n] = x
+			}
+			r.h.S.Fail["probes:"+fake.Dir(B)] = true
+			r.h.S.Fail["probes:"+fake.Dir(A)] = tc.prevFail
+			r.h.Save()
+			if code := r.run("deploy"); code != tc.want {
+				t.Fatalf("exit %d, want %d\n%s", code, tc.want, r.out)
+			}
+			if r.last().State != journal.RolledBack || r.h.S.Link != fake.Dir(A) || !r.hasNotification("rolled back to") {
+				t.Fatalf("state %s link %s notes %v", r.last().State, r.h.S.Link, r.h.S.Notifications)
+			}
+		})
+	}
 }

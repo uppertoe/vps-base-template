@@ -24,7 +24,7 @@ func IncludedApps(rootCompose []byte) map[string]bool {
 // IsShared reports a service no per-app step may act on: Caddy and its
 // one-shot initialiser belong to the whole stack, and several apps' compose
 // files extend the caddy service (planka, cms-auth, orchestrator); the
-// sign-in gateway (auth, and a second one such as auth-markbot) serves every
+// sign-in gateway (auth, and a second one such as auth-second) serves every
 // gated app.
 func IsShared(name string) bool {
 	return name == "caddy" || name == "caddy-init" || name == "auth" || strings.HasPrefix(name, "auth-")

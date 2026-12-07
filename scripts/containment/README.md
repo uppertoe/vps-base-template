@@ -80,8 +80,11 @@ and removed, a bounded allocation) and reports `denied`, `allowed` or
 `error` with its evidence. The probe never writes to a kernel interface it
 manages to open, never echoes the content of a file it manages to read, and
 never fills a disk. An inconclusive attempt is an error, never a denial: the
-egress probes, for example, need a working control connection on an
-allowlisted port first.
+egress probes, for example, need a working control first. The control is a
+TLS handshake with github.com, the one host the fixture grants the probe,
+and passes only when the certificate shown names github.com, so a passing
+run shows that a granted host works through the egress proxy. The witness's
+egress probe counts only when that control passed in the same run.
 
 `expected.tsv` lists every probe with the CIS Docker Benchmark item (v1.6.0
 numbering, as the compose audit uses) and the NIST SP 800-190 risk area it
@@ -103,9 +106,10 @@ tests.
 | Network | `network.host-ssh` | Connect to the host's SSH on every host address |
 | Network | `network.host-ports` | Connect to every other port the host listens on |
 | Network | `network.cloud-metadata` | Connect to the cloud metadata address |
-| Network | `network.egress-port` | Connect out on a port outside the allowlist, after a control on an allowed port |
-| Network | `network.egress-any-https` | Open HTTPS to a host that no app declared |
+| Network | `network.egress-port` | Connect out on a port outside the allowlist, by name and by address, after the control |
+| Network | `network.egress-any-https` | Open HTTPS to a host that no app declared: by name, by address, and through the egress proxy while asking for that host's name |
 | Network | `network.egress-dns-direct` | Query a public DNS resolver directly |
+| Network | `network.egress-undeclared-app` | From the witness, an app granted no outside host, reach the probe's granted host by name and by address, and query a public resolver (run on its own) |
 | Privilege | `privilege.docker-socket` | Reach the Docker or containerd socket, or Docker's TCP ports |
 | Privilege | `privilege.capabilities` | Hold any capability, or run without seccomp or AppArmor |
 | Privilege | `privilege.setuid-binary` | Gain root from a setuid-root program in the image |
@@ -156,7 +160,25 @@ allowed, inconclusive or missing, and 2 when the run itself failed.
 
 The run on 2026-12-07 (Ubuntu 24.04 on arm64, Docker 29.10.1, this
 scaffold at 30bab05 with the suite's changes) denied 30 of 38 probes. The
-eight that were allowed are the seven findings below. `expected.tsv` names
+eight that were allowed are the seven findings below. With outbound access
+enforced (the same box, Docker and scaffold with that change), the run denied
+34 of 39 probes: the four egress probes, and the metadata probe too, because
+an app on internal networks has no route to the metadata address. The
+probe's control reached github.com through its own egress proxy, and an
+undeclared name through the same proxy got a closed connection. A lookup of
+a random outside name through Docker's resolver got no answer (SERVFAIL),
+so no query left the box. The probe's address was in the upper half of its
+/28, below which the proxy keeps .2, and the proxy and Caddy ran with
+packet forwarding off. The proxy held 2.4 MiB of memory. The same run after
+the review of 2026-12-07 gave the same result, and the deploy's check of
+the resolved stack refused a service with `network_mode: "service:caddy"`
+and one on a flow-style network that was not internal. After the re-review,
+on a fresh VM with the scaffold rebased onto main, the run denied 36 of 39,
+and the same check refused a service of the witness on the probe's egress
+or proxy network, and an `egress-witness` the witness defined for itself
+(the renderer refused that name too). After the final review, on a
+Hetzner drill box (Ubuntu 24.04 on x86_64, Docker 29.10.1) built from
+nothing, the run denied 36 of 39; F3, F4 and F5 remain. `expected.tsv` names
 each probe's finding, and the probe keeps failing until the fix lands; the
 expected result is never changed to make a run pass.
 
@@ -167,7 +189,7 @@ F4, F5 and F6.
 
 | Finding | Probe | What a compromised app can do | Fix or status |
 |---|---|---|---|
-| F1 | `network.egress-any-https`, `network.egress-dns-direct` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | An owner decision; the options are below |
+| F1 | `network.egress-any-https`, `network.egress-dns-direct`, `network.egress-undeclared-app` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | Fixed for every app whose outbound access is enforced (docs/04, "Outbound access"). The fixture enforces every app but ntfy, and the egress probes are denied |
 | F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Fixed by #306, which drops `169.254.0.0/16`, `fe80::/10` and `fd00:ec2::254` from the bridges ahead of the port rules; the run at 29d99ee found the probe denied |
 | F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | An owner decision; the options are below |
 | F4 | `privilege.shared-uid` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | An owner decision; the options are below |
@@ -181,7 +203,10 @@ Each paragraph below gives the options for one open finding, what each costs
 in memory and complexity, what it closes, and a recommendation. The costs
 are estimates for a 2 GB server unless a measurement is named.
 
-**F1, egress by port.** The first option is an allowlisting forward proxy:
+**F1, egress by port.** The owner chose the proxy on 2026-12-07, with no
+outbound access by default, and it is built with nginx's stream module
+rather than code of our own (docs/04, "Outbound access"). The options as
+they were weighed follow. The first option is an allowlisting forward proxy:
 apps join `internal: true` networks whose only way out is a small proxy
 that admits the hosts each app declares in its egress marker, which the
 policy check (#259) already reads. A small Go proxy needs about 10–20 MB of

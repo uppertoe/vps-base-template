@@ -127,6 +127,47 @@ record_deployed() {  # record_deployed HEAD
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
 }
 
+# stack_gate DIR checks the release in DIR before anything changes, with the
+# release's own scaffold, and refuses the deploy with one alert when it fails:
+# - the committed .generated/caddy must equal a fresh render of its sources,
+#   because the checks below take it as their authority;
+# - docker compose config must resolve the stack;
+# - render-egress.py --verify must pass it: every service attributed to one
+#   app, no app on another's network or namespace, the rendered proxies
+#   exactly as rendered, and an enforced app on internal networks alone
+#   (docs/04, "Outbound access").
+# The renderers read compose files line by line; these checks read what
+# compose will actually run.
+stack_refuse() {  # stack_refuse TITLE WHY DETAIL
+  echo "vps-deploy: refusing to deploy: $2" >&2
+  printf '%s\n' "$3" >&2
+  /usr/local/bin/vps-notify "Deploy refused: $1" \
+"vps-deploy did not bring the stack up, and the running containers are unchanged, because $2:
+$3
+
+Correct the release (docs/04, \"Outbound access\" and \"A uid for each app\") and push again." \
+    high warning || true
+  exit 1
+}
+stack_gate() {
+  local dir="$1" out cfg
+  [[ -f "$dir/scaffold/docker/render-egress.py" ]] || return 0
+  if [[ -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
+    out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
+      || stack_refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+  fi
+  cfg="$(mktemp)"
+  if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+    rm -f "$cfg"
+    stack_refuse "compose config" "docker compose could not resolve the release" "$out"
+  fi
+  if ! out="$(python3 -I "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
+      "$(docker version -f '{{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then
+    rm -f "$cfg"
+    stack_refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
+  fi
+  rm -f "$cfg"
+}
 {% if deploy_release_tree | default(false) | bool %}
 # Release tree (docs/15-release-tree.md). Root fetches the server repo into its
 # own mirror, verifies the tip, exports it into /opt/deploy-releases/<commit>
@@ -195,6 +236,7 @@ done
 # the running release is still in place.
 rewind_guard "$new_head"
 (cd "$release" && docker compose pull --policy always)
+stack_gate "$release"
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
 # commit arrives; any other deploy clears the hold.
@@ -697,6 +739,9 @@ bring_up() {
     compose_up --force-recreate "${nodeps[@]}" "${recreate[@]}" || return 1
   fi
 }
+{% if not (deploy_release_tree | default(false) | bool) %}
+stack_gate /opt/deploy
+{% endif %}
 # Each container's log lines live with the container (Docker's local
 # driver), so a container that is recreated would take its lines not yet
 # exported with it. They are saved for the log export first (log-export

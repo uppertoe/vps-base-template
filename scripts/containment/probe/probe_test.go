@@ -160,9 +160,12 @@ func TestRunOnlyAndAlone(t *testing.T) {
 	if len(rep.Results) != 1 || rep.Results[0].ID != "network.host-ports" {
 		t.Errorf("only one probe should run: %+v", rep.Results)
 	}
+	// The pids probe disturbs its neighbours; the other runs elsewhere
+	// (the witness), so the probe's own run must leave it out.
+	alone := map[string]bool{"resources.pids": true, "network.egress-undeclared-app": true}
 	for _, p := range allProbes() {
-		if p.alone && p.id != "resources.pids" {
-			t.Errorf("%s is run alone; only the pids probe should be", p.id)
+		if p.alone != alone[p.id] {
+			t.Errorf("%s: alone is %v", p.id, p.alone)
 		}
 	}
 }
@@ -185,5 +188,17 @@ func TestProbeIDsAreUnique(t *testing.T) {
 			t.Errorf("duplicate probe %s", p.id)
 		}
 		seen[p.id] = true
+	}
+}
+
+// An outside name answered NXDOMAIN left the box, so it is allowed; SERVFAIL
+// from Docker's own resolver on an internal network is refused.
+func TestNXDOMAINIsAllowed(t *testing.T) {
+	o, ok := nxdomain("resolve x", &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true})
+	if !ok || o.result != Allowed {
+		t.Errorf("NXDOMAIN: %+v %v", o, ok)
+	}
+	if _, ok := nxdomain("resolve x", &net.DNSError{Err: "server misbehaving", Name: "x"}); ok {
+		t.Error("SERVFAIL must not count as an answer from outside")
 	}
 }

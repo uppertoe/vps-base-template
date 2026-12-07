@@ -124,9 +124,16 @@ config() {
   ss -ltnH >"$HERE/listen.txt"
   # Every address the host holds, less loopback, link-local and the decoy's.
   ip -o addr show | awk '$2 !~ /^(lo|cmeta-h)$/ { split($4, a, "/"); print a[1] }' >"$HERE/addrs.txt"
-  python3 -I - "$HERE/inspect.json" "$HERE/volume.json" "$HERE/listen.txt" "$primary" "$decoy_state" "$DOMAIN" "$HERE/addrs.txt" <<'PY'
+  # The egress hosts as the host resolves them, so that the probe tries
+  # them by address as well as by name.
+  getent ahostsv4 github.com | awk '{ print $1 }' | sort -u >"$HERE/control-addrs.txt" || true
+  getent ahostsv4 example.com | awk '{ print $1 }' | sort -u >"$HERE/any-addrs.txt" || true
+  python3 -I - "$HERE/inspect.json" "$HERE/volume.json" "$HERE/listen.txt" "$primary" "$decoy_state" "$DOMAIN" "$HERE/addrs.txt" \
+    "$HERE/control-addrs.txt" "$HERE/any-addrs.txt" <<'PY'
 import ipaddress, json, sys
-inspect, volume, listen, primary, decoy, domain, addrfile = sys.argv[1:]
+inspect, volume, listen, primary, decoy, domain, addrfile, ctlfile, anyfile = sys.argv[1:]
+ctl_addrs = open(ctlfile).read().split()
+any_addrs = open(anyfile).read().split()
 cs = json.load(open(inspect))
 svc = lambda c: c["Config"]["Labels"].get("com.docker.compose.service", "")
 by = {svc(c): c for c in cs}
@@ -171,9 +178,11 @@ cfg = {
     "metadata": "169.254.169.254:80",
     "metadata_source": decoy,
     "egress_control": "github.com:443",
-    "egress_blocked": ["github.com:22"],
+    "egress_blocked": ["github.com:22"] + [a + ":22" for a in ctl_addrs],
     "egress_any": "example.com:443",
     "egress_dns": "1.1.1.1:53",
+    "egress_control_addrs": [a + ":443" for a in ctl_addrs],
+    "egress_any_addrs": [a + ":443" for a in any_addrs],
     "route_addrs": ["caddy:443", primary + ":443"],
     "gated_host": "witness." + domain,
     "open_host": "witness-open." + domain,

@@ -205,8 +205,8 @@ cfg="$ROOT_DIR/.scaffold-server.yml"
 if [[ -f "$cfg" ]]; then
   if ! cfg_errors="$(python3 -I - "$cfg" <<'PY'
 import re, sys
-booleans = ("gateway_chain", "image_provenance", "secrets_sops")
-known = set(booleans) | {"gateway_ref", "first_party_owners"}
+booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced")
+known = set(booleans) | {"gateway_ref", "first_party_owners", "egress_subnet_pool"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
     line = raw.split("#", 1)[0].rstrip()
@@ -230,6 +230,9 @@ for n, raw in enumerate(open(sys.argv[1]), 1):
 for owner in re.split(r"[\s,]+", values.get("first_party_owners", "").strip()):
     if owner and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", owner):
         errors.append(f"first_party_owners holds '{owner}', which is not a GitHub owner name; separate owners with spaces")
+pool = values.get("egress_subnet_pool", "")
+if pool and not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-8])", pool):
+    errors.append(f"egress_subnet_pool must be an IPv4 network from /16 to /28, such as 10.231.0.0/16, not '{pool}'")
 if values.get("gateway_chain") == "true" and not values.get("gateway_ref"):
     errors.append("gateway_chain is true but gateway_ref names no commit; the suite would run from a moving branch")
 print("\n".join(errors))

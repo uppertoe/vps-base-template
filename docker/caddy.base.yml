@@ -99,6 +99,11 @@ services:
     # never reaps them: on 2026-12-01 a timing loop left ssl_client zombies
     # until Caddy hit 253 of its 256 pids and went unhealthy.
     init: true
+    # Caddy shares a network with every app and, when outbound access is
+    # enforced, the internet through edge; it proxies requests and never
+    # routes packets between them.
+    sysctls:
+      net.ipv4.ip_forward: 0
     ports:
       - "80:80"
       - "443:443"

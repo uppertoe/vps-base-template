@@ -1,9 +1,8 @@
 # Installed by the scaffold's availability-fetch role.
-# Fetches the independent availability checker's (Gatus's) results and
-# writes one evidence record for the Monitor collector. It runs as its own unprivileged
-# user, reads the checker's URL and token only as a systemd credential, may
-# not reach the server's own or private addresses, and writes only
-# /var/lib/backbar-monitor/external-records.
+# Fetches a public uptime history and writes one evidence record for the
+# Monitor collector. It runs as its own unprivileged user, reads its settings
+# as a systemd credential, may not reach the server's own or private
+# addresses, and writes only /var/lib/backbar-monitor/external-records.
 [Unit]
 Description=Fetch the independent availability checker's history into one evidence record
 After=network-online.target
@@ -24,11 +23,9 @@ TimeoutStartSec=90
 LimitCORE=0
 LimitFSIZE=2M
 UMask=0022
-# Write only the record's folder and the fetcher's own copy of the history.
+# Write only the record's folder.
 ProtectSystem=strict
 ReadWritePaths=-/var/lib/backbar-monitor/external-records
-StateDirectory=availability-fetch
-StateDirectoryMode=0700
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

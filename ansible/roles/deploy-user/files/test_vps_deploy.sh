@@ -570,6 +570,7 @@ STUB
 chmod 0755 /usr/local/sbin/vps-release /usr/local/sbin/vps-deploy
 autodeploy() { : >/tmp/ad.log; bash /t/files/auto-deploy >/tmp/ad-out.log 2>&1; }
 A1=1111111111111111111111111111111111111111; A2=2222222222222222222222222222222222222222
+section_last="$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)"; echo $A1 >/var/lib/vps-deploy/last-deployed
 echo $A1 >/tmp/ad-current; echo $A1 >/tmp/ad-remote; rm -f /var/lib/vps-deploy/journal/current
 autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with nothing new and nothing unfinished"
@@ -585,14 +586,28 @@ echo 4 >/tmp/ad-rc
 autodeploy || fail "exit 4 (live, an app held back) failed auto-deploy: $(cat /tmp/ad-out.log)"
 echo 5 >/tmp/ad-rc
 if autodeploy; then fail "exit 5 (a person must look) did not fail auto-deploy"; fi
+# The bring-up marker, or a live release that is not the commit last brought
+# up, also finishes the deploy, with no record current.
+rm -f /var/lib/vps-deploy/journal/current /tmp/ad-rc
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+autodeploy || fail "auto-deploy failed with the bring-up marker: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the bring-up marker did not finish the deploy"
+rm -f /var/lib/vps-deploy/journal/converge
+echo $A2 >/var/lib/vps-deploy/last-deployed
+autodeploy || fail "auto-deploy failed with the live release not last brought up: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "a live release that was never brought up was not finished"
+echo $A1 >/var/lib/vps-deploy/last-deployed
+autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with the live release last brought up and nothing new"
 # A held tip with nothing unfinished is skipped, as before.
 rm -f /var/lib/vps-deploy/journal/current /tmp/ad-rc
 echo $A2 >/tmp/ad-remote; echo $A2 >/tmp/ad-held
 autodeploy || fail "a held tip failed auto-deploy: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "a held tip was deployed with nothing unfinished"
 rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held
+if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last-deployed; else rm -f /var/lib/vps-deploy/last-deployed; fi
 mv -f /usr/local/sbin/vps-release.real /usr/local/sbin/vps-release
 mv -f /usr/local/sbin/vps-deploy.real /usr/local/sbin/vps-deploy
-ok "auto-deploy finishes an unfinished deploy without a new commit, and reads exits 4 and 5 rightly"
+ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, and reads exits 4 and 5 rightly"
 
 echo "all vps-deploy checks passed"

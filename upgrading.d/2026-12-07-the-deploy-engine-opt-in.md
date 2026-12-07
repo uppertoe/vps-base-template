@@ -1,6 +1,6 @@
 ## 2026-12-07 — The deploy engine (opt-in, off by default)
 
-Auto-apply: no — choose deploy_engine: deployd per server in the inventory, after the staging server has run it, then run the site play and watch the first deploy
+Auto-apply: yes
 
 `vps-deployd` (docs/19) can now take over the deploy from the shell wrapper
 on a release-tree server. It keeps a journal that it reconciles after a
@@ -22,12 +22,21 @@ downloads the engine and installs it only if it matches
 gain four `DEPLOY_*` lines in `/etc/vps-scaffold/release.env`, which the
 shell wrapper ignores.
 
-**Operator actions.** None for a server that stays on the shell. To switch
-a server over: run the engine on the staging server first, then set
-`deploy_engine: deployd` in that server's inventory, run the site play,
-and watch the first deploy (`sudo journalctl -u auto-deploy.service`, then
-`sudo vps-deployd status`). Caddy must already run with the admin socket
-(the entry "Caddy's admin API listens only on a unix socket"). To opt an
-app into blue/green, add `vps-scaffold.deploy.strategy: blue-green` to its
-service's labels in the server repo; the app must be on vps-app-kit
-v0.11.1 or later. To go back, set `deploy_engine: shell` and run the play.
+**On every server, engine or not:** `auto-deploy` now also runs a deploy
+when the live release is not the commit last brought up
+(`/var/lib/vps-deploy/last-deployed`), which happens only when a deploy
+stopped between its switch and its bring-up. On a server that stays on the
+shell nothing else changes.
+
+**Operator actions.** None for a server that stays on the shell. The change
+touches `deploy-user/tasks`, `deploy-user/defaults` and
+`baseline-hardening/defaults`, which `ansible/host-apply-needs-person.tsv`
+lists, so `vps-host-apply` will still ask a person to run the play; the play
+itself needs nothing more. To switch a server over to the engine: run
+it on the staging server first, then set `deploy_engine: deployd` in that
+server's inventory, run the site play, and watch the first deploy (`sudo
+journalctl -u auto-deploy.service`, then `sudo vps-deployd status`). Caddy
+must already run with the admin socket (the note "Caddy's admin API listens
+only on a unix socket"). Zero-downtime switching and automatic rollback
+both follow each service's `vps-scaffold.deploy.migration` declaration
+(docs/04, docs/19). To go back, set `deploy_engine: shell` and run the play.

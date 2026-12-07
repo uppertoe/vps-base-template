@@ -17,11 +17,15 @@ REPO=/opt/deploy
 if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; then
   local_head="$(/usr/local/sbin/vps-release current)"
   remote_head="$(/usr/local/sbin/vps-release fetch)"
-  # A deploy the engine did not finish (docs/19, "The journal and
-  # reconcile") is finished now, even when the branch has not moved: the
+  # A deploy that was not finished is finished now, even when the branch has
+  # not moved (docs/19, "The journal and reconcile"): the engine left a
+  # record or its bring-up marker, or the live release is not the commit
+  # last brought up (/var/lib/vps-deploy/last-deployed, root's record). The
   # engine reconciles it and brings the live release up.
   unfinished=0
-  [[ -e /var/lib/vps-deploy/journal/current ]] && unfinished=1
+  [[ -e /var/lib/vps-deploy/journal/current || -e /var/lib/vps-deploy/journal/converge ]] && unfinished=1
+  last_deployed="$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)"
+  [[ "$local_head" =~ ^[0-9a-f]{40}$ && "$last_deployed" =~ ^[0-9a-f]{40}$ && "$local_head" != "$last_deployed" ]] && unfinished=1
   [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.

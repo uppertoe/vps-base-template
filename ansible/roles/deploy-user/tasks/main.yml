@@ -525,7 +525,10 @@
           After=docker.service network-online.target
           Wants=network-online.target
           Requires=docker.service
-          ConditionPathExists=/var/lib/vps-deploy/journal/current
+          # Any one of these: a record left unfinished, or its bring-up
+          # marker after a reconcile.
+          ConditionPathExists=|/var/lib/vps-deploy/journal/current
+          ConditionPathExists=|/var/lib/vps-deploy/journal/converge
           OnFailure=notify@%n.service
           [Service]
           Type=oneshot

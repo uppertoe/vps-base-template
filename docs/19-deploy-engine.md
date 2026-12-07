@@ -342,7 +342,11 @@ A broken engine must never block the deploy that fixes it.
 
 The shell path first asks the engine to reconcile any deploy it left
 unfinished. When that fails and the engine is switched off on purpose, the
-shell goes on with a warning; otherwise it stops with exit 5.
+shell goes on with a warning; otherwise it stops with exit 5. This is the
+one case where a broken engine holds deploys back: a deploy it left
+unfinished, which it can no longer reconcile, stops the shell path until an
+administrator has checked that Caddy routes to no candidate and created
+`/etc/vps-scaffold/deploy-engine-off`. The message says so.
 
 ## 9. Migration
 

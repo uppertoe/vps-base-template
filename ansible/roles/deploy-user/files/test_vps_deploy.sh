@@ -308,7 +308,7 @@ BOARD_REF="ghcr.io/example-org/board:main@sha256:$(printf 'b%.0s' $(seq 64))"
 decl() {
   python3 -c '
 import json, sys
-d = {"card_pages": [], "card_roles": [], "data_class": "personal", "members": [], "name": sys.argv[1],
+d = {"card_pages": [], "card_roles": [], "data_class": "personal", "hard_unconfirmed": [], "members": [], "name": sys.argv[1],
      "network": [], "outbound": [], "public": [], "roles": [], "schema": 1, "smtp": "", "webhooks": []}
 for kv in sys.argv[2:]:
     k, v = kv.split("=", 1)
@@ -874,6 +874,18 @@ grep -q '^notify: Deploy refused: outbound access$' /tmp/notify.log || fail "the
 if grep -q 'holding back' /tmp/out.log; then fail "the declaration check ran on a stack the gate refused: $(cat /tmp/out.log)"; fi
 rm -f /tmp/egress-verifier
 ok "release tree: the stack gate refuses before the declaration check, with one alert"
+
+# 23d. An image built while a hard-to-undo decision was still provisional is
+#      held back, with no switch turned on, and the alert gives the reason.
+: >/tmp/notify.log
+label notes "$(decl notes outbound='["api.example.org"]' hard_unconfirmed='["app.yaml: personal, because the app keeps names"]')"
+label board "$(decl board)"
+echo hard >>/srv/work/docker-compose.yml && commit "rt-hard"
+run >/tmp/out.log 2>&1 || fail "a deploy with an unconfirmed hard decision failed: $(cat /tmp/out.log)"
+[[ "$(live)" == "$(tip)" ]] || fail "the release was not switched with one image held"
+grep -q -- '--no-deps caddy board$' /tmp/docker.log || fail "the image with an unconfirmed hard decision was not held back: $(cat /tmp/docker.log)"
+grep -q "^notes: The new image was built before a person confirmed the app's hard-to-undo decisions: app.yaml: personal, because the app keeps names." /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
+ok "release tree: an image with an unconfirmed hard decision is held back"
 
 # 24. A check that cannot run at all refuses the deploy before the switch,
 #     with one alert, and the running release is untouched.

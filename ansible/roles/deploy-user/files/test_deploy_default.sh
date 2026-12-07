@@ -83,7 +83,7 @@ commit() { (cd "$w" && echo "$1" >>change.txt && git add -A && git commit -qm "$
 decl() {
   python3 -c '
 import json, sys
-d = {"card_pages": [], "card_roles": [], "data_class": "personal", "members": [],
+d = {"card_pages": [], "card_roles": [], "data_class": "personal", "hard_unconfirmed": [], "members": [],
      "name": sys.argv[1], "network": [], "outbound": [], "public": [], "roles": [], "schema": 1, "smtp": "",
      "webhooks": []}
 for kv in sys.argv[2:]:
@@ -118,6 +118,14 @@ if grep -q notes-hook-ran /tmp/hook.log; then fail "the held app's hook ran"; fi
 grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the alert does not name the app: $(cat /tmp/notify.log)"
 grep -q '^notes: The new image declares health information' /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
 ok "default mode: an image that declares more than the server allows is held back, and the rest deploys"
+
+# 2b. An unconfirmed hard decision holds the image back in the same way.
+label notes "$(decl notes outbound='["api.example.org"]' hard_unconfirmed='["app.yaml: personal, because the app keeps names"]')"
+reset; commit twob
+deploy >/tmp/out.log 2>&1 || fail "a deploy with an unconfirmed hard decision failed: $(cat /tmp/out.log)"
+grep -q '^docker compose up -d --remove-orphans --wait --force-recreate --no-deps caddy board$' /tmp/docker.log || fail "compose up did not leave out the held service: $(cat /tmp/docker.log)"
+grep -q "^notes: The new image was built before a person confirmed the app's hard-to-undo decisions: app.yaml: personal, because the app keeps names." /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
+ok "default mode: an image with an unconfirmed hard decision is held back"
 
 # 2c. With an image held, a compose configuration whose service list cannot
 #     be read stops the deploy, instead of bringing nothing up in silence.

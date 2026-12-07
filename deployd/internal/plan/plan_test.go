@@ -142,3 +142,21 @@ func TestStandInsAndSharedNamespacesRefused(t *testing.T) {
 		t.Fatalf("Caddy's own uid and an alias off the proxy networks must pass: %v", r)
 	}
 }
+
+// A service new in a release that mounts a volume the previous release had
+// (a rename onto the old data) counts as an undeclared image change.
+func TestNewServiceOnOldDataIsNotSafeToGoBackFrom(t *testing.T) {
+	old, _ := Parse([]byte(`{"services":{"shop":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
+	cur, _ := Parse([]byte(`{"services":{"store":{"image":"s@2","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
+	if b := Build(old, cur, Inputs{}).RollbackBlock(); !strings.Contains(b, "store") {
+		t.Fatalf("%q", b)
+	}
+	declared, _ := Parse([]byte(`{"services":{"store":{"image":"s@2","labels":{"vps-scaffold.deploy.migration":"compatible"},"volumes":[{"type":"volume","source":"shop_data","target":"/data"}]}}}`), "")
+	if b := Build(old, declared, Inputs{}).RollbackBlock(); b != "" {
+		t.Fatalf("a declared rename may go back: %q", b)
+	}
+	fresh, _ := Parse([]byte(`{"services":{"shop":{"image":"s@1","volumes":[{"type":"volume","source":"shop_data","target":"/data"}]},"new":{"image":"n@1","volumes":[{"type":"volume","source":"new_data","target":"/data"}]}}}`), "")
+	if b := Build(old, fresh, Inputs{}).RollbackBlock(); b != "" {
+		t.Fatalf("a new service on new data is safe to go back from: %q", b)
+	}
+}

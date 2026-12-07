@@ -637,8 +637,11 @@ func (e *Engine) gates(p *plan.Plan) error {
 			fmt.Sprintf("vps-deployd is deploying %s without updating these apps, because each new image declares more than this server allows:\n\n%s\n\nThe services that run each held image keep the containers they had before this deploy, and a service that was not running is not started. The rest of the deploy goes ahead.\n\nIf the new declaration is intended, change what the server allows in the server repo (scaffold/docs/04-server-repo.md, \"What an app may declare\"), then push. If it is not intended, correct the app and publish a new image.", short(r.NewHead), strings.Join(summary, "\n\n")),
 			"high", "warning")
 	}
-	a := PrecheckArgs{Commit: r.NewHead, AllDue: p.FirstSwitch}
+	a := PrecheckArgs{Commit: r.NewHead, AllDue: p.FirstSwitch, Skip: sortedKeys(held)}
 	for _, c := range p.Services {
+		if held[c.Name] {
+			continue
+		}
 		if c.OnChangedNetwork {
 			a.NetworkChanged = append(a.NetworkChanged, c.Name)
 		} else if len(c.MountedFiles) > 0 {
@@ -1044,6 +1047,34 @@ func (e *Engine) afterFailedVerify(verr error) error {
 			holdNote = fmt.Sprintf(" The hold on %s could not be recorded.", short(r.NewHead))
 		}
 		outcome = "The deploy is live and has not been rolled back, because " + p.RollbackBlock() + "." + holdNote + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+	}
+	if outcome == "" && w.Gates != nil {
+		// The release being restored is checked as a forward deploy would
+		// be: an image it would bring back that declares more than this
+		// server now allows is held, and keeps the container it has. When
+		// the check cannot run, nothing is rolled back.
+		holds, _, err := w.Gates.Declarations(prev)
+		if err != nil {
+			if herr := w.Releases.Hold(r.NewHead); herr != nil {
+				e.logf("the hold could not be recorded: %v", herr)
+			}
+			outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because the app declaration check could not run against the previous release %s (%v), so it is not known that its images are allowed. Automatic deploys skip %s until a new commit reaches the branch.", short(w.Releases.Field(prev, "commit")), err, short(r.NewHead))
+		}
+		held := map[string]bool{}
+		apps := map[string]bool{}
+		for _, s := range r.HeldServices {
+			held[s] = true
+		}
+		for _, a := range r.HeldApps {
+			apps[a] = true
+		}
+		for _, h := range holds {
+			apps[h.App] = true
+			for _, s := range h.Services {
+				held[s] = true
+			}
+		}
+		r.HeldServices, r.HeldApps = sortedKeys(held), sortedKeys(apps)
 	}
 	if outcome == "" {
 		if err := w.Releases.Recheck(prev); err != nil {

@@ -51,10 +51,13 @@ type ServiceChange struct {
 	SecurityOptAdded   []string `json:"security_opt_added,omitempty"`
 	SecurityOptRemoved []string `json:"security_opt_removed,omitempty"`
 	MountedFiles       []string `json:"mounted_files_changed,omitempty"`
-	OnChangedNetwork   bool     `json:"on_changed_network,omitempty"`
-	Migration          string   `json:"migration,omitempty"`
-	Readiness          string   `json:"readiness,omitempty"`
-	Drain              int      `json:"drain_seconds,omitempty"`
+	// SharesData marks a service new in this release that mounts a named
+	// volume the previous release already had (a rename onto old data).
+	SharesData       bool   `json:"shares_data,omitempty"`
+	OnChangedNetwork bool   `json:"on_changed_network,omitempty"`
+	Migration        string `json:"migration,omitempty"`
+	Readiness        string `json:"readiness,omitempty"`
+	Drain            int    `json:"drain_seconds,omitempty"`
 	// DefaultBlueGreen marks a service with no strategy label that declares
 	// no migration (or a compatible one): it is switched without downtime
 	// when its image turns out to be a kit app (the engine checks after the
@@ -127,6 +130,9 @@ func Build(old, cur *Project, in Inputs) *Plan {
 			o = old.Services[n]
 		}
 		c := compare(o, cur.Services[n], changed, in.ChangedNetworks)
+		if o == nil && cur.Services[n] != nil && old != nil {
+			c.SharesData = sharesVolume(old, cur.Services[n])
+		}
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
 		if c.Strategy == BlueGreen && in.HookApps[n] {
 			c.Strategy, c.Reason = StopFirst, "the app has a deploy hook, which runs after the switch, so a candidate would take traffic before it"
@@ -433,7 +439,10 @@ func (p *Plan) RollbackBlock() string {
 	}
 	var incompatible, undeclared []string
 	for _, c := range p.Services {
-		if c.Image == nil || c.Image.From == "" || c.Change == "added" || c.Change == "removed" {
+		// A new service that mounts a volume the previous release had (a
+		// service renamed onto the old data) counts as an image change.
+		newOnOldData := c.Change == "added" && c.SharesData
+		if !newOnOldData && (c.Image == nil || c.Image.From == "" || c.Change == "added" || c.Change == "removed") {
 			continue
 		}
 		switch c.Migration {
@@ -451,6 +460,23 @@ func (p *Plan) RollbackBlock() string {
 		return fmt.Sprintf("it changed the image of %s, which does not declare whether its data stays readable by the previous version. To let a failed deploy roll back by itself, declare %s: none (or compatible) on the service in the server repo (scaffold/docs/04-server-repo.md)", strings.Join(undeclared, ", "), LabelMigration)
 	}
 	return ""
+}
+
+func sharesVolume(old *Project, s *Service) bool {
+	vols := map[string]bool{}
+	for _, o := range old.Services {
+		for _, m := range o.Mounts {
+			if m.Type == "volume" && m.Source != "" {
+				vols[m.Source] = true
+			}
+		}
+	}
+	for _, m := range s.Mounts {
+		if m.Type == "volume" && vols[m.Source] {
+			return true
+		}
+	}
+	return false
 }
 
 // Service returns the change for one service, or nil.

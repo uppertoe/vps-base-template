@@ -136,6 +136,9 @@ type PrecheckArgs struct {
 	AllDue         bool
 	Force          []string
 	NetworkChanged []string
+	// Skip are services a declaration held back: the check must not run
+	// their new image at all (vps-deploy-precheck --skip).
+	Skip []string
 }
 
 // Gates are the shell wrapper's per-app checks, run by the same helpers:

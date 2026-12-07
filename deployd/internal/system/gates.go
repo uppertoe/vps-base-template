@@ -92,6 +92,11 @@ func (g *Gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, err
 	for _, s := range a.NetworkChanged {
 		args = append(args, "--network-changed", s)
 	}
+	// A helper that does not know --skip exits with its usage error, which
+	// refuses the deploy rather than run a held image.
+	for _, s := range a.Skip {
+		args = append(args, "--skip", s)
+	}
 	out, err := g.R.Output(30*time.Minute, dir, nil, g.PrecheckBin, args...)
 	if err != nil {
 		return nil, true, err

@@ -83,9 +83,12 @@ type State struct {
 	LogSaves      int                 `json:"log_saves"`
 	// DeclHolds are the holds the declaration check reports; PrecheckHeld the
 	// services the pre-deploy check holds back.
-	DeclHolds    []engine.Hold `json:"decl_holds,omitempty"`
-	PrecheckHeld []string      `json:"precheck_held,omitempty"`
-	PrecheckArgs []string      `json:"precheck_args,omitempty"`
+	DeclHolds []engine.Hold `json:"decl_holds,omitempty"`
+	// DeclHoldsPrev are the holds the check reports against the release a
+	// rollback restores (A).
+	DeclHoldsPrev []engine.Hold `json:"decl_holds_prev,omitempty"`
+	PrecheckHeld  []string      `json:"precheck_held,omitempty"`
+	PrecheckArgs  []string      `json:"precheck_args,omitempty"`
 }
 
 // Host is the fake, backed by a file.
@@ -612,8 +615,11 @@ func (h *host) Now() time.Time { return time.Unix(h.S.ClockSec, 0) }
 type gates Host
 
 func (g *gates) Declarations(dir string) ([]engine.Hold, bool, error) {
-	if g.S.Fail["declarations"] {
+	if g.S.Fail["declarations"] || g.S.Fail["declarations:"+dir] {
 		return nil, true, fmt.Errorf("check-app-declarations.py: exit 2")
+	}
+	if dir == Dir(strings.Repeat("a", 40)) {
+		return g.S.DeclHoldsPrev, true, nil
 	}
 	return g.S.DeclHolds, true, nil
 }
@@ -622,6 +628,9 @@ func (g *gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, err
 		return nil, true, fmt.Errorf("vps-deploy-precheck: exit 1")
 	}
 	g.S.PrecheckArgs = append([]string{"--commit", a.Commit}, a.Force...)
+	for _, sk := range a.Skip {
+		g.S.PrecheckArgs = append(g.S.PrecheckArgs, "--skip", sk)
+	}
 	return g.S.PrecheckHeld, true, nil
 }
 

@@ -169,3 +169,52 @@ func TestRollbackLeavesAHeldServiceAlone(t *testing.T) {
 		t.Fatal("the held api, which was not running, was started")
 	}
 }
+
+// #259 review N2: the pre-deploy check never runs an image a declaration
+// held back; the helper is told to skip it.
+func TestN2PrecheckSkipsDeclarationHeldServices(t *testing.T) {
+	r := newRig(t)
+	r.h.S.DeclHolds = []engine.Hold{{App: "api", Services: []string{"api"}, Why: "asks for more"}}
+	r.h.Save()
+	r.run("deploy")
+	args := strings.Join(r.h.S.PrecheckArgs, " ")
+	if !strings.Contains(args, "--skip api") {
+		t.Fatalf("the held api was not skipped: %s", args)
+	}
+}
+
+// #259 review N1: a rollback checks the release it restores; an image there
+// that the server no longer allows is held and keeps the container it has.
+func TestN1RollbackDoesNotRestoreAHeldImage(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "web", "none")
+	setMigration(r, "api", "none")
+	r.h.S.DeclHoldsPrev = []engine.Hold{{App: "api", Services: []string{"api"}, Why: "the old image asks for more"}}
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	if r.last().State != journal.RolledBack || r.h.S.Link != fake.Dir(A) {
+		t.Fatalf("state %s link %s\n%s", r.last().State, r.h.S.Link, r.out)
+	}
+	if got := r.h.S.Containers["deploy-api-1"].Image; got != "api@sha256:02" {
+		t.Fatalf("api must keep the container it had, not go back to a held image: %s", got)
+	}
+	if r.h.S.Containers["deploy-web-1"].Image != "web@sha256:01" {
+		t.Fatalf("web should be back on the previous image")
+	}
+}
+
+// #259 review N1: when the check cannot run against the release being
+// restored, nothing is rolled back; the deploy stays live and held.
+func TestN1NoRollbackWhenTheCheckCannotRun(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "web", "none")
+	setMigration(r, "api", "none")
+	r.h.S.Fail["declarations:"+fake.Dir(A)] = true
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(r.last().Outcome, "declaration check could not run against the previous release") {
+		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
+	}
+}

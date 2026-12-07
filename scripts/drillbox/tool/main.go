@@ -1,11 +1,16 @@
 // drillbox makes and destroys disposable drill servers for developing
 // Backbar itself: the platform's own rebuild drills, the containment suite
-// and the security lab (docs/maintainers/drill-boxes.md). It is maintainer
-// tooling; nothing that commissions or runs a server uses it. Each drill gets
+// and the security lab (docs/maintainers/drill-boxes.md). Each drill gets
 // a fresh Ubuntu 24.04 server and an SSH key made for that run only; down
 // deletes both, and reap deletes every drill server past its expiry. The
-// cloud is behind a small interface (provider.go); Hetzner Cloud is the only
-// adapter so far.
+// cloud is behind a small interface (provider.go); drills run at Hetzner
+// Cloud.
+//
+// The same tool also creates production servers for commissioning, through
+// its server commands (server.go) and the BinaryLane adapter
+// (binarylane.go), which scripts/server/cloud-server runs. Those commands
+// share none of the drill commands' token, labels or state, and never
+// delete a server (docs/maintainers/commissioning.md).
 //
 //	drillbox up --name RUN [--type cpx12] [--location hel1] [--ttl 3h] [--max-servers 3] [--no-wait]
 //	drillbox down --name RUN
@@ -100,6 +105,11 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return usageError{"no command"}
 	}
 	cmd, args := args[0], args[1:]
+	if cmd == "server" {
+		// Production servers for commissioning (server.go): their own token,
+		// provider and labels, and none of the drill commands' state.
+		return runServer(ctx, args, out, errOut)
+	}
 	fs := flag.NewFlagSet("drillbox "+cmd, flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	endpoint := os.Getenv("DRILLBOX_API_ENDPOINT")

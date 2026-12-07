@@ -24,7 +24,9 @@ other mount or tmpfs may lie at or inside the guard; no other service may
 mount the guard volume writable; and the service must run with
 read_only: true. In every enabled app, no service may mount a *_guard volume
 writable other than a gateway at its RESTORE_GUARD_DIR, nor bind writable a
-guard's directory or a directory above /var/lib/docker/volumes. The
+guard's directory or a directory above /var/lib/docker/volumes (directly, or
+through a local volume's driver_opts), nor take volumes_from a gateway's
+service or container, directly or through another service, unless :ro. The
 variable belongs in the compose files, and never in the app's secrets.
 
 The check reads what Docker Compose itself makes of each enabled app, from
@@ -265,19 +267,55 @@ VOLUMES_DIR = "/var/lib/docker/volumes"
 GUARD_DIR_RE = re.compile(r"^/var/lib/docker/volumes/[^/]+_guard(/|$)")
 
 
+def canonical_forms(path):
+    """A host path normalised as restic and the kernel read it (./, //, ..),
+    and with any links that exist resolved."""
+    if not path or not path.startswith("/"):
+        return []
+    forms = {os.path.normpath("/" + path.lstrip("/")), os.path.realpath(path)}
+    return sorted(forms)
+
+
 def bind_reaches_a_guard(source):
-    """A bind source that is a guard volume's directory (or inside one), or
+    """A host path that is a guard volume's directory (or inside one), or
     that holds the volumes directory: the volumes directory, /var/lib/docker,
-    ..., /."""
-    src = os.path.normpath("/" + source.lstrip("/")) if source.startswith("/") else ""
-    if not src:
-        return False
-    if GUARD_DIR_RE.match(src + "/"):
-        return True
-    return src == "/" or VOLUMES_DIR == src or VOLUMES_DIR.startswith(src + "/")
+    ..., /. Judged in each canonical form."""
+    for src in canonical_forms(source):
+        if GUARD_DIR_RE.match(src + "/"):
+            return True
+        if src == "/" or VOLUMES_DIR == src or VOLUMES_DIR.startswith(src + "/"):
+            return True
+    return False
 
 
-def check_writers(cfg, where, problems):
+def volumes_from_entry(entry):
+    """("service"|"container", name, read_only) for a volumes_from entry as
+    Compose resolves it: "name", "service:name[:ro|:rw]" or
+    "container:name[:ro|:rw]"."""
+    parts = str(entry).split(":")
+    kind = "service"
+    if parts[0] in ("service", "container"):
+        kind, parts = parts[0], parts[1:]
+    mode = parts[1] if len(parts) > 1 else "rw"
+    return kind, parts[0], mode == "ro"
+
+
+def gateways_of(cfg):
+    """{service: container name or None} for the services that set the variable."""
+    return {name: svc.get("container_name") for name, svc in (cfg.get("services") or {}).items()
+            if env_of(svc).get(GUARD_VAR)}
+
+
+def container_is_gateway(name, gateways):
+    """Whether a container name is a gateway's, given (project, service,
+    container_name) for every gateway on the server."""
+    for project, svc, cname in gateways:
+        if name == cname or re.fullmatch(rf"{re.escape(project)}[-_]{re.escape(svc)}([-_]\d+)?", name):
+            return True
+    return False
+
+
+def check_writers(cfg, where, problems, gateways=()):
     """Only a gateway writes its guard (review of #389, finding 2): in every
     app's resolved configuration, refuse a writable mount of a Docker volume
     named *_guard other than a gateway's own mount at its RESTORE_GUARD_DIR,
@@ -296,13 +334,40 @@ def check_writers(cfg, where, problems):
                 real = spec.get("name") or f"{project}_{m['source']}"
                 if real.endswith("_guard") and not (guard and target == guard):
                     problems.append(f"{where}: service {name} mounts the guard volume {real} writable, at {m.get('target')}. Only the gateway writes its guard; mount it read-only, or not at all.")
+                # A local volume whose driver_opts bind a host directory
+                # (type: none, o: bind, device: ...) is a bind by another name.
+                device = (spec.get("driver_opts") or {}).get("device") or ""
+                if device and bind_reaches_a_guard(device):
+                    problems.append(f"{where}: service {name} mounts the volume {m['source']} writable, at {m.get('target')}, whose driver_opts bind {device}, which reaches a gateway's restore guard. Only the gateway writes its guard; mount it read-only, or bind a narrower path.")
             elif m.get("type") == "bind" and bind_reaches_a_guard(m.get("source") or ""):
                 problems.append(f"{where}: service {name} binds {m.get('source')} writable, at {m.get('target')}, which reaches a gateway's restore guard. Only the gateway writes its guard; bind it read-only, or a narrower path.")
+    # volumes_from inherits every mount of the service or container it names,
+    # the gateway's writable guard included, unless it is taken read-only. A
+    # chain of services within the project is followed.
+    services = cfg.get("services") or {}
+    own = gateways_of(cfg)
+    reaching = set(own)
+    changed = True
+    while changed:
+        changed = False
+        for name, svc in services.items():
+            if name in reaching:
+                continue
+            for entry in svc.get("volumes_from") or []:
+                kind, ref, ro = volumes_from_entry(entry)
+                if ro:
+                    continue
+                if (kind == "service" and ref in reaching) or (kind == "container" and container_is_gateway(ref, gateways)):
+                    reaching.add(name)
+                    changed = True
+                    problems.append(f"{where}: service {name} takes volumes_from {entry}, which reaches a gateway's restore guard writable. Take it read-only (:ro), or not at all.")
+                    break
 
 
 def main(argv):
     root = Path(argv[0] if argv else ".").resolve()
     problems = []
+    resolved = []  # (app, resolved configuration), for the writer check
     for app, files in sorted(include_entries(root).items()):
         files = [f for f in files if (root / f).is_file()]
         if not files:
@@ -326,9 +391,15 @@ def main(argv):
             if mentioned:
                 problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")
             continue
-        check_writers(cfg, f"apps/{app}", problems)
+        resolved.append((app, cfg))
         if check_project(cfg, f"apps/{app}", problems) == 0 and mentioned:
             problems.append(f"apps/{app} mentions {GUARD_VAR}, but in the configuration Docker Compose reads no service sets it. Write it as a plain environment entry of the gateway's service.")
+    # Only a gateway writes its guard, judged across every app once all are
+    # read, so another app's volumes_from can be matched to a gateway's
+    # container.
+    gateways = [(cfg.get("name") or PROJECT, svc, cname) for _app, cfg in resolved for svc, cname in gateways_of(cfg).items()]
+    for app, cfg in resolved:
+        check_writers(cfg, f"apps/{app}", problems, gateways)
     for p in problems:
         print(f"check-restore-guard: {p}", file=sys.stderr)
     if problems:

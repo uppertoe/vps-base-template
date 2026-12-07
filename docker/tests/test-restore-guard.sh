@@ -925,6 +925,107 @@ services:
 EOF
 expect_guard pass "finding 2: a bind of another, non-guard volume's directory passes"
 
+# --- Re-check of #389: volumes_from and driver_opts --------------------------
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes_from:
+      - container:deploy-auth-1
+EOF
+expect_guard refuse "re-check: another app's volumes_from the gateway's container is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes_from:
+      - container:deploy-auth-1:ro
+EOF
+expect_guard pass "re-check: another app's volumes_from the gateway's container, read-only, passes"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  helper:
+    image: $IMAGE
+    volumes_from:
+      - service:auth
+  helper2:
+    image: $IMAGE
+    volumes_from:
+      - helper
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard refuse "re-check: volumes_from the gateway's service, and a chain through it, is refused"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  reader:
+    image: $IMAGE
+    volumes_from:
+      - auth:ro
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard pass "re-check: volumes_from the gateway's service, read-only, passes"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - sneaky:/somewhere
+volumes:
+  sneaky:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/docker//volumes/./deploy_auth_guard/_data
+EOF
+expect_guard refuse "re-check: a local volume whose driver_opts bind the guard, mounted writable, is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - sneaky:/somewhere:ro
+volumes:
+  sneaky:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/docker/volumes
+EOF
+expect_guard pass "re-check: a driver_opts bind of the volumes directory, mounted read-only, passes"
+
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
 # =============================================================================

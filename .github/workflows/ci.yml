@@ -1,10 +1,28 @@
 name: CI
 
+# The slow jobs (Deploy Wrapper, the three Molecule scenarios and Backup
+# Integration) always start and always report, because a required check that
+# never reports holds a pull request forever: so no workflow-level paths
+# filter here. On a pull request, each one's first step asks
+# scripts/ci-scope.py whether any changed file touches what it tests, and
+# when none does, the job passes in seconds without running. A push to main,
+# the daily schedule and a run by hand run every job in full. Lint and the
+# quick checks run in full every time.
 on:
   push:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: "29 3 * * *"   # daily, 03:29 UTC
+  workflow_dispatch:
+
+# A new push to a pull request cancels that pull request's older run, which
+# it supersedes. Runs on main, the schedule and runs by hand are never
+# cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -43,32 +61,44 @@ jobs:
             python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
           fi
 
-      # Every operational shell script the roles install, plus repo tooling
-      # (sh/bash shebangs only — audit-notify is python, checked below).
-      - name: Shellcheck role scripts and repo tooling
+      # Every tracked shell script, found from the tree so that adding one
+      # never edits this file: each file ending .sh, and each file whose
+      # first line is an sh or bash shebang. Jinja templates (.j2) are not
+      # shell until they are rendered, so they are left out.
+      - name: Shellcheck every shell script
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' 'scripts/containment/*.sh' 'scripts/drillbox/*.sh' 'scripts/drillbox/drillbox' \
-            | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
+          files="$(git ls-files -z | while IFS= read -r -d '' f; do
+            case "$f" in (*.j2) continue ;; esac
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in (*.sh) printf '%s\n' "$f"; continue ;; esac
+            if head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b'; then printf '%s\n' "$f"; fi
+          done)"
+          [ -n "$files" ] || { echo "no shell scripts found" >&2; exit 1; }
           echo "$files"
+          echo "$(wc -l <<<"$files") files"
           # shellcheck disable=SC2086
           shellcheck $files
 
+      # Every tracked Python file, found the same way: each file ending .py,
+      # and each file whose first line is a python shebang.
       - name: Python compile checks
         run: |
-          python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
-          python3 -m py_compile ansible/roles/notify/files/audit-notify
-          python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
-          python3 -m py_compile ansible/roles/deploy-user/files/vps-deploy-precheck ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
-          python3 -m py_compile scripts/server/check-renovate-config.py scripts/drillbox/report.py
-          python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
-          python3 -m py_compile scripts/server/inventory-to-ini.py
-          python3 -m py_compile scripts/server/sops-server-key.py
-          python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
-          python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py scripts/cis/cis-results.py scripts/cis/test_cis_results.py
-          python3 -m py_compile ansible/roles/trim/files/vps-trim scripts/trim/role-packages.py scripts/trim/test_trim.py
-          python3 -m py_compile scripts/containment/containment.py scripts/containment/test_containment.py
-          python3 -m py_compile ansible/roles/log-export/files/vps-container-logs
+          set -euo pipefail
+          files="$(git ls-files -z | while IFS= read -r -d '' f; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in (*.py) printf '%s\n' "$f"; continue ;; esac
+            if head -n1 "$f" | grep -qE '^#!.*python'; then printf '%s\n' "$f"; fi
+          done)"
+          [ -n "$files" ] || { echo "no Python files found" >&2; exit 1; }
+          echo "$files"
+          echo "$(wc -l <<<"$files") files"
+          # shellcheck disable=SC2086
+          python3 -m py_compile $files
+
+      # Which changed files run which slow job below (scripts/ci-scope.py).
+      - name: CI scope tests
+        run: python3 scripts/tests/test_ci_scope.py
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
@@ -361,8 +391,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
           persist-credentials: false
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py deploy-wrapper
+
       - name: Run the deploy wrapper checks
+        if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
@@ -371,11 +411,13 @@ jobs:
       # The post-deploy acceptance probes, against a stub curl: bash and awk
       # only, so they run on the runner itself.
       - name: Run the deploy probe checks
+        if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
       # The pre-deploy check runner, against a stub docker: python3 only.
       - name: Run the pre-deploy check runner tests
         run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
       - name: Run the release tree checks
+        if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
@@ -392,13 +434,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-default
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
@@ -406,6 +459,7 @@ jobs:
           ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Run Molecule default scenario
+        if: steps.scope.outputs.run == 'true'
         run: molecule test
 
   molecule-backup:
@@ -419,13 +473,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-backup
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
@@ -433,6 +498,7 @@ jobs:
           ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Run Molecule backup scenario
+        if: steps.scope.outputs.run == 'true'
         run: molecule test -s backup
 
   molecule-ssh-socket:
@@ -446,13 +512,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-ssh-socket
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
@@ -460,6 +537,7 @@ jobs:
           ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Run Molecule ssh-socket scenario
+        if: steps.scope.outputs.run == 'true'
         run: molecule test -s ssh-socket
 
   backup-integration:
@@ -468,18 +546,56 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py backup-integration
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
       - name: Install restic
+        if: steps.scope.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y restic
 
       - name: Run backup integration tests
+        if: steps.scope.outputs.run == 'true'
         run: |
           python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           bash backup/tests/integration/run_tests.sh
+
+  # A scheduled run tests main in full with nobody watching, so its failure
+  # is sent to ntfy, as the secret scan's is.
+  scheduled-failure-alert:
+    name: Alert on a failed scheduled run
+    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, backup-integration]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Scheduled CI::NTFY_URL is not set, so no ntfy alert was sent."
+            exit 0
+          fi
+          body="$(printf 'The daily full CI run of %s on main has failed. Read the run to see which job failed.\n\n%s' "$REPO" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: The daily CI run has failed" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."

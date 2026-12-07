@@ -71,7 +71,15 @@ secret is re-keyed and rotated, which
 [24-post-quantum-plan.md](24-post-quantum-plan.md) describes.
 
 The browser-facing connection to Caddy and SSH to the servers already use
-hybrid key exchange.
+hybrid key exchange, and three checks keep it that way. CI starts the pinned
+Caddy image and fails unless it negotiates X25519MLKEM768 with a client that
+offers nothing else. The live-state checks fail unless the running sshd offers
+a post-quantum hybrid first, and the SSH key exchange list is pinned in
+`ansible/group_vars/all.yml`, so that a change to devsec's or the CIS
+benchmark's defaults cannot drop the hybrid unnoticed. The post-provision smoke
+test probes the public HTTPS endpoint from the laptop with
+`scripts/server/check-tls-pq.sh`, because Ubuntu 24.04's OpenSSL cannot offer
+the hybrid from the server itself.
 Outbound connections from the host's own tools (the log export, alerts and
 package downloads) use Ubuntu 24.04's OpenSSL 3.0, which has no ML-KEM; the
 move to the next Ubuntu LTS ([10-lts-migration.md](10-lts-migration.md)) is the
@@ -183,11 +191,11 @@ the entry names.
 | Purpose | Confidentiality of administration and site plays over SSH. |
 | Algorithm | sntrup761x25519-sha512@openssh.com first, then curve25519-sha256 and diffie-hellman-group-exchange-sha256. |
 | Key or output size | Streamlined NTRU Prime 761 with X25519 |
-| Library and version | OpenSSH 9.6p1 (Ubuntu 24.04); the list is devsec.hardening 11.0.0's default for OpenSSH 8.5 and later. |
+| Library and version | OpenSSH 9.6p1 (Ubuntu 24.04); the list is pinned as ssh_kex in group_vars/all.yml (devsec.hardening 11.0.0's default for OpenSSH 8.5 and later), with mlkem768x25519-sha256 put first where sshd is 9.9 or later. |
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | mlkem768x25519-sha256 first, once the server runs OpenSSH 9.9 or later (Ubuntu 26.04). |
 | Blocker | OpenSSH 9.6 has no ML-KEM key exchange. ASD does not list NTRU Prime, so the hybrid's protection rests on a scheme outside ASD's list. |
-| Verified | sshd -T on RCH lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub. |
+| Verified | The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on RCH lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub. |
 | Where | `ansible/roles/ssh-hardening/tasks/main.yml`<br>`ansible/group_vars/all.yml`<br>`scripts/cis/live-state.sh` |
 | Component | scaffold (`ssh-kex`) |
 
@@ -203,8 +211,8 @@ the entry names.
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | X25519MLKEM1024 or ML-KEM-1024 alone, once Go and browsers offer it. |
 | Blocker | Browsers and Go negotiate ML-KEM-768 only; a client without the hybrid (older browsers, Ubuntu 24.04's OpenSSL 3.0) falls back to classical X25519. |
-| Verified | Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
-| Where | `docker/caddy.base.yml` |
+| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
+| Where | `docker/caddy.base.yml`<br>`scripts/server/check-tls-pq.sh`<br>`scripts/tls-probe/main.go` |
 | Component | scaffold (`tls-web-kex`) |
 
 #### Browser-facing TLS record encryption

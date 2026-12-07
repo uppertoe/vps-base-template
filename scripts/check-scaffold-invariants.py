@@ -236,6 +236,21 @@ for n, line in uncommented(rules.read_text()):
         problem(rules, f"line {n}: a watch under /run aborts augenrules at boot and drops "
                        "every later rule; watch the unit file or binary instead")
 
+# --- SSH key exchange ------------------------------------------------------
+# sshd offers a post-quantum hybrid first (docs/23). The list is pinned in
+# group_vars so that a devsec or CIS change cannot drop it; this keeps the pin
+# and its order. The live-state sshd check holds the same on the server.
+PQ_KEX = {"sntrup761x25519-sha512@openssh.com", "sntrup761x25519-sha512", "mlkem768x25519-sha256"}
+gv = ROOT / "ansible" / "group_vars" / "all.yml"
+m = re.search(r"^ssh_kex:\s*\n((?:\s+-\s*\S+\s*\n)+)", gv.read_text(), re.M)
+kex = re.findall(r"-\s*(\S+)", m.group(1)) if m else []
+if not kex:
+    problem(gv, "ssh_kex is not pinned; pin it with a post-quantum hybrid first "
+                "(sntrup761x25519-sha512@openssh.com), so that devsec's default cannot change it")
+elif kex[0] not in PQ_KEX:
+    problem(gv, f"ssh_kex starts with {kex[0]}; put a post-quantum hybrid first "
+                f"({', '.join(sorted(PQ_KEX))})")
+
 # --- GitHub Actions pins -------------------------------------------------
 # An action runs with the workflow's token and the repository's secrets, and
 # a tag can be moved to another commit by whoever controls the action's

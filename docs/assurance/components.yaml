@@ -173,9 +173,15 @@ components:
       - docs/23-crypto-inventory.md
       - docs/assurance/crypto-inventory.yaml
       - scripts/assurance/crypto_inventory.py
+      - scripts/server/check-tls-pq.sh
+      - scripts/cis/live-state.sh
     ci:
       - "The inventory check: {crypto_total} mechanisms, each with its algorithm, library, lifetime, post-quantum status, replacement and blocker, and the page generated from them"
-    box: []
+      - The pinned Caddy image must negotiate X25519MLKEM768 with a client that offers nothing else
+      - The SSH key exchange pin must start with a post-quantum hybrid (check-scaffold-invariants.py)
+    box:
+      - The live-state sshd check, which fails unless the running sshd offers a post-quantum hybrid first
+      - The smoke test's probe of the public HTTPS endpoint, run from the laptop, which fails unless it negotiates X25519MLKEM768
     person:
       - "Mechanisms recorded as vulnerable to a quantum computer, each with its replacement and blocker: {crypto_vulnerable}; hybrid: {crypto_hybrid}; below ASD's long-term target: {crypto_below}"
     external: []

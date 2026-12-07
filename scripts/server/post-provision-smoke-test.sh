@@ -483,6 +483,24 @@ else
   fail "live state: $LIVE_STATE is missing"
 fi
 
+header "Post-quantum key exchange"
+# The public HTTPS endpoint negotiates the X25519MLKEM768 hybrid (docs/23).
+# The probe runs here on the laptop, because the box's OpenSSL 3.0 has no
+# ML-KEM; DOMAIN is read from the deployed root .env. sshd's hybrid-first key
+# exchange is in the live-state checks above.
+pq_domain="${PQ_DOMAIN:-$(remote "sudo sed -n 's/^DOMAIN=//p' /opt/deploy/.env 2>/dev/null | head -n1" 2>/dev/null | tr -d '[:space:]\"' || true)}"
+if [[ "$pq_domain" =~ ^[A-Za-z0-9.-]+$ ]]; then
+  pq_rc=0
+  pq_out="$(bash "$(dirname "$0")/check-tls-pq.sh" "$pq_domain" 2>&1)" || pq_rc=$?
+  case "$pq_rc" in
+    0) pass "${pq_out#PASS }" ;;
+    1) fail "${pq_out#FAIL }" ;;
+    *) soft_note "${pq_out#NOT CHECKED }" ;;
+  esac
+else
+  soft_note "tls-pq: DOMAIN could not be read from /opt/deploy/.env, so the public endpoint was not probed; set PQ_DOMAIN to probe it"
+fi
+
 header "Summary"
 echo "Pass: $PASS_COUNT"
 echo "Warn: $WARN_COUNT"

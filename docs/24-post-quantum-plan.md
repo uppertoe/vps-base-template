@@ -193,55 +193,69 @@ The gateway signs a short note with each signed-in request, and the app checks
 it before trusting the identity headers. The kit's checker accepts only EdDSA
 (Ed25519), refuses a note over 8 KiB before decoding it, and reads the
 gateway's public keys from `/etc/vps-auth/signing-keys.pub`, one `kid` and key
-per line (`gateway/assertion.go` at kit 345f9d3). The gateway's design for the
-post-quantum notes is in its own repository; this section is the kit's half.
+per line (`gateway/assertion.go` at kit 345f9d3).
 
-### The design
+The gateway's half is in review as version 2 of its app identity contract
+(`uppertoe/vps-scaffold-auth` PR 190, `security/app-identity-contract.md`,
+"Version 2: the ML-DSA-87 assertion"). The kit follows that contract rather
+than defining its own, and this section records only what the kit must do.
 
-- **Both signatures, over the same bytes.** A version 2 note carries an Ed25519
-  signature and an ML-DSA-87 signature over one header and payload. The app
-  accepts it only when both verify. The note's header never chooses the
-  algorithms: the app's own policy does.
-- **A larger cap.** An ML-DSA-87 signature is 4,627 bytes, about 6,170
-  characters in base64url. With the Ed25519 signature, the header and the
-  claims, a note is about 6.7 KB, too close to the 8 KiB cap. The cap rises to
-  16 KiB and is still checked before any decoding. Caddy and Go must pass a
-  header of that size between the gateway and the app; Go's default limit is
-  1 MiB, and Caddy's own limit has not been checked, so an integration test
-  sends a full-size note through the real stack.
-- **Keys.** Each line of `signing-keys.pub` names one `kid`, the Ed25519 key
-  and the ML-DSA-87 key (2,592 bytes, about 3,460 characters), and the `kid` is
-  a SHA-256 thumbprint over both. Rotation is unchanged: the next pair is
-  published beside the current one first.
-- **Verification once per note.** ML-DSA-87 verification costs more than
-  Ed25519. Where the gateway reuses a note for one session and one app within
-  its 60-second lifetime, the kit keeps a bounded cache of notes it has already
+### What the contract asks of the kit
+
+- **A second header and a second key file.** The ML-DSA-87 note arrives in
+  `Remote-Assertion-ML-DSA-87`, a compact JWS with the same claims as
+  `Remote-Assertion` and the header `{"alg":"ML-DSA-87","typ":"JWT","kid":…}`.
+  Its keys are in `signing-keys-ml-dsa-87.pub`, beside the Ed25519 file. Each
+  line is a `kid` and a 2,592-byte public key in base64url, and the `kid` is
+  the RFC 7638 thumbprint of the key as an AKP JWK (RFC 9964). The kit refuses
+  a line whose key is the wrong length or whose `kid` is not its thumbprint.
+- **A larger cap for that header.** The signature is 4,627 bytes and the
+  header value about 6.5 KB, so the kit accepts up to 16 KiB for the ML-DSA-87
+  note, still checked before any decoding. The 8 KiB cap stays for the Ed25519
+  note.
+- **One algorithm per app, with no downgrade.** Each app names the one
+  algorithm it accepts, `EdDSA` (the default) or `ML-DSA-87`. An app on
+  `ML-DSA-87` reads only the ML-DSA-87 header and key file, pins `alg`, and
+  refuses a request whose ML-DSA-87 note is missing, empty, the proxy's
+  placeholder text or invalid, whatever `Remote-Assertion` holds. There is no
+  setting that accepts either algorithm, so stripping one header can never make
+  the app fall back to the other.
+- **Notes are reused, so `jti` is not a replay check.** The gateway sends one
+  note for up to 45 seconds of its 60 to every admission with the same
+  audience, subject, roles and reader, because ML-DSA-87 signing is costly.
+  The kit already does not check `jti` for replay, and must not start.
+- **Verification once per note.** The gateway measured ML-DSA-87 verification
+  at about 2.2 ms against well under a millisecond for Ed25519 (its
+  `docs/benchmarks.md`). The kit keeps a bounded cache of notes it has
   verified, keyed by the SHA-256 of the exact note and held until the note's
-  expiry. The checks that bind the note to this request (the identity headers,
-  the audience, the times) still run on every request; only the signature
-  checks are skipped for a note already seen. Whether the cache is worth having
-  depends on how often the gateway reuses a note, and on a measurement of
-  ML-DSA-87 verification on a one-vCPU server, neither of which has been done.
-- **A per-app policy with no downgrade.** Each app names what it requires in
-  its environment, for example `GATEWAY_ASSERTION_ALGS=ed25519` or
-  `ed25519+ml-dsa-87`. An app that requires both refuses a note that lacks
-  either signature, in enforce mode and in warn mode alike, and the kit offers
-  no setting that accepts either one alone.
-- **Rollout.** The gateway first signs version 2 notes while the kit still
-  accepts version 1. Each app then moves to the kit release that understands
-  version 2 and sets its policy to both. The gateway stops issuing version 1
-  notes only once every app requires both. The kit's test signer, testkit and
-  kitgate gain ML-DSA-87 keys, so every app's tests exercise the new path.
-- **Go version.** The kit builds with go1.27.4 already, but its `go.mod`
-  declares 1.26.0; `crypto/mldsa` needs the directive raised to 1.27.
+  expiry, and skips only the signature check for a note it has seen. Every
+  other check, including the binding of `sub` and `roles` to the identity
+  headers, still runs on every request.
+- **Moving an app.** The gateway signs both notes while any app is moving. An
+  app moves to `ML-DSA-87` in warn mode, then in enforce mode. The kit's test
+  signer, testkit and kitgate gain ML-DSA-87 keys, so every app's tests
+  exercise the new path. The kit's `go.mod` declares Go 1.26.0 and must declare
+  1.27, the first release with `crypto/mldsa`; the kit already builds with
+  go1.27.4.
+- **Header size through the stack.** Caddy copies the ML-DSA-87 header from
+  the gateway's answer to the app. Go's default limit on request headers is
+  1 MiB; Caddy's own limit was not checked for this page, and an integration
+  test should send a full-size note through the real stack.
 
-### Decisions for the owner
+### A difference from the rule for release signatures
 
-- The note format: the platform's own two-signature form described above, or
-  waiting for a JOSE standard for composite signatures, which was not checked
-  for this page.
-- Whether the verified-note cache is built at once, or only if measurement
-  shows ML-DSA-87 verification matters at the platform's scale.
+Release signatures (section 2) must carry both a classical and a post-quantum
+signature. The identity contract instead has each app accept one algorithm,
+so an app on `ML-DSA-87` relies on ML-DSA-87 alone. The notes live for a
+minute, and a weakness found in ML-DSA-87 could be met by moving apps back to
+`EdDSA` while the gateway still signs both, but the two rules differ, and the
+owner should confirm the difference is intended.
+
+### Decision for the owner
+
+- Whether an app on version 2 relies on ML-DSA-87 alone, as the contract says,
+  or must check both notes, which would be a change to the contract and cost
+  both verifications on a cache miss.
 
 ## 5. Smaller steps where the platform holds both ends
 

@@ -991,11 +991,13 @@ ok "without deploy_engine: deployd on the release tree, the wrapper never hands 
 #     also when the engine left a deploy unfinished although the branch did
 #     not move; exit 4 (live, an app held back) is not a failure. The
 #     engine's files count only while the engine deploys and is switched on,
-#     the shell path clears the bring-up marker, and a live release never
+#     the shell path clears the bring-up marker and the retry record, and a live release never
 #     brought up is retried once for each pair of commits.
 mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+echo "$(printf '1%.0s' $(seq 40)) $(printf '2%.0s' $(seq 40))" >/var/lib/vps-deploy/auto-retry
 run >/tmp/out.log 2>&1 || fail "the shell path did not deploy with the bring-up marker present: $(cat /tmp/out.log)"
 [[ ! -e /var/lib/vps-deploy/journal/converge ]] || fail "the shell path left the engine's bring-up marker after recording the deploy"
+[[ ! -e /var/lib/vps-deploy/auto-retry ]] || fail "the shell path left auto-deploy's retry record after recording the deploy"
 section_env="$(cat /etc/vps-scaffold/release.env)"; echo DEPLOY_ENGINE=deployd >>/etc/vps-scaffold/release.env
 rm -f /var/lib/vps-deploy/auto-retry
 mv /usr/local/sbin/vps-release /usr/local/sbin/vps-release.real

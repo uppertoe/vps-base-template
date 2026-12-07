@@ -54,10 +54,16 @@ printf '192.0.2.10 %s\n' "$(key old_ed25519)" > "$kh"
 if play fresh image-verify-pin-host-keys.yml "$kh"; then
   all=1
   for n in 192.0.2.10 fresh; do for k in new_ed25519 new_ecdsa; do pinned "$kh" "$n" "$k" || all=0; done; done
-  ((all)) && ok_ "keys are pinned when the inventory does not set ansible_connection" \
-    || { bad "keys are pinned when the inventory does not set ansible_connection"; cat "$work/out" >&2; }
-  pinned "$kh" 192.0.2.10 old_ed25519 && bad "the image's old key of the same type is replaced" \
-    || ok_ "the image's old key of the same type is replaced"
+  if ((all)); then
+    ok_ "keys are pinned when the inventory does not set ansible_connection"
+  else
+    bad "keys are pinned when the inventory does not set ansible_connection"; cat "$work/out" >&2
+  fi
+  if pinned "$kh" 192.0.2.10 old_ed25519; then
+    bad "the image's old key of the same type is replaced"
+  else
+    ok_ "the image's old key of the same type is replaced"
+  fi
 else
   bad "the pin play runs"; cat "$work/out" >&2
 fi
@@ -90,11 +96,20 @@ else
 fi
 
 # 5. image-verify.yml uses this file, so the play cannot drift from the test.
-grep -q 'include_tasks: tasks/image-verify-pin-host-keys.yml' "$here/ansible/image-verify.yml" \
-  && ok_ "image-verify.yml pins through the tested task file" \
-  || bad "image-verify.yml pins through the tested task file"
-! grep -nE '^[[:space:]]*-?[[:space:]]*ansible_connection[[:space:]]*\|' "$here/ansible/image-verify.yml" "$here"/ansible/tasks/image-verify-*.yml \
-  && ok_ "no condition reads a bare ansible_connection under delegation" \
-  || bad "no condition reads a bare ansible_connection under delegation"
+if grep -q 'include_tasks: tasks/image-verify-pin-host-keys.yml' "$here/ansible/image-verify.yml"; then
+  ok_ "image-verify.yml pins through the tested task file"
+else
+  bad "image-verify.yml pins through the tested task file"
+fi
+if grep -nE '^[[:space:]]*-?[[:space:]]*ansible_connection[[:space:]]*\|' "$here/ansible/image-verify.yml" "$here"/ansible/tasks/image-verify-*.yml; then
+  bad "no condition reads a bare ansible_connection under delegation"
+else
+  ok_ "no condition reads a bare ansible_connection under delegation"
+fi
 
-((fails == 0)) && echo "all image verification pin checks passed" || { echo "$fails check(s) failed" >&2; exit 1; }
+if ((fails == 0)); then
+  echo "all image verification pin checks passed"
+else
+  echo "$fails check(s) failed" >&2
+  exit 1
+fi

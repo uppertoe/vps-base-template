@@ -13,13 +13,20 @@
 # installs nothing; it deletes nothing.
 # =============================================================================
 
+- name: Look for the collector's timer from an earlier play
+  ansible.builtin.stat:
+    path: /etc/systemd/system/backbar-monitor-collector.timer
+  register: monitor_collector_timer_file
+  when: not (monitor_collector_enabled | bool)
+
 - name: Stop and disable the collector's timer when the collector is off
   ansible.builtin.systemd:
     name: backbar-monitor-collector.timer
     enabled: false
     state: stopped
-  failed_when: false
-  when: not (monitor_collector_enabled | bool)
+  when:
+    - not (monitor_collector_enabled | bool)
+    - monitor_collector_timer_file.stat.exists | default(false)
 
 - name: Leave the role when the collector is off
   ansible.builtin.meta: end_role

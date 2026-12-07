@@ -42,6 +42,3 @@ monitor_collector_low_volume_threshold: 10
 # "live demo host" for the public demonstration.
 monitor_collector_target_class: "live host"
 
-monitor_collector_docker_root: /var/lib/docker
-monitor_collector_compose_project: deploy
-monitor_collector_records_dir: /opt/deploy/evidence/records

@@ -51,6 +51,8 @@
       - monitor_collector_backups is not mapping
       - monitor_collector_backups | length <= 50
       - monitor_collector_backups | select('mapping') | list | length == monitor_collector_backups | length
+      - monitor_collector_backups | map('dict2items') | map('map', attribute='key') | flatten | difference(['service', 'limit_hours']) | length == 0
+      - monitor_collector_backups | map(attribute='service', default='') | reject('string') | list | length == 0
       - monitor_collector_backups | map(attribute='service', default='') | reject('match', '^[a-z][a-z0-9-]{0,39}$') | list | length == 0
       - monitor_collector_backups | map(attribute='limit_hours', default='') | map('string') | reject('match', '^[1-9][0-9]{0,4}$') | list | length == 0
       - monitor_collector_low_volume_threshold | string is match('^[0-9]{1,6}$')

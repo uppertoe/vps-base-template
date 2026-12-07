@@ -5,10 +5,14 @@
 {%- for a in monitor_collector_apps -%}
 {%-   set _ = apps.append({'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])}) -%}
 {%- endfor -%}
+{%- set backups = [] -%}
+{%- for b in monitor_collector_backups -%}
+{%-   set _ = backups.append({'service': b.service, 'limit_hours': b.limit_hours | int}) -%}
+{%- endfor -%}
 {%- set sources = {
   'proc_root': '/proc',
   'cgroup_root': '/sys/fs/cgroup',
-  'docker_root': monitor_collector_docker_root,
+  'docker_root': '/var/lib/docker',
   'conformance': '/var/lib/vps-conformance/last.json',
   'xccdf': [],
   'live_state': '',
@@ -18,10 +22,10 @@
   'backup_stamps': '/var/lib/vps-backup/success',
   'passwd_file': '/etc/passwd',
   'machine_id': '/etc/machine-id',
-  'records_dir': monitor_collector_records_dir,
+  'records_dir': '/opt/deploy/evidence/records',
   'job_results': '/var/lib/vps-notify/job-results',
   'interventions': '/var/lib/vps-notify/interventions.jsonl',
-  'caddy_access_log': monitor_collector_docker_root ~ '/volumes/' ~ monitor_collector_compose_project ~ '_caddy_logs/_data/access.log',
+  'caddy_access_log': '/var/lib/docker/volumes/deploy_caddy_logs/_data/access.log',
 } -%}
 {%- if notify_cis_scan_enabled | default(false) | bool -%}
 {%-   set _ = sources.xccdf.append({
@@ -42,10 +46,10 @@
   'target_class': monitor_collector_target_class,
   'sample_interval_seconds': 30,
   'keep_snapshots': 5,
-  'compose_project': monitor_collector_compose_project,
+  'compose_project': 'deploy',
   'apps': apps,
   'disks': [{'label': 'data volume', 'path': '/'}],
-  'backups': monitor_collector_backups,
+  'backups': backups,
   'generic_accounts': ['deploy', 'admin', 'ubuntu'],
   'sources': sources,
   'publish': {'backup_age': monitor_collector_publish_backup_age | bool, 'release_ids': monitor_collector_publish_release_ids | bool},

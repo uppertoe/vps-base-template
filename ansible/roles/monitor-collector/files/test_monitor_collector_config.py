@@ -94,6 +94,9 @@ GOOD = {
     "strings-true": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
                          monitor_collector_publish_backup_age="yes",
                          monitor_collector_publish_release_ids="True"),
+    # An INI inventory gives the hours as a string; the config holds a number.
+    "string-hours": dict(monitor_collector_apps=SERVER_B_APPS, ansible_architecture="x86_64",
+                         monitor_collector_backups=[{"service": "planka", "limit_hours": "26"}]),
     "one-app": dict(monitor_collector_apps=[app("monitor", "Monitor", ["monitor"])], ansible_architecture="x86_64"),
     "fifty-apps": dict(ansible_architecture="x86_64", monitor_collector_apps=[
         app(f"app{i}", f"App {i}", [f"app{i}"], [f"app{i}.example.org"]) for i in range(50)]),
@@ -159,6 +162,7 @@ BAD = {
     "backup-zero": dict(with_app(), monitor_collector_backups=[{"service": "web", "limit_hours": 0}]),
     "backup-text-hours": dict(with_app(), monitor_collector_backups=[{"service": "web", "limit_hours": "daily"}]),
     "backups-string": dict(with_app(), monitor_collector_backups="web"),
+    "backup-extra-key": dict(with_app(), monitor_collector_backups=[{"service": "web", "limit_hours": 26, "path": "/srv"}]),
     "target-unknown": dict(with_app(), monitor_collector_target_class="production"),
     "threshold-low": dict(with_app(), monitor_collector_low_volume_threshold=3),
     "threshold-text": dict(with_app(), monitor_collector_low_volume_threshold="many"),
@@ -272,7 +276,9 @@ class Rendered(unittest.TestCase):
     def test_backups_are_the_inventory_exactly(self):
         for name, inv in GOOD.items():
             with self.subTest(name):
-                self.assertEqual(self.cfg(name).get("backups") or [], inv.get("monitor_collector_backups", []))
+                want = [{"service": b["service"], "limit_hours": int(b["limit_hours"])}
+                        for b in inv.get("monitor_collector_backups", [])]
+                self.assertEqual(self.cfg(name).get("backups") or [], want)
 
     def test_target_class(self):
         self.assertEqual(self.cfg("server-a")["target_class"], "live host")

@@ -236,7 +236,7 @@ echo "Checking CIS Docker section 5 controls declared in the compose files"
 python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
   --compose-config /tmp/ci-smoke-config-static.json \
   --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json \
-  --app-uids .generated/caddy/app-uids.tsv --app-users .generated/caddy/app-users.yml
+  --app-services .generated/caddy/app-services.tsv
 
 # --- Database upgrade rehearsal (state-transition rigour) --------------------
 # A db-image bump must prove the NEW image starts on data the OLD image wrote
@@ -391,4 +391,4 @@ fi
 echo "Verifying CIS Docker section 5 runtime controls on the running stack"
 python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
   --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json \
-  --app-uids .generated/caddy/app-uids.tsv --app-users .generated/caddy/app-users.yml
+  --app-services .generated/caddy/app-services.tsv

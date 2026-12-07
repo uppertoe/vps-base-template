@@ -271,5 +271,135 @@ class Authority(unittest.TestCase):
         self.assertIn("alpha-x", p.stderr)
 
 
+HAVE_COMPOSE = bool(shutil.which("docker")) and subprocess.run(["docker", "compose", "version"],
+                                                              capture_output=True).returncode == 0
+EGRESS = os.path.join(HERE, "..", "render-egress.py")
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class InitExact(unittest.TestCase):
+    """Review 2026-12-07, H3: an init must equal the rendered one exactly,
+    and no app's file may reach it, so another app cannot turn the victim's
+    init against its volume."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.write(".scaffold-server.yml", "app_uids: true\n")
+        self.r.app("alpha")
+        self.r.app("beta")
+        self.r.write("docker-compose.yml", "include:\n  - .generated/caddy/app-users.yml\n"
+                     "  - apps/alpha/docker-compose.yml\n  - apps/beta/docker-compose.yml\n")
+        rc, _, err = self.r.run("alpha", "beta")
+        self.assertEqual(rc, 0, err)
+
+    def stack(self):
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=self.r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        return c.stdout
+
+    def egress_verify(self, text):
+        p = subprocess.run([sys.executable, "-I", EGRESS, "--verify", self.r.dir, "29.0"], input=text,
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_the_rendered_inits_pass(self):
+        rc, err = self.egress_verify(self.stack())
+        self.assertEqual(rc, 0, err)
+
+    def test_an_init_changed_by_another_apps_file_is_refused(self):
+        self.r.write("apps/alpha/tweak.yml", "services:\n  beta-uid-init:\n    entrypoint: [\"/bin/sh\", \"-c\", "
+                     "\"chown -R 1:1 /v/beta_data\", \"--\"]\n")
+        body = open(os.path.join(self.r.dir, "apps", "alpha", "docker-compose.yml")).read()
+        self.r.write("apps/alpha/docker-compose.yml", "include:\n  - tweak.yml\n" + body)
+        rc, err = self.egress_verify(self.stack())
+        self.assertEqual(rc, 1)
+        self.assertIn("beta-uid-init", err)
+
+    def test_an_init_changed_in_the_stack_is_refused(self):
+        for name, change in {
+            "an entrypoint": lambda i: i.update(entrypoint=["/bin/sh"]),
+            "a command": lambda i: i.update(command=["/bin/sh", "-c", "chown -R 1:1 /v"]),
+            "a capability": lambda i: i.update(cap_add=["CHOWN", "DAC_OVERRIDE", "SYS_ADMIN"]),
+            "a network": lambda i: i.update(network_mode="bridge"),
+            "an environment": lambda i: i.update(environment={"A": "b"}),
+            "another volume": lambda i: i["volumes"].append({"type": "volume", "source": "alpha_data", "target": "/v/x"}),
+        }.items():
+            with self.subTest(name):
+                c = json.loads(self.stack())
+                change(c["services"]["beta-uid-init"])
+                rc, err = self.egress_verify(json.dumps(c))
+                self.assertEqual(rc, 1, name)
+                self.assertIn("beta-uid-init: differs", err)
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class ImageUsers(unittest.TestCase):
+    """Review 2026-12-07, M5: the uid an image chooses, by number or by name,
+    is read from the image before the deploy."""
+
+    IMAGE = "vps-scaffold-test-users:local"
+
+    @classmethod
+    def setUpClass(cls):
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        passwd = b"root:x:0:0::/:/x\nnonroot:x:65532:65532::/:/x\nsneak:x:60579:60579::/:/x\n"
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            ti = tarfile.TarInfo("etc/passwd")
+            ti.size = len(passwd)
+            t.addfile(ti, io.BytesIO(passwd))
+        for tag, user in (("named", "sneak"), ("default", "65532"), ("nonroot", "nonroot")):
+            p = subprocess.run(["docker", "import", "--change", f"USER {user}", "-",
+                                f"vps-scaffold-test-users:{tag}"], input=buf.getvalue(), capture_output=True)
+            assert p.returncode == 0, p.stderr
+
+    @classmethod
+    def tearDownClass(cls):
+        for tag in ("named", "default", "nonroot"):
+            subprocess.run(["docker", "image", "rm", "-f", f"vps-scaffold-test-users:{tag}"], capture_output=True)
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.write(".scaffold-server.yml", "app_uids: true\n")
+        self.r.app("alpha")
+        self.r.app("beta")
+        self.r.write("docker-compose.yml", "include:\n  - .generated/caddy/app-users.yml\n"
+                     "  - apps/alpha/docker-compose.yml\n  - apps/beta/docker-compose.yml\n")
+        rc, _, err = self.r.run("alpha", "beta")
+        self.assertEqual(rc, 0, err)
+        rows = dict(l.split("\t") for l in self.r.read("app-uids.tsv").splitlines() if l and not l.startswith("#"))
+        self.assertEqual(rows["beta"], "60579")
+
+    def verify(self, extra):
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=self.r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        cfg_ = json.loads(c.stdout)
+        cfg_["services"].update(extra)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir, "--images"], input=json.dumps(cfg_),
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_an_image_user_named_as_another_apps_uid_is_refused(self):
+        rc, err = self.verify({"alpha-x": {"image": "vps-scaffold-test-users:named"}})
+        self.assertEqual(rc, 1)
+        self.assertIn("60579", err)
+
+    def test_a_compose_user_named_as_another_apps_uid_is_refused(self):
+        rc, err = self.verify({"alpha-x": {"image": "vps-scaffold-test-users:named", "user": "sneak"}})
+        self.assertEqual(rc, 1)
+        self.assertIn("60579", err)
+
+    def test_an_app_service_left_on_the_image_default_65532_is_refused(self):
+        body = open(os.path.join(self.r.dir, "apps", "alpha", "docker-compose.yml")).read()
+        self.r.write("apps/alpha/docker-compose.yml", body.replace(
+            "  alpha-db:", "  alpha-side:\n    image: vps-scaffold-test-users:nonroot\n  alpha-db:"))
+        rc, err = self.verify({})
+        self.assertEqual(rc, 1)
+        self.assertIn("alpha-side: runs as 65532 by its image's default", err)
+
+
 if __name__ == "__main__":
     unittest.main()

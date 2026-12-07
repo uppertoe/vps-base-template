@@ -509,13 +509,15 @@ ok "release tree: the egress gate and the render check refuse before the switch 
 # The volume-owner gate (docs/04, "A uid for each app"), the same way.
 : >/tmp/notify.log
 before="$(live)"
+printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
 printf 'import sys\nsys.stdin.read()\nprint("ERROR: app-uid: notes-uid-init: the volume \\"notes_data\\" sets name deploy_beta_data", file=sys.stderr)\nsys.exit(1)\n' >/tmp/uid-verifier
+grep -q -- '--images' /usr/local/sbin/vps-deploy || fail "the deploy does not ask the uid check to read the images"
 echo uid-bad >>/srv/work/docker-compose.yml && commit "rt-uid-bad"
 if run >/tmp/out.log 2>&1; then fail "a deploy the uid gate refuses exited 0: $(cat /tmp/out.log)"; fi
 [[ "$(live)" == "$before" ]] || fail "the uid gate did not keep the running release: $(cat /tmp/out.log)"
 grep -q '^notify: Deploy refused: volume owners$' /tmp/notify.log || fail "the uid refusal was not alerted: $(cat /tmp/notify.log)"
 grep -q 'deploy_beta_data' /tmp/notify.log || fail "the alert does not carry the verifier's reason: $(cat /tmp/notify.log)"
-rm -f /tmp/uid-verifier
+rm -f /tmp/uid-verifier /tmp/egress-verifier
 echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the volume-owner gate refuses before the switch with one alert"

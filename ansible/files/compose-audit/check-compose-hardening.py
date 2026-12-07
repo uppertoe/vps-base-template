@@ -420,41 +420,30 @@ def volume_controls(inspected):
 
 
 UID_CONTROLS = [
-    ("scaffold app: its uid and app label are its own (app-uids.tsv, app-users.yml)", "uid_matches_app"),
+    ("scaffold app: its uid and app label are its own (app-services.tsv)", "uid_matches_app"),
 ]
 
 
-def read_app_uids(path):
-    """app-uids.tsv as {uid: app}."""
-    out = {}
+def read_app_services(path):
+    """The server repo's .generated/caddy/app-services.tsv, written by
+    render-app-uids.py: ({service: app}, {uid: app}). The inits run as 0 and
+    are listed with it; they do not count among the apps' uids."""
+    moved, uids = {}, {}
     for line in open(path, encoding="utf-8"):
         if line.startswith("#") or not line.strip():
             continue
-        app, _, uid = line.rstrip("\n").partition("\t")
-        if uid.isdigit():
-            out[int(uid)] = app
-    return out
-
-
-def read_app_users(path):
-    """The services the rendered app-users.yml moves, as {service: app}."""
-    moved, svc = {}, None
-    for line in open(path, encoding="utf-8"):
-        m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
-        if m:
-            svc = m.group(1)
-            continue
-        m = re.match(r'^      - "' + re.escape(APP_LABEL) + r'=([a-z0-9][a-z0-9_-]*)"\s*$', line)
-        if m and svc:
-            moved[svc] = m.group(1)
-    return moved
+        svc, app, uid = line.rstrip("\n").split("\t")
+        moved[svc] = app
+        if int(uid):
+            uids[int(uid)] = app
+    return moved, uids
 
 
 def uid_matches_app(c, uids, moved=None):
     """False when a container runs as an app's uid without that app's label,
     or carries an app's label while running as another uid. A labelled init
     runs as root and is checked by its label alone. With the rendered
-    app-users.yml (moved), a container that runs as an app's uid or carries
+    app-services.tsv (moved), a container that runs as an app's uid or carries
     its label must also be a service that file moved for that app, or that
     app's init: a service that copies both uid and label is still refused."""
     user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
@@ -685,14 +674,9 @@ def main():
         "instead of the running containers (names them <project>-<service>-1)",
     )
     ap.add_argument(
-        "--app-uids",
-        help="The server repo's .generated/caddy/app-uids.tsv: each container's uid and "
-        "vps-scaffold.app label must agree with it",
-    )
-    ap.add_argument(
-        "--app-users",
-        help="The server repo's .generated/caddy/app-users.yml: a container that runs as an app's "
-        "uid or carries its label must be a service that file moved for that app",
+        "--app-services",
+        help="The server repo's .generated/caddy/app-services.tsv: a container that runs as an "
+        "app's uid or carries its vps-scaffold.app label must be a service that file gives that app",
     )
     ap.add_argument(
         "--exceptions",
@@ -755,8 +739,8 @@ def main():
     # Cross-container network-topology controls (proxy + internal isolation).
     net_controls = network_controls(inspected)
     vol_controls = volume_controls(inspected)
-    app_uids = read_app_uids(args.app_uids) if args.app_uids and os.path.isfile(args.app_uids) else None
-    app_users = read_app_users(args.app_users) if args.app_users and os.path.isfile(args.app_users) else None
+    app_users, app_uids = (read_app_services(args.app_services)
+                           if args.app_services and os.path.isfile(args.app_services) else (None, None))
 
     for name in names:
         c = inspected[name]

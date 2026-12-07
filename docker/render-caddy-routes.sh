@@ -1031,6 +1031,7 @@ if [[ -n "$egress_out" ]]; then printf '%s\n' "$egress_out"; fi
 if [[ $uids_on -eq 1 ]]; then
   echo "Rendered $out_dir/app-users.yml"
   echo "Rendered $out_dir/app-uids.tsv"
+  echo "Rendered $out_dir/app-services.tsv"
 fi
 if [[ -n "$uids_out" ]]; then printf '%s\n' "$uids_out"; fi
 echo "Rendered $access_file"

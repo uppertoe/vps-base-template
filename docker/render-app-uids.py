@@ -37,7 +37,7 @@ Writes, in OUT_DIR:
 
 The second form,
 
-    render-app-uids.py --verify [REPO_ROOT] < config.json
+    render-app-uids.py --verify [REPO_ROOT] [--images] < config.json
 
 checks the stack as docker compose config resolves it: each init's volumes
 are plain named volumes of the project, mounted by that app alone.
@@ -47,9 +47,12 @@ Both files are removed when no app has a uid of its own and none ever had. Print
 on stdout each app's uid and the apps that still share one; warnings go to
 stderr. Exits 1 on an error.
 """
+import io
 import json
 import os
 import re
+import subprocess
+import tarfile
 import sys
 
 SHARED = ("65532", "65532:65532", "nonroot", "nonroot:nonroot")
@@ -264,7 +267,7 @@ def render(root, out_dir, apps):
             raise Refused(f"apps/{app} is given uid {rows[app]}, which apps {', '.join(sorted(by_uid[str(rows[app])]))} "
                           f"already set in their compose files; move app_uid_base")
 
-    files = [os.path.join(out_dir, f) for f in ("app-users.yml", "app-uids.tsv")]
+    files = [os.path.join(out_dir, f) for f in ("app-users.yml", "app-uids.tsv", "app-services.tsv")]
     if not rows:
         for f in files:
             if os.path.exists(f):
@@ -277,7 +280,7 @@ def render(root, out_dir, apps):
          "# one-shot <app>-uid-init gives that uid the files in the volumes the",
          "# service mounts that it does not already own.",
          "services:"]
-    given = {}
+    given, svc_rows = {}, []
     for app in sorted(chosen):
         uid = rows[app]
         services = outlines[app]
@@ -286,6 +289,7 @@ def render(root, out_dir, apps):
         mounts = sorted({m for s in moved for m in services[s]["mounts"]})
         vols = sorted({v for v, _ in mounts})
         for s in moved:
+            svc_rows.append((s, app, uid))
             y += [f"  {s}:", f"    user: \"{uid}:{uid}\"", "    labels:", f"      - \"{LABEL}={app}\""]
             if any(m in mounts for m in services[s]["mounts"]):
                 y += ["    depends_on:", f"      {app}-uid-init:", "        condition: service_completed_successfully"]
@@ -295,6 +299,7 @@ def render(root, out_dir, apps):
             roots = " ".join(f"/v/{v}" for v in vols)
             cmd = (f"c=$$(find {roots} -xdev '(' ! -user {uid} -o ! -group {uid} ')' -exec chown -h {uid}:{uid} {{}} + -print) || exit 1; "
                    f"echo {app}-uid-init: gave $$(printf '%s' \\\"$$c\\\" | grep -c .) files to uid {uid}")
+            svc_rows.append((f"{app}-uid-init", app, 0))
             y += [f"  {app}-uid-init:",
                   f"    image: {INIT_IMAGE}",
                   "    restart: \"no\"",
@@ -329,6 +334,11 @@ def render(root, out_dir, apps):
     write("app-uids.tsv", HEADER + "# The uid of each app that has one of its own. A row is kept after its app\n"
           "# is removed, so that its uid is never given to another app.\n"
           + "".join(f"{a}\t{u}\n" for a, u in sorted(rows.items(), key=lambda r: r[1])))
+    # The services app-users.yml moves, and each app's init, in a form the
+    # deploy check and the compose audit read without a YAML parser.
+    write("app-services.tsv", HEADER + "# Each service app-users.yml gives an app's uid, and each app's\n"
+          "# volume-owner init (uid 0): service, app, uid.\n"
+          + "".join(f"{s}\t{a}\t{u}\n" for s, a, u in sorted(svc_rows)))
     return warnings, notes, given
 
 
@@ -341,31 +351,83 @@ def enabled_apps(root):
 
 
 def generated_users(root):
-    """The authority for who runs as an app's uid: the moved services of the
-    committed app-users.yml, as {service: (app, uid)}, and app-uids.tsv as
-    {uid: app}."""
+    """The authority for who runs as an app's uid, from the committed
+    app-services.tsv: {service: (app, uid)}, and {uid: app} for the apps'
+    own uids (the inits run as 0 and are not counted there)."""
     moved, uids = {}, {}
-    path = os.path.join(root, ".generated", "caddy", "app-users.yml")
+    path = os.path.join(root, ".generated", "caddy", "app-services.tsv")
     if os.path.isfile(path):
-        svc = None
         for line in open(path, encoding="utf-8"):
-            m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
-            if m:
-                svc = m.group(1)
+            if line.startswith("#") or not line.strip():
                 continue
-            m = re.match(r'^    user: "(\d+):\d+"\s*$', line)
-            if m and svc and not svc.endswith("-uid-init"):
-                moved[svc] = [None, int(m.group(1))]
-                continue
-            m = re.match(r'^      - "' + re.escape(LABEL) + r'=([a-z0-9][a-z0-9_-]*)"\s*$', line)
-            if m and svc in moved:
-                moved[svc][0] = m.group(1)
+            svc, app, uid = line.rstrip("\n").split("\t")
+            moved[svc] = (app, int(uid))
     for app, uid in previous(root).items():
         uids[uid] = app
-    return {k: tuple(v) for k, v in moved.items()}, uids
+    return moved, uids
 
 
-def verify(cfg, root=None):
+def load_stacklib():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacklib.py")
+    spec = importlib.util.spec_from_file_location("stacklib", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _docker(*args):
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60)
+
+
+def passwd_uid(image, name):
+    """The uid of a user name in an image's own /etc/passwd, read from a
+    container that is created and never started; None if it is not there."""
+    if name in ("", "root"):
+        return 0
+    # An entrypoint is named so that an image with none can still be
+    # created; the container is never started.
+    c = _docker("create", "--network", "none", "--entrypoint", "/nonexistent", "--", image)
+    if c.returncode != 0:
+        return None
+    cid = c.stdout.strip()
+    text = ""
+    try:
+        out = subprocess.run(["docker", "cp", f"{cid}:/etc/passwd", "-"], capture_output=True, timeout=60)
+        with tarfile.open(fileobj=io.BytesIO(out.stdout)) as t:
+            members = [m for m in t.getmembers() if m.isfile()]
+            if members:
+                text = t.extractfile(members[0]).read().decode("utf-8", "replace")
+    except (tarfile.TarError, OSError, subprocess.TimeoutExpired):
+        text = ""
+    finally:
+        _docker("rm", "-f", cid)
+    for line in text.splitlines():
+        f = line.split(":")
+        if len(f) > 2 and f[0] == name and f[2].isdigit():
+            return int(f[2])
+    return None
+
+
+def image_user_named(image, name):
+    """A user name given in a compose file, looked up in the image."""
+    return passwd_uid(image, name)
+
+
+def image_user(image):
+    """The uid an image runs as by default: None when the image is not here
+    (the deploy pulls before it checks), "unresolved:<name>" when a name is
+    not in the image's /etc/passwd."""
+    p = _docker("image", "inspect", "-f", "{{json .Config.User}}", "--", image)
+    if p.returncode != 0:
+        return None
+    user = (json.loads(p.stdout or '""') or "").split(":", 1)[0]
+    if user.isdigit():
+        return int(user)
+    u = passwd_uid(image, user)
+    return u if u is not None else f"unresolved:{user}"
+
+def verify(cfg, root=None, images=False):
     """Check the resolved stack (docker compose config --format json): every
     volume an <app>-uid-init changes the owner of must be a plain named volume
     of this project, mounted by that app's services alone. With the server
@@ -413,8 +475,35 @@ def verify(cfg, root=None):
     if root is None:
         return refusals
     moved, uids = generated_users(root)
+    # Images are read only on a server where some app has a uid of its own;
+    # elsewhere no uid can be taken, and the deploy reads no image.
+    images = images and bool(uids)
+    own = {a for (a, u) in moved.values() if u}
+    owner = {}
+    if images and own:
+        stacklib = load_stacklib()
+        owner = stacklib.Stack(root, cfg).owner
     for name, svc in sorted(services.items()):
         user = str(svc.get("user") or "").split(":", 1)[0]
+        if images and not user and svc.get("image"):
+            # No user: in the compose files, so the image decides (M5).
+            u = image_user(str(svc["image"]))
+            if isinstance(u, str):
+                refusals.append(f"{name}: the image runs as \"{u.split(':', 1)[1]}\", a name its /etc/passwd does "
+                                "not resolve; set user: in the compose file")
+                continue
+            if u is not None:
+                user = str(u)
+                if u == 65532 and owner.get(name) in own and moved.get(name) is None:
+                    refusals.append(f"{name}: runs as 65532 by its image's default in apps/{owner[name]}, which has a "
+                                    "uid of its own; set user: \"65532:65532\" so the renderer moves it")
+        elif images and user and not user.isdigit() and svc.get("image"):
+            u = image_user_named(str(svc["image"]), user)
+            if u is None:
+                refusals.append(f"{name}: runs as \"{user}\", a name the image's /etc/passwd does not resolve; use "
+                                "a number")
+                continue
+            user = str(u)
         lab = labels(svc).get(LABEL)
         init_of = name[:-len("-uid-init")] if name.endswith("-uid-init") else None
         if user.isdigit() and int(user) in uids:
@@ -438,13 +527,14 @@ def verify(cfg, root=None):
 
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--verify":
-        # render-app-uids.py --verify [REPO_ROOT] < config.json
+        # render-app-uids.py --verify [REPO_ROOT] [--images] < config.json
         try:
             cfg = json.load(sys.stdin)
         except ValueError as e:
             print(f"ERROR: the compose config could not be read: {e}", file=sys.stderr)
             return 2
-        refusals = verify(cfg, argv[2] if len(argv) > 2 else None)
+        args = [a for a in argv[2:] if a != "--images"]
+        refusals = verify(cfg, args[0] if args else None, images="--images" in argv[2:])
         for r in refusals:
             print(f"ERROR: app-uid: {r}", file=sys.stderr)
         return 1 if refusals else 0

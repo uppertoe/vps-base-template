@@ -639,6 +639,17 @@ checks the same thing in the stack as compose resolves it, with
 mounts; the server's CI makes the same check, and the compose audit checks
 that each such volume is mounted by its app alone.
 
+The renderer moves only a service whose compose file sets `user: 65532` (or
+`nonroot`). A service that leaves its user to the image is not moved, so on a
+server where an app has a uid of its own, the deploy reads each pulled
+image's user (a name is looked up in the image's own `/etc/passwd`) and
+refuses a service that would run as another app's uid, or that runs as 65532
+by its image's default in an app with a uid of its own: set `user:` in its
+compose file. The rendered `app-services.tsv` lists each service the overlay
+moves; the deploy check and the compose audit both read it, and refuse a
+service that runs as an app's uid or carries its `vps-scaffold.app` label
+without being listed there for that app.
+
 Each render lists the apps that set the same uid in their compose files.
 A host directory bind-mounted into an app is not changed: give it the app's
 uid by hand, as `app-uids.tsv` lists it.

@@ -307,7 +307,9 @@ changed or broke:
   under a remap as refused when none of `memory.max`, `memory.high`,
   `memory.swap.max`, `pids.max`, `cpu.max` and `io.max` can be opened for
   writing, and as allowed when
-  one can; without a remap it is allowed, as before. The trial run above
+  one can; without a remap it is allowed, as before. This is a rule of the
+  probe, which runs on test boxes; no production control reads it. The
+  trial run above
   predates that change.
 - **The probe needed one change**: under a remap, Docker bind-mounts the
   host's `/dev/null` and the other five default devices instead of creating

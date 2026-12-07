@@ -12,7 +12,12 @@ in with `# scaffold-app-uid -- <why>`, and `app_uids: true` in
 the app's uid, and a one-shot `<app>-uid-init` container gives the uid the
 files in the app's named volumes (docs/04, "A uid for each app").
 
-Nothing changes on a server until an app opts in. Each render lists the
+Before each deploy, vps-deploy checks who runs as an app's uid against
+the rendered `app-services.tsv`, reading each pulled image's user where a
+service leaves it to the image, and checks that every volume-owner init is
+exactly as rendered; it refuses the deploy with one alert otherwise. The
+compose audit takes `--app-services`. Nothing changes on a server until an
+app opts in. Each render lists the
 apps that set the same uid in their compose files. The Docker daemon is not
 changed.
 

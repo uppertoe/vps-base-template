@@ -32,6 +32,10 @@ const (
 	ExitAppHeld = 4
 	// ExitAttention: a person must look before another deploy can start.
 	ExitAttention = 5
+	// ExitLiveChecksFailed: the deploy is live, a check after it failed and
+	// it was not rolled back, and that has been alerted. auto-deploy reads
+	// it as it reads 4, so the one alert is the only one.
+	ExitLiveChecksFailed = 6
 )
 
 // Config is the server's deploy settings (release.env), with test overrides.
@@ -1158,7 +1162,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	if outcome != "" {
 		w.Host.Notify("Deploy checks failed", fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s", why, outcome), "high", "warning")
 		e.housekeeping()
-		return stop(ExitFailed, journal.Failed, "verification failed (%s). %s", why, outcome)
+		return stop(ExitLiveChecksFailed, journal.Failed, "verification failed (%s). %s", why, outcome)
 	}
 	prevHead := w.Releases.Field(prev, "commit")
 	e.logf("verification failed, and the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", short(prevHead))

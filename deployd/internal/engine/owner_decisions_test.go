@@ -63,7 +63,7 @@ func TestItem21UndeclaredStaysLiveHeld(t *testing.T) {
 	setMigration(r, "api", "")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed {
+	if code := r.run("deploy"); code != engine.ExitLiveChecksFailed {
 		t.Fatalf("exit %d", code)
 	}
 	o := r.last().Outcome

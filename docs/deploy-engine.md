@@ -44,11 +44,14 @@ directory, before the next one begins.
 | verify | the five layers (§6) | the shell's automatic-rollback rule (docs/15 §4) |
 | commit | image prune, release prune, the rollback notice and the host-play notice | logged; the deploy is committed |
 
-The exit codes are those of the shell, with one addition. Exit 0 means
+The exit codes are those of the shell, with two additions. Exit 0 means
 committed, 1 failed, 2 usage, 3 a held commit skipped, 4 live with at least
 one app held back by a gate (already alerted, as the shell's auto-deploy
 reads it), and 5 means a person must look before another deploy can start.
-The wrapper's 75 (the heavy lock timed out) is unchanged.
+The engine adds 6: the deploy is live, a check after it failed, it was not
+rolled back, and that has been alerted. `auto-deploy` reads 6 as it reads
+4, so the engine's alert is the only one. The wrapper's 75 (the heavy lock
+timed out) is unchanged.
 
 `sudo vps-deployd status` prints the current or last journal record, and
 `sudo vps-deployd plan` prepares the tip and prints its plan without

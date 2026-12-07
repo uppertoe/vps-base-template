@@ -459,7 +459,9 @@ func TestNonLocalLayerFailureNeverRollsBack(t *testing.T) {
 	}
 	r.h.S.Fail["smoke"] = true
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed {
+	// The deploy stays live and has been alerted, so the run exits 6, which
+	// auto-deploy reads as handled: one alert, not a second from OnFailure.
+	if code := r.run("deploy"); code != engine.ExitLiveChecksFailed {
 		t.Fatalf("exit %d", code)
 	}
 	if r.last().State != journal.Failed || r.h.S.Link != fake.Dir(B) || !strings.Contains(r.last().Outcome, "only they roll a deploy back") {
@@ -474,7 +476,7 @@ func TestExternalLayerFailureFailsTheDeploy(t *testing.T) {
 	r := newRig(t)
 	r.h.S.Fail["external"] = true
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed || !strings.Contains(r.last().Verifying["external"], "502") {
+	if code := r.run("deploy"); code != engine.ExitLiveChecksFailed || !strings.Contains(r.last().Verifying["external"], "502") {
 		t.Fatalf("exit %d layers %v", code, r.last().Verifying)
 	}
 }

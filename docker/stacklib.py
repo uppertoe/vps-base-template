@@ -1,0 +1,218 @@
+"""stacklib: what the deploy checks share (render-egress.py --verify, and
+render-app-uids.py --verify where that exists).
+
+Both checks read the stack as `docker compose config --format json` resolves
+it, because the renderers read compose files line by line and compose
+accepts forms they do not follow. This module attributes every service and
+network of that stack to an app by resolving each app's file ON ITS OWN, the
+way compose reads it (include:, extends: file: and flow style included), so
+that a file cannot reach into another app's service or a scaffold service
+by naming it. It is imported by path (the checks run with python3 -I).
+
+Standard library only.
+"""
+import json
+import os
+import re
+import subprocess
+
+# Services only the scaffold defines: Caddy's init, the egress proxies and the
+# volume-owner inits. Caddy itself may be extended by an app with CADDY_KEYS.
+SCAFFOLD_NAME = re.compile(r"^(caddy-init|egress|egress-.+|.+-uid-init)$")
+CADDY_KEYS = {"volumes", "environment"}
+OWN_SUFFIXES = ("proxy", "egress", "members", "private")
+CROSS_KEYS = ("network_mode", "pid", "ipc")
+
+
+class Unresolvable(Exception):
+    pass
+
+
+def enabled_apps(root):
+    """The apps the root docker-compose.yml includes, as the renderer reads them."""
+    path = os.path.join(root, "docker-compose.yml")
+    if not os.path.isfile(path):
+        return []
+    rx = re.compile(r"^\s*-\s+apps/([^/]+)/docker-compose\.yml\s*$")
+    return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
+
+
+def app_files(root):
+    """{app: [file, ...]}: each app's docker-compose.yml, and any other file
+    under apps/<app>/ that the root docker-compose.yml includes."""
+    out = {}
+    for app in enabled_apps(root):
+        out[app] = [os.path.join("apps", app, "docker-compose.yml")]
+    path = os.path.join(root, "docker-compose.yml")
+    if os.path.isfile(path):
+        rx = re.compile(r"^\s*-\s+(apps/([^/]+)/[^/\s]+\.ya?ml)\s*$")
+        for m in map(rx.match, open(path, encoding="utf-8", errors="replace")):
+            if m and m.group(2) in out and m.group(1) not in out[m.group(2)]:
+                out[m.group(2)].append(m.group(1))
+    return out
+
+
+def gateways(root, apps):
+    """apps/auth, and each apps/auth-<name> whose snippet names its domains
+    (scaffold-gateway-domains), as render-caddy-routes.sh detects them."""
+    out = {"auth"} & set(apps)
+    for a in apps:
+        if not re.match(r"^auth-[a-z0-9][a-z0-9-]*$", a):
+            continue
+        d = os.path.join(root, "apps", a)
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if f.endswith(".caddy") and re.search(r"(?m)^\s*#\s*scaffold-gateway-domains:\s*\S",
+                                                  open(os.path.join(d, f), encoding="utf-8", errors="replace").read()):
+                out.add(a)
+    return out
+
+
+def docker_resolver(root, project, files, normalize):
+    """Run docker compose config on the given files, as the stack's project."""
+    cmd = ["docker", "compose", "-p", project]
+    for f in files:
+        cmd += ["-f", f]
+    cmd += ["config", "--format", "json", "--no-consistency"]
+    if not normalize:
+        cmd += ["--no-interpolate", "--no-env-resolution", "--no-normalize"]
+    try:
+        p = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unresolvable(f"docker compose could not be run: {e}")
+    if p.returncode != 0:
+        raise Unresolvable(" ".join(p.stderr.split())[:300])
+    try:
+        return json.loads(p.stdout)
+    except ValueError as e:
+        raise Unresolvable(f"docker compose printed no configuration: {e}")
+
+
+def as_dict(value):
+    if isinstance(value, list):
+        return {v: {} for v in value}
+    return value or {}
+
+
+def effective_network(cfg_networks, project, key):
+    net = cfg_networks.get(key) or {}
+    return net.get("name") or f"{project}_{key}"
+
+
+class Stack:
+    """The resolved stack, with each service and network attributed."""
+
+    def __init__(self, root, cfg, resolver=docker_resolver):
+        self.root = root
+        self.cfg = cfg
+        self.project = cfg.get("name", "")
+        self.services = cfg.get("services") or {}
+        self.networks = cfg.get("networks") or {}
+        self.apps = [a for a in enabled_apps(root) if os.path.isdir(os.path.join(root, "apps", a))]
+        self.gateways = gateways(root, self.apps)
+        self.refusals = []
+        self.owner = {}           # service -> app
+        self.net_owner = {}       # effective network name -> app
+        self.caddy_from = {}      # app -> keys it adds to caddy
+        self.resolver = resolver
+        self._attribute()
+
+    def _attribute(self):
+        produced = {}
+        # The networks the renderer makes for each app are that app's, whoever
+        # names them.
+        for app in self.apps:
+            for suffix in OWN_SUFFIXES:
+                self.net_owner[f"{self.project}_{app}_{suffix}"] = app
+        files = app_files(self.root)
+        for app in self.apps:
+            alone = {"services": {}, "networks": {}}
+            for rel in files.get(app, []):
+                try:
+                    one = self.resolver(self.root, self.project, [rel], False)
+                except Unresolvable as e:
+                    self.refusals.append(f"{rel} could not be resolved on its own: {e}")
+                    continue
+                for svc, body in (one.get("services") or {}).items():
+                    if svc in alone["services"] and svc != "caddy":
+                        self.refusals.append(f"the service \"{svc}\" is defined twice among apps/{app}'s files")
+                    if svc == "caddy" and "caddy" in alone["services"]:
+                        alone["services"]["caddy"] = {**alone["services"]["caddy"], **body}
+                    else:
+                        alone["services"][svc] = body
+                alone["networks"].update(one.get("networks") or {})
+            for svc, body in (alone.get("services") or {}).items():
+                if svc == "caddy":
+                    extra = sorted(set(body) - CADDY_KEYS)
+                    if extra:
+                        self.refusals.append(f"apps/{app}/docker-compose.yml adds {', '.join(extra)} to caddy; an app may "
+                                             "add only volumes and environment to Caddy")
+                    self.caddy_from[app] = sorted(body)
+                    continue
+                if SCAFFOLD_NAME.match(svc):
+                    self.refusals.append(f"apps/{app}/docker-compose.yml defines \"{svc}\", a name the scaffold keeps "
+                                         "for its own services (Caddy's init, the egress proxies and the volume-owner inits)")
+                    continue
+                produced.setdefault(svc, []).append(app)
+            alone_nets = alone.get("networks") or {}
+            for key in alone_nets:
+                if key == "default":
+                    continue
+                name = effective_network(alone_nets, self.project, key)
+                if name in self.net_owner and self.net_owner[name] != app:
+                    self.refusals.append(f"apps/{app}/docker-compose.yml defines the network \"{key}\" as {name}, which "
+                                         f"belongs to apps/{self.net_owner[name]}")
+                    continue
+                self.net_owner[name] = app
+        for svc, apps in sorted(produced.items()):
+            if len(apps) > 1:
+                self.refusals.append(f"the service \"{svc}\" is defined by apps/{' and apps/'.join(apps)}; each service "
+                                     "belongs to one app")
+            self.owner[svc] = apps[0]
+
+    def nets_of(self, name):
+        return as_dict(self.services.get(name, {}).get("networks"))
+
+    def common_checks(self, generated):
+        """The checks that hold in every state. generated is the set of
+        service names the scaffold's own files define (Caddy, its init, and
+        the rendered overlays); every other service must come from exactly
+        one app's file."""
+        out = list(self.refusals)
+        for name, svc in sorted(self.services.items()):
+            app = self.owner.get(name)
+            if app is None and name not in generated:
+                out.append(f"{name}: no app's file defines this service, and the scaffold does not either")
+            for key in CROSS_KEYS:
+                val = str(svc.get(key) or "")
+                if val == "host":
+                    out.append(f"{name}: {key} \"host\" shares the host's namespace")
+                elif val.startswith("container:"):
+                    out.append(f"{name}: {key} \"{val}\" borrows another container's namespace, which cannot be "
+                               "tied to an app; use service: within the app")
+                elif val.startswith("service:"):
+                    target = val.split(":", 1)[1]
+                    if self.owner.get(target) != app or app is None:
+                        out.append(f"{name}: {key} \"{val}\" borrows the namespace of a service that is not of the "
+                                   f"same app")
+            if name == "caddy" or name in generated:
+                continue
+            for key in sorted(self.nets_of(name)):
+                eff = effective_network(self.networks, self.project, key)
+                other = self.net_owner.get(eff)
+                if eff in (f"{self.project}_egress_out", f"{self.project}_edge"):
+                    out.append(f"{name}: joins {key}, which only the egress proxies and Caddy may join")
+                elif other is not None and other != app and not (
+                        eff.endswith("_members") and app in self.gateways):
+                    out.append(f"{name}: joins {key} ({eff}), which belongs to apps/{other}"
+                               + (f", not apps/{app}" if app else ""))
+        return out
+
+
+def resolve_alone(root, project, rel, resolver=docker_resolver):
+    """A generated overlay resolved on its own, normalised as the full stack
+    is, so that a service it defines can be compared with the stack's."""
+    return resolver(root, project, [rel], True)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True)

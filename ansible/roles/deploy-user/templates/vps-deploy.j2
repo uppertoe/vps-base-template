@@ -127,26 +127,46 @@ record_deployed() {  # record_deployed HEAD
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
 }
 
-# egress_gate DIR checks the stack in DIR, as compose resolves it, against
-# the outbound-access markers, with the release's own scaffold, and refuses
-# the deploy when a service of an enforced app could reach the internet
-# (docs/04, "Outbound access"). The renderer reads compose files line by
-# line; this check reads what compose will actually run.
-egress_gate() {
-  local verifier="$1/scaffold/docker/render-egress.py" out
-  [[ -f "$verifier" ]] || return 0
-  if ! out="$(cd "$1" && docker compose config --format json 2>/dev/null \
-      | python3 -I "$verifier" --verify "$1" "$(docker version -f '{{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null || echo 0)" 2>&1)"; then
-    echo "vps-deploy: refusing to deploy: an enforced app could reach the internet." >&2
-    printf '%s\n' "$out" >&2
-    /usr/local/bin/vps-notify "Deploy refused: outbound access" \
-"vps-deploy did not bring the stack up, because the resolved stack would let an app whose outbound access is enforced reach the internet:
-${out}
+# stack_gate DIR checks the release in DIR before anything changes, with the
+# release's own scaffold, and refuses the deploy with one alert when it fails:
+# - the committed .generated/caddy must equal a fresh render of its sources,
+#   because the checks below take it as their authority;
+# - docker compose config must resolve the stack;
+# - render-egress.py --verify must pass it: every service attributed to one
+#   app, no app on another's network or namespace, the rendered proxies
+#   exactly as rendered, and an enforced app on internal networks alone
+#   (docs/04, "Outbound access").
+# The renderers read compose files line by line; these checks read what
+# compose will actually run.
+stack_refuse() {  # stack_refuse TITLE WHY DETAIL
+  echo "vps-deploy: refusing to deploy: $2" >&2
+  printf '%s\n' "$3" >&2
+  /usr/local/bin/vps-notify "Deploy refused: $1" \
+"vps-deploy did not bring the stack up, and the running containers are unchanged, because $2:
+$3
 
-Correct the app's compose file or its markers (docs/04, \"Outbound access\") and push again." \
-      high warning || true
-    exit 1
+Correct the release (docs/04, \"Outbound access\" and \"A uid for each app\") and push again." \
+    high warning || true
+  exit 1
+}
+stack_gate() {
+  local dir="$1" out cfg
+  [[ -f "$dir/scaffold/docker/render-egress.py" ]] || return 0
+  if [[ -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
+    out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
+      || stack_refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
   fi
+  cfg="$(mktemp)"
+  if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+    rm -f "$cfg"
+    stack_refuse "compose config" "docker compose could not resolve the release" "$out"
+  fi
+  if ! out="$(python3 -I "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
+      "$(docker version -f '{{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then
+    rm -f "$cfg"
+    stack_refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
+  fi
+  rm -f "$cfg"
 }
 {% if deploy_release_tree | default(false) | bool %}
 # Release tree (docs/15-release-tree.md). Root fetches the server repo into its
@@ -216,7 +236,7 @@ done
 # the running release is still in place.
 rewind_guard "$new_head"
 (cd "$release" && docker compose pull --policy always)
-egress_gate "$release"
+stack_gate "$release"
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
 # commit arrives; any other deploy clears the hold.
@@ -720,7 +740,7 @@ bring_up() {
   fi
 }
 {% if not (deploy_release_tree | default(false) | bool) %}
-egress_gate /opt/deploy
+stack_gate /opt/deploy
 {% endif %}
 # Each container's log lines live with the container (Docker's local
 # driver), so a container that is recreated would take its lines not yet

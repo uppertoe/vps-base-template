@@ -298,6 +298,7 @@ case "$1" in
       printf 'commit=%s\nscaffold=%s\nexported=now\n' "$c" "$(cat /tmp/next-scaffold 2>/dev/null || echo none)" >"$d/.release"
       # The release's own egress verifier, when a scenario supplies one.
       if [[ -f /tmp/egress-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"; fi
+      if [[ -f /tmp/sync-check ]]; then mkdir -p "$d/scaffold/scripts/server" && cp /tmp/sync-check "$d/scaffold/scripts/server/check-generated-sync.sh"; fi
     fi
     echo "$d" ;;
   switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
@@ -490,7 +491,18 @@ printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
 echo egress-good >>/srv/work/docker-compose.yml && commit "rt-egress-good"
 run >/tmp/out.log 2>&1 || fail "a deploy the egress gate passes failed: $(cat /tmp/out.log)"
 [[ "$(live)" == "$(tip)" ]] || fail "a deploy the egress gate passes is not live"
-rm -f /tmp/egress-verifier
-ok "release tree: the egress gate refuses before the switch with one alert, and a pass deploys"
+# A committed .generated that a fresh render does not reproduce is refused
+# before the verifier runs, since the verifier trusts it.
+: >/tmp/notify.log
+before="$(live)"
+printf '#!/bin/bash\necho "ERROR: .generated/caddy is out of sync"; exit 1\n' >/tmp/sync-check
+echo sync-bad >>/srv/work/docker-compose.yml && commit "rt-sync-bad"
+if run >/tmp/out.log 2>&1; then fail "a release whose .generated does not match exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the render check did not keep the running release"
+grep -q '^notify: Deploy refused: rendered files$' /tmp/notify.log || fail "the render refusal was not alerted: $(cat /tmp/notify.log)"
+rm -f /tmp/egress-verifier /tmp/sync-check
+echo sync-good >>/srv/work/docker-compose.yml && commit "rt-sync-good"
+run >/tmp/out.log 2>&1 || fail "a deploy after the render refusal failed: $(cat /tmp/out.log)"
+ok "release tree: the egress gate and the render check refuse before the switch with one alert, and a pass deploys"
 
 echo "all vps-deploy checks passed"

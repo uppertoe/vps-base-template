@@ -305,10 +305,15 @@ def render(root, out_dir, apps):
         raise Refused(f".scaffold-server.yml: egress_enforced must be exactly true or false, not \"{setting}\"")
     server_wide = setting == "true"
     open_apps = []
+    seen = {}
     for app in apps:
         mk, errs = read_markers(root, app)
         errors += errs
         for svc in compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))[0]:
+            if svc != "caddy" and svc in seen:
+                errors.append(f"the service \"{svc}\" is defined by both apps/{seen[svc]}/docker-compose.yml and "
+                              f"apps/{app}/docker-compose.yml; each service belongs to one app")
+            seen.setdefault(svc, app)
             if RESERVED.match(svc):
                 errors.append(f"apps/{app}/docker-compose.yml defines \"{svc}\", a name the scaffold keeps for its own "
                               "services (Caddy, the egress proxies and the volume-owner inits)")
@@ -326,7 +331,7 @@ def render(root, out_dir, apps):
                 errors.append(f"apps/{app}: scaffold-egress-services names \"{s}\", which is not a service in apps/{app}/docker-compose.yml")
         for n in external:
             errors.append(f"apps/{app}: the network \"{n}\" is external, so it cannot be made internal; an enforced app joins only its own networks")
-        published = sorted(s for s, v in services.items() if v["ports"])
+        published = sorted(s for s, v in services.items() if v["ports"] and s != "caddy")
         if published:
             errors.append(f"apps/{app}: {', '.join(published)} publishes ports on the host, which an internal network cannot do; "
                           f"publish through Caddy instead, or mark the app \"# scaffold-egress-open -- <why>\"")
@@ -376,7 +381,9 @@ def render(root, out_dir, apps):
         callers = [app] + [s for s in mk["services"] if s != app]
         for s in sorted(services):
             v = services[s]
-            if v["network_mode"]:
+            # An app's file may extend Caddy (a mount, a setting); Caddy is the
+            # scaffold's, not the app's.
+            if v["network_mode"] or s == "caddy":
                 continue
             block = []
             labels = [f"      - \"{LABEL}=enforced\""]
@@ -465,74 +472,81 @@ def enabled_apps(root):
     return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
 
 
-RESERVED = re.compile(r"^(caddy|caddy-init|egress|egress-.*|.*-uid-init)$")
-OWN_SUFFIXES = ("_proxy", "_egress", "_members", "_private")
-GATEWAY = re.compile(r"^auth(-[a-z0-9][a-z0-9-]*)?$")
+def load_stacklib():
+    """stacklib.py, beside this script (imported by path: the checks run
+    with python3 -I, which leaves this directory off sys.path)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacklib.py")
+    spec = importlib.util.spec_from_file_location("stacklib", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def template_image():
-    """The image of scaffold/docker/egress-proxy.yml, beside this script."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "egress-proxy.yml")
-    for line in open(path, encoding="utf-8"):
-        m = re.match(r"^\s+image:\s*(\S+)\s*$", line)
-        if m:
-            return m.group(1)
-    return None
+RESERVED = re.compile(r"^(caddy-init|egress|egress-.*|.*-uid-init)$")
 
 
-def planned_proxies(root):
-    """The apps the committed render gave an egress proxy: a row in
-    egress-subnets.tsv and a configuration in egress/."""
-    rows = previous_subnets(root)
-    conf = os.path.join(root, ".generated", "caddy", "egress")
-    return {a for a in rows if os.path.isfile(os.path.join(conf, f"{a}.conf"))}
+def generated_services(root, project, stacklib, resolver):
+    """The services the scaffold's rendered overlays define, resolved on
+    their own: {name: definition}. Only scaffold names count; the overlays
+    also add keys to apps' services, which belong to the apps."""
+    out = {}
+    for rel in (os.path.join(".generated", "caddy", "egress.yml"), os.path.join(".generated", "caddy", "app-users.yml")):
+        if not os.path.isfile(os.path.join(root, rel)):
+            continue
+        alone = stacklib.resolve_alone(root, project, rel, resolver)
+        for name, body in (alone.get("services") or {}).items():
+            if stacklib.SCAFFOLD_NAME.match(name):
+                out[name] = body
+    return out
 
 
-def network_owner(key, apps):
-    """The app a network key belongs to (<app>_proxy, _egress, _members or
-    _private), the longest app name winning, or None."""
-    best = None
-    for suffix in OWN_SUFFIXES:
-        if key.endswith(suffix):
-            a = key[: -len(suffix)]
-            if a in apps and (best is None or len(a) > len(best)):
-                best = a
-    return best
-
-
-def verify(root, cfg, docker_version=None):
-    """Check the resolved stack (docker compose config --format json) against
-    the egress markers. The renderer reads compose files line by line, and
-    compose accepts forms it does not follow (flow style, network_mode, a
-    network's name:), so this is the check that counts: it runs before every
+def verify(root, cfg, docker_version=None, resolver=None):
+    """Check the resolved stack (docker compose config --format json). The
+    renderer reads compose files line by line, and compose accepts forms it
+    does not follow, so this is the check that counts: it runs before every
     deploy and in the server's CI.
 
-    Every service, open or enforced, is refused on a network that belongs to
-    another app (<app>_proxy, _egress, _members, _private) or on egress_out
-    or edge, except Caddy, a gateway on members networks, and an app's own
-    generated egress proxy, which must be the one the committed render
-    planned, from the template's image with its generated configuration.
-    Every service of an enforced app, and every service the renderer did not
-    see, is also held to internal networks alone. Returns a list of
-    refusals."""
+    In every state:
+    - each service is attributed by resolving each app's file on its own; a
+      service two apps' files define, a scaffold name in an app's file, or a
+      service no file accounts for is refused, and an app may add only
+      volumes and environment to Caddy;
+    - no service joins a network that belongs to another app (by its
+      effective name), or egress_out or edge, except Caddy, a gateway on
+      members networks and the rendered proxies;
+    - no service borrows another app's network, pid or ipc namespace
+      (service:<x>), any container's (container:<x>) or the host's;
+    - each egress proxy equals its rendered definition exactly.
+    When an app is enforced, each of its services is also held to internal
+    networks alone. Returns a list of refusals."""
+    stacklib = load_stacklib()
+    resolver = resolver or stacklib.docker_resolver
     setting = server_setting(root, "egress_enforced")
     if setting not in (None, "true", "false"):
         return [f".scaffold-server.yml: egress_enforced must be exactly true or false, not \"{setting}\""]
     server_wide = setting == "true"
-    apps = [a for a in enabled_apps(root) if os.path.isdir(os.path.join(root, "apps", a))]
-    enforced, owner, refusals = [], {}, []
-    for app in apps:
+    stack = stacklib.Stack(root, cfg, resolver)
+    project = stack.project
+    try:
+        generated = generated_services(root, project, stacklib, resolver)
+    except stacklib.Unresolvable as e:
+        return stack.refusals + [f"the rendered overlays could not be resolved on their own: {e}"]
+    refusals = stack.common_checks(set(generated) | {"caddy", "caddy-init"})
+    # Every service the scaffold renders (the egress proxies, and the
+    # volume-owner inits where those exist) must be exactly as rendered.
+    for name, body in sorted(generated.items()):
+        if name in stack.services and stacklib.canonical(stack.services[name]) != stacklib.canonical(body):
+            refusals.append(f"{name}: differs from the service the renderer wrote; another file has added to or "
+                            "changed it")
+    enforced = []
+    for app in stack.apps:
         mk, errs = read_markers(root, app)
         if errs:
             refusals += errs
             continue
         if mk["enforce"] or (server_wide and not mk["open"]):
             enforced.append(app)
-        for svc in compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))[0]:
-            owner[svc] = app
-            if RESERVED.match(svc):
-                refusals.append(f"apps/{app}/docker-compose.yml defines \"{svc}\", a name the scaffold keeps for its own "
-                                "services (Caddy, the egress proxies and the volume-owner inits)")
     if not enforced:
         return refusals
     if docker_version is not None:
@@ -543,62 +557,54 @@ def verify(root, cfg, docker_version=None):
         if major < 26:
             refusals.append(f"Docker {docker_version} is older than 26, whose resolver still answers outside names on "
                             "an internal network; outbound access cannot be enforced on it")
-    project = cfg.get("name", "")
-    networks = cfg.get("networks") or {}
-    planned = planned_proxies(root)
-    image = template_image()
-    for name, svc in sorted((cfg.get("services") or {}).items()):
+    for name, svc in sorted(stack.services.items()):
+        if stack.owner.get(name) not in enforced:
+            continue
         mode = svc.get("network_mode")
-        if name == "caddy" or (mode == "none" and name.endswith("-init")):
-            continue
-        nets = svc.get("networks") or {}
-        if isinstance(nets, list):
-            nets = {n: {} for n in nets}
-        if name.startswith(PROXY + "-"):
-            app = name[len(PROXY) + 1:]
-            conf = os.path.join(".generated", "caddy", "egress", f"{app}.conf")
-            mounts = [v for v in svc.get("volumes") or [] if isinstance(v, dict)]
-            ok_mount = len(mounts) == 1 and mounts[0].get("target") == "/etc/nginx/nginx.conf" and \
-                str(mounts[0].get("source", "")).endswith(os.sep + conf)
-            if app not in planned:
-                refusals.append(f"{name}: no egress proxy was rendered for {app}; only the renderer defines egress-<app>")
-            elif svc.get("image") != image or not ok_mount or svc.get("cap_add") or str(svc.get("user")) != "101:101":
-                refusals.append(f"{name}: an egress proxy must be the template's ({image}, user 101:101, no capabilities) "
-                                f"with {conf} as its only mount")
-            elif mode or set(nets) != {"egress_out", f"{app}_egress"}:
-                refusals.append(f"{name}: an app's egress proxy joins only egress_out and its own app's egress network")
-            continue
-        app = owner.get(name)
-        for key in sorted(nets):
-            other = network_owner(key, apps)
-            if key in ("egress_out", "edge"):
-                refusals.append(f"{name}: joins {key}, which only the egress proxies and Caddy may join")
-            elif other is not None and other != app and not (key.endswith("_members") and app and GATEWAY.match(app)):
-                refusals.append(f"{name}: joins {key}, which belongs to apps/{other}"
-                                + (f", not apps/{app}" if app else "; the renderer could not tell which app this service is"))
-        if app is not None and app not in enforced:
-            continue
         if mode and mode != "none":
             refusals.append(f"{name}: network_mode \"{mode}\" would give an enforced app another container's or the "
                             "host's network; use networks")
             continue
+        nets = stack.nets_of(name)
         if not nets and not mode:
             nets = {"default": {}}
         for key in sorted(nets):
-            net = networks.get(key) or {}
+            net = stack.networks.get(key) or {}
             if key == "default":
                 refusals.append(f"{name}: joins the project's default network, which every app without networks shares")
             elif net.get("external"):
                 refusals.append(f"{name}: joins the external network \"{key}\", which the renderer cannot make internal")
             elif net.get("name") not in (None, f"{project}_{key}"):
-                refusals.append(f"{name}: the network \"{key}\" is named \"{net.get('name')}\", so it may be another "
-                                "project's or another app's; an enforced app's networks take no name:")
-            elif not net.get("internal") and key not in ("egress_out", "edge"):
+                refusals.append(f"{name}: the network \"{key}\" is named \"{net.get('name')}\"; an enforced app's "
+                                "networks take no name:")
+            elif not net.get("internal"):
                 refusals.append(f"{name}: the network \"{key}\" is not internal, so the service can reach the internet")
     return refusals
 
 
+def status(root):
+    """One line for each app: whether its outbound access is enforced, and
+    the hosts it is granted, for the evidence bundle (audit-all.yml)."""
+    setting = server_setting(root, "egress_enforced")
+    lines = [f"egress_enforced: {setting or 'not set (false)'}"]
+    for app in enabled_apps(root):
+        if not os.path.isdir(os.path.join(root, "apps", app)):
+            continue
+        mk, errs = read_markers(root, app)
+        if errs:
+            lines.append(f"{app}: unreadable markers")
+            continue
+        state = "enforced" if mk["enforce"] or (setting == "true" and not mk["open"]) else \
+            ("open (recorded exception)" if mk["open"] else "open (not yet enforced)")
+        hosts = " ".join(f"{h}:{p}" if p != "443" else h for p in sorted(mk["grants"]) for h in mk["grants"][p])
+        lines.append(f"{app}: {state}" + (f"; granted {hosts}" if hosts else ""))
+    return lines
+
+
 def main(argv):
+    if len(argv) == 3 and argv[1] == "--status":
+        print("\n".join(status(argv[2])))
+        return 0
     if len(argv) >= 3 and argv[1] == "--verify":
         # render-egress.py --verify REPO_ROOT [DOCKER_VERSION] < config.json
         try:

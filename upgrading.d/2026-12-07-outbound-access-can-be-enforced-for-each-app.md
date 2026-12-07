@@ -15,17 +15,27 @@ and decrypts nothing). An app opts in with
 
 Nothing changes on a server until an app opts in. Each render lists the apps
 that are not yet enforced. Each enforced app with grants gets an egress proxy
-of its own (`egress-<app>`, about 2.5 MiB). vps-deploy now checks the stack as
-compose resolves it before the switch, and refuses a deploy, with one alert,
-when a service of an enforced app could still reach the internet; the
-server's CI makes the same check. The compose audit gains a control that an
-enforced app's containers join internal networks alone. Caddy now runs with
+of its own (`egress-<app>`, about 2.5 MiB).
+
+vps-deploy now checks every release before the switch, whether or not any
+app is enforced, and refuses the deploy with one alert when a check fails.
+The committed `.generated/caddy` must match a fresh render of the release's
+sources. Each service must come from exactly one app's file, and an app's
+file may add only `volumes` and `environment` to Caddy. No service may join
+another app's network or borrow another app's network, PID or IPC namespace,
+and the rendered egress proxies must be exactly as rendered. An enforced app
+must also join internal networks alone. The server's CI makes the same
+checks, and the scaffold's CI runs them against the shapes of the
+production server repos. The compose audit gains a control that an enforced
+app's containers join internal networks alone, and the evidence bundle
+records each app's outbound access. Caddy now runs with
 `net.ipv4.ip_forward=0`, so the first deploy after the bump recreates it,
 which drops its connections for a second or two. The host firewall and the
 Docker daemon are not changed.
 
 **Operator actions.** None for the bump: re-render and commit `.generated`
-as usual. To move an app, follow "Moving an existing app" in docs/04. Leave
+as usual; a release whose `.generated` was not re-rendered is now refused at
+deploy as well as in CI. To move an app, follow "Moving an existing app" in docs/04. Leave
 kit apps that call outside hosts open until the kit accepts the proxy's
 address, and mark ntfy `scaffold-egress-open` before setting
 `egress_enforced: true`.

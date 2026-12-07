@@ -19,15 +19,15 @@ COMPOSE = """services:
     image: example/{app}:1
     user: "65532:65532"
     networks:
-      - backend
+      - {app}_backend
   {app}-worker:
     image: example/{app}:1
   {app}-db:
     image: postgres:18
     networks:
-      - backend
+      - {app}_backend
 networks:
-  backend: {{}}
+  {app}_backend: {{}}
 """
 
 
@@ -79,7 +79,7 @@ class RenderEgress(unittest.TestCase):
         self.assertIn('      - "api.example.org:10.231.0.2"', y)
         self.assertIn('      - "email-smtp.example.org:10.231.0.2"', y)
         self.assertIn("  notes_proxy:\n    internal: true", y)
-        self.assertIn("  backend:\n    internal: true", y)
+        self.assertIn("  notes_backend:\n    internal: true", y)
         # A service with no networks joins the app's own internal network.
         self.assertIn("  notes-worker:\n    labels:\n      - \"vps-scaffold.egress=enforced\"\n    networks:\n      - notes_private", y)
         self.assertIn("  notes_private:\n    internal: true", y)
@@ -214,12 +214,12 @@ class Verify(unittest.TestCase):
     def good(self):
         return config(
             {"caddy": {"networks": {"edge": {}, "notes_proxy": {}}},
-             "notes": {"networks": {"notes_proxy": {}, "backend": {}}},
+             "notes": {"networks": {"notes_proxy": {}, "notes_backend": {}}},
              "notes-worker": {"networks": {"notes_private": {}}},
              "ntfy": {"networks": {"ntfy_proxy": {}}, "ports": [{"target": 80}]},
              "caddy-init": {"network_mode": "none"}},
             {"edge": {"name": "deploy_edge"}, "notes_proxy": {"name": "deploy_notes_proxy", "internal": True},
-             "backend": {"name": "deploy_backend", "internal": True},
+             "notes_backend": {"name": "deploy_notes_backend", "internal": True},
              "notes_private": {"name": "deploy_notes_private", "internal": True},
              "ntfy_proxy": {"name": "deploy_ntfy_proxy"}})
 
@@ -230,15 +230,15 @@ class Verify(unittest.TestCase):
     def test_refusals(self):
         cases = {
             # Flow style the line reader misses: the network stays as written.
-            "a network that is not internal": lambda c: c["networks"]["backend"].pop("internal"),
+            "a network that is not internal": lambda c: c["networks"]["notes_backend"].pop("internal"),
             "the default network": lambda c: c["services"]["notes-worker"].update(networks={"default": {}}),
             "no networks at all, so the default": lambda c: c["services"]["notes-worker"].pop("networks"),
             "network_mode service:caddy": lambda c: c["services"]["notes"].update(network_mode="service:caddy", networks={}),
             "network_mode service:egress-x": lambda c: c["services"]["notes"].update(network_mode="service:egress-x", networks={}),
             "network_mode container:x": lambda c: c["services"]["notes"].update(network_mode="container:x", networks={}),
             "network_mode host": lambda c: c["services"]["notes"].update(network_mode="host", networks={}),
-            "a network with name:": lambda c: c["networks"]["backend"].update(name="deploy_ntfy_proxy"),
-            "an external network": lambda c: c["networks"]["backend"].update(external=True),
+            "a network with name:": lambda c: c["networks"]["notes_backend"].update(name="deploy_ntfy_proxy"),
+            "an external network": lambda c: c["networks"]["notes_backend"].update(external=True),
             "a service the renderer never saw": lambda c: c["services"].update(stray={"networks": {"edge": {}}}),
             "a proxy on another app's network": lambda c: c["services"].update(
                 **{"egress-notes": {"networks": {"egress_out": {}, "notes_egress": {}, "ntfy_proxy": {}}}}),
@@ -251,63 +251,35 @@ class Verify(unittest.TestCase):
                 self.assertEqual(rc, 1, name)
                 self.assertIn("ERROR: egress:", err)
 
-    def plan(self, app="notes"):
-        d = os.path.join(self.r.dir, ".generated", "caddy", "egress")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, f"{app}.conf"), "w") as f:
-            f.write("# conf\n")
-        with open(os.path.join(self.r.dir, ".generated", "caddy", "egress-subnets.tsv"), "w") as f:
-            f.write(f"{app}\t10.231.0.0/28\n")
-        return os.path.join(self.r.dir, ".generated", "caddy", "egress", f"{app}.conf")
-
-    def proxy(self, conf, **over):
-        image = open(os.path.join(HERE, "..", "egress-proxy.yml")).read().split("image: ", 1)[1].split("\n", 1)[0].strip()
-        p = {"image": image, "user": "101:101", "networks": {"egress_out": {}, "notes_egress": {}},
-             "volumes": [{"type": "bind", "source": conf, "target": "/etc/nginx/nginx.conf", "read_only": True}]}
-        p.update(over)
-        return p
-
-    def with_proxy(self, cfg):
-        cfg["networks"].update(egress_out={"name": "deploy_egress_out"},
-                               notes_egress={"name": "deploy_notes_egress", "internal": True})
-        return cfg
-
-    def test_the_planned_proxy_passes(self):
-        conf = self.plan()
-        cfg = self.with_proxy(self.good())
-        cfg["services"]["egress-notes"] = self.proxy(conf)
-        rc, err = self.verify(cfg)
-        self.assertEqual(rc, 0, err)
-
-    def test_proxy_refusals(self):
-        """Review 2026-12-07, R2: egress-<app> is trusted only as the render
-        planned it."""
-        conf = self.plan()
-        for name, svc in {
-            "not planned": ("egress-other", self.proxy(conf)),
-            "another image": ("egress-notes", self.proxy(conf, image="alpine:3")),
-            "another configuration": ("egress-notes", self.proxy(conf, volumes=[
-                {"type": "bind", "source": "/tmp/mine.conf", "target": "/etc/nginx/nginx.conf"}])),
-            "root": ("egress-notes", self.proxy(conf, user="0:0")),
-            "a capability": ("egress-notes", self.proxy(conf, cap_add=["NET_RAW"])),
-        }.items():
-            with self.subTest(name):
-                cfg = self.with_proxy(self.good())
-                cfg["services"][svc[0]] = svc[1]
-                rc, err = self.verify(cfg)
-                self.assertEqual(rc, 1, name)
-
     def test_a_proxy_defined_by_an_app_is_refused(self):
-        with open(os.path.join(self.r.dir, "apps", "notes", "docker-compose.yml"), "a") as f:
-            pass
-        self.r.app("notes", compose=COMPOSE.format(app="notes") .replace("networks:\n  backend: {}\n",
-                   "  egress-notes:\n    image: x\nnetworks:\n  backend: {}\n"))
+        self.r.app("notes", compose=COMPOSE.format(app="notes").replace("networks:\n  notes_backend: {}\n",
+                   "  egress-notes:\n    image: x\nnetworks:\n  notes_backend: {}\n"))
         rc, err = self.verify(self.good())
         self.assertEqual(rc, 1)
         self.assertIn("a name the scaffold keeps", err)
         rc, _, err = self.r.run("notes", "ntfy")
         self.assertEqual(rc, 1)
         self.assertIn("a name the scaffold keeps", err)
+
+    def test_a_service_in_two_apps_files_is_refused_by_the_renderer(self):
+        """Review 2026-12-07, L1."""
+        self.r.app("ntfy", compose=COMPOSE.format(app="ntfy").replace("  ntfy-worker:", "  notes-worker:"))
+        rc, _, err = self.r.run("notes", "ntfy")
+        self.assertEqual(rc, 1)
+        self.assertIn('"notes-worker" is defined by both apps/notes', err)
+
+    def test_only_a_detected_gateway_may_join_members_networks(self):
+        """Review 2026-12-07, L2: a folder named auth-<x> is a gateway only
+        when its snippet names its domains, as the renderer detects it."""
+        self.r.app("auth-fake")
+        with open(os.path.join(self.r.dir, "docker-compose.yml"), "a") as f:
+            f.write("  - apps/auth-fake/docker-compose.yml\n")
+        cfg = self.good()
+        cfg["services"]["auth-fake"] = {"networks": {"notes_members": {}}}
+        cfg["networks"]["notes_members"] = {"name": "deploy_notes_members", "internal": True}
+        rc, err = self.verify(cfg)
+        self.assertEqual(rc, 1)
+        self.assertIn("notes_members", err)
 
     def test_foreign_networks_are_refused(self):
         """Review 2026-12-07, R1: an app may not join another app's networks,
@@ -350,13 +322,102 @@ class Verify(unittest.TestCase):
     def test_nothing_enforced_checks_nothing(self):
         self.r.setting("egress_enforced: false\n")
         cfg = self.good()
-        cfg["networks"]["backend"].pop("internal")
+        cfg["networks"]["notes_backend"].pop("internal")
         rc, err = self.verify(cfg)
         self.assertEqual(rc, 0, err)
 
+    def test_separation_holds_with_nothing_enforced(self):
+        """Review 2026-12-07, M2 and M3: another app's network or namespace is
+        refused in the default state too."""
+        self.r.setting("egress_enforced: false\n")
+        for name, change in {
+            "another app's proxy network": lambda c: c["services"]["ntfy"]["networks"].update(notes_proxy={}),
+            "another app's network by name:": lambda c: (
+                c["networks"].update(sneak={"name": "deploy_notes_proxy"}),
+                c["services"]["ntfy"]["networks"].update(sneak={})),
+            "pid service:": lambda c: c["services"]["ntfy"].update(pid="service:notes"),
+            "ipc service:": lambda c: c["services"]["ntfy"].update(ipc="service:notes"),
+            "network_mode service:": lambda c: c["services"]["ntfy"].update(network_mode="service:notes"),
+            "network_mode container:": lambda c: c["services"]["ntfy"].update(network_mode="container:x"),
+            "pid host": lambda c: c["services"]["ntfy"].update(pid="host"),
+        }.items():
+            with self.subTest(name):
+                cfg = self.good()
+                change(cfg)
+                rc, err = self.verify(cfg)
+                self.assertEqual(rc, 1, name)
 
-@unittest.skipUnless(shutil.which("docker") and subprocess.run(["docker", "compose", "version"], capture_output=True).returncode == 0,
-                     "needs docker compose")
+
+HAVE_COMPOSE = bool(shutil.which("docker")) and subprocess.run(["docker", "compose", "version"],
+                                                              capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class ProxyExact(unittest.TestCase):
+    """Review 2026-12-07 (R2, H2): an egress proxy must equal the rendered one
+    exactly; whatever another file adds or changes is refused."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.setting("egress_enforced: true\n")
+        self.r.app("notes", "# scaffold-egress: api.example.org -- x\n")
+        with open(os.path.join(self.r.dir, "docker-compose.yml"), "w") as f:
+            f.write("include:\n  - .generated/caddy/networks.yml\n  - apps/notes/docker-compose.yml\n"
+                    "services:\n  caddy:\n    image: x\n")
+        os.makedirs(os.path.join(self.r.dir, "scaffold"))
+        os.symlink(os.path.join(HERE, ".."), os.path.join(self.r.dir, "scaffold", "docker"))
+        rc, _, err = self.r.run("notes")
+        self.assertEqual(rc, 0, err)
+        with open(os.path.join(self.r.out, "networks.yml"), "w") as f:
+            f.write("include:\n  - egress.yml\nservices:\n  notes:\n    networks:\n      - notes_proxy\n"
+                    "networks:\n  notes_proxy: {}\n")
+
+    def cfg(self):
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=self.r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        return json.loads(c.stdout)
+
+    def verify(self, c):
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir, "29.0"], input=json.dumps(c),
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_the_rendered_proxy_passes(self):
+        rc, err = self.verify(self.cfg())
+        self.assertEqual(rc, 0, err)
+
+    def test_changes_to_the_proxy_are_refused(self):
+        for name, change in {
+            "an entrypoint added": lambda p: p.update(entrypoint=["/bin/sh", "-c"]),
+            "a command changed": lambda p: p.update(command=["nginx", "-c", "/tmp/mine.conf"]),
+            "another image": lambda p: p.update(image="alpine:3"),
+            "root": lambda p: p.update(user="0:0"),
+            "a capability": lambda p: p.update(cap_add=["NET_RAW"]),
+            "an environment": lambda p: p.update(environment={"A": "b"}),
+            "another configuration": lambda p: p["volumes"][0].update(source="/tmp/mine.conf"),
+            "another network": lambda p: p["networks"].update(edge=None),
+        }.items():
+            with self.subTest(name):
+                c = self.cfg()
+                change(c["services"]["egress-notes"])
+                rc, err = self.verify(c)
+                self.assertEqual(rc, 1, name)
+                self.assertIn("egress-notes: differs from the service the renderer wrote", err)
+
+    def test_an_app_file_that_includes_a_change_to_the_proxy_is_refused(self):
+        with open(os.path.join(self.r.dir, "apps", "notes", "tweak.yml"), "w") as f:
+            f.write("services:\n  egress-notes:\n    entrypoint: [\"/bin/sh\", \"-c\"]\n")
+        path = os.path.join(self.r.dir, "apps", "notes", "docker-compose.yml")
+        body = open(path).read()
+        with open(path, "w") as f:
+            f.write("include:\n  - tweak.yml\n" + body)
+        rc, err = self.verify(self.cfg())
+        self.assertEqual(rc, 1)
+        self.assertIn("a name the scaffold keeps", err)
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class VerifyWithCompose(unittest.TestCase):
     """The forms the reviewer reproduced, through docker compose config: each
     is missed by the line reader and must be refused by the verifier."""
@@ -393,6 +454,52 @@ class VerifyWithCompose(unittest.TestCase):
                 p = subprocess.run([sys.executable, "-I", RENDER, "--verify", r.dir, "29.1.0"],
                                    input=cfg.stdout, capture_output=True, text=True)
                 self.assertEqual(p.returncode, 1, f"{name}: {p.stderr}")
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class CaddyExtension(unittest.TestCase):
+    """Review 2026-12-07, H1: server repos extend Caddy from an app's file
+    with a mount and a setting (the static-site and board apps do). That is
+    allowed, in every state; anything else an app adds to Caddy is refused."""
+
+    def run_with(self, caddy, enforced=False):
+        r = Repo()
+        if enforced:
+            r.setting("egress_enforced: true\n")
+        r.app("sites", compose="services:\n  sites:\n    image: x\n    user: \"65532:65532\"\n" + caddy +
+              "volumes:\n  sites_www: {}\n")
+        with open(os.path.join(r.dir, "docker-compose.yml"), "w") as f:
+            f.write("include:\n  - .generated/caddy/networks.yml\n  - apps/sites/docker-compose.yml\n"
+                    "services:\n  caddy:\n    image: x\n")
+        rc, _, err = r.run("sites")
+        self.assertEqual(rc, 0, err)
+        os.makedirs(r.out, exist_ok=True)
+        inc = "include:\n  - egress.yml\n" if os.path.exists(os.path.join(r.out, "egress.yml")) else ""
+        with open(os.path.join(r.out, "networks.yml"), "w") as f:
+            f.write(inc)
+            f.write("services:\n  caddy:\n    networks:\n      - sites_proxy\n  sites:\n    networks:\n"
+                    "      - sites_proxy\nnetworks:\n  sites_proxy: {}\n")
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", r.dir, "29.0"], input=c.stdout,
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_volumes_and_environment_pass(self):
+        caddy = "  caddy:\n    volumes:\n      - sites_www:/srv/www:ro\n    environment:\n      - SECRET=${SECRET:-}\n"
+        for enforced in (False, True):
+            rc, err = self.run_with(caddy, enforced)
+            self.assertEqual(rc, 0, err)
+
+    def test_other_keys_are_refused(self):
+        for key in ("entrypoint: [\"/bin/sh\"]", "user: \"0:0\"", "cap_add: [NET_ADMIN]", "pid: host",
+                    "privileged: true", "networks: [sites_backend]"):
+            with self.subTest(key):
+                rc, err = self.run_with(f"  caddy:\n    {key}\n" + ("networks:\n  sites_backend: {}\n"
+                                                                   if "sites_backend" in key else ""))
+                self.assertEqual(rc, 1, key)
+                self.assertIn("to caddy", err)
 
 
 if __name__ == "__main__":

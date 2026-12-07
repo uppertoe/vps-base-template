@@ -502,14 +502,30 @@ The renderer does the rest, in `.generated/caddy/egress.yml`, which
   address, so the app needs no proxy setting.
 
 The renderer reads compose files line by line, and compose accepts forms it
-does not follow. Before every deploy, vps-deploy therefore checks the stack
-as compose resolves it (`docker compose config`), with the release's own
-`render-egress.py --verify`, and refuses the deploy, with one alert, when a
-service of an enforced app is on a network that is not internal, on the
-project's default network, on a network given a `name:`, or uses
-`network_mode` to borrow another container's or the host's network. It also
-refuses when Docker is older than 26, whose resolver still answers outside
-names on an internal network. The server's CI makes the same check.
+does not follow. Before every deploy, vps-deploy therefore checks the
+release, with the release's own scaffold, and refuses the deploy with one
+alert when a check fails. These checks hold whether or not any app is
+enforced:
+
+- The committed `.generated/caddy` must equal a fresh render of the
+  release's sources, because the checks below take it as their authority.
+- Each app's file is resolved on its own, as compose reads it (with its
+  `include:` and `extends:`), and each service must come from exactly one
+  app's file. An app's file may not define a scaffold service (`caddy-init`,
+  `egress-*`, `*-uid-init`), and may add only `volumes` and `environment` to
+  `caddy`.
+- No service may join another app's network, whether by its key or by a
+  `name:`, or `egress_out` or `edge`; a gateway may join the members
+  networks of its apps. No service may borrow another app's network, PID or
+  IPC namespace (`service:<x>`), any container's (`container:<x>`) or the
+  host's.
+- Each egress proxy must equal the one the renderer wrote, exactly.
+
+For an enforced app, each of its services must also join internal networks
+alone: not the project's default network, not a network given a `name:`, and
+no `network_mode` other than `none`. Docker older than 26, whose resolver
+still answers outside names on an internal network, is refused. The server's
+CI makes the same checks, with `render-egress.py --verify`.
 
 Each egress proxy is nginx's stream module, from the Docker official image
 (`scaffold/docker/egress-proxy.yml`), configured from

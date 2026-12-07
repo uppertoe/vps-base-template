@@ -77,5 +77,37 @@ func smoke(l *lab, st state) int {
 	check(r.status == http.StatusOK, "the member, signed in as a person, opens the static site's signed-in section", r)
 	r = must(member.get(l.url("noticeboard", "/notes")))
 	check(r.status == http.StatusOK && strings.Contains(r.body, "lab-notice"), "the member, as a guest, reaches the public app", r)
+
+	if st.Passkey != "" {
+		fmt.Println("security lab smoke test: the member signs in with a passkey")
+		pk := l.newBrowser()
+		if err := passkeySignIn(pk, st.Passkey, l.url("drafts", "/drafts")); err != nil {
+			failed++
+			fmt.Printf("  FAIL  signing the member in with the passkey: %v\n", err)
+		} else {
+			fmt.Println("  ok    the member signed in with the passkey from the software authenticator")
+			r = must(pk.get(l.url("drafts", "/drafts")))
+			check(r.status == http.StatusOK && strings.Contains(r.body, "lab-member-draft"), "the passkey's session reaches the member's own drafts", r)
+		}
+	}
+
+	if st.TOTPSecret != "" {
+		fmt.Println("security lab smoke test: the administrator passes the admin door with the seeded authenticator")
+		admin := l.newBrowser()
+		if err := admin.signIn("drafts", "/admin", adminEmail); err != nil {
+			failed++
+			fmt.Printf("  FAIL  signing the administrator in: %v\n", err)
+			return failed
+		}
+		r = must(admin.get(l.url("drafts", "/admin")))
+		check(r.status == http.StatusOK, "the administrator reaches the Drafts admin route", r)
+		door, err := adminDoor(admin, st.TOTPSecret)
+		if err != nil {
+			failed++
+			fmt.Printf("  FAIL  %v\n", err)
+		} else {
+			check(door.status == http.StatusOK, "the gateway's admin pages open after a code from the seeded authenticator", door)
+		}
+	}
 	return failed
 }

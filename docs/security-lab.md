@@ -53,16 +53,19 @@ made the way an author makes one: the template's own `init.sh`, the kit at
 v0.14.0, and for Drafts the lab's change, after which the app's own tests,
 access matrix included, must pass before its image is built.
 
-The lab seeds itself through the gateway's own pages, as an owner would on a
-server. It signs the administrator in with a code from the captured mail,
-sets up the administrator's authenticator with the gateway's setup code, and
-gives each role on the gateway's app pages. The member and the administrator
-then each save a draft, and the member posts a notice.
+Before the gateway first starts, the lab runs the gateway's own `-seed`
+with `SEED_ALLOW=lab`, which writes each role and the administrator's
+authenticator secret from `.security-lab/server/lab/seed.json` through the
+checks the admin pages make. The secret is 160 bits and made afresh for each
+lab. Once the lab is running, the member and the administrator each sign in
+with a code from the captured mail and save a draft, the member posts a
+notice, and the member adds a passkey with the gateway's software
+authenticator.
 
 | Identity | What it holds |
 |---|---|
 | `admin@example.invalid` | The gateway's administrator, who signs in with an email code and then an authenticator code; the Administrator role in Drafts; the User role in the Lab handbook |
-| `member@example.invalid` | The User role in Drafts and in the Lab handbook; the User role in Noticeboard as a guest |
+| `member@example.invalid` | The User role in Drafts and in the Lab handbook; the User role in Noticeboard as a guest; a passkey, held by the software authenticator |
 | `outsider@example.invalid` | No role anywhere, apart from the User role in Noticeboard that every guest holds |
 
 ## Signing in
@@ -75,17 +78,21 @@ gateway then asks for an authenticator code: the status prints the
 administrator's authenticator key and its current code, and
 `.security-lab/bin/labctl totp KEY` prints a fresh one.
 
-To try passkeys, open Chrome's DevTools, choose More tools, then WebAuthn,
-and add a virtual authenticator that supports resident keys and user
-verification. The gateway offers a passkey after a person signs in with a
-code, and the virtual authenticator then holds it. The lab has no
-software-only path for passkeys yet; the gateway's own tests use one, and
-the lab will use it once the gateway offers it outside its tests.
+The member's passkey is held by the gateway's software authenticator
+(`passkey/softauthn`), and its credential is kept in
+`.security-lab/server/lab/member-passkey.json`, with the private key in the
+clear, readable by its owner only. The gateway's `cmd/softpasskey login`
+signs in with it, as the status describes. To try passkeys in a browser
+instead, open Chrome's DevTools, choose More tools, then WebAuthn, and add a
+virtual authenticator that supports resident keys and user verification. The
+gateway offers a passkey after a person signs in with a code, and the
+virtual authenticator then holds it.
 
 `bash scripts/security-lab/lab.sh smoke` runs the lab's smoke test, which CI
-also runs: it signs the member in through a code read from the captured mail,
-reaches Drafts, and checks the refusals listed in
-`scripts/security-lab/labctl/smoke.go`.
+also runs. It signs the member in through a code read from the captured mail
+and again with the passkey, reaches Drafts, passes the administrator through
+the admin door with a code from the seeded authenticator, and checks the
+refusals listed in `scripts/security-lab/labctl/smoke.go`.
 
 ## The trust boundaries to probe
 
@@ -141,16 +148,19 @@ are deliberately absent or different.
   Let's Encrypt and port 443, so certificate issuance, HTTP to HTTPS
   redirects and HSTS preloading are not as on a server.
 - The gateway and its catalogue are the containment suite's pins, which can
-  trail the gateway's main branch. At the time of writing the pins are at
-  vps-scaffold-auth 6a8b6e4, which predates the fix for containment finding
-  F7, so a public route still passes a client's `X-Auth-*` headers to the
-  app. No app reads them; the pins move when the containment suite's do.
+  trail the gateway's main branch. At the time of writing both are at
+  vps-scaffold-auth 47d47e5, which adds `-seed` and the software
+  authenticator. The catalogue strips a client's `X-Auth-*` headers on public
+  routes (containment finding F7) and a client's `Remote-Tenant`
+  everywhere. The pins move when the containment suite's do.
 - The apps' images are built on the reviewer's computer from pinned
   commits, so they are not the images a registry holds for a real app.
   Their base images are pinned by digest in the template's Dockerfile.
-- The lab seeds itself by driving the gateway's admin pages, because the
-  gateway has no interface for seeding people and roles yet. No network
-  ranges, lists, domain groups or break-glass cards are seeded.
+- The gateway's `-seed` writes the lab's roles and the administrator's
+  authenticator directly, so the admin pages' own flows for giving a role
+  and setting up the first authenticator are not exercised by the seed; a
+  reviewer can still use both. No network ranges, lists, domain groups or
+  break-glass cards are seeded.
 - Mail goes to Mailpit, which captures it, so delivery, SPF, DKIM and the
   mail provider's own controls are out of scope.
 - Every key and secret in the lab is made afresh when the lab starts, and is
@@ -170,9 +180,17 @@ is equally welcome here, and will be passed to that repository.
   evidence for each part of the platform and who produced it.
 - The containment suite, `scripts/containment/README.md`, tests what a
   compromised app can and cannot do on a hardened server.
-- The gateway keeps its own OWASP ASVS 5.0.0 register and its security
-  assumptions in `uppertoe/vps-scaffold-auth`, at
-  [security/asvs/register.yaml](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/security/asvs/register.yaml)
-  and
-  [docs/security-assumptions.md](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/docs/security-assumptions.md),
-  linked here at commit d37e672.
+- The gateway argues its own case in `uppertoe/vps-scaffold-auth`, at the
+  commit the lab runs, 47d47e5:
+  - [security/assurance-case.md](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/assurance-case.md), which
+    argues claim by claim why the gateway can be relied on, and says where
+    it cannot;
+  - [security/app-identity-contract.md](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/app-identity-contract.md),
+    version 1 of the interface an app behind the gateway relies on, which
+    the lab's apps hold the gateway to with signed identity in enforce;
+  - [security/defaults.md](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/defaults.md), the default of every
+    security setting the gateway reads, and whether it is the conservative
+    choice;
+  - [security/asvs/register.yaml](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/security/asvs/register.yaml), its
+    OWASP ASVS 5.0.0 register, and
+    [docs/security-assumptions.md](https://github.com/uppertoe/vps-scaffold-auth/blob/47d47e515533a4b1b1c53e2224cedc30be49950f/docs/security-assumptions.md).

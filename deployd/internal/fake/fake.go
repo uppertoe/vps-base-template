@@ -24,6 +24,8 @@ type Release struct {
 	Files    map[string]string `json:"files"`
 	// Services maps a service to its image and labels.
 	Services map[string]Svc `json:"services"`
+	// Hooks names the apps with an executable deploy hook.
+	Hooks []string `json:"hooks,omitempty"`
 }
 
 // Svc is a service in a release.
@@ -44,6 +46,7 @@ type Ctr struct {
 	Ready       bool   `json:"ready"`
 	CandidateOf string `json:"candidate_of,omitempty"`
 	DeployID    string `json:"deploy_id,omitempty"`
+	IP          string `json:"ip,omitempty"`
 }
 
 // State is the whole host.
@@ -73,6 +76,14 @@ type State struct {
 	ClockSec      int64               `json:"clock"`
 	Slept         int64               `json:"slept"`
 	CandidateRuns int                 `json:"candidate_runs"`
+	NextIP        int                 `json:"next_ip"`
+	HooksSkipped  []string            `json:"hooks_skipped,omitempty"`
+	LogSaves      int                 `json:"log_saves"`
+	// DeclHolds are the holds the declaration check reports; PrecheckHeld the
+	// services the pre-deploy check holds back.
+	DeclHolds    []engine.Hold `json:"decl_holds,omitempty"`
+	PrecheckHeld []string      `json:"precheck_held,omitempty"`
+	PrecheckArgs []string      `json:"precheck_args,omitempty"`
 }
 
 // Host is the fake, backed by a file.
@@ -130,7 +141,7 @@ func (h *Host) violate(format string, a ...any) {
 
 // World returns the engine's view of this host.
 func (h *Host) World() engine.World {
-	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h)}
+	return engine.World{Releases: (*rel)(h), Stack: (*stack)(h), Router: (*router)(h), Prober: (*prober)(h), Host: (*host)(h), Gates: (*gates)(h)}
 }
 
 // Dir is the release directory of a commit.
@@ -259,6 +270,12 @@ func (r *rel) ChangedPaths(a, b string) []string {
 	return out
 }
 func (r *rel) LastDeployed() string { return r.S.LastDeployed }
+func (r *rel) ExecutableHooks(dir string) []string {
+	if x := r.S.Releases[dir]; x != nil {
+		return append([]string(nil), x.Hooks...)
+	}
+	return nil
+}
 func (r *rel) RecordDeployed(c string) error {
 	r.S.LastDeployed = c
 	r.h().Save()
@@ -335,6 +352,24 @@ func (s *stack) ChangedNetworks(dir string) (map[string]bool, error) { return ma
 
 func ctrName(svc string) string { return "deploy-" + svc + "-1" }
 
+func (h *Host) ip() string {
+	h.S.NextIP++
+	return fmt.Sprintf("172.18.0.%d", h.S.NextIP+1)
+}
+
+// byHost finds the container a dial host names: a service name or an IP.
+func (h *Host) byHost(host string) *Ctr {
+	for _, c := range h.S.Containers {
+		if c.IP == host {
+			return c
+		}
+	}
+	if c, ok := h.S.Containers[host]; ok {
+		return c
+	}
+	return h.S.Containers[ctrName(host)]
+}
+
 func (s *stack) Up(dir string, o engine.UpOptions) error {
 	r := s.release(dir)
 	if r == nil {
@@ -361,7 +396,7 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		c := s.S.Containers[ctrName(svc)]
 		if s.S.Fail["up:"+svc] {
 			// Compose replaced the container, and the new one never became healthy.
-			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true}
+			s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, IP: s.h().ip()}
 			s.h().Save()
 			return fmt.Errorf("container %s is unhealthy", ctrName(svc))
 		}
@@ -371,16 +406,23 @@ func (s *stack) Up(dir string, o engine.UpOptions) error {
 		if x.Labels["vps-scaffold.deploy.strategy"] == "blue-green" && s.routed(svc) && c != nil {
 			s.h().violate("compose recreated blue-green %s while Caddy routed to it", svc)
 		}
-		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc]}
+		s.S.Containers[ctrName(svc)] = &Ctr{Name: ctrName(svc), Service: svc, Image: x.Image, Running: true, Ready: !s.S.Fail["ready:"+svc], IP: s.h().ip()}
 		s.h().logf("up %s %s", svc, x.Image)
 		s.h().Save()
 	}
 	return nil
 }
 
-func (s *stack) routed(svc string) bool {
+// routed reports whether Caddy dials a container, by its service name (for
+// a service container) or its IP.
+func (s *stack) routed(name string) bool {
+	c := s.S.Containers[name]
+	if c == nil {
+		c = s.S.Containers[ctrName(name)]
+	}
 	for _, d := range s.S.Dials {
-		if h, _, _ := strings.Cut(d, ":"); h == svc {
+		h, _, _ := strings.Cut(d, ":")
+		if h == name || c != nil && (h == c.IP || c.CandidateOf == "" && h == c.Service) {
 			return true
 		}
 	}
@@ -393,7 +435,7 @@ func (s *stack) RunCandidate(dir, svc, name, id string) error {
 		return fmt.Errorf("container name %s is already in use", name)
 	}
 	s.S.CandidateRuns++
-	s.S.Containers[name] = &Ctr{Name: name, Service: svc, Image: r.Services[svc].Image, Running: !s.S.Fail["start:"+name], Ready: !s.S.Fail["ready:"+name], CandidateOf: svc, DeployID: id}
+	s.S.Containers[name] = &Ctr{Name: name, Service: svc, Image: r.Services[svc].Image, Running: !s.S.Fail["start:"+name], Ready: !s.S.Fail["ready:"+name], CandidateOf: svc, DeployID: id, IP: s.h().ip()}
 	s.h().logf("candidate %s %s", name, r.Services[svc].Image)
 	s.h().Save()
 	return nil
@@ -431,8 +473,14 @@ func (s *stack) Candidates() ([]engine.Container, error) {
 	return out, nil
 }
 func (s *stack) MemoryUsage(string) (int64, error) { return 40 << 20, nil }
-func (s *stack) PruneImages() error                { return nil }
-func (s *stack) DockerRoot() (string, error)       { return "/var/lib/docker", nil }
+func (s *stack) CandidateIP(name string) (string, error) {
+	if c, ok := s.S.Containers[name]; ok && c.IP != "" {
+		return c.IP, nil
+	}
+	return "", fmt.Errorf("no address for %s", name)
+}
+func (s *stack) PruneImages() error          { return nil }
+func (s *stack) DockerRoot() (string, error) { return "/var/lib/docker", nil }
 
 // ---- router ----------------------------------------------------------------
 
@@ -445,7 +493,7 @@ func (r *router) Dials() ([]string, error) {
 	return append([]string(nil), r.S.Dials...), nil
 }
 func (r *router) Retarget(from, to string) error {
-	if r.S.Fail["retarget:"+to] {
+	if c := (*Host)(r).byHost(to); c != nil && r.S.Fail["retarget:"+c.Name] || r.S.Fail["retarget:"+to] {
 		return fmt.Errorf("caddy refused the configuration")
 	}
 	for i, d := range r.S.Dials {
@@ -454,11 +502,7 @@ func (r *router) Retarget(from, to string) error {
 			r.S.Dials[i] = to + ":" + p
 		}
 	}
-	target := to
-	if !strings.HasSuffix(to, "-candidate") {
-		target = ctrName(to)
-	}
-	if c, ok := r.S.Containers[target]; !ok || !c.Running {
+	if c := (*Host)(r).byHost(to); c == nil || !c.Running {
 		(*Host)(r).violate("Caddy sent %s to %s, which is not running", from, to)
 	}
 	(*Host)(r).logf("retarget %s -> %s", from, to)
@@ -470,12 +514,7 @@ func (r *router) Retarget(from, to string) error {
 
 type prober Host
 
-func (p *prober) find(name string) *Ctr {
-	if c, ok := p.S.Containers[name]; ok {
-		return c
-	}
-	return p.S.Containers[ctrName(name)]
-}
+func (p *prober) find(name string) *Ctr { return (*Host)(p).byHost(name) }
 func (p *prober) Ready(name, port, path string) engine.Probe {
 	c := p.find(name)
 	if c == nil || !c.Running {
@@ -496,12 +535,12 @@ func (p *prober) ThroughCaddy(host, path string, headers map[string]string) engi
 	}
 	for _, d := range p.S.Dials {
 		h, _, _ := strings.Cut(d, ":")
-		if h == svc || h == svc+"-candidate" {
-			c := p.find(h)
+		c := p.find(h)
+		if h == svc || c != nil && c.Service == svc {
 			if c == nil || !c.Running {
 				return engine.Probe{Status: 502}
 			}
-			if p.S.Fail["release:"+h] {
+			if c != nil && p.S.Fail["release:"+c.Name] {
 				return engine.Probe{Status: 200, Release: "stale"}
 			}
 			return engine.Probe{Status: 200, Release: p.S.ImageRelease[c.Image]}
@@ -534,7 +573,11 @@ type host Host
 
 func (h *host) Disk(string) (uint64, uint64, error) { return h.S.DiskFree, h.S.Inodes, nil }
 func (h *host) MemAvailable() (int64, error)        { return h.S.MemAvailable, nil }
-func (h *host) RunHooks(dir string) error {
+func (h *host) SaveContainerLogs() error            { h.S.LogSaves++; (*Host)(h).Save(); return nil }
+func (h *host) RunHooks(dir string, skip map[string]bool) error {
+	for a := range skip {
+		h.S.HooksSkipped = append(h.S.HooksSkipped, a)
+	}
 	h.S.HooksRun++
 	(*Host)(h).Save()
 	if h.S.Fail["hooks"] {
@@ -556,12 +599,30 @@ func (h *host) Sleep(d time.Duration) {
 }
 func (h *host) Now() time.Time { return time.Unix(h.S.ClockSec, 0) }
 
+// ---- gates -----------------------------------------------------------------
+
+type gates Host
+
+func (g *gates) Declarations(dir string) ([]engine.Hold, bool, error) {
+	if g.S.Fail["declarations"] {
+		return nil, true, fmt.Errorf("check-app-declarations.py: exit 2")
+	}
+	return g.S.DeclHolds, true, nil
+}
+func (g *gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, error) {
+	if g.S.Fail["precheck"] {
+		return nil, true, fmt.Errorf("vps-deploy-precheck: exit 1")
+	}
+	g.S.PrecheckArgs = append([]string{"--commit", a.Commit}, a.Force...)
+	return g.S.PrecheckHeld, true, nil
+}
+
 // Scenario builds the standard test host: a live release A with a
 // blue-green service "web" and a plain service "api", and a tip B that
 // changes both images.
 func Scenario(dir string) *Host {
 	h := New(filepath.Join(dir, "host.json"))
-	bg := map[string]string{"vps-scaffold.deploy.strategy": "blue-green"}
+	bg := map[string]string{"vps-scaffold.deploy.strategy": "blue-green", "vps-scaffold.deploy.migration": "none"}
 	files := func(v string) map[string]string {
 		return map[string]string{
 			".env":                              "DOMAIN=example.org\n",
@@ -585,8 +646,8 @@ func Scenario(dir string) *Host {
 	h.S.Dials = []string{"web:8080", "api:9000", "auth:9091"}
 	h.S.Hosts = map[string]string{"web.example.org": "web", "api.example.org": "api"}
 	h.S.Gated = map[string]bool{"api.example.org": true}
-	h.S.Containers[ctrName("web")] = &Ctr{Name: ctrName("web"), Service: "web", Image: "web@sha256:01", Running: true, Ready: true}
-	h.S.Containers[ctrName("api")] = &Ctr{Name: ctrName("api"), Service: "api", Image: "api@sha256:01", Running: true, Ready: true}
+	h.S.Containers[ctrName("web")] = &Ctr{Name: ctrName("web"), Service: "web", Image: "web@sha256:01", Running: true, Ready: true, IP: h.ip()}
+	h.S.Containers[ctrName("api")] = &Ctr{Name: ctrName("api"), Service: "api", Image: "api@sha256:01", Running: true, Ready: true, IP: h.ip()}
 	h.Save()
 	return h
 }

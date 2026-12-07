@@ -113,3 +113,32 @@ func TestSharedCaddyTakesNoPerAppStrategy(t *testing.T) {
 		t.Fatalf("a plain caddy change is the stack's recreate: %+v", s)
 	}
 }
+
+// M2 and M7: what could stand in for another container, or reach Caddy's
+// admin socket, is refused.
+func TestStandInsAndSharedNamespacesRefused(t *testing.T) {
+	cases := map[string]string{
+		`"hostname":"api"`:                           "hostname",
+		`"container_name":"web-candidate"`:           "container_name",
+		`"networks":{"web_proxy":{"aliases":["x"]}}`: "proxy network",
+		`"pid":"service:caddy"`:                      "namespace",
+		`"ipc":"container:deploy-caddy-1"`:           "namespace",
+		`"volumes_from":["caddy"]`:                   "volumes_from",
+		`"user":"65531:65531"`:                       "uid 65531",
+	}
+	for field, want := range cases {
+		cfg := `{"services":{"web":{"image":"w",` + field + `},"api":{"image":"a"}}}`
+		n, err := Parse([]byte(cfg), "")
+		if err != nil {
+			t.Fatalf("%s: %v", field, err)
+		}
+		p := Build(nil, n, Inputs{})
+		if !strings.Contains(strings.Join(p.Refusals, "|"), want) {
+			t.Fatalf("%s: refusals %v", field, p.Refusals)
+		}
+	}
+	ok, _ := Parse([]byte(`{"services":{"caddy":{"image":"c","user":"65531:65531"},"auth":{"image":"g","networks":{"planka_members":{"aliases":["auth-members"]}}}}}`), "")
+	if r := Build(nil, ok, Inputs{}).Refusals; len(r) != 0 {
+		t.Fatalf("Caddy's own uid and an alias off the proxy networks must pass: %v", r)
+	}
+}

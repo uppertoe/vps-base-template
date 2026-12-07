@@ -14,6 +14,13 @@ import (
 // never moves the /opt/deploy link and never touches data: the run that
 // follows converges the containers to whatever the link points at.
 //
+// A candidate is only a container this engine started: compose's one-off
+// container of project deploy, named <service>-candidate, carrying the
+// deploy ID of a run in the journal (system.Stack.Candidates checks the rest,
+// including that the label is not baked into the image). Caddy is moved to a
+// candidate by its IP, recorded in the journal, so an upstream whose name
+// merely ends in -candidate is an ordinary app and is left alone.
+//
 // It returns ExitOK when the host is safe, and ExitAttention when it is not
 // and a person must look; the record then stays current, and the next run
 // tries again.
@@ -21,6 +28,10 @@ func (e *Engine) Reconcile() int {
 	rec, err := e.J.Current()
 	if err != nil {
 		e.logf("cannot read the deploy journal: %v. Nothing has changed; a person must look at /var/lib/vps-deploy/journal.", err)
+		return ExitAttention
+	}
+	if rec != nil && (rec.Schema != journal.SchemaVersion || !rec.State.Known()) {
+		e.logf("the unfinished record %s has schema %d and state %q, which this engine does not know (perhaps a newer engine wrote it). Nothing has changed; a person must look at /var/lib/vps-deploy/journal.", rec.ID, rec.Schema, rec.State)
 		return ExitAttention
 	}
 	var found []string
@@ -43,17 +54,18 @@ func (e *Engine) Reconcile() int {
 	dials, err := e.W.Router.Dials()
 	if err != nil {
 		// Without Caddy's configuration nothing can be said about where
-		// traffic goes. That matters only if a relay had moved it.
+		// traffic goes. That matters only if a relay may have moved it: from
+		// the moment a candidate was ready, until it was removed.
 		moved := false
 		if rec != nil {
 			for _, x := range rec.Relays {
-				if x.ToCandidate && !x.BackToService && !x.CandidateGone {
+				if x.CandidateReady && !x.CandidateGone {
 					moved = true
 				}
 			}
 		}
 		if moved {
-			return e.attention(rec, found, "Caddy's configuration could not be read ("+err.Error()+"), and the interrupted deploy had moved traffic to a candidate")
+			return e.attention(rec, found, "Caddy's configuration could not be read ("+err.Error()+"), and the interrupted deploy may have moved traffic to a candidate")
 		}
 		e.logf("Caddy's configuration could not be read (%v); no relay had moved traffic, so the deploy goes on.", err)
 		dials = nil
@@ -62,73 +74,82 @@ func (e *Engine) Reconcile() int {
 	if err != nil {
 		return e.attention(rec, found, "the candidate containers could not be listed: "+err.Error())
 	}
-	// Every candidate the host has, and every candidate Caddy routes to.
-	names := map[string]string{} // candidate -> service
+	// The candidates this engine made, and where each one answers.
+	type cand struct{ name, svc, ip string }
+	var mine []cand
+	addrs := map[string]cand{} // ip -> candidate
 	for _, c := range cands {
-		names[c.Name] = c.CandidateOf
-	}
-	for _, d := range dials {
-		h, _, _ := strings.Cut(d, ":")
-		if strings.HasSuffix(h, "-candidate") {
-			names[h] = strings.TrimSuffix(h, "-candidate")
+		if !e.ownDeploy(rec, c.DeployID) {
+			e.logf("%s carries the candidate label but no deploy in the journal started it; it is left alone.", c.Name)
+			continue
 		}
+		x := cand{name: c.Name, svc: c.CandidateOf}
+		if ip, err := e.W.Stack.CandidateIP(c.Name); err == nil && ip != "" {
+			x.ip = ip
+			addrs[ip] = x
+		}
+		mine = append(mine, x)
 	}
 	if rec != nil {
 		for _, svc := range rec.RelayNames() {
-			if x := rec.Relays[svc]; x.Candidate != "" && !x.CandidateGone {
-				names[x.Candidate] = svc
+			r := rec.Relays[svc]
+			if r.CandidateIP != "" && !r.CandidateGone {
+				if _, ok := addrs[r.CandidateIP]; !ok {
+					addrs[r.CandidateIP] = cand{name: r.Candidate, svc: svc, ip: r.CandidateIP}
+				}
 			}
 		}
 	}
 	var blocked []string
-	for _, cand := range sortedKeysS(names) {
-		svc := names[cand]
+	for _, ip := range sortedKeysC(addrs) {
+		c := addrs[ip]
 		routed, port := false, ""
 		for _, d := range dials {
 			h, p, _ := strings.Cut(d, ":")
-			if h == cand {
+			if h == ip {
 				routed, port = true, p
 			}
 		}
-		if routed {
-			c, ok, _ := e.W.Stack.ServiceContainer(svc)
-			ready := ok && c.Running && e.W.Prober.Ready(svc, port, e.readinessFor(rec, svc)).Status == 200
-			if !ready {
-				// The candidate holds the traffic, so the service container
-				// can be brought up again without anyone noticing: that is
-				// the relay's second half, finished here.
-				e.logf("Caddy sends %s to %s and the service container is not ready; bringing the service up again from %s.", svc, cand, e.C.Link)
-				if err := e.W.Stack.Up(e.C.Link, UpOptions{Services: []string{svc}, NoDeps: true, ForceRecreate: true}); err == nil {
-					if _, err := e.waitReadyAs("", svc, port, e.readinessFor(rec, svc)); err == nil {
-						ready = true
-					}
+		if !routed {
+			continue
+		}
+		svc := c.svc
+		ctr, ok, _ := e.W.Stack.ServiceContainer(svc)
+		ready := ok && ctr.Running && e.W.Prober.Ready(svc, port, e.readinessFor(rec, svc)).Status == 200
+		if !ready {
+			// The candidate holds the traffic, so the service container can
+			// be brought up again without anyone noticing: that is the
+			// relay's second half, finished here.
+			e.logf("Caddy sends %s to its candidate (%s) and the service container is not ready; bringing the service up again from %s.", svc, ip, e.C.Link)
+			if err := e.W.Stack.Up(e.C.Link, UpOptions{Services: []string{svc}, NoDeps: true, ForceRecreate: true}); err == nil {
+				if _, err := e.waitReadyAs("", svc, port, e.readinessFor(rec, svc)); err == nil {
+					ready = true
 				}
 			}
-			if !ready {
-				blocked = append(blocked, fmt.Sprintf("Caddy sends %s to %s, and the service container is not ready to take it back", svc, cand))
-				continue
-			}
-			if err := e.W.Router.Retarget(cand, svc); err != nil {
-				blocked = append(blocked, fmt.Sprintf("Caddy refused the move of %s back from %s: %v", svc, cand, err))
-				continue
-			}
-			found = append(found, fmt.Sprintf("Caddy was sending %s to %s; the service container is ready, so Caddy sends it there again", svc, cand))
 		}
-		if _, exists, _ := e.W.Stack.Container(cand); exists {
-			if err := e.W.Stack.Remove(cand, e.C.StopTimeout); err != nil {
-				blocked = append(blocked, fmt.Sprintf("%s could not be removed: %v", cand, err))
-				continue
-			}
-			found = append(found, fmt.Sprintf("%s was removed", cand))
+		if !ready {
+			blocked = append(blocked, fmt.Sprintf("Caddy sends %s to its candidate %s, and the service container is not ready to take it back", svc, c.name))
+			continue
 		}
-		if rec != nil {
-			if x, ok := rec.Relays[svc]; ok {
-				x.CandidateGone, x.ToCandidate = true, false
-			}
+		if err := e.W.Router.Retarget(ip, svc); err != nil {
+			blocked = append(blocked, fmt.Sprintf("Caddy refused the move of %s back from its candidate: %v", svc, err))
+			continue
 		}
+		found = append(found, fmt.Sprintf("Caddy was sending %s to its candidate %s; the service container is ready, so Caddy sends it there again", svc, c.name))
 	}
 	if len(blocked) > 0 {
 		return e.attention(rec, found, strings.Join(blocked, "; "))
+	}
+	for _, c := range mine {
+		if err := e.W.Stack.Remove(c.name, e.C.StopTimeout); err != nil {
+			return e.attention(rec, found, fmt.Sprintf("%s could not be removed: %v", c.name, err))
+		}
+		found = append(found, fmt.Sprintf("%s was removed", c.name))
+		if rec != nil {
+			if x, ok := rec.Relays[c.svc]; ok {
+				x.CandidateGone, x.ToCandidate = true, false
+			}
+		}
 	}
 	if rec == nil {
 		if len(found) > 0 {
@@ -136,12 +157,18 @@ func (e *Engine) Reconcile() int {
 		}
 		return ExitOK
 	}
-	// The bookkeeping that follows a switch is idempotent: replay it.
+	// The bookkeeping that follows a switch is idempotent: replay it. An
+	// automatic rollback that switched back holds the commit it left; a
+	// --rollback holds the one it rolled back from.
+	if rolledBack(rec) && shaRe.MatchString(rec.NewHead) {
+		if err := e.W.Releases.Hold(rec.NewHead); err == nil {
+			found = append(found, fmt.Sprintf("the hold on %s was recorded", short(rec.NewHead)))
+		}
+	}
 	if rec.Release != "" && live == rec.Release {
-		// The run that follows finishes this one, so it plans against the
-		// release this one started from (and applies the same rollback rule).
 		// The link is the truth: a run killed between the switch and saving
-		// it has switched too.
+		// it has switched too. The run that follows finishes this one, so it
+		// plans against the release this one started from.
 		if rec.State != journal.Commit {
 			e.resume = rec
 		}
@@ -157,12 +184,36 @@ func (e *Engine) Reconcile() int {
 		e.logf("cannot close the unfinished record: %v", err)
 		return ExitAttention
 	}
+	e.interrupted = true
 	e.logf("reconciled %s: %s. The deploy that follows brings the containers to the release %s points at.", rec.ID, summary, e.C.Link)
 	e.W.Host.Notify("Deploy interrupted and reconciled",
 		fmt.Sprintf("Deploy %s stopped at %s without finishing. The next run found that %s. It then deploys as usual.", rec.ID, rec.State, summary),
 		"default", "warning")
 	e.rec = nil
 	return ExitOK
+}
+
+// rolledBack reports whether an automatic rollback had switched the link back.
+func rolledBack(rec *journal.Record) bool {
+	for _, h := range rec.History {
+		if h.Name == "rollback-switched" {
+			return true
+		}
+	}
+	return false
+}
+
+// ownDeploy reports whether a deploy ID is the unfinished run's or names a
+// record in the journal.
+func (e *Engine) ownDeploy(rec *journal.Record, id string) bool {
+	if id == "" {
+		return false
+	}
+	if rec != nil && rec.ID == id {
+		return true
+	}
+	_, err := e.J.Load(id)
+	return err == nil
 }
 
 func (e *Engine) attention(rec *journal.Record, found []string, why string) int {
@@ -198,7 +249,7 @@ func liveName(dir string) string {
 	return short(dir[i+1:])
 }
 
-func sortedKeysS(m map[string]string) []string {
+func sortedKeysC[V any](m map[string]V) []string {
 	b := map[string]bool{}
 	for k := range m {
 		b[k] = true

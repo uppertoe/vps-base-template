@@ -444,6 +444,28 @@ jobs:
             sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
       - name: Reproducible build matches SHA256SUMS
         run: bash deployd/build.sh
+      # A server installs the binary named by deployd/VERSION from the
+      # release deployd-v<VERSION>, checked against SHA256SUMS. New bytes under
+      # a published version would fail every host play, so a change to
+      # SHA256SUMS needs a new VERSION.
+      - name: New bytes come with a new version
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git fetch -q --depth=1 origin "$BASE_REF"
+          if ! git cat-file -e "FETCH_HEAD:deployd/SHA256SUMS" 2>/dev/null; then
+            echo "The base has no deploy engine yet."; exit 0
+          fi
+          if git diff --quiet FETCH_HEAD -- deployd/SHA256SUMS; then
+            echo "SHA256SUMS is unchanged."; exit 0
+          fi
+          if git diff --quiet FETCH_HEAD -- deployd/VERSION; then
+            echo "::error::deployd/SHA256SUMS changed but deployd/VERSION did not. Bump the version, so servers download the new bytes under a new release."
+            exit 1
+          fi
+          echo "SHA256SUMS and VERSION both changed."
 
   molecule-default:
     name: Molecule Default

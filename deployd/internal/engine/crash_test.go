@@ -201,3 +201,18 @@ func TestKilledBetweenSwitchAndItsRecordResumes(t *testing.T) {
 	}
 	r.assertLiveB()
 }
+
+func TestCrashWithAnAppHeldBack(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name: "an app held back by a gate",
+		setup: func(h *fake.Host) {
+			h.S.DeclHolds = []engine.Hold{{App: "api", Services: []string{"api"}, Why: "asks for more"}}
+		},
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			s := h.S
+			if code != engine.ExitAppHeld || s.Link != fake.Dir(B) || s.Containers["deploy-api-1"].Image != "api@sha256:01" || s.Containers["deploy-web-1"].Image != "web@sha256:02" {
+				t.Fatalf("exit %d link %s containers %+v\n%s", code, s.Link, s.Containers, out)
+			}
+		},
+	})
+}

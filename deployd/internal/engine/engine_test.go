@@ -122,9 +122,13 @@ func TestDeployBlueGreenCommits(t *testing.T) {
 	// The log shows Caddy moved to the candidate before compose touched web,
 	// and back only after.
 	log := strings.Join(r.h.S.Log, "\n")
-	i1 := strings.Index(log, "retarget web -> web-candidate")
+	ip := x.CandidateIP
+	if !strings.HasPrefix(ip, "172.18.") {
+		t.Fatalf("the relay should record the candidate's IP: %+v", x)
+	}
+	i1 := strings.Index(log, "retarget web -> "+ip)
 	i2 := strings.Index(log, "up web web@sha256:02")
-	i3 := strings.Index(log, "retarget web-candidate -> web")
+	i3 := strings.Index(log, "retarget "+ip+" -> web")
 	if !(i1 >= 0 && i1 < i2 && i2 < i3) {
 		t.Fatalf("relay order wrong:\n%s", log)
 	}
@@ -370,7 +374,7 @@ func TestCandidateServesWrongReleaseMovesCaddyBack(t *testing.T) {
 	if _, ok := s.Containers["web-candidate"]; ok {
 		t.Fatal("candidate left behind")
 	}
-	if !strings.Contains(strings.Join(s.Log, "\n"), "retarget web-candidate -> web") {
+	if !strings.Contains(strings.Join(s.Log, "\n"), " -> web") || strings.Contains(strings.Join(s.Log, "\n"), "retarget web -> web-candidate") {
 		t.Fatalf("expected a move back: %v", s.Log)
 	}
 	r.noViolations()
@@ -396,7 +400,7 @@ func TestRecreateFailureLeavesCandidateServing(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	s := r.h.S
-	if !strings.Contains(strings.Join(s.Dials, ","), "web-candidate:8080") {
+	if c := s.Containers["web-candidate"]; c == nil || !strings.Contains(strings.Join(s.Dials, ","), c.IP+":8080") {
 		t.Fatalf("Caddy should stay on the verified candidate: %v", s.Dials)
 	}
 	cur, _ := r.j.Current()
@@ -442,7 +446,7 @@ func TestVerifyFailureRollsBackWhenNoImageChanged(t *testing.T) {
 
 func TestVerifyFailureWithImageChangeStaysLive(t *testing.T) {
 	r := newRig(t)
-	r.h.S.Fail["smoke"] = true
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
 	if code := r.run("deploy"); code != engine.ExitFailed {
 		t.Fatalf("exit %d", code)
@@ -450,8 +454,28 @@ func TestVerifyFailureWithImageChangeStaysLive(t *testing.T) {
 	if r.last().State != journal.Failed || r.h.S.Link != fake.Dir(B) || !strings.Contains(r.last().Outcome, "changed an image") {
 		t.Fatalf("state %s outcome %s", r.last().State, r.last().Outcome)
 	}
-	if !strings.Contains(r.last().Verifying["smoke"], "synthetic user") {
-		t.Fatalf("smoke layer %v", r.last().Verifying)
+}
+
+// M5: a layer other than the local probes alerts and never rolls back, even
+// when nothing but routes changed.
+func TestNonLocalLayerFailureNeverRollsBack(t *testing.T) {
+	r := newRig(t)
+	b, a := r.h.S.Releases[fake.Dir(B)], r.h.S.Releases[fake.Dir(A)]
+	for n, sv := range a.Services {
+		x := b.Services[n]
+		x.Image, x.Env = sv.Image, sv.Env
+		b.Services[n] = x
+	}
+	r.h.S.Fail["smoke"] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	if r.last().State != journal.Failed || r.h.S.Link != fake.Dir(B) || !strings.Contains(r.last().Outcome, "only they roll a deploy back") {
+		t.Fatalf("state %s outcome %s", r.last().State, r.last().Outcome)
+	}
+	if !strings.Contains(r.last().Verifying["smoke"], "synthetic user") || !r.hasNotification("Deploy checks failed") {
+		t.Fatalf("layers %v notes %v", r.last().Verifying, r.h.S.Notifications)
 	}
 }
 
@@ -495,13 +519,22 @@ func TestRedeploySameCommit(t *testing.T) {
 
 func TestReconcileRemovesStrayCandidate(t *testing.T) {
 	r := newRig(t)
-	r.h.S.Containers["web-candidate"] = &fake.Ctr{Name: "web-candidate", Service: "web", Image: "web@sha256:02", Running: true, Ready: true, CandidateOf: "web"}
+	// A candidate a finished deploy in the journal started is removed.
+	r.run("deploy")
+	id := r.last().ID
+	r.h.S.Containers["web-candidate"] = &fake.Ctr{Name: "web-candidate", Service: "web", Image: "web@sha256:02", Running: true, Ready: true, CandidateOf: "web", DeployID: id, IP: "172.18.0.99"}
+	// One that only carries the label, with no deploy of this engine behind
+	// it, is left alone (M1).
+	r.h.S.Containers["api-candidate"] = &fake.Ctr{Name: "api-candidate", Service: "api", Image: "x", Running: true, Ready: true, CandidateOf: "api", DeployID: "20991231T000000Z-0badc0de", IP: "172.18.0.98"}
 	r.h.Save()
 	if code := r.engine().Reconcile(); code != engine.ExitOK {
 		t.Fatalf("exit %d", code)
 	}
 	if _, ok := r.h.S.Containers["web-candidate"]; ok {
 		t.Fatal("stray candidate kept")
+	}
+	if _, ok := r.h.S.Containers["api-candidate"]; !ok {
+		t.Fatal("a container that only carries the label was removed")
 	}
 }
 

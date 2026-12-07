@@ -48,6 +48,14 @@ const (
 	NeedsAttention State = "needs-attention"
 )
 
+// SchemaVersion is the record format this engine writes and understands.
+const SchemaVersion = 1
+
+// Known reports whether s is a state this engine knows.
+func (s State) Known() bool {
+	return s.Index() >= 0 || s.Terminal() || s == NeedsAttention
+}
+
 // Terminal reports whether no further transition follows s.
 func (s State) Terminal() bool {
 	switch s {
@@ -81,9 +89,13 @@ type Step struct {
 // (docs/19, "Blue/green"). Each flag is set once the step has happened, so
 // reconcile knows what is running and where Caddy may be sending traffic.
 type Relay struct {
-	Service        string `json:"service"`
-	Candidate      string `json:"candidate"`
-	Port           string `json:"port,omitempty"`
+	Service   string `json:"service"`
+	Candidate string `json:"candidate"`
+	Port      string `json:"port,omitempty"`
+	// CandidateIP is the address Caddy is sent to: the candidate's own IP on
+	// the network it shares with Caddy, never a name another container could
+	// answer to.
+	CandidateIP    string `json:"candidate_ip,omitempty"`
 	CandidateUp    bool   `json:"candidate_up,omitempty"`
 	CandidateReady bool   `json:"candidate_ready,omitempty"`
 	ToCandidate    bool   `json:"to_candidate,omitempty"`
@@ -100,8 +112,11 @@ type Relay struct {
 
 // Record is one deploy run.
 type Record struct {
-	ID          string    `json:"id"`
-	Schema      int       `json:"schema"`
+	ID     string `json:"id"`
+	Schema int    `json:"schema"`
+	// Seq orders the records: the wall clock can jump backwards, a counter
+	// cannot. Records from before it existed read as 0.
+	Seq         int64     `json:"seq"`
 	Action      string    `json:"action"`
 	AllowRewind bool      `json:"allow_rewind,omitempty"`
 	Started     time.Time `json:"started"`
@@ -137,6 +152,15 @@ type Record struct {
 	Recorded  bool              `json:"recorded,omitempty"`
 	Relays    map[string]*Relay `json:"relays,omitempty"`
 	Verifying map[string]string `json:"verification,omitempty"`
+
+	// Held are the services and apps a gate held back (an image that declares
+	// more than the server allows, or a failed pre-deploy check): they keep
+	// the containers they had.
+	HeldServices []string `json:"held_services,omitempty"`
+	HeldApps     []string `json:"held_apps,omitempty"`
+	// Converge marks a run that brings up the live release after an
+	// interrupted one, although the branch tip is held.
+	Converge bool `json:"converge,omitempty"`
 
 	Outcome  string `json:"outcome,omitempty"`
 	ExitCode int    `json:"exit_code"`
@@ -194,9 +218,14 @@ func (s *Store) Begin(action string, allowRewind bool) (*Record, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
+	seq, err := s.maxSeq()
+	if err != nil {
+		return nil, err
+	}
 	r := &Record{
 		ID:          now.Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:]),
-		Schema:      1,
+		Schema:      SchemaVersion,
+		Seq:         seq + 1,
 		Action:      action,
 		AllowRewind: allowRewind,
 		Started:     now,
@@ -302,13 +331,13 @@ func (s *Store) Load(id string) (*Record, error) {
 	return &r, nil
 }
 
-// Last returns the newest finished record, or nil.
+// Last returns the newest record by sequence, or nil.
 func (s *Store) Last() (*Record, error) {
-	ids, err := s.list()
-	if err != nil || len(ids) == 0 {
+	recs, err := s.ordered()
+	if err != nil || len(recs) == 0 {
 		return nil, err
 	}
-	return s.Load(ids[len(ids)-1])
+	return recs[len(recs)-1], nil
 }
 
 func (s *Store) list() ([]string, error) {
@@ -327,18 +356,50 @@ func (s *Store) list() ([]string, error) {
 	return ids, nil
 }
 
-// Prune keeps the newest Keep records and never the current one.
-func (s *Store) Prune() error {
+// ordered loads every record, oldest first by sequence, then by name. A
+// record that cannot be read sorts first, so it is pruned first.
+func (s *Store) ordered() ([]*Record, error) {
 	ids, err := s.list()
+	if err != nil {
+		return nil, err
+	}
+	var recs []*Record
+	for _, id := range ids {
+		r, err := s.Load(id)
+		if err != nil {
+			r = &Record{ID: id, Seq: -1}
+		}
+		recs = append(recs, r)
+	}
+	sort.SliceStable(recs, func(i, j int) bool {
+		if recs[i].Seq != recs[j].Seq {
+			return recs[i].Seq < recs[j].Seq
+		}
+		return recs[i].ID < recs[j].ID
+	})
+	return recs, nil
+}
+
+func (s *Store) maxSeq() (int64, error) {
+	recs, err := s.ordered()
+	if err != nil || len(recs) == 0 {
+		return 0, err
+	}
+	return recs[len(recs)-1].Seq, nil
+}
+
+// Prune keeps the newest Keep records by sequence, and never the current one.
+func (s *Store) Prune() error {
+	recs, err := s.ordered()
 	if err != nil {
 		return err
 	}
 	cur, _ := os.ReadFile(filepath.Join(s.Dir, pointer))
-	for i := 0; i < len(ids)-s.Keep; i++ {
-		if string(cur) == ids[i]+"\n" {
+	for i := 0; i < len(recs)-s.Keep; i++ {
+		if string(cur) == recs[i].ID+"\n" {
 			continue
 		}
-		_ = os.Remove(filepath.Join(s.Dir, ids[i]+".json"))
+		_ = os.Remove(filepath.Join(s.Dir, recs[i].ID+".json"))
 	}
 	return nil
 }

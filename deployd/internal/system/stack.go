@@ -5,6 +5,7 @@ package system
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/uppertoe/vps-base-template/deployd/internal/engine"
+	"github.com/uppertoe/vps-base-template/deployd/internal/plan"
 )
 
 // Stack is the docker CLI for project "deploy".
@@ -267,18 +269,102 @@ func (s *Stack) ServiceContainer(service string) (engine.Container, bool, error)
 	return s.Container(names[0])
 }
 
+// Candidates lists the blue/green candidates this engine could have made:
+// compose one-off containers of project deploy, named <service>-candidate
+// for a service that is not shared, whose candidate label is set on the
+// container and not baked into its image. A container that only carries the
+// label is not one, and nothing acts on it. The engine also requires the
+// deploy ID to name a run in its journal.
 func (s *Stack) Candidates() ([]engine.Container, error) {
-	out, err := s.docker(time.Minute, "", "ps", "-a", "--filter", "label=vps-scaffold.candidate-of", "--format", "{{.Names}}")
+	out, err := s.docker(time.Minute, "", "ps", "-a",
+		"--filter", "label=vps-scaffold.candidate-of",
+		"--filter", "label=com.docker.compose.project=deploy",
+		"--filter", "label=com.docker.compose.oneoff=True",
+		"--format", "{{.Names}}")
 	if err != nil {
 		return nil, err
 	}
 	var cs []engine.Container
 	for _, n := range strings.Fields(string(out)) {
-		if c, found, err := s.Container(n); err == nil && found {
-			cs = append(cs, c)
+		c, found, err := s.Container(n)
+		if err != nil || !found {
+			continue
 		}
+		if c.CandidateOf == "" || plan.IsShared(c.CandidateOf) || c.Name != c.CandidateOf+"-candidate" {
+			fmt.Fprintf(s.R.Out, "vps-deployd: %s carries the candidate label but is not a candidate of a non-shared service by name; it is left alone.\n", n)
+			continue
+		}
+		if s.imageHasLabel(n, "vps-scaffold.candidate-of") {
+			fmt.Fprintf(s.R.Out, "vps-deployd: %s's image carries the candidate label itself; it is left alone.\n", n)
+			continue
+		}
+		cs = append(cs, c)
 	}
 	return cs, nil
+}
+
+func (s *Stack) imageHasLabel(container, label string) bool {
+	img, err := (&Runner{}).Output(time.Minute, "/", nil, s.Docker, "inspect", "--type", "container", "--format", "{{.Image}}", "--", container)
+	if err != nil {
+		return true // unknown counts as baked in: leave it alone
+	}
+	out, err := (&Runner{}).Output(time.Minute, "/", nil, s.Docker, "image", "inspect", "--format", "{{json .Config.Labels}}", "--", strings.TrimSpace(string(img)))
+	if err != nil {
+		return true
+	}
+	var labels map[string]string
+	if json.Unmarshal(out, &labels) != nil {
+		return true
+	}
+	_, ok := labels[label]
+	return ok
+}
+
+// CandidateIP is a container's IP on a network it shares with Caddy.
+func (s *Stack) CandidateIP(name string) (string, error) {
+	nets := func(n string) (map[string]string, error) {
+		out, err := (&Runner{}).Output(time.Minute, "/", nil, s.Docker, "inspect", "--type", "container", "--format", "{{json .NetworkSettings.Networks}}", "--", n)
+		if err != nil {
+			return nil, err
+		}
+		var v map[string]struct {
+			IPAddress string `json:"IPAddress"`
+		}
+		if err := json.Unmarshal(out, &v); err != nil {
+			return nil, err
+		}
+		m := map[string]string{}
+		for k, x := range v {
+			m[k] = x.IPAddress
+		}
+		return m, nil
+	}
+	if !nameRe.MatchString(name) {
+		return "", fmt.Errorf("%q is not a container name", name)
+	}
+	mine, err := nets(name)
+	if err != nil {
+		return "", err
+	}
+	caddy, found, err := s.ServiceContainer("caddy")
+	if err != nil || !found {
+		return "", fmt.Errorf("no caddy container")
+	}
+	theirs, err := nets(caddy.Name)
+	if err != nil {
+		return "", err
+	}
+	var shared []string
+	for k := range mine {
+		if _, ok := theirs[k]; ok && net.ParseIP(mine[k]) != nil {
+			shared = append(shared, k)
+		}
+	}
+	if len(shared) == 0 {
+		return "", fmt.Errorf("%s shares no network with Caddy", name)
+	}
+	sort.Strings(shared)
+	return mine[shared[0]], nil
 }
 
 var memRe = regexp.MustCompile(`^([0-9.]+)\s*([KMGT]?i?B)`)

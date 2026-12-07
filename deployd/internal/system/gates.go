@@ -1,0 +1,107 @@
+//go:build linux
+
+package system
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/uppertoe/vps-base-template/deployd/internal/engine"
+)
+
+// Gates runs the shell wrapper's per-app checks with the same helpers.
+type Gates struct {
+	R           *Runner
+	PrecheckBin string // /usr/local/sbin/vps-deploy-precheck
+}
+
+var holdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// Declarations runs check-app-declarations.py from the release's own
+// scaffold, as the shell does (#259): exit 0 is clean, exit 1 lists the apps
+// held back in a file read strictly, anything else refuses the deploy.
+func (g *Gates) Declarations(dir string) ([]engine.Hold, bool, error) {
+	checker := filepath.Join(dir, "scaffold", "scripts", "server", "check-app-declarations.py")
+	if _, err := os.Stat(checker); errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	f, err := os.CreateTemp("/run", "vps-deployd.holds.")
+	if err != nil {
+		return nil, true, err
+	}
+	name := f.Name()
+	f.Close()
+	defer os.Remove(name)
+	err = g.R.Stream(10*time.Minute, dir, nil, nil, "/usr/bin/python3", "-I", checker, "--root", dir, "--labels", "local", "--holds", name)
+	if err == nil {
+		return nil, true, nil
+	}
+	var ee interface{ ExitCode() int }
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		return nil, true, err
+	}
+	b, err := os.ReadFile(name)
+	if err != nil {
+		return nil, true, err
+	}
+	var holds []engine.Hold
+	sc := bufio.NewScanner(strings.NewReader(string(b)))
+	for sc.Scan() {
+		f := strings.SplitN(sc.Text(), "\t", 3)
+		if len(f) != 3 || !holdName.MatchString(f[0]) || strings.TrimSpace(f[2]) == "" {
+			return nil, true, fmt.Errorf("the hold list has a malformed line")
+		}
+		h := engine.Hold{App: f[0], Why: f[2]}
+		for _, s := range strings.Fields(f[1]) {
+			if !holdName.MatchString(s) {
+				return nil, true, fmt.Errorf("the hold list names a bad service")
+			}
+			h.Services = append(h.Services, s)
+		}
+		if len(h.Services) == 0 {
+			return nil, true, fmt.Errorf("the hold list names no service for %s", f[0])
+		}
+		holds = append(holds, h)
+	}
+	if len(holds) == 0 {
+		return nil, true, fmt.Errorf("the check held apps back but listed none")
+	}
+	return holds, true, nil
+}
+
+// Precheck runs vps-deploy-precheck from the release (#338), which prints
+// the services to hold back.
+func (g *Gates) Precheck(dir string, a engine.PrecheckArgs) ([]string, bool, error) {
+	fi, err := os.Stat(g.PrecheckBin)
+	if err != nil || fi.Mode()&0o111 == 0 {
+		return nil, false, nil
+	}
+	args := []string{"--commit", a.Commit}
+	if a.AllDue {
+		args = append(args, "--all-due")
+	}
+	for _, s := range a.Force {
+		args = append(args, "--force", s)
+	}
+	for _, s := range a.NetworkChanged {
+		args = append(args, "--network-changed", s)
+	}
+	out, err := g.R.Output(30*time.Minute, dir, nil, g.PrecheckBin, args...)
+	if err != nil {
+		return nil, true, err
+	}
+	var held []string
+	for _, l := range strings.Fields(string(out)) {
+		if !holdName.MatchString(l) {
+			return nil, true, fmt.Errorf("vps-deploy-precheck printed a bad service name")
+		}
+		held = append(held, l)
+	}
+	return held, true, nil
+}

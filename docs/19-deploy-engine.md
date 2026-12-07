@@ -39,15 +39,16 @@ directory, before the next one begins.
 |---|---|---|
 | plan | `vps-release prepare` (or `previous` and `recheck` for a rollback), the hold, the `COMPOSE_*`/`DOCKER_*` and override refusals, the rewind guard, then the plan (§4) is printed and stored with a fingerprint of its inputs | nothing has changed |
 | prepare | disk and inode admission (§7), then `docker compose pull --policy always` | nothing has changed |
-| validate | the inputs are read again and must match the fingerprint; the pulled image IDs must match; memory headroom is checked for each blue/green service | nothing has changed |
+| validate | the inputs are read again and must match the fingerprint; the pulled image IDs must match; the per-app gates run (§7); memory headroom is checked for the blue/green services together | nothing has changed |
 | activate | the blue/green candidates take traffic (§5), the link is switched, the hold is updated, the hooks run, compose brings the stack up, and the deployed commit is recorded | as the shell: the alert says what is live |
 | verify | the five layers (§6) | the shell's automatic-rollback rule (docs/15 §4) |
 | commit | image prune, release prune, the rollback notice and the host-play notice | logged; the deploy is committed |
 
 The exit codes are those of the shell, with one addition. Exit 0 means
-committed, 1 failed, 2 usage, 3 a held commit skipped, and 4 means a person
-must look before another deploy can start. The wrapper's 75 (the heavy lock
-timed out) is unchanged.
+committed, 1 failed, 2 usage, 3 a held commit skipped, 4 live with at least
+one app held back by a gate (already alerted, as the shell's auto-deploy
+reads it), and 5 means a person must look before another deploy can start.
+The wrapper's 75 (the heavy lock timed out) is unchanged.
 
 `sudo vps-deployd status` prints the current or last journal record, and
 `sudo vps-deployd plan` prepares the tip and prints its plan without
@@ -63,15 +64,30 @@ progress of every blue/green relay, the result of each verification layer
 and the outcome. It holds no setting's value and no hash of one, because a
 hash of a short secret can be guessed.
 
-A run that finds an unfinished record reconciles before anything else. It
-reads Caddy's live upstreams, the candidate containers and the link, then:
+A run that finds an unfinished record reconciles before anything else. A
+record with another schema or a state this engine does not know (one a newer
+engine wrote) is left alone, with exit 5. Otherwise reconcile reads Caddy's
+live upstreams, the candidate containers and the link, then:
 
 - if Caddy sends a service to its candidate and the service container is
   ready, Caddy is moved back to the service container;
 - if the service container is not ready, compose brings it up again while
   the candidate keeps serving, and Caddy is moved back once it is ready;
 - every candidate is then removed;
-- a rollback whose hold was not yet recorded has the hold recorded.
+- a rollback whose hold was not yet recorded has the hold recorded, whether
+  it was a `--rollback` or an automatic rollback killed after its switch.
+
+A candidate is only a container this engine started: Compose's one-off
+container of project `deploy`, named `<service>-candidate` for a service
+that is not shared, whose label is set on the container and not baked into
+its image, and whose deploy ID names a run in the journal. Anything else
+that carries the label is left alone.
+
+`auto-deploy` and a oneshot after `docker.service` at boot run
+`vps-deploy --auto` whenever a record is unfinished, even when the branch
+has not moved, so an interrupted deploy is reconciled without waiting for
+the next push. When the tip is held after a rollback, that run brings the
+live release up again in its place and leaves the hold as it is.
 
 Reconcile never moves the link and never touches data. The run that
 follows brings the containers to the release the link points at. When the
@@ -94,6 +110,13 @@ also lists the routes added and removed in `route-access.tsv` and the
 hooks the commit changed, and gives each service its strategy with the
 reason.
 
+The plan also refuses what would let one container stand in for another or
+reach into Caddy: a service name ending `-candidate`; a `container_name`,
+`hostname` or network alias that ends `-candidate` or is another service's
+name; any alias on a `*_proxy` network; `pid` or `ipc` set to
+`service:` or `container:`; `volumes_from`; and uid 65531 (Caddy's own)
+for any service but Caddy.
+
 The fingerprint covers the new release's `.release` and `.manifest` (every
 file's mode and hash, rendered secrets included), both resolved
 configurations and the live link. Validate recomputes it, and the
@@ -115,10 +138,11 @@ image's own labels.
 
 The plan refuses a blue/green service that publishes a port or uses its
 own network mode, and any value it does not recognise. It also refuses any
-of these labels on the shared `caddy` and `caddy-init` services, which serve
-every app and which several apps' compose files extend (planka, cms-auth,
-orchestrator): no per-app step acts on them, and a change to Caddy is the
-stack's own recreate, as before.
+of these labels on the shared services: `caddy` and `caddy-init`, which
+serve every app and which several apps' compose files extend (planka,
+cms-auth, orchestrator), and the sign-in gateway (`auth`, `auth-*`). No
+per-app step acts on them, and a change to one is the stack's own
+recreate, as before.
 
 An app's `deploy.sh` hook runs only while the root `docker-compose.yml`
 includes the app, by the rule the route renderer uses (an uncommented
@@ -137,12 +161,16 @@ hops, which this document calls the relay.
    user, capabilities, limits, volumes and networks, but no network alias,
    no published port and no restart policy. Caddy can reach it only by its
    own name.
-2. The candidate must answer `/readyz` with 200, asked with curl inside
-   Caddy's container, over the network and name Caddy will use.
+2. The candidate must answer `/readyz` with 200, with an `X-Release`
+   header, asked with curl inside Caddy's container over the network Caddy
+   will use. Without a release ID the checks through Caddy could not tell
+   the versions apart, so the relay stops.
 3. Caddy is switched to the candidate through its admin API: the engine
    reads the live configuration, rewrites every upstream that dials
-   `<app>:<port>`, and posts the result to `/load` with the configuration's
-   ETag. Caddy validates the whole configuration before it replaces the
+   `<app>:<port>` to the candidate's own IP on the network it shares with
+   Caddy (recorded in the journal, so no other container can answer to it as
+   one could to a name), and posts the result to `/load` with the
+   configuration's ETag. Caddy validates the whole configuration before it replaces the
    running one, and requests already in flight finish on the old handlers.
 4. Each of the app's sites is asked through the local Caddy, and must
    answer with the candidate's `X-Release`.
@@ -168,12 +196,19 @@ stop-first. The kit's singleton-job lease keeps the two from both running
 a background job.
 
 A blue/green service is brought up stop-first, with the reason in the plan
-and in an alert, in three cases only: it declares an incompatible
-migration, a network it is on changed its definition (compose recreates
-that network), or there is no memory for a second copy. The memory test
-is: `MemAvailable` must cover one and a half times what the live container
-uses now (at least 32 MiB, at most its limit) plus a reserve of 128 MiB
-(`DEPLOY_MEMORY_RESERVE_MB`). The engine never falls back silently.
+and, for memory, in an alert, in these cases only:
+- it declares an incompatible migration, or declares none at all
+  (blue/green needs `none` or `compatible`);
+- the app has a deploy hook, which runs after the switch, after a candidate
+  would already have taken traffic;
+- a network it is on changed its definition (compose recreates that
+  network);
+- there is no memory for a second copy. `MemAvailable` must cover one and a
+  half times what the live container uses now (at least 32 MiB, at most its
+  limit) plus a reserve of 128 MiB (`DEPLOY_MEMORY_RESERVE_MB`), less what
+  the candidates admitted before it take, because they run together.
+
+The engine never falls back silently.
 
 ### Caddy's admin API
 
@@ -190,13 +225,16 @@ always routes to the service containers.
 
 ## 6. Verification
 
-A deploy is committed only when every configured layer passes.
+A deploy is committed only when every configured layer passes. Only the
+local probes roll a deploy back (under the shell's rule, docs/15 §4); the
+other layers can fail for reasons outside the release, such as a
+certificate still being issued, so they alert and leave the deploy live.
 
 | Layer | What is checked | When it is skipped |
 |---|---|---|
 | local | `vps-deploy-probes`, as before: each site through the local Caddy, gated sites send 302 to sign-in with and without a forged identity | never |
 | release | each relayed app's sites answer through the local Caddy with the new `X-Release` | no blue/green service changed |
-| external | each site in `route-access.tsv` through public DNS, with the certificate verified, answers below 500 | a host not in public DNS; `DEPLOY_VERIFY_EXTERNAL=0`; `deploy-probes.skip` |
+| external | each site in `route-access.tsv` through public DNS, with the certificate verified, answers below 500 | a host not in public DNS; a host this deploy adds; `DEPLOY_VERIFY_EXTERNAL=0`; `deploy-probes.skip` |
 | smoke | `/etc/vps-scaffold/deploy-smoke`, run with the deploy as JSON on stdin, exits 0 | the hook is absent (the default) |
 | negative | a gated site refuses a deep path sent with forged `Remote-User`, `Remote-Email` and `Remote-Groups`; no candidate name is routable through Caddy | never |
 
@@ -206,7 +244,7 @@ can write, in a directory no one else can write, and the engine refuses
 anything else rather than run it as root. Its credentials are the hook's
 own business and live in SOPS like any other secret.
 
-## 7. Admission
+## 7. Admission and the per-app gates
 
 Before the pull, and again before the new containers start (when an app
 may migrate its data), the engine checks Docker's root directory,
@@ -215,6 +253,17 @@ may migrate its data), the engine checks Docker's root directory,
 (`DEPLOY_MIN_FREE_INODES`). A deploy that fails the check changes nothing,
 and the message names the path, what is free, what is needed and how to
 free space.
+
+The shell's per-app gates run in validate, before any candidate starts,
+through the same helpers: `check-app-declarations.py` from the release's
+own scaffold (an image that declares more than the server allows), and
+`vps-deploy-precheck` (an app's own settings check). A held app keeps the
+containers it has, gets no candidate, and its hook is not run; the rest of
+the deploy goes ahead, and the run exits 4. A gate that cannot run refuses
+the deploy before anything changes. A release or host without a helper
+deploys without that gate, as the shell does. Before the stack comes up,
+`vps-container-logs save` keeps the containers' log lines, as the shell
+does.
 
 ## 8. Shipping the binary
 
@@ -269,8 +318,11 @@ stays where it is.
   values. The compose configuration, which holds values, is hashed only as
   a whole, together with everything else in the fingerprint.
 - The candidate has no network alias, no published port and no restart
-  policy. The negative layer checks that it cannot be reached by name
-  through Caddy.
+  policy, and Caddy reaches it by IP. The negative layer checks that it
+  cannot be reached by name through Caddy.
+- Reconcile acts only on candidates this engine started and recorded, and
+  checks after each admin-API request that the process it reached is still
+  Caddy's.
 - Caddy's admin API has no TCP listener. The socket is 0600 on a tmpfs in
   the Caddy container, reachable only by Caddy's uid and by root on the
   host.
@@ -282,18 +334,29 @@ stays where it is.
 - `deployd/` unit tests cover each state, every refusal, each relay
   failure and each verification layer against an in-memory host.
 - The crash tests kill a real process with SIGKILL at every durable step
-  (63 points over four scenarios: a full blue/green deploy, a failing
-  candidate, a candidate serving the wrong release and an automatic
-  rollback), then run a fresh process and check that Caddy never routed to
-  a stopped container, that no candidate is left and that the host ends in
-  the expected state.
+  (88 points over five scenarios: a full blue/green deploy, a failing
+  candidate, a candidate serving the wrong release, an automatic rollback
+  and an app held back by a gate), then run a fresh process and check that
+  Caddy never routed to a stopped container, that no candidate is left and
+  that the host ends in the expected state.
+- The independent review's adversarial tests are kept in the suite, with a
+  regression test for each finding.
 - `test_vps_deploy.sh` checks that the wrapper hands over only when the
   engine is enabled, and that the shell path is unchanged otherwise.
 - The Lima end-to-end run (`deployd/e2e/`) deploys a made-up server repo
   with two apps from vps-app-template, one on blue/green, 100 times under
   continuous traffic, then kills deploys at random points.
 
-## 12. Open decisions
+## 12. Known limits
+
+- A deploy that stops after compose has replaced a blue/green service's
+  container, with the new container not ready, leaves the candidate
+  serving and exits 5. Each later run tries to bring the service up again
+  from the live release; a fix that needs a new release must wait until
+  that succeeds, or a person removes the candidate after restoring the
+  service by hand.
+
+## 13. Open decisions
 
 - When to switch production servers over, and in which order.
 - Whether blue/green should become the default for kit apps that declare

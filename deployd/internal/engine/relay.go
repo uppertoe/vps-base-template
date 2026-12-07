@@ -181,12 +181,25 @@ func (e *Engine) relayStart(svc string) error {
 	if err != nil {
 		return err
 	}
+	if id == "" {
+		// Without a release ID, the checks through Caddy cannot tell the new
+		// version from the old one, and would prove nothing.
+		return fmt.Errorf("the candidate answers %s without an X-Release header, which blue/green needs (vps-app-kit v0.11.1 or later)", e.readiness(svc))
+	}
 	x.NewRelease = id
+	// Caddy is sent to the candidate's own address on the network it shares
+	// with Caddy: no other container can answer to an IP the way one could
+	// to a name.
+	ip, err := w.Stack.CandidateIP(x.Candidate)
+	if err != nil || ip == "" {
+		return fmt.Errorf("the candidate's address on Caddy's network could not be read: %v", err)
+	}
+	x.CandidateIP = ip
 	x.CandidateReady = true
 	if err := e.save("relay:" + svc + ":candidate-ready"); err != nil {
 		return err
 	}
-	if err := w.Router.Retarget(svc, x.Candidate); err != nil {
+	if err := w.Router.Retarget(svc, ip); err != nil {
 		return fmt.Errorf("Caddy refused the switch to the candidate: %w", err)
 	}
 	x.ToCandidate = true
@@ -208,8 +221,10 @@ func (e *Engine) abandonRelays(svcs []string) {
 		if !ok || x.Recreated || x.CandidateGone {
 			continue
 		}
-		if x.ToCandidate && !x.BackToService {
-			if err := e.W.Router.Retarget(x.Candidate, svc); err != nil {
+		if x.CandidateReady && !x.BackToService && x.CandidateIP != "" {
+			if dials, err := e.W.Router.Dials(); err == nil && !dialsHost(dials, x.CandidateIP) {
+				// Killed or failed before the switch reached Caddy: nothing to move.
+			} else if err := e.W.Router.Retarget(x.CandidateIP, svc); err != nil {
 				e.logf("%s: Caddy could not be moved back from the candidate: %v. The candidate keeps serving.", svc, err)
 				continue
 			}
@@ -261,7 +276,7 @@ func (e *Engine) relayFinish(svc string) error {
 	if x.NewRelease != "" && id != x.NewRelease {
 		return attention(fmt.Errorf("the recreated %s reports release %q, not the candidate's %q", svc, id, x.NewRelease))
 	}
-	if err := w.Router.Retarget(x.Candidate, svc); err != nil {
+	if err := w.Router.Retarget(x.CandidateIP, svc); err != nil {
 		return attention(fmt.Errorf("Caddy refused the switch back: %w", err))
 	}
 	x.BackToService = true
@@ -271,7 +286,7 @@ func (e *Engine) relayFinish(svc string) error {
 	if err := e.checkThroughCaddy(svc, x.NewRelease); err != nil {
 		// The service is the same version as the candidate; send traffic back
 		// to the candidate while a person looks.
-		if rerr := w.Router.Retarget(svc, x.Candidate); rerr == nil {
+		if rerr := w.Router.Retarget(svc, x.CandidateIP); rerr == nil {
 			x.BackToService = false
 			_ = e.save("relay:" + svc + ":returned-to-candidate")
 		}
@@ -286,6 +301,15 @@ func (e *Engine) relayFinish(svc string) error {
 	}
 	e.logf("%s: the relay finished; the service serves %s.", svc, orNone(x.NewRelease))
 	return e.save("relay:" + svc + ":done")
+}
+
+func dialsHost(dials []string, host string) bool {
+	for _, d := range dials {
+		if h, _, _ := strings.Cut(d, ":"); h == host {
+			return true
+		}
+	}
+	return false
 }
 
 func orNone(s string) string {

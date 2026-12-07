@@ -133,7 +133,7 @@ func TestRunHooksOnlyForIncludedApps(t *testing.T) {
 	}
 	var out strings.Builder
 	h := &Host{R: &Runner{Out: &out}}
-	if err := h.RunHooks(dir); err != nil {
+	if err := h.RunHooks(dir, map[string]bool{"held": true}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(log)

@@ -28,6 +28,9 @@ type Caddy struct {
 	Service string // the compose service that runs Caddy
 	// Socket overrides the socket's path (tests).
 	Socket string
+
+	container string
+	pid       int
 }
 
 func (c *Caddy) socket() (string, error) {
@@ -42,7 +45,22 @@ func (c *Caddy) socket() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.container, c.pid = ctr.Name, pid
 	return "/proc/" + strconv.Itoa(pid) + "/root" + AdminSocket, nil
+}
+
+// sameCaddy confirms, after a request, that the process whose root the
+// socket was reached through is still Caddy's: a PID reused between the
+// lookup and the dial would otherwise have answered.
+func (c *Caddy) sameCaddy() error {
+	if c.Socket != "" {
+		return nil
+	}
+	pid, err := c.Stack.Pid(c.container)
+	if err != nil || pid != c.pid {
+		return fmt.Errorf("Caddy's process changed while its admin API was being used; nothing was trusted")
+	}
+	return nil
 }
 
 func (c *Caddy) client() (*http.Client, error) {
@@ -79,6 +97,9 @@ func (c *Caddy) config() (any, string, error) {
 	}
 	if resp.StatusCode != 200 {
 		return nil, "", fmt.Errorf("GET /config/: %d", resp.StatusCode)
+	}
+	if err := c.sameCaddy(); err != nil {
+		return nil, "", err
 	}
 	// Numbers stay as written (durations in nanoseconds, sizes in bytes).
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -170,6 +191,9 @@ func (c *Caddy) Retarget(from, to string) error {
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("POST /load: %d %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	if err := c.sameCaddy(); err != nil {
+		return err
 	}
 	dials, err := c.Dials()
 	if err != nil {

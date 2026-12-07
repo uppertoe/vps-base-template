@@ -11,7 +11,8 @@
 //	vps-deployd version
 //
 // Exit codes: 0 committed, 1 failed (the log and the alert say what is
-// live), 2 usage, 3 held commit skipped, 4 a person must look.
+// live), 2 usage, 3 held commit skipped, 4 live but a gate held an app back
+// (already alerted), 5 a person must look.
 package main
 
 import (
@@ -114,11 +115,18 @@ func run(args []string) int {
 		Router:   &system.Caddy{Stack: stack, Service: "caddy"},
 		Prober: &system.Prober{R: r, Stack: stack, Caddy: "caddy",
 			Probes: "/usr/local/sbin/vps-deploy-probes", SmokeHook: "/etc/vps-scaffold/deploy-smoke"},
-		Host: &system.Host{R: r, Link: c.Link, Notifier: "/usr/local/bin/vps-notify", HeavyBin: "/usr/local/sbin/vps-heavy-lock"},
+		Host:  &system.Host{R: r, Link: c.Link, Notifier: "/usr/local/bin/vps-notify", HeavyBin: "/usr/local/sbin/vps-heavy-lock"},
+		Gates: &system.Gates{R: r, PrecheckBin: "/usr/local/sbin/vps-deploy-precheck"},
 	}
 	e := &engine.Engine{W: w, J: j, C: c}
 	switch cmd {
 	case "reconcile":
+		// Reconcile acts on Caddy and containers, so it takes the same lock
+		// rule as a deploy.
+		if present, held := w.Host.HeavyLockHeld(); present && !held {
+			fmt.Fprintln(os.Stderr, "vps-deployd: the heavy-operation lock is not held. Run sudo vps-deploy, which takes it, rather than vps-deployd reconcile directly.")
+			return engine.ExitFailed
+		}
 		return e.Reconcile()
 	case "plan":
 		o.PlanOnly = true

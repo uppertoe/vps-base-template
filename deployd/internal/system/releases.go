@@ -204,3 +204,19 @@ func (x *Releases) RecordDeployed(c string) error {
 	}
 	return os.Rename(tmp, p)
 }
+
+// ExecutableHooks names the apps with an executable apps/<app>/deploy.sh in
+// a release.
+func (x *Releases) ExecutableHooks(dir string) []string {
+	if !x.ReleaseDir.MatchString(dir) && dir != x.Link {
+		return nil
+	}
+	hooks, _ := filepath.Glob(filepath.Join(dir, "apps", "*", "deploy.sh"))
+	var out []string
+	for _, h := range hooks {
+		if fi, err := os.Lstat(h); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			out = append(out, filepath.Base(filepath.Dir(h)))
+		}
+	}
+	return out
+}

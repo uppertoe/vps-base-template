@@ -58,7 +58,7 @@ func (h *Host) MemAvailable() (int64, error) {
 // Only an app the root docker-compose.yml includes runs its hook
 // (plan.IncludedApps), so a removed or quarantined app whose folder is still
 // in the repo cannot recreate its container that way.
-func (h *Host) RunHooks(dir string) error {
+func (h *Host) RunHooks(dir string, skip map[string]bool) error {
 	root, _ := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
 	included := plan.IncludedApps(root)
 	hooks, _ := filepath.Glob(filepath.Join(dir, "apps", "*", "deploy.sh"))
@@ -74,12 +74,26 @@ func (h *Host) RunHooks(dir string) error {
 			fmt.Fprintf(h.R.Out, "Not running %s: apps/%s is not in docker-compose.yml's include list.\n", rel, app)
 			continue
 		}
+		if skip[app] {
+			fmt.Fprintf(h.R.Out, "Not running %s: a gate held apps/%s back.\n", rel, app)
+			continue
+		}
 		fmt.Fprintf(h.R.Out, "Running app deploy hook: %s\n", rel)
 		if err := h.R.Stream(30*time.Minute, dir, nil, nil, filepath.Join(dir, rel)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// SaveContainerLogs keeps the containers' log lines before compose replaces
+// them, as the shell wrapper does, where the host has the helper.
+func (h *Host) SaveContainerLogs() error {
+	const bin = "/usr/local/sbin/vps-container-logs"
+	if fi, err := os.Stat(bin); err != nil || fi.Mode()&0o111 == 0 {
+		return nil
+	}
+	return h.R.Stream(10*time.Minute, "/", nil, nil, bin, "save")
 }
 
 func (h *Host) Notify(title, body, priority, tags string) {

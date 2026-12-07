@@ -42,9 +42,16 @@ type Service struct {
 	Ports       []string
 	Mounts      []Mount
 	Networks    []string
-	Env         map[string]string // values are used for comparison only, never stored
-	Labels      map[string]string
-	Raw         json.RawMessage
+	// Aliases maps each network to the service's aliases on it.
+	Aliases       map[string][]string
+	ContainerName string
+	Hostname      string
+	Pid           string
+	Ipc           string
+	VolumesFrom   []string
+	Env           map[string]string // values are used for comparison only, never stored
+	Labels        map[string]string
+	Raw           json.RawMessage
 }
 
 // Mount is one volume entry.
@@ -96,21 +103,26 @@ func Parse(b []byte, root string) (*Project, error) {
 
 func parseService(name string, b json.RawMessage, root string) (*Service, error) {
 	var r struct {
-		Image       string                     `json:"image"`
-		User        string                     `json:"user"`
-		ReadOnly    bool                       `json:"read_only"`
-		Privileged  bool                       `json:"privileged"`
-		NetworkMode string                     `json:"network_mode"`
-		CapAdd      []string                   `json:"cap_add"`
-		CapDrop     []string                   `json:"cap_drop"`
-		SecurityOpt []string                   `json:"security_opt"`
-		MemLimit    json.RawMessage            `json:"mem_limit"`
-		PidsLimit   json.RawMessage            `json:"pids_limit"`
-		Ports       []json.RawMessage          `json:"ports"`
-		Volumes     []Mount                    `json:"volumes"`
-		Networks    map[string]json.RawMessage `json:"networks"`
-		Environment map[string]*string         `json:"environment"`
-		Labels      map[string]string          `json:"labels"`
+		Image         string                     `json:"image"`
+		User          string                     `json:"user"`
+		ReadOnly      bool                       `json:"read_only"`
+		Privileged    bool                       `json:"privileged"`
+		NetworkMode   string                     `json:"network_mode"`
+		CapAdd        []string                   `json:"cap_add"`
+		CapDrop       []string                   `json:"cap_drop"`
+		SecurityOpt   []string                   `json:"security_opt"`
+		MemLimit      json.RawMessage            `json:"mem_limit"`
+		PidsLimit     json.RawMessage            `json:"pids_limit"`
+		Ports         []json.RawMessage          `json:"ports"`
+		Volumes       []Mount                    `json:"volumes"`
+		Networks      map[string]json.RawMessage `json:"networks"`
+		Environment   map[string]*string         `json:"environment"`
+		Labels        map[string]string          `json:"labels"`
+		ContainerName string                     `json:"container_name"`
+		Hostname      string                     `json:"hostname"`
+		Pid           string                     `json:"pid"`
+		Ipc           string                     `json:"ipc"`
+		VolumesFrom   []string                   `json:"volumes_from"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, fmt.Errorf("compose config: service %s: %w", name, err)
@@ -120,6 +132,8 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 		NetworkMode: r.NetworkMode, CapAdd: sorted(r.CapAdd), CapDrop: sorted(r.CapDrop),
 		SecurityOpt: sorted(r.SecurityOpt), MemLimit: scalar(r.MemLimit), PidsLimit: scalar(r.PidsLimit),
 		Env: map[string]string{}, Labels: r.Labels, Raw: b,
+		Aliases: map[string][]string{}, ContainerName: r.ContainerName, Hostname: r.Hostname,
+		Pid: r.Pid, Ipc: r.Ipc, VolumesFrom: r.VolumesFrom,
 	}
 	if s.Labels == nil {
 		s.Labels = map[string]string{}
@@ -134,8 +148,14 @@ func parseService(name string, b json.RawMessage, root string) (*Service, error)
 		s.Mounts = append(s.Mounts, v)
 	}
 	sort.Slice(s.Mounts, func(i, j int) bool { return s.Mounts[i].String() < s.Mounts[j].String() })
-	for n := range r.Networks {
+	for n, raw := range r.Networks {
 		s.Networks = append(s.Networks, n)
+		var net struct {
+			Aliases []string `json:"aliases"`
+		}
+		if len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &net) == nil && len(net.Aliases) > 0 {
+			s.Aliases[n] = net.Aliases
+		}
 	}
 	sort.Strings(s.Networks)
 	for k, v := range r.Environment {

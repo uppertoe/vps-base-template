@@ -79,6 +79,8 @@ type Inputs struct {
 	ChangedPaths                       []string
 	OldRoutes, NewRoutes               []string
 	ChangedNetworks                    map[string]bool // network keys whose definition differs from the live one
+	// HookApps are the apps with an executable deploy hook in the release.
+	HookApps map[string]bool
 }
 
 // DefaultDrain is the time a replaced container is kept running, in seconds.
@@ -121,6 +123,9 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		}
 		c := compare(o, cur.Services[n], changed, in.ChangedNetworks)
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
+		if c.Strategy == BlueGreen && in.HookApps[n] {
+			c.Strategy, c.Reason = StopFirst, "the app has a deploy hook, which runs after the switch, so a candidate would take traffic before it"
+		}
 		if c.Strategy == "refuse" {
 			p.Refusals = append(p.Refusals, fmt.Sprintf("%s: %s", n, c.Reason))
 		}
@@ -130,7 +135,63 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		p.Services = append(p.Services, c)
 	}
 	p.RoutesRemove, p.RoutesAdded = setDiff(in.OldRoutes, in.NewRoutes)
+	p.Refusals = append(p.Refusals, checkProject(cur)...)
 	return p
+}
+
+// checkProject refuses what would let one container stand in for another:
+// a name, alias or host name that looks like a candidate or is another
+// service's name (Docker's DNS would answer Caddy's lookups with it), an
+// alias on a proxy network, and the shared namespaces and the Caddy uid
+// that would reach Caddy's admin socket.
+func checkProject(p *Project) []string {
+	var out []string
+	names := map[string]bool{}
+	for n := range p.Services {
+		names[n] = true
+	}
+	var order []string
+	for n := range p.Services {
+		order = append(order, n)
+	}
+	sort.Strings(order)
+	for _, n := range order {
+		s := p.Services[n]
+		bad := func(what, v string) {
+			out = append(out, fmt.Sprintf("%s: %s %q %s", n, what, v, "could answer to another container's name; rename it"))
+		}
+		if strings.HasSuffix(n, "-candidate") {
+			out = append(out, fmt.Sprintf("%s: a service name may not end in -candidate, which the deploy reserves for blue/green candidates", n))
+		}
+		for _, v := range []struct{ what, val string }{{"container_name", s.ContainerName}, {"hostname", s.Hostname}} {
+			if v.val != "" && (strings.HasSuffix(v.val, "-candidate") || names[v.val] && v.val != n) {
+				bad(v.what, v.val)
+			}
+		}
+		for net, al := range s.Aliases {
+			for _, a := range al {
+				if strings.HasSuffix(a, "-candidate") || names[a] && a != n {
+					bad("network alias", a)
+				}
+				if strings.HasSuffix(net, "_proxy") {
+					out = append(out, fmt.Sprintf("%s: an alias (%q) on the proxy network %s is refused; Caddy reaches each app by its service name only", n, a, net))
+				}
+			}
+		}
+		for _, ns := range []struct{ what, val string }{{"pid", s.Pid}, {"ipc", s.Ipc}} {
+			if strings.HasPrefix(ns.val, "service:") || strings.HasPrefix(ns.val, "container:") {
+				out = append(out, fmt.Sprintf("%s: %s: %q shares another container's namespace, which reaches into it; refused", n, ns.what, ns.val))
+			}
+		}
+		if len(s.VolumesFrom) > 0 {
+			out = append(out, fmt.Sprintf("%s: volumes_from mounts another container's volumes; refused", n))
+		}
+		uid, _, _ := strings.Cut(s.User, ":")
+		if uid == "65531" && n != "caddy" && n != "caddy-init" {
+			out = append(out, fmt.Sprintf("%s: runs as uid 65531, which is Caddy's own; refused", n))
+		}
+	}
+	return out
 }
 
 func compare(o, n *Service, changed []string, changedNets map[string]bool) ServiceChange {
@@ -262,7 +323,7 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		return
 	}
 	declared := n.Labels[LabelStrategy]
-	if Shared[n.Name] && (declared != "" || n.Labels[LabelMigration] != "" || n.Labels[LabelDrain] != "") {
+	if IsShared(n.Name) && (declared != "" || n.Labels[LabelMigration] != "" || n.Labels[LabelDrain] != "") {
 		c.Strategy, c.Reason = "refuse", "the shared "+n.Name+" service serves every app, so it takes no per-app deploy strategy"
 		return
 	}
@@ -292,6 +353,8 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		c.Strategy, c.Reason = "refuse", "blue-green needs a service that publishes no ports, because two copies cannot hold one port"
 	case declared == BlueGreen && n.NetworkMode != "":
 		c.Strategy, c.Reason = "refuse", "blue-green needs a service on its compose networks, which Caddy reaches by name"
+	case declared == BlueGreen && c.Migration == "":
+		c.Strategy, c.Reason = StopFirst, fmt.Sprintf("blue-green needs %s set to none or compatible, so the old and new versions are known to share the data safely", LabelMigration)
 	case declared == BlueGreen && c.Migration == "incompatible":
 		c.Strategy, c.Reason = StopFirst, "the service declares an incompatible migration, so the old and new versions must not run together"
 	case declared == BlueGreen && c.OnChangedNetwork:

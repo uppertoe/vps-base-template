@@ -27,6 +27,9 @@ type Releases interface {
 	ChangedPaths(a, b string) []string
 	LastDeployed() string
 	RecordDeployed(commit string) error
+	// ExecutableHooks names the apps with an executable apps/<app>/deploy.sh
+	// in a release.
+	ExecutableHooks(dir string) []string
 }
 
 // UpOptions are the arguments of one `docker compose up`.
@@ -61,6 +64,8 @@ type Stack interface {
 	Container(name string) (Container, bool, error)
 	ServiceContainer(service string) (Container, bool, error)
 	Candidates() ([]Container, error)
+	// CandidateIP is a container's IP on the network it shares with Caddy.
+	CandidateIP(name string) (string, error)
 	MemoryUsage(name string) (int64, error)
 	PruneImages() error
 	DockerRoot() (string, error)
@@ -103,12 +108,40 @@ type Prober interface {
 type Host interface {
 	Disk(path string) (freeBytes, freeInodes uint64, err error)
 	MemAvailable() (int64, error)
-	RunHooks(dir string) error
+	// RunHooks runs the included apps' hooks, less the apps in skip.
+	RunHooks(dir string, skip map[string]bool) error
+	// SaveContainerLogs keeps the containers' log lines before compose
+	// replaces them (vps-container-logs save), where the host has it.
+	SaveContainerLogs() error
 	Notify(title, body, priority, tags string)
 	HeavyLockHeld() (present, held bool)
 	HostPlayNotice(oldScaffold, newScaffold string) (title, body string)
 	Sleep(d time.Duration)
 	Now() time.Time
+}
+
+// Hold is an app a gate held back, with its services and the reason.
+type Hold struct {
+	App      string
+	Services []string
+	Why      string
+}
+
+// PrecheckArgs are vps-deploy-precheck's arguments.
+type PrecheckArgs struct {
+	Commit         string
+	AllDue         bool
+	Force          []string
+	NetworkChanged []string
+}
+
+// Gates are the shell wrapper's per-app checks, run by the same helpers:
+// check-app-declarations.py from the release's scaffold, and
+// vps-deploy-precheck. A helper the release or host does not have is
+// skipped, as the shell does; present reports whether it ran.
+type Gates interface {
+	Declarations(dir string) (holds []Hold, present bool, err error)
+	Precheck(dir string, a PrecheckArgs) (held []string, present bool, err error)
 }
 
 // World is everything the engine touches.
@@ -118,4 +151,5 @@ type World struct {
 	Router   Router
 	Prober   Prober
 	Host     Host
+	Gates    Gates
 }

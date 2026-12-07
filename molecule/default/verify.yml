@@ -147,6 +147,7 @@
       loop:
         - /usr/local/sbin/vps-deploy
         - /usr/local/sbin/vps-deploy-probes
+        - /usr/local/sbin/vps-deploy-precheck
         - /usr/local/sbin/vps-app-logs
         - /usr/local/sbin/vps-git
         - /usr/local/sbin/vps-git-heal
@@ -254,6 +255,14 @@
           # set is alert-only and the alert must say why (docs/05).
           - "'automatic rollback needs the release tree' in (vps_deploy_raw.content | b64decode)"
         msg: "vps-deploy must probe after compose up --wait, exit non-zero on a failed probe, and say why the checkout layout does not roll back"
+
+    - name: Assert wrapper runs the pre-deploy checks before it brings the stack up
+      ansible.builtin.assert:
+        that:
+          - "'/usr/local/sbin/vps-deploy-precheck \"${precheck_args[@]}\"' in (vps_deploy_raw.content | b64decode)"
+          - "'compose_up --no-deps \"${include[@]}\"' in (vps_deploy_raw.content | b64decode)"
+          - "'exit 4' in (vps_deploy_raw.content | b64decode)"
+        msg: "vps-deploy must run vps-deploy-precheck, bring up only the services it did not hold back, and exit 4 when it held one"
 
     - name: Assert wrapper installs a SOPS-held backup set into /etc/restic
       ansible.builtin.assert:

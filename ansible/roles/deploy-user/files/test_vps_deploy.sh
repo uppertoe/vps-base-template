@@ -32,6 +32,9 @@ echo "docker $*" >>/tmp/docker.log
 # compose config --images reads images.txt from the release, so a test commit
 # can change an image.
 if [ "$1 $2 $3" = "compose config --images" ]; then cat images.txt 2>/dev/null || echo app:1; exit 0; fi
+# compose config --services lists the stack's services, for the pre-deploy
+# check's hold.
+if [ "$1 $2 $3" = "compose config --services" ]; then printf 'app\nauth\n'; exit 0; fi
 if [ "$1 $2" = "compose config" ]; then echo '{"services":{}}'; fi
 exit 0
 EOF
@@ -53,6 +56,17 @@ fi
 [[ -n "${VPS_DEPLOY_PROBES_FAILED_FILE:-}" ]] && echo "app.example.org" >"$VPS_DEPLOY_PROBES_FAILED_FILE"
 exit 1
 EOF
+# The pre-deploy check runner (vps-deploy-precheck, tested on its own by
+# test_vps_deploy_precheck.py) records its arguments, prints the services
+# named in /tmp/precheck-held as held back, and exits with the status in
+# /tmp/precheck-rc (0 when absent).
+cat >/usr/local/sbin/vps-deploy-precheck <<'STUB'
+#!/bin/bash
+echo "precheck $*" >>/tmp/docker.log
+cat /tmp/precheck-held 2>/dev/null || true
+exit "$(cat /tmp/precheck-rc 2>/dev/null || echo 0)"
+STUB
+chmod 0750 /usr/local/sbin/vps-deploy-precheck
 # shellcheck disable=SC2016  # the $1 and $2 are for the stub, not this shell
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.
@@ -220,6 +234,39 @@ wait "$holder"
 : >/tmp/notify.log
 ok "a deploy waits for the heavy-operation lock, alerts when the wait runs out, and never waits for its own holder"
 
+# 11b. The pre-deploy checks run before compose up, with the commit. A check
+#      that holds an app back: compose brings up only the other services,
+#      with --no-deps so it does not touch the held one as a dependency; the
+#      deploy is recorded and exits 4 after the probes and housekeeping. A
+#      runner that cannot read the configuration stops the deploy before
+#      compose up, and nothing is recorded.
+cd /srv/work && echo prechecked >>docker-compose.yml && git commit -qam fifth && git push -q origin main && cd /
+run >/tmp/out.log 2>&1 || fail "a deploy with passing checks failed: $(cat /tmp/out.log)"
+head="$(git -C /opt/deploy rev-parse HEAD)"
+grep -q "^precheck --commit $head$" /tmp/docker.log || fail "the pre-deploy checks were not run with the commit: $(cat /tmp/docker.log)"
+grep -A99 '^precheck ' /tmp/docker.log | grep -q '^docker compose up -d --remove-orphans --wait$' || fail "compose up did not follow the checks: $(cat /tmp/docker.log)"
+cd /srv/work && echo held >>docker-compose.yml && git commit -qam sixth && git push -q origin main && cd /
+echo auth >/tmp/precheck-held
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+[[ $rc -eq 4 ]] || fail "a deploy with a held app exited $rc, not 4: $(cat /tmp/out.log)"
+grep -q '^docker compose up -d --remove-orphans --wait --no-deps app$' /tmp/docker.log || fail "compose up did not bring up only the services not held back: $(cat /tmp/docker.log)"
+if grep -E '^docker compose up' /tmp/docker.log | grep -qE ' auth( |$)|--wait$'; then fail "compose up touched the held service or the whole stack: $(cat /tmp/docker.log)"; fi
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(git -C /opt/deploy rev-parse HEAD)" ]] || fail "a deploy with a held app was not recorded"
+grep -q '^probes /opt/deploy ' /tmp/docker.log || fail "the probes did not run after a held app"
+grep -q 'docker image prune' /tmp/docker.log || fail "the housekeeping did not run after a held app"
+grep -q 'held back: auth' /tmp/out.log || fail "the closing line does not name the held service: $(cat /tmp/out.log)"
+rm -f /tmp/precheck-held
+cd /srv/work && echo unreadable >>docker-compose.yml && git commit -qam seventh && git push -q origin main && cd /
+before="$(cat /var/lib/vps-deploy/last-deployed)"
+echo 1 >/tmp/precheck-rc
+if run >/tmp/out.log 2>&1; then fail "a deploy went ahead when the checks could not read the configuration"; fi
+if grep -q '^docker compose up' /tmp/docker.log; then fail "compose up ran when the checks could not read the configuration"; fi
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$before" ]] || fail "a deploy that did not come up was recorded"
+grep -q 'pre-deploy checks could not read the compose configuration' /tmp/out.log || fail "the refusal does not say why: $(cat /tmp/out.log)"
+rm -f /tmp/precheck-rc
+run >/tmp/out.log 2>&1 || fail "the deploy after the runner recovered failed: $(cat /tmp/out.log)"
+ok "pre-deploy checks run before compose up; a held app is left out (--no-deps), recorded and reported with exit 4; an unreadable configuration stops the deploy"
+
 # ---------------------------------------------------------------------------
 # The release tree (docs/15): the same template rendered with
 # deploy_release_tree, against a stub vps-release that keeps the switch
@@ -277,6 +324,7 @@ base="$(tip)"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$base" ]] || fail "the first release was not recorded"
 [[ -z "$(/usr/local/sbin/vps-release held)" ]] || fail "a passing deploy left a hold"
 [[ ! -s /tmp/notify.log ]] || fail "a passing deploy notified: $(cat /tmp/notify.log)"
+grep -q "^precheck --commit $base --all-due$" /tmp/docker.log || fail "the first switch did not make every check due: $(cat /tmp/docker.log)"
 ok "a release whose probes pass is live, recorded and not held"
 
 # 12. Probes fail, no image or hook changed (the unchanged hook still ran, as

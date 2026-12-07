@@ -615,6 +615,17 @@
     group: root
     mode: "0750"
 
+# vps-deploy runs an app's own pre-deploy check, which the app asks for with
+# the vps-scaffold.deploy.precheck label in the server repo, before it
+# replaces the app's containers (docs/04, "A pre-deploy check").
+- name: Install the pre-deploy check runner
+  ansible.builtin.copy:
+    src: vps-deploy-precheck
+    dest: /usr/local/sbin/vps-deploy-precheck
+    owner: root
+    group: root
+    mode: "0750"
+
 # Root's registry logins (docs/13, "Registry logins") come from the repo:
 # vps-secrets-render writes secrets/registry/<host>.env.sops into
 # /root/.docker/config.json at every deploy, on a live server and on a

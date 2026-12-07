@@ -60,6 +60,12 @@ settings, which is not a fault. The deploy has finished when:
 - `sudo journalctl -u auto-deploy.service` ends with
   `vps-deploy-probes: N site(s) answered as their access rules declare.`
 
+If a pre-deploy check held an app back, the journal ends with a line that
+names the services held back, and the app's running containers still have
+the settings they had before the deploy. `sudo tail
+/var/lib/vps-deploy/prechecks.jsonl` shows each check's result (docs/04, "A
+pre-deploy check").
+
 Check an app's settings by length or by name, never by printing them:
 
 ```bash

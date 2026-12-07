@@ -464,6 +464,18 @@ own `DOMAIN`, `AUTH_PUBLIC_URL`, `COOKIE_DOMAIN`, `SESSION_SECRET`,
 (`bash scripts/setup.sh gateway-keys auth-<name>` generates the two keys). A gateway's cookie is scoped to its own domain, so the browser
 never sends one gateway's session to the other's sites.
 
+Keep the label `vps-scaffold.deploy.precheck: "-check-config"` in the copied
+compose file. The deploy then checks the second gateway's settings with its
+new image before it replaces the running gateway, as it does for `apps/auth`,
+and leaves the running gateway serving when the check finds a problem (docs/04,
+"A pre-deploy check"). A server whose second gateway predates the label adds
+these two lines under the service:
+
+```yaml
+    labels:
+      vps-scaffold.deploy.precheck: "-check-config"
+```
+
 The renderer refuses:
 
 - a site whose hosts belong to two gateways;

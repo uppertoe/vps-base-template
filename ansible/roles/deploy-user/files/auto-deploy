@@ -26,6 +26,11 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   # 75: the deploy waited for the heavy-operation lock and changed nothing;
   # vps-deploy has sent its own alert, so the unit does not fail into a second.
   [[ $rc -eq 75 ]] && exit 0
+  # 4: the deploy is live, but a pre-deploy check held an app back; vps-deploy
+  # has sent that alert, and the changes it did apply are announced below.
+  held_note=""
+  [[ $rc -eq 4 ]] && held_note="
+A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
   [[ $rc -eq 0 ]] || exit "$rc"
   mgit() {
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
@@ -45,7 +50,7 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   /usr/local/bin/vps-notify "Auto-deploy: ${count} upstream change${s} applied" \
 "${subjects}
 
-${local_head:0:7} → ${remote_head:0:7} (CI-gated; full log: sudo vps-git log)" \
+${local_head:0:7} → ${remote_head:0:7} (CI-gated; full log: sudo vps-git log)${held_note}" \
     default package || true
   exit 0
 fi
@@ -69,6 +74,10 @@ rc=0; /usr/local/sbin/vps-deploy || rc=$?
 # 75: the deploy waited for the heavy-operation lock and changed nothing, and
 # has sent its own alert.
 [[ $rc -eq 75 ]] && exit 0
+# 4: live, but a pre-deploy check held an app back, and vps-deploy has alerted.
+held_note=""
+[[ $rc -eq 4 ]] && held_note="
+A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
 [[ $rc -eq 0 ]] || exit "$rc"
 
 # Tell the operator WHAT changed, not just that something did: commit
@@ -88,5 +97,5 @@ s=""; [ "$count" -ne 1 ] && s="s"
 /usr/local/bin/vps-notify "Auto-deploy: ${count} upstream change${s} applied" \
 "${subjects}
 
-${local_head:0:7} → ${remote_head:0:7} (CI-gated; full log: git -C /opt/deploy log)" \
+${local_head:0:7} → ${remote_head:0:7} (CI-gated; full log: git -C /opt/deploy log)${held_note}" \
   default package || true

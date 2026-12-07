@@ -78,7 +78,11 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    compose up --wait` then run, as today, from `/opt/deploy`. The first
    switch from a checkout recreates every container once, so none keeps a
    mount opened in the old checkout; later deploys recreate only the services
-   whose settings or mounted files changed (docs/04). Once the containers are
+   whose settings or mounted files changed (docs/04). Before `compose up`, the
+   pre-deploy check of each app that asks for one runs against the new image
+   and the release's settings. When an app's check fails, its running
+   containers are not replaced and the rest of the release comes up without
+   them (docs/04, "A pre-deploy check"). Once the containers are
    healthy, the acceptance probes ask the local Caddy for every site in the
    release's access table (docs/05, "Acceptance probes"). A failed probe
    makes the deploy exit non-zero; when the deploy changed no image or app

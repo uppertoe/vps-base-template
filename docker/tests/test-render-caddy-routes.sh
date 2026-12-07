@@ -28,8 +28,9 @@
 #    door; a malformed marker and a marker outside a site fail. A
 #    forward_auth to another sign-in service (Authelia, say) counts as a
 #    guard here, as a role guard does.
-#    An import counts as serving unless it is a role guard, a strip snippet
-#    or error_pages, so a snippet that wraps a proxy cannot open a door
+#    An import counts as serving unless it is a role guard, a strip snippet,
+#    error_pages or a static site header snippet, so a snippet that wraps a
+#    proxy cannot open a door
 #    unseen; and a hand-written import auth_gate_role must follow import
 #    strip_client_identity in the same route block.
 #
@@ -583,6 +584,8 @@ app.{$DOMAIN} {
 EOF
 render_case known-imports-serve-nothing pass <<'EOF'
 app.{$DOMAIN} {
+	import static_site_headers
+	import static_page_csp
 	import error_pages /srv/www/app
 	handle /admin/* {
 		import role "app" "user" app:8080

@@ -1,0 +1,100 @@
+id: CRM-002
+title: Caddy, the gateway and the app's router read a request's path the same way
+status: no-defect-found
+severity: null
+upstream:
+  - project: Authelia
+    advisory: GHSA-68wm-pfjf-wqp6
+    cve: CVE-2021-32637
+    affected: github.com/authelia/authelia/v4 >= 4.0.0, < 4.25.1; >= 4.26.0, < 4.29.3
+    fixed_in: 4.29.3
+    fixing_commits: [c62dbd43d6e69ae81530e7c4f8763857f8ff1dda]
+    url: https://github.com/advisories/GHSA-68wm-pfjf-wqp6
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      Behind nginx's auth_request, a malformed request URI was passed to the
+      authorisation service in a form it parsed differently from nginx, and
+      the request was admitted without authentication. Authelia noted that
+      its other supported proxies refuse malformed paths.
+invariant: >-
+  Whatever the spelling of a path (letter case, percent-encoding once or
+  twice, encoded or doubled slashes, dot segments plain or encoded, path
+  parameters, backslashes, NUL and other control bytes, overlong or
+  fullwidth dots, a fragment or query that looks like a path,
+  absolute-form, HTTP/1.1 or HTTP/2), a request reaches a handler only if
+  the guard Caddy applied and the level the app's router enforces both
+  admit the caller, and the identity and roles that reach the handler are
+  exactly the caller's. A handler is never reached by a caller its own
+  level does not admit.
+components:
+  - component: Caddy
+    part: path matchers in each app's generated snippet (Circuit router/caddy.go) and the role guards (Interlock deploy/auth.caddy)
+    applicability: applies
+    reason: Caddy chooses the guard by matching the path.
+  - component: Interlock
+    part: /verify with X-Forwarded-Uri (internal/server/dot_segments.go, admission.go)
+    applicability: applies
+    reason: >-
+      The gateway decides on the app and role the guard names, and refuses
+      dot segments in any of three decodings, so its own reading of the path
+      matters only for that refusal.
+  - component: Circuit
+    part: router (Go ServeMux patterns, the level check on the matched pattern, the signed-identity check)
+    applicability: applies
+    reason: >-
+      The router enforces each route's level again on the identity the
+      gateway signed, so a disagreement with Caddy is caught only if the
+      router's own reading is the stricter one.
+control: null
+control_pending: >-
+  Would evidence a request-interpretation control (proposed BB-ID-03,
+  "a request reaches a handler only under its own level") once
+  docs/assurance/controls.yaml exists.
+verification:
+  documented_in_source:
+    - {repo: uppertoe/vps-app-kit, path: router/caddy.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "every registered path gets a matcher with its level's guard; unregistered paths answer 404"}
+    - {repo: uppertoe/vps-app-kit, path: router/router.go, at: f46f4683ee3e4175841581f52694e2b4cf96207e, says: "the router enforces each route's level whatever Caddy decided"}
+    - {repo: uppertoe/vps-scaffold-auth, path: internal/server/dot_segments.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "dot segments refused as written, decoded once or twice"}
+  test_present:
+    - {repo: uppertoe/vps-base-template, path: scripts/security-lab/labctl/differential.go, at: this PR}
+    - {repo: uppertoe/vps-base-template, path: scripts/security-lab/corpus/request-interpretation.tsv, at: this PR}
+  test_executed_against:
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 (+ this PR's harness); Caddy 2.11.7 (caddy:2.11.7-alpine@sha256:e70b164d...); Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f (the security lab's pinned image sha-47d47e5); Circuit@v0.14.0; Gas@8dc47f47ef292d5b2180a39bbfd358182c9d388c"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        SECLAB_PROJECT=crmlab bash scripts/security-lab/lab.sh differential,
+        on this computer's Docker: 181 requests, every invariant held
+        (answered by Caddy 37, the gateway 113, a probe handler 30, refused
+        by the client library 1). The same run with --mutant decode failed on
+        P-M049, P-M050 and P-M051 (I1), so the test catches a handler that
+        serves a less restrictive request under a stricter route.
+verification_level: test_executed
+findings:
+  - id: CRM-002-O1
+    severity: info
+    summary: >-
+      Every dot-segment spelling up to double percent-encoding was refused by
+      the gateway (its documented check: as written, decoded once, decoded
+      twice). Triple- and quadruple-encoded dot segments (P-M049 to P-M051)
+      pass the gateway and reach the user handler, which reads them
+      literally, so no handler was reached under a less restrictive rule.
+      The boundary matters only for a backend that decodes a path three or
+      more times; no Backbar component does. Recorded so that a future
+      backend with its own normaliser is tested against these rows.
+    routed_to: none
+    state: recorded
+  - id: CRM-002-O2
+    severity: info
+    summary: >-
+      Paths with a path parameter, a NUL, a space, a tab or a trailing dot
+      on a gated segment (P-M028/029, P-M036 to P-M039, P-R017 to P-R022)
+      matched no route and were answered 404 by the catch-all, which first
+      requires the user role. They never reached a handler.
+    routed_to: none
+    state: recorded
+owner: regression-mining lead
+next:
+  - Re-run when the security lab's pins move (Interlock 47d47e5 is behind Interlock main 046af8f; Circuit v0.14.0 is behind v0.16.0), and give the earlier outcomes as SECLAB_BASELINE so that changed interpretations are listed.
+  - The security-lab workflow runs the corpus and the mutant after the smoke test on every change to the lab.

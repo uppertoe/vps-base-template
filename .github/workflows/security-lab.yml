@@ -55,6 +55,13 @@ jobs:
       - name: Smoke test
         run: bash scripts/security-lab/lab.sh smoke
 
+      # docs/assurance/regression-mining, CRM-001 and CRM-002.
+      - name: Request-interpretation differential
+        run: bash scripts/security-lab/lab.sh differential
+
+      - name: The differential catches a deliberately broken probe
+        run: bash scripts/security-lab/lab.sh differential --mutant decode
+
       - name: The lab's logs, on failure
         if: failure()
         run: |

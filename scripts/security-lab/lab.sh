@@ -8,6 +8,17 @@
 #                   read the captured mail
 #   lab.sh smoke    sign a member in through a captured code and check the
 #                   boundary from outside (labctl/smoke.go)
+#   lab.sh differential [--mutant decode]
+#                   send the shared request-interpretation corpus
+#                   (corpus/request-interpretation.tsv) through the lab's
+#                   real chain and check which handler, identity and roles
+#                   each request reached (labctl/differential.go; the
+#                   regression-mining register's CRM-001 and CRM-002). The
+#                   outcomes are written to the lab's directory, and
+#                   compared with SECLAB_BASELINE when it names an earlier
+#                   run. --mutant decode restarts Drafts with a
+#                   deliberately broken probe that decodes its path again,
+#                   to show that the test catches it, then restores Drafts
 #   lab.sh down     stop the lab and delete its containers, volumes, networks
 #                   and server repo; the built images and caches stay, and
 #                   SECLAB_PURGE=1 removes those too
@@ -25,6 +36,8 @@
 #   SECLAB_PORT     the port Caddy listens on, on 127.0.0.1 (default 8443)
 #   SECLAB_DIR      where the lab keeps its files (default .security-lab in
 #                   this repository, which git ignores)
+#   SECLAB_PROJECT  the Compose project name (default seclab), so that a
+#                   second lab can run beside another
 #   SECLAB_REBUILD  1 rebuilds the apps and the site even when they are current
 #
 # Needs Docker with Compose v2.24 or later, Go, git, curl and python3.
@@ -37,7 +50,7 @@ LAB=${SECLAB_DIR:-$REPO/.security-lab}
 export SECLAB_PORT=${SECLAB_PORT:-8443}
 PORT=$SECLAB_PORT
 DOMAIN=lab.example.invalid
-PROJECT=seclab
+PROJECT=${SECLAB_PROJECT:-seclab}
 SRV=$LAB/server
 STATE=$LAB/server/lab/state.json
 
@@ -93,15 +106,17 @@ clone_at() {
   [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]]
 }
 
-# build_app NAME TITLE DATA_CLASS [PATCH] makes an app from the app
+# build_app NAME TITLE DATA_CLASS [PATCH...] makes an app from the app
 # template as its author would: the template's own init.sh, the kit at
 # KIT_VERSION, the lab's change (PATCH) for the app, the generated Caddy
 # snippet, and the app's tests. Then it builds the image with the
 # template's Dockerfile.
 build_app() {
-  local name=$1 title=$2 class=$3 patch=${4:-} dir stamp
+  local name=$1 title=$2 class=$3 dir stamp i=0 p
+  shift 3
   dir=$LAB/build/$name
-  stamp="$APP_TEMPLATE_COMMIT $KIT_VERSION $GO_IMAGE ${patch:+$(git hash-object "$patch")}"
+  stamp="$APP_TEMPLATE_COMMIT $KIT_VERSION $GO_IMAGE"
+  for p in "$@"; do stamp+=" $(git hash-object "$p")"; done
   if [[ ${SECLAB_REBUILD:-0} != 1 && -f $dir/.lab-stamp && $(cat "$dir/.lab-stamp") == "$stamp" ]] \
     && docker image inspect "seclab-$name:local" >/dev/null 2>&1; then
     log "the $name image is current"
@@ -109,7 +124,7 @@ build_app() {
   fi
   log "building $name from vps-app-template at ${APP_TEMPLATE_COMMIT:0:7} on vps-app-kit $KIT_VERSION"
   clone_at "$APP_TEMPLATE" "$APP_TEMPLATE_COMMIT" "$dir" || die "could not check out vps-app-template"
-  if [[ -n $patch ]]; then cp "$patch" "$dir/.lab.patch"; fi
+  for p in "$@"; do i=$((i + 1)); cp "$p" "$dir/.lab.$i.patch"; done
   mkdir -p "$LAB/cache/gomod" "$LAB/cache/gobuild"
   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GOMODCACHE=/gomod -e GOCACHE=/gobuild \
     -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
@@ -121,7 +136,7 @@ build_app() {
         --data-class "$2" --organisation "Security lab" --contact "The lab owner" \
         --contact-email owner@example.invalid >/tmp/init.log 2>&1 || { cat /tmp/init.log; exit 1; }
       go get "github.com/uppertoe/vps-app-kit@$3" && go mod tidy
-      if [ -f .lab.patch ]; then git apply .lab.patch && rm .lab.patch; fi
+      for p in $(ls .lab.*.patch 2>/dev/null | sort -t. -k3 -n); do git apply "$p"; rm "$p"; done
       go run ./cmd/server -caddy > "deploy/apps/$0/$0.caddy"
       go vet ./... && go test ./... >/tmp/test.log 2>&1 || { cat /tmp/test.log; exit 1; }
     ' "$name" "$title" "$class" "$KIT_VERSION" || die "$name did not build; see the output above"
@@ -245,7 +260,9 @@ up() {
   fi
   mkdir -p "$LAB"
   build_labctl
-  build_app drafts "Drafts" personal "$HERE/apps/drafts.patch"
+  # The probe routes answer the request-interpretation test (lab.sh
+  # differential) with what reached the handler.
+  build_app drafts "Drafts" personal "$HERE/apps/drafts.patch" "$HERE/apps/drafts-probe.patch"
   build_app noticeboard "Noticeboard" none
   assemble
   build_site
@@ -341,6 +358,36 @@ smoke() {
   labctl smoke -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt"
 }
 
+# differential [--mutant decode] runs the request-interpretation corpus.
+differential() {
+  running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
+  [[ -x $LAB/bin/labctl ]] || build_labctl
+  local mutant="" rc=0 out
+  if [[ ${1:-} == --mutant ]]; then
+    mutant=${2:-}
+    [[ $mutant == decode ]] || die "the only mutant is decode"
+    log "restarting Drafts with the deliberately broken probe ($mutant)"
+    printf 'LAB_PROBE_MUTANT=%s\n' "$mutant" >>"$SRV/apps/drafts/.env"
+    compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart"
+  fi
+  out=$LAB/differential${mutant:+-mutant-$mutant}.tsv
+  labctl differential -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt" \
+    -corpus "$HERE/corpus/request-interpretation.tsv" -out "$out" ${SECLAB_BASELINE:+-baseline "$SECLAB_BASELINE"} || rc=$?
+  if [[ -n $mutant ]]; then
+    sed -i.bak '/^LAB_PROBE_MUTANT=/d' "$SRV/apps/drafts/.env" && rm -f "$SRV/apps/drafts/.env.bak"
+    compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart without the mutant"
+    log "Drafts restored"
+    if [[ $rc == 0 ]]; then
+      log "the test did NOT catch the deliberately broken probe; the test is not doing its job"
+      return 1
+    fi
+    log "the test caught the deliberately broken probe, as it should"
+    return 0
+  fi
+  log "the outcomes are in $out"
+  return "$rc"
+}
+
 down() {
   if [[ -f $SRV/docker-compose.yml ]]; then
     compose down -v --remove-orphans >/dev/null 2>&1 || true
@@ -428,6 +475,7 @@ case ${1:-} in
   up) up ;;
   status) status ;;
   smoke) smoke ;;
+  differential) shift; differential "$@" ;;
   down) down ;;
-  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

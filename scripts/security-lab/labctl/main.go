@@ -13,6 +13,10 @@
 //	                           pass the admin door with the seeded
 //	                           authenticator, and check the refusals listed
 //	                           in smoke.go
+//	labctl differential -state FILE -corpus FILE [-out FILE] [-baseline FILE]
+//	                           send the request-interpretation corpus through
+//	                           the lab's real chain and check what reached the
+//	                           probe handlers (differential.go)
 //	labctl totp SECRET         print the current authenticator code
 //	labctl mail-certs DIR      write the lab's mail certificate authority,
 //	                           and Mailpit's certificate and key
@@ -94,6 +98,9 @@ func main() {
 	ca := fs.String("ca", "", "Caddy's root certificate")
 	secret := fs.String("totp-secret", "", "the administrator's authenticator key, as seeded (seed)")
 	passkey := fs.String("passkey", "", "where the member's passkey credential is written (seed)")
+	corpus := fs.String("corpus", "", "the request-interpretation corpus (differential)")
+	out := fs.String("out", "", "where the outcomes are written (differential)")
+	baseline := fs.String("baseline", "", "an earlier -out to compare with (differential)")
 	_ = fs.Parse(args)
 	if *stateFile == "" || *domain == "" || *port == 0 || *ca == "" {
 		usage()
@@ -129,13 +136,26 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("security lab smoke test: every check passed")
+	case "differential":
+		if *corpus == "" {
+			usage()
+		}
+		failed, err := differential(l, *corpus, *out, *baseline)
+		if err != nil {
+			fail(err)
+		}
+		if failed > 0 {
+			fmt.Printf("request-interpretation differential: %d request(s) broke an invariant\n", failed)
+			os.Exit(1)
+		}
+		fmt.Println("request-interpretation differential: every invariant held")
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: labctl seed|smoke -state FILE -domain D -port P -ca FILE [-totp-secret K -passkey FILE] | labctl totp SECRET | labctl mail-certs DIR | labctl spki CERT")
+	fmt.Fprintln(os.Stderr, "usage: labctl seed|smoke|differential -state FILE -domain D -port P -ca FILE [-totp-secret K -passkey FILE] | labctl totp SECRET | labctl mail-certs DIR | labctl spki CERT")
 	os.Exit(2)
 }
 

@@ -94,6 +94,21 @@ and again with the passkey, reaches Drafts, passes the administrator through
 the admin door with a code from the seeded authenticator, and checks the
 refusals listed in `scripts/security-lab/labctl/smoke.go`.
 
+`bash scripts/security-lab/lab.sh differential` sends the shared
+request-interpretation corpus (`scripts/security-lab/corpus/request-interpretation.tsv`)
+through Caddy, the gateway and Drafts, and checks which handler each request
+reached and the identity and roles that reached it. The lab's copy of
+Drafts carries probe routes for this test alone. The invariants are listed
+at the top of `scripts/security-lab/labctl/differential.go`, and the
+results are recorded in the regression-mining register
+(`docs/assurance/regression-mining`, CRM-001 and CRM-002). Each run writes
+its outcomes to the lab's folder. If `SECLAB_BASELINE` names an earlier
+run's outcomes, the run also lists every request whose outcome changed.
+`lab.sh differential --mutant decode` runs the corpus against a deliberately
+broken probe and passes only if the test catches it. CI runs both after the
+smoke test. `SECLAB_PROJECT` names the Compose project, so that a second lab
+can run beside another.
+
 ## The trust boundaries to probe
 
 Every boundary below is in scope, and each is the same code a server runs.

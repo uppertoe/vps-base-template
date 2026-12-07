@@ -1,4 +1,5 @@
 ---
+# Verifies the ssh-socket scenario.
 - name: Verify
   hosts: all
   gather_facts: true

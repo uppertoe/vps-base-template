@@ -196,6 +196,32 @@ are committed like lockfiles; CI fails if they drift from the
 sources, and `audit-compose.yml` fails at runtime if two apps ever share a
 proxy network.
 
+### Two app changes at the same time
+
+Two pull requests that each add or change an app both change the files under
+`.generated/caddy/`, and usually the same place in the `include:` list of
+`docker-compose.yml`, so the second to merge conflicts with the first. Never
+merge the generated files by hand. Once the first pull request has merged,
+rebase the second onto main. At each conflict, keep both apps' lines in
+`docker-compose.yml`, take main's copy of the generated files, and render
+them again from the combined sources:
+
+```bash
+git fetch origin
+git rebase origin/main
+# at a conflict: keep both apps' lines in docker-compose.yml, then
+git checkout origin/main -- .generated/caddy
+bash scaffold/docker/render-caddy-routes.sh
+git add docker-compose.yml .generated
+git rebase --continue
+```
+
+Git can also merge a generated file without a conflict and still leave it
+wrong, so render once more after the rebase and commit anything that changed.
+Adding each app's `include:` line in alphabetical order, rather than at the
+end of the list, keeps two new lines apart and often avoids the conflict in
+`docker-compose.yml` altogether.
+
 The renderer also refuses a site that does not declare who may reach it.
 Every site block must import a role guard (`role`, `role_gate`,
 `role_gate_person`, `role_redir`, or `auth_gate_role` written out in a route) or use `forward_auth` to another

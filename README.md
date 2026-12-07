@@ -81,6 +81,12 @@ a submodule and includes the backup configuration structure.
 | [docs/23-crypto-inventory.md](docs/23-crypto-inventory.md) | Every cryptographic mechanism on the platform and where it stands against a quantum computer (generated) |
 | [docs/24-post-quantum-plan.md](docs/24-post-quantum-plan.md) | The next stage of the move to post-quantum cryptography: existing secrets, release signatures, restic and the gateway's notes (design only) |
 
+New docs are named by topic, not by the next number, and CI refuses a new
+numbered doc. Maintainers of the platform will find their docs in
+[docs/maintainers/](docs/maintainers/), starting with
+[parallel-agents.md](docs/maintainers/parallel-agents.md), which sets out how
+to run many agents at once without their changes colliding.
+
 ## CI
 
 GitHub Actions runs four jobs on pushes to `main` and on pull requests:

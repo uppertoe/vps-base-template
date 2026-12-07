@@ -686,7 +686,10 @@ services:
       - EXTRA=1
 EOF
 printf 'include:\n  - path:\n      - apps/auth/docker-compose.yml\n      - apps/auth/override.yml\n  - apps/notes/docker-compose.yml\n' > "$root/docker-compose.yml"
-expect_guard pass "M1: a root include override that keeps the guard passes"
+# The renderer now refuses a service defined in two files (each app's files
+# stay in its own folder), so only the guard check is asked here.
+rc=0; out="$(python3 "$checker" "$root" 2>&1)" || rc=$?
+[[ $rc -eq 0 ]] && ok "M1: a root include override that keeps the guard passes the guard check" || bad "M1: an override that keeps the guard: $out"
 
 fresh_root
 set_auth_compose <<EOF

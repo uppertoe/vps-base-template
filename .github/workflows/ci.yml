@@ -1,10 +1,21 @@
 name: CI
 
+# The slow jobs (Deploy Wrapper, the three Molecule scenarios and Backup
+# Integration) always start and always report, because a required check that
+# never reports holds a pull request forever: so no workflow-level paths
+# filter here. On a pull request, each one's first step asks
+# scripts/ci-scope.py whether any changed file touches what it tests, and
+# when none does, the job passes in seconds without running. A push to main,
+# the daily schedule and a run by hand run every job in full. Lint and the
+# quick checks run in full every time.
 on:
   push:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: "29 3 * * *"   # daily, 03:29 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -54,8 +65,13 @@ jobs:
           # shellcheck disable=SC2086
           shellcheck $files
 
+      # Which changed files run which slow job below (scripts/ci-scope.py).
+      - name: CI scope tests
+        run: python3 scripts/tests/test_ci_scope.py
+
       - name: Python compile checks
         run: |
+          python3 -m py_compile scripts/ci-scope.py
           python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
           python3 -m py_compile ansible/roles/notify/files/audit-notify
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
@@ -341,8 +357,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
           persist-credentials: false
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py deploy-wrapper
+
       - name: Run the deploy wrapper checks
+        if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
             -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
@@ -351,8 +377,10 @@ jobs:
       # The post-deploy acceptance probes, against a stub curl: bash and awk
       # only, so they run on the runner itself.
       - name: Run the deploy probe checks
+        if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
       - name: Run the release tree checks
+        if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
@@ -369,13 +397,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-default
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
@@ -383,6 +422,7 @@ jobs:
           ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Run Molecule default scenario
+        if: steps.scope.outputs.run == 'true'
         run: molecule test
 
   molecule-backup:
@@ -396,13 +436,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-backup
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
@@ -410,6 +461,7 @@ jobs:
           ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Run Molecule backup scenario
+        if: steps.scope.outputs.run == 'true'
         run: molecule test -s backup
 
   molecule-ssh-socket:
@@ -423,13 +475,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py molecule-ssh-socket
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Install test dependencies
+        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install ansible-core==2.21.7
@@ -437,6 +500,7 @@ jobs:
           ansible-galaxy collection install -r ansible/requirements.yml
 
       - name: Run Molecule ssh-socket scenario
+        if: steps.scope.outputs.run == 'true'
         run: molecule test -s ssh-socket
 
   backup-integration:
@@ -445,18 +509,56 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, for the scope check.
+          fetch-depth: 2
+
+      # On a pull request, skip the rest when no changed file touches what
+      # this job tests (scripts/ci-scope.py); the job still reports success.
+      - name: Check what this pull request changes
+        id: scope
+        run: python3 scripts/ci-scope.py backup-integration
 
       - name: Set up Python
+        if: steps.scope.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
       - name: Install restic
+        if: steps.scope.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y restic
 
       - name: Run backup integration tests
+        if: steps.scope.outputs.run == 'true'
         run: |
           python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           bash backup/tests/integration/run_tests.sh
+
+  # A scheduled run tests main in full with nobody watching, so its failure
+  # is sent to ntfy, as the secret scan's is.
+  scheduled-failure-alert:
+    name: Alert on a failed scheduled run
+    needs: [lint, deploy-wrapper, molecule-default, molecule-backup, molecule-ssh-socket, backup-integration]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the ntfy alert
+        env:
+          NTFY_URL: ${{ secrets.NTFY_URL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NTFY_URL" ]; then
+            echo "::warning title=Scheduled CI::NTFY_URL is not set, so no ntfy alert was sent."
+            exit 0
+          fi
+          body="$(printf 'The daily full CI run of %s on main has failed. Read the run to see which job failed.\n\n%s' "$REPO" "$RUN_URL")"
+          args=(-fsS --max-time 20 -H "Title: The daily CI run has failed" -H "Priority: high" -H "Tags: warning")
+          [ -n "$NTFY_TOKEN" ] && args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+          curl "${args[@]}" --data-binary "$body" "$NTFY_URL" >/dev/null
+          echo "Alert sent."

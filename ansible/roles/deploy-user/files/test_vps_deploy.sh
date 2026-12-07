@@ -353,6 +353,10 @@ grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the ale
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(git -C /opt/deploy rev-parse HEAD)" ]] || fail "the deploy was not recorded"
 ok "checkout mode: an image that declares more than the server allows is held back, and the rest deploys"
 : >/tmp/notify.log
+# The stack's compose configuration goes back to the stub's default ("app",
+# with images.txt and migration.txt) for the rollback scenarios; scenario 19
+# writes the declaration apps' configuration again.
+(cd /srv/work && git rm -q compose.json services.txt && git commit -qm "default compose config" && git push -q origin main)
 
 # ---------------------------------------------------------------------------
 # The release tree (docs/15): the same template rendered with
@@ -661,6 +665,7 @@ ok "release tree: the volume-owner gate refuses before the switch with one alert
 #     switch. An image within the server's allowance deploys as usual. The
 #     scaffold stays put from here, so no host-play alert is mixed in.
 touch /tmp/with-checker
+declaration_apps /srv/work
 echo 4444444444444444444444444444444444444444 >/tmp/next-scaffold
 label notes "$(decl notes outbound='["api.example.org"]')"
 label board "$(decl board)"
@@ -688,6 +693,52 @@ if grep -q notes-hook-ran /tmp/hook.log; then fail "the held app's hook ran"; fi
 grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the alert title does not name the app: $(cat /tmp/notify.log)"
 grep -q '^notes: The new image declares health information, and this server is set up for personal information at most' /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
 ok "release tree: a wider data class holds back only that image, with one alert"
+
+# 20b. The held image is still pinned; the next commit changes no image and
+#      its probes fail. The automatic rollback keeps notes held: every compose
+#      up names only the other services, with --no-deps.
+: >/tmp/notify.log
+heldrel="$(tip)"
+echo rollme >>/srv/work/docker-compose.yml && commit "rt-rollme"
+tip >/tmp/probes-fail
+: >/tmp/docker.log
+run >/tmp/out.log 2>&1 || true
+rm -f /tmp/probes-fail
+[[ "$(live)" == "$heldrel" ]] || fail "the failed deploy was not rolled back: $(cat /tmp/out.log)"
+[[ "$(grep -c 'docker compose up' /tmp/docker.log)" -ge 2 ]] || fail "the rollback did not bring the stack up: $(cat /tmp/docker.log)"
+if grep 'docker compose up' /tmp/docker.log | grep -v -- '--no-deps caddy board$' | grep -q .; then fail "a compose up started the held image: $(grep 'docker compose up' /tmp/docker.log)"; fi
+/usr/local/sbin/vps-release unhold
+ok "release tree: an automatic rollback keeps an image held back"
+
+# 20c. With notes held, a change to a file board mounts recreates board with
+#      --no-deps, so compose does not start notes as its dependency.
+: >/tmp/notify.log
+mkdir -p /srv/work/apps/board/conf && echo one >/srv/work/apps/board/conf/board.toml
+python3 - <<'PY'
+import json
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+c["services"]["board"]["volumes"] = [{"type": "bind", "source": "/opt/deploy/apps/board/conf", "target": "/conf"}]
+c["services"]["board"]["depends_on"] = {"notes": {"condition": "service_started"}}
+json.dump(c, open(p, "w"))
+PY
+echo mount-base >>/srv/work/docker-compose.yml && commit "rt-mount-base"
+run >/tmp/out.log 2>&1 || fail "the mount base deploy failed: $(cat /tmp/out.log)"
+echo two >/srv/work/apps/board/conf/board.toml && commit "rt-mount"
+: >/tmp/docker.log
+run >/tmp/out.log 2>&1 || fail "a deploy changing board's mounted file failed: $(cat /tmp/out.log)"
+grep -q '^docker compose up -d --remove-orphans --wait --force-recreate --no-deps board$' /tmp/docker.log || fail "board was not recreated alone with --no-deps: $(grep 'docker compose up' /tmp/docker.log)"
+if grep 'docker compose up' /tmp/docker.log | grep -v -- '--no-deps' | grep -q .; then fail "a compose up without --no-deps ran: $(grep 'docker compose up' /tmp/docker.log)"; fi
+python3 - <<'PY'
+import json
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+c["services"]["board"].pop("volumes"); c["services"]["board"].pop("depends_on")
+json.dump(c, open(p, "w"))
+PY
+commit "rt-mount-done"
+run >/tmp/out.log 2>&1 || fail "the deploy after the mount scenario failed: $(cat /tmp/out.log)"
+ok "release tree: a mounted-file recreate passes --no-deps while an image is held back"
 
 # 21. A new outbound host only warns while egress is not enforced.
 : >/tmp/notify.log

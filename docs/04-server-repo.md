@@ -504,7 +504,9 @@ class, the outside services and mail server it sends information to, its
 roles, card roles and card pages, the groups whose members it reads, and the
 paths it opens without a sign-in. Before each deploy, vps-deploy reads the
 declaration of every image by digest, without running the image, and
-compares it with what this server allows. The server CI makes the same
+compares it with what this server allows. On a server in the default
+access mode, where `~/deploy` does the work itself rather than handing it to
+vps-deploy, the deploy script runs the same check. The server CI makes the same
 comparison on each pull request, so Renovate does not merge a digest that
 fails it. The check is `scaffold/scripts/server/check-app-declarations.py`.
 
@@ -546,7 +548,9 @@ vps-deploy holds an image back in these cases:
 
 When an image is held back, the services that run it keep the containers
 they had, the app's `deploy.sh` is skipped, and the rest of the deploy goes
-ahead. One alert names each app held back and the reason. If the new
+ahead. If the deploy then fails its probes and is rolled back automatically,
+the image stays held back, because the release restored pins the same
+images. One alert names each app held back and the reason. If the new
 declaration is intended, change the inventory or the app's markers and push,
 and the deploy that follows brings the new image up. If it is not intended,
 correct the app and publish a new image.

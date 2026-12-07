@@ -14,7 +14,10 @@ declaration cannot be read, is held back: the services that run it keep the
 containers they had, the app's `deploy.sh` is skipped, the rest of the
 deploy goes ahead, and one alert names each app and the reason. If the check
 cannot run at all, the deploy is refused with one alert and the running
-release does not change.
+release does not change. A server in the default access mode runs the same
+check from `~/deploy`, which holds back an image in the same way; there the
+checkout has already moved when a check that cannot run stops the deploy,
+but no container changes.
 
 A host that the app's `scaffold-egress` marker (docs/04, "Outbound access")
 does not list is a warning while `.scaffold-server.yml` sets

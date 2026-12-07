@@ -1001,9 +1001,10 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
     hold_note=""
     /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
     cd /opt/deploy
-    # The previous release is brought back whole: its images were checked
-    # when it was deployed.
-    held_services=() held_apps=()
+    # The holds from this deploy's declaration check stay: an automatic
+    # rollback happens only when both releases run the same images, so an
+    # image held back going forward is still pinned in the release being
+    # restored, and bring_up leaves it out the same way.
     if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
       record_deployed "$rollback_head"
       rolled_back=1

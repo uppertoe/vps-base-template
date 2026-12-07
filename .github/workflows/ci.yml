@@ -467,6 +467,13 @@ jobs:
             -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
             bash /t/files/test_vps_deploy.sh
+      # The default-mode deploy script runs the same declaration check.
+      - name: Run the default-mode deploy checks
+        run: |
+          docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
+            -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
+            ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
+            bash /t/files/test_deploy_default.sh
       # The post-deploy acceptance probes, against a stub curl: bash and awk
       # only, so they run on the runner itself.
       - name: Run the deploy probe checks

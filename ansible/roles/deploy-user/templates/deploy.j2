@@ -25,6 +25,53 @@ if [[ -d secrets ]]; then
 fi
 docker compose pull --policy always
 
+# App declarations (docs/04 "What an app may declare"): the check vps-deploy
+# runs, from this checkout's scaffold. An image that asks for more than the
+# server allows is held back: its services keep the containers they have, its
+# app's deploy hook is skipped, and one alert names each app and the reason.
+# A check that cannot run stops the deploy before any container changes.
+held_services=() held_apps=()
+name_re='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
+checker=./scaffold/scripts/server/check-app-declarations.py
+if [[ -f "$checker" ]]; then
+  holds="$(mktemp)"
+  check_rc=0
+  python3 -I "$checker" --root /opt/deploy --labels local --holds "$holds" || check_rc=$?
+  summary=""
+  if [[ "$check_rc" -eq 1 ]]; then
+    while IFS=$'\t' read -r app svcs why; do
+      read -r -a names <<< "$svcs"
+      if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then check_rc=2; break; fi
+      for s in "${names[@]}"; do
+        if [[ ! "$s" =~ $name_re ]]; then check_rc=2; break 2; fi
+        held_services+=("$s")
+      done
+      held_apps+=("$app")
+      summary+="$app: $why"$'\n\n'
+    done < "$holds"
+    [[ -n "${held_apps[*]:-}" ]] || check_rc=2
+  fi
+  rm -f "$holds"
+  if [[ "$check_rc" -ne 0 && "$check_rc" -ne 1 ]]; then
+    echo "deploy: the app declaration check could not run (exit $check_rc); no container has been changed." >&2
+    sudo -n /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
+"deploy has not brought up ${new_head:0:7}, because the check that compares each image's declaration with what this server allows could not run. The checkout has moved, but no container has changed. The deploy log has the check's own message." \
+      high warning || true
+    exit 1
+  fi
+  if [[ "$check_rc" -eq 1 ]]; then
+    listed="$(printf '%s, ' "${held_apps[@]}")"
+    echo "deploy: holding back ${listed%, } (services ${held_services[*]}); deploying the rest."
+    sudo -n /usr/local/bin/vps-notify "Deploy did not update ${listed%, }" \
+"deploy is deploying ${new_head:0:7} without updating these apps, because each new image declares more than this server allows:
+
+${summary}The services that run each held image keep the containers they had before this deploy, and a service that was not running is not started. The rest of the deploy goes ahead.
+
+If the new declaration is intended, change what the server allows in the server repo (scaffold/docs/04-server-repo.md, \"What an app may declare\"), then push. If it is not intended, correct the app and publish a new image." \
+      high warning || true
+  fi
+fi
+
 # Keep server and app env files readable only by the deploy user. Only chmod
 # files that are not already 600 — an unconditional chmod bumps ctime on every
 # deploy and trips the AIDE tripwire on the deployed tree for no real change.
@@ -55,12 +102,30 @@ find ./apps ./scaffold ./.generated ./Caddyfile \
 
 for hook in ./apps/*/deploy.sh; do
   if [[ -x "$hook" ]]; then
+    hook_app="${hook#./apps/}"
+    hook_app="${hook_app%/deploy.sh}"
+    if [[ " ${held_apps[*]:-} " == *" $hook_app "* ]]; then
+      echo "Skipping the deploy hook of $hook_app, whose image is held back."
+      continue
+    fi
     echo "Running app deploy hook: ${hook#./}"
     "$hook"
   fi
 done
 
-docker compose up -d --remove-orphans --wait --force-recreate
+# (Not an array length test: that would open a Jinja comment in this template.)
+if [[ -n "${held_services[*]:-}" ]]; then
+  # Only the other services, and none of their dependencies, so that compose
+  # neither replaces nor starts a held service for another's sake.
+  mapfile -t include < <(docker compose config --services | grep -vxF -f <(printf '%s\n' "${held_services[@]}") | grep . || true)
+  if [[ -n "${include[*]:-}" ]]; then
+    docker compose up -d --remove-orphans --wait --force-recreate --no-deps "${include[@]}"
+  else
+    echo "deploy: every service is held back; nothing to bring up."
+  fi
+else
+  docker compose up -d --remove-orphans --wait --force-recreate
+fi
 
 # Acceptance probes (vps-deploy-probes, docs/05): every site in the rendered
 # access table is asked for through the local Caddy and must answer as its

@@ -54,6 +54,43 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     if [[ -f scaffold/docker/render-app-uids.py ]]; then
       python3 -I scaffold/docker/render-app-uids.py --verify . <full.json
     fi
+    # The declaration check's settings and gateway-build checks: every image
+    # without labels, the gateway's (where there is one) labelled standard,
+    # passes on a server not marked as a demonstration server; the demo build
+    # is held there, and so is an app whose settings send a tenant claim
+    # without enforced assertions.
+    python3 - <<'PY' || { echo "the declaration check refused or passed the wrong thing"; exit 1; }
+import json, subprocess, sys
+c = json.load(open("full.json"))
+svcs = c["services"]
+gw = svcs.get("auth", {}).get("image")
+def run(labels, cfg):
+    json.dump(labels, open("labels.json", "w"))
+    json.dump(cfg, open("cfg.json", "w"))
+    p = subprocess.run([sys.executable, "-I", "scaffold/scripts/server/check-app-declarations.py", "--root", ".",
+                        "--labels", "labels.json", "--compose-config", "cfg.json", "--holds", "holds.tsv"],
+                       capture_output=True, text=True)
+    return p.returncode, open("holds.tsv").read()
+labels = {v.get("image", ""): None for v in svcs.values()}
+if gw:
+    labels[gw] = {"org.backbar.gateway.build": "standard"}
+rc, holds = run(labels, c)
+assert rc == 0 and holds == "", (rc, holds)
+if gw:
+    labels[gw] = {"org.backbar.gateway.build": "demo"}
+    rc, holds = run(labels, c)
+    assert rc == 1 and holds.startswith("auth\t"), (rc, holds)
+    labels[gw] = {"org.backbar.gateway.build": "standard"}
+app = next(s for s in svcs if s not in ("caddy", "auth", "ntfy") and not s.startswith("auth-") and "-" not in s)
+env = svcs[app].setdefault("environment", {})
+env["GATEWAY_SENDS_TENANT"] = "true"
+rc, holds = run(labels, c)
+assert rc == 1 and holds.startswith(app + "\t"), (rc, holds)
+env["GATEWAY_ASSERTION"] = "enforce"
+rc, holds = run(labels, c)
+assert rc == 0, (rc, holds)
+PY
+    rm -f labels.json cfg.json holds.tsv
     # A declared link between the first two apps that are not a gateway
     # (render-app-links.py): one internal network that those two web services
     # alone join, and the deploy checks still pass. Apps that extend Caddy are

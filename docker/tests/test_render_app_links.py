@@ -611,25 +611,9 @@ class RenderRefusals(Base):
 
 
 class Collisions(Base):
-    def test_a_link_key_equal_to_a_generated_network_is_refused(self):
-        # The app link_a_b owns link_a_b_proxy, link_a_b_egress and
-        # link_a_b_private; a link between a and b_<suffix> renders the same
-        # key. (A folder named egress is refused anyway: the scaffold keeps
-        # the name.)
-        for suffix in ("proxy", "egress", "private"):
-            with self.subTest(suffix):
-                s = self.server(enforced=True)
-                s.app("a")
-                s.app("link_a_b", caddy_marker="# scaffold-egress: api.example.org -- x\n",
-                      extra="  link_a_b-loner:\n    image: example/x:1\n    user: \"65532:65532\"\n")
-                s.app(f"b_{suffix}")
-                rc, _, err = s.render()
-                self.assertEqual(rc, 0, err)
-                cfg = s.config() if HAVE_COMPOSE else None
-                if cfg is not None:
-                    self.assertIn(f"link_a_b_{suffix}", cfg["networks"], "the harness must generate the network")
-                self.assertRenderRefused(s, lambda s, o=f"b_{suffix}": s.app(
-                    o, compose_marker="# scaffold-link-from: a 8081 lifecycle -- x\n"))
+    # A link key can equal a network the scaffold renders for an app
+    # (link_a_b_proxy, say) only when an app folder starts with link_, and
+    # such a folder is refused at render (LinkFolders below).
 
     def test_two_pairs_that_render_one_key_are_refused(self):
         s = self.server()
@@ -654,6 +638,61 @@ class Collisions(Base):
         s = self.pair()
         s.app("marina", join={"marina": ["sneak"]},
               extra_networks=f"  sneak:\n    internal: true\n    name: {PROJECT}_{NET}\n")
+        cfg = s.config()
+        self.assertDeployRefused(s, cfg)
+
+
+class LinkFolders(Base):
+    """An app folder named link_*: its own networks would be shaped like link
+    networks and refused at every deploy, so the renderer refuses it."""
+
+    def test_an_enabled_link_folder_is_refused_at_render(self):
+        for name in ("link_x", "link_frontdesk_harbour", "link_"):
+            with self.subTest(name):
+                s = self.server()
+                s.app("frontdesk")
+                s.app("harbour")
+                self.assertRenderRefused(s, lambda s, n=name: s.app(n), needle=name)
+                rc, _, _ = s.render_links(os.path.join(s.dir, "direct"), "frontdesk", "harbour", name)
+                self.assertEqual(rc, 1, "the renderer called directly refuses it too")
+
+    def test_a_link_folder_is_refused_even_alongside_declared_links(self):
+        s = self.pair()
+        self.assertRenderRefused(s, lambda s: s.app("link_x"), needle="link_x")
+
+    def test_a_disabled_link_folder_is_ignored(self):
+        s = self.server()
+        s.app("frontdesk")
+        s.app("harbour")
+        s.app("link_x", include=False)
+        rc, _, err = s.render()
+        self.assertEqual(rc, 0, err)
+        s2 = self.pair()
+        s2.app("link_x", compose_marker="# scaffold-link-from: frontdesk 8081 lifecycle -- not enabled\n",
+               include=False)
+        rc, _, err = s2.render()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(rows(s2.gen("app-links.tsv")), ROWS)
+
+    def test_folders_that_only_look_alike_are_accepted(self):
+        for name in ("linkx", "links", "my_link_x", "link-x"):
+            with self.subTest(name):
+                s = self.server()
+                s.app("frontdesk")
+                s.app(name)
+                rc, _, err = s.render()
+                self.assertEqual(rc, 0, err)
+
+    @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+    def test_an_enabled_link_folder_is_refused_at_deploy(self):
+        """A stack whose bundle predates the folder (render refused, bundle
+        kept) is refused by the deploy check too."""
+        s = self.server()
+        s.app("frontdesk")
+        rc, _, err = s.render()
+        self.assertEqual(rc, 0, err)
+        s.app("link_x")
+        self.assertEqual(s.render()[0], 1)
         cfg = s.config()
         self.assertDeployRefused(s, cfg)
 

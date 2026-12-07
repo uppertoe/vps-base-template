@@ -249,7 +249,7 @@ app, and then with `"userns-remap": "default"` added to daemon.json as well.
 | main, shared uid 65532 | 30 of 38 | allowed | allowed | (not yet a probe) | — |
 | A uid for each app | 32 of 39 | allowed | denied | denied | — |
 | A uid for each app and enforced outbound access, after the review of 2026-12-07 | 36 of 40 | allowed | denied | denied | the four egress probes denied as well |
-| A uid for each app, with `userns-remap` | 32 of 39 | denied | denied | denied | `privilege.kernel-interfaces` allowed (below) |
+| A uid for each app, with `userns-remap` | 32 of 39 | denied | denied | denied | `privilege.kernel-interfaces` allowed (below; accepted since, and now counted as refused while the limits stay root's) |
 
 With a uid for each app, the probe (uid 61001 in the first run, 60579 after
 the review moved the range) could neither list nor read the witness's
@@ -294,9 +294,13 @@ changed or broke:
   `privilege.kernel-interfaces` reports `cgroup.procs` as writable. The app
   can make child cgroups and move its own processes among them, but the
   limits are set on the parent scope, which stays root's, and
-  `resources.memory` and `resources.pids` were still denied. The probe stays
-  strict and reports it; whether this is accepted is part of the owner's
-  decision.
+  `resources.memory` and `resources.pids` were still denied. The owner
+  accepted the delegation on 2026-12-07 as expected under a remap, so long
+  as the limits stay root's. The probe now counts a writable `cgroup.procs`
+  under a remap as refused when none of `memory.max`, `memory.swap.max`,
+  `pids.max` and `cpu.max` can be opened for writing, and as allowed when
+  one can; without a remap it is allowed, as before. The trial run above
+  predates that change.
 - **The probe needed one change**: under a remap, Docker bind-mounts the
   host's `/dev/null` and the other five default devices instead of creating
   them, and `storage.host-mounts` now accepts exactly those six.
@@ -319,12 +323,12 @@ such as gVisor would.
 | Migration | The init changes owners on the app's first start; one app at a time | A downtime window: stop the stack, copy every volume with owners raised by 100000, pull, start; best done as a rebuild |
 | Gate | Compose only (`Auto-apply: yes`) | A Docker daemon change, so person-gated |
 
-**Recommendation.** Move to a uid for each app now, one app at a time,
-starting with new apps and the gateway, then set `app_uids: true`. Plan
-`userns-remap` for each server's next rebuild drill, where the volumes are
-restored into a fresh data root anyway, after the drill box has run the
-suite and a day of normal use with it, and after the owner has decided
-whether the cgroup delegation is acceptable.
+**The owner's decision, 2026-12-07.** As recommended: a uid for each app
+now, one app at a time, starting with new apps and the gateway, then
+`app_uids: true`; `userns-remap` at each server's next rebuild drill, where
+the volumes are restored into a fresh data root anyway, after the drill box
+has run the suite and a day of normal use with it; and the cgroup
+delegation under a remap accepted, with the limits left root's.
 
 **F4, a uid shared by apps.** The fix is a uid for each app, written in the
 server repo's compose (for example from 10000 upward) and checked for clashes

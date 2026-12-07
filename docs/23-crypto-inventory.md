@@ -209,11 +209,11 @@ the entry names.
 | Purpose | Confidentiality of every request and response between a browser and Caddy, including sign-in. |
 | Algorithm | TLS 1.3 with X25519MLKEM768 when the client offers it, otherwise X25519 or P-256; TLS 1.2 (ECDHE) is still accepted. |
 | Key or output size | ML-KEM-768 with X25519 |
-| Library and version | Caddy 2.11.7 (Go crypto/tls), pinned by digest in docker/caddy.base.yml; no curves directive, so Go's defaults apply. |
+| Library and version | Caddy 2.11.9 (Go crypto/tls), pinned by digest in docker/caddy.base.yml; no curves directive, so Go's defaults apply. |
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | X25519MLKEM1024 or ML-KEM-1024 alone, once Go and browsers offer it. |
 | Blocker | Browsers and Go negotiate ML-KEM-768 only; a client without the hybrid (older browsers, Ubuntu 24.04's OpenSSL 3.0) falls back to classical X25519. |
-| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
+| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07, on Caddy 2.11.7; the Go probe negotiated X25519MLKEM768 with the 2.11.9 image on 2026-12-07. |
 | Where | `docker/caddy.base.yml`<br>`scripts/server/check-tls-pq.sh`<br>`scripts/tls-probe/main.go` |
 | Component | scaffold (`tls-web-kex`) |
 
@@ -225,11 +225,11 @@ the entry names.
 | Purpose | Encrypts and authenticates the data in each TLS 1.3 connection once the keys are agreed. |
 | Algorithm | AES-128-GCM was negotiated with a client that also offers AES-256-GCM and ChaCha20-Poly1305. |
 | Key or output size | 128-bit |
-| Library and version | Caddy 2.11.7 (Go crypto/tls) |
+| Library and version | Caddy 2.11.9 (Go crypto/tls) |
 | Lifetime and rotation | Per connection. |
 | Replacement | AES-256-GCM for TLS 1.3. |
 | Blocker | Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry). |
-| Verified | openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07. |
+| Verified | openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07, on Caddy 2.11.7. |
 | Where | `docker/caddy.base.yml` |
 | Component | scaffold (`tls-web-record`) |
 

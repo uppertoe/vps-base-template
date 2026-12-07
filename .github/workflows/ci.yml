@@ -54,36 +54,44 @@ jobs:
             python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
           fi
 
-      # Every operational shell script the roles install, plus repo tooling
-      # (sh/bash shebangs only — audit-notify is python, checked below).
-      - name: Shellcheck role scripts and repo tooling
+      # Every tracked shell script, found from the tree so that adding one
+      # never edits this file: each file ending .sh, and each file whose
+      # first line is an sh or bash shebang. Jinja templates (.j2) are not
+      # shell until they are rendered, so they are left out.
+      - name: Shellcheck every shell script
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' 'scripts/containment/*.sh' \
-            | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
+          files="$(git ls-files -z | while IFS= read -r -d '' f; do
+            case "$f" in (*.j2) continue ;; esac
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in (*.sh) printf '%s\n' "$f"; continue ;; esac
+            if head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b'; then printf '%s\n' "$f"; fi
+          done)"
+          [ -n "$files" ] || { echo "no shell scripts found" >&2; exit 1; }
           echo "$files"
+          echo "$(wc -l <<<"$files") files"
           # shellcheck disable=SC2086
           shellcheck $files
+
+      # Every tracked Python file, found the same way: each file ending .py,
+      # and each file whose first line is a python shebang.
+      - name: Python compile checks
+        run: |
+          set -euo pipefail
+          files="$(git ls-files -z | while IFS= read -r -d '' f; do
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            case "$f" in (*.py) printf '%s\n' "$f"; continue ;; esac
+            if head -n1 "$f" | grep -qE '^#!.*python'; then printf '%s\n' "$f"; fi
+          done)"
+          [ -n "$files" ] || { echo "no Python files found" >&2; exit 1; }
+          echo "$files"
+          echo "$(wc -l <<<"$files") files"
+          # shellcheck disable=SC2086
+          python3 -m py_compile $files
 
       # Which changed files run which slow job below (scripts/ci-scope.py).
       - name: CI scope tests
         run: python3 scripts/tests/test_ci_scope.py
-
-      - name: Python compile checks
-        run: |
-          python3 -m py_compile scripts/ci-scope.py
-          python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
-          python3 -m py_compile ansible/roles/notify/files/audit-notify
-          python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
-          python3 -m py_compile scripts/server/check-renovate-config.py
-          python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
-          python3 -m py_compile scripts/server/inventory-to-ini.py
-          python3 -m py_compile scripts/server/sops-server-key.py
-          python3 -m py_compile scripts/host/vps-conformance.py scripts/upgrading-notes.py
-          python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py scripts/cis/cis-results.py scripts/cis/test_cis_results.py
-          python3 -m py_compile ansible/roles/trim/files/vps-trim scripts/trim/role-packages.py scripts/trim/test_trim.py
-          python3 -m py_compile scripts/containment/containment.py scripts/containment/test_containment.py
-          python3 -m py_compile ansible/roles/log-export/files/vps-container-logs
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and

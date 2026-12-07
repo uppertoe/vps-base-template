@@ -200,9 +200,9 @@ class SecretValues(Repo):
 
     def test_names_and_public_keys_are_allowed(self):
         for text in (
-            "age1n4xpwg70sv9uyyqnw53xmxpyns44n03mmdy28q32p87t99qjdapsuwqmeh",
+            "age15qe9v04zjz2pujznsdxcjwl2ged7py76pqn598kpcwzzhaw2wqdqgql0sa",
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKexampleexampleexampleexampleexample01",
-            "AWS account 150064991851; secrets/apps/roster/.env.sops:WEROSTER_APP_STAFF_FEED_TOKEN_CONSULTANTS",
+            "AWS account 123456789012; secrets/apps/notes/.env.sops:NOTES_APP_FEED_TOKEN",
         ):
             self.vault_with("dns", notes=text)
             rep, _ = self.run_check()

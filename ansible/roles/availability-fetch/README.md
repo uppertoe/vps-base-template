@@ -96,7 +96,9 @@ storage:
 for the listed keys, with `Authorization: Bearer <token>` when a token is
 set. That path must answer at a public `https://` address on port 443 with
 a certificate for its name, uncompressed, `application/json`, each answer
-at most 1 MiB, and no redirect. The simplest arrangement is a reverse proxy
+at most 1 MiB, and no redirect. The job will not connect to a private address, so the
+URL must resolve to a public one: a Tailscale or carrier-grade NAT address
+(100.64.0.0/10), a home network address or the Pi's local name is refused. The simplest arrangement is a reverse proxy
 or tunnel in front of Gatus that:
 
 - forwards only `GET /api/v1/endpoints/<key>/statuses` for the listed keys

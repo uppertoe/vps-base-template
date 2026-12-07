@@ -444,6 +444,44 @@ class Greener(unittest.TestCase):
         rec, _, _ = run_with(both(results(n=100, end=later)), now=later, state_dir=state)
         self.assertEqual(rec["outcome"], "fail")
 
+    def test_dense_checks_keep_the_state_small(self):
+        # Gatus checking every 60 s while the interval is set to 300 s, five
+        # keys, 30 days: one entry a slot, so the state stays well under the
+        # unit's LimitFSIZE, and the outcome matches the same history at 300 s.
+        keys = ["g_a", "g_b", "g_c", "g_d", "g_e"]
+        dense = results(n=30 * 24 * 60, interval=60)
+        d = tempfile.mkdtemp()
+        state = os.path.join(d, "state")
+        os.mkdir(state)
+        out = os.path.join(d, "out")
+        os.mkdir(out)
+        kept = {}
+        for k in keys:
+            af.merge(kept, k, [(af.parse_time(r["timestamp"]), r["success"]) for r in dense], NOW, IV)
+        s = dict(settings(keys=keys))
+        af.save_state(state, s, kept)
+        size = os.path.getsize(os.path.join(state, "history.json"))
+        self.assertLess(size, 2 * 1024 * 1024 // 2, size)
+        per = {k: [(dt.datetime.fromtimestamp(e, dt.timezone.utc), ok) for e, ok in kept[k].items()] for k in keys}
+        rec = af.build_record(IV, per, NOW, "the server")
+        ref = build({k: results() for k in keys})
+        self.assertEqual(rec["outcome"], ref["outcome"])
+        self.assertEqual(rec["outcome"], "pass")
+
+    def test_pages_one_second_apart_stay_bounded(self):
+        rs = results(n=af.PAGE_SIZE * af.MAX_PAGES, interval=1)
+        rec, g, state = run_with(both(rs))
+        self.assertNotEqual(rec["outcome"], "pass")
+        self.assertLess(os.path.getsize(os.path.join(state, "history.json")), 10000)
+        self.assertLessEqual(len(g.requests), 2 * af.MAX_PAGES)
+
+    def test_a_failure_within_a_slot_wins(self):
+        kept = {}
+        t = NOW - dt.timedelta(seconds=10)
+        af.merge(kept, "g_a", [(t, True), (t + dt.timedelta(seconds=5), False), (t + dt.timedelta(seconds=7), True)],
+                 NOW, IV)
+        self.assertEqual(list(kept["g_a"].values()), [False])
+
     def test_a_changed_interval_starts_afresh(self):
         _, _, state = run_with(both(results(n=3000)))
         self.assertEqual(af.load_state(state, dict(settings(), interval=600)), {})

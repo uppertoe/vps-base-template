@@ -304,18 +304,24 @@ def load_state(state_dir, settings):
         out = {}
         for k in settings["keys"]:
             rows = s.get("keys", {}).get(k, [])
-            out[k] = {int(e): bool(o) for e, o in rows if isinstance(e, int) and o in (0, 1)}
+            out[k] = {}
+            for e, o in rows:
+                if isinstance(e, int) and o in (0, 1):
+                    slot = e // settings["interval"] * settings["interval"]
+                    out[k][slot] = out[k].get(slot, True) and bool(o)
         return out
     except (OSError, ValueError, RecursionError, TypeError, AttributeError):
         return {}
 
 
-def merge(kept, key, pairs, now):
-    """Fold fetched results into the kept ones; a failure at a time wins over
-    a success at the same time; anything outside the window is dropped."""
+def merge(kept, key, pairs, now, interval):
+    """Fold fetched results into the kept ones, one entry per interval slot
+    (keyed by the slot's start), a failure in a slot winning over a success;
+    anything outside the window is dropped. A checker that checks more often
+    than its interval therefore never grows the copy past one entry a slot."""
     k = kept.setdefault(key, {})
     for t, ok in pairs:
-        e = int(t.timestamp())
+        e = int(t.timestamp()) // interval * interval
         k[e] = k.get(e, True) and ok
     lo, hi = (now - WINDOW).timestamp(), (now + FUTURE_SLACK).timestamp()
     for e in [e for e in k if not lo <= e <= hi]:
@@ -511,7 +517,7 @@ def run(cred_path, out_dir=OUT_DIR, state_dir=STATE_DIR, now=None, connect=None,
     for key in settings["keys"]:
         known = kept.get(key)
         newest = dt.datetime.fromtimestamp(max(known), dt.timezone.utc) if known else None
-        merge(kept, key, fetch_key(settings, key, newest, now, connect), now)
+        merge(kept, key, fetch_key(settings, key, newest, now, connect), now, settings["interval"])
     save_state(state_dir, settings, kept)
     per_key = {k: [(dt.datetime.fromtimestamp(e, dt.timezone.utc), ok) for e, ok in kept.get(k, {}).items()]
                for k in settings["keys"]}

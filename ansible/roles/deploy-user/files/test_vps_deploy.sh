@@ -296,6 +296,8 @@ case "$1" in
     if [[ ! -f "$d/.release" ]]; then
       mkdir -p "$d"; git --git-dir=$STATE/repo.git archive "$c" | tar -x -C "$d"
       printf 'commit=%s\nscaffold=%s\nexported=now\n' "$c" "$(cat /tmp/next-scaffold 2>/dev/null || echo none)" >"$d/.release"
+      # The release's own egress verifier, when a scenario supplies one.
+      if [[ -f /tmp/egress-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"; fi
     fi
     echo "$d" ;;
   switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
@@ -465,5 +467,30 @@ for plan in auto current person held; do
 done
 rm -f /usr/local/sbin/vps-host-apply /tmp/host-plan /tmp/next-scaffold
 ok "a scaffold move alerts only when a person is needed, and is logged otherwise (deploy and weekly check)"
+
+# The outbound-access gate (docs/04): the release's own verifier reads the
+# resolved stack before the switch. A refusal leaves the running release in
+# place, sends one alert and exits non-zero; a pass deploys as usual.
+: >/tmp/notify.log
+before="$(live)"
+cat >/tmp/egress-verifier <<'PY'
+import sys
+assert sys.argv[1] == "--verify"
+sys.stdin.read()
+print("ERROR: egress: notes: the network \"backend\" is not internal, so the service can reach the internet", file=sys.stderr)
+sys.exit(1)
+PY
+echo egress-bad >>/srv/work/docker-compose.yml && commit "rt-egress-bad"
+if run >/tmp/out.log 2>&1; then fail "a deploy the egress gate refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the egress gate did not keep the running release: $(cat /tmp/out.log)"
+if grep -q "^vps-release switch .*$(tip)" /tmp/docker.log; then fail "the release was switched despite the egress gate"; fi
+grep -q '^notify: Deploy refused: outbound access$' /tmp/notify.log || fail "the egress refusal was not alerted: $(cat /tmp/notify.log)"
+grep -q 'the network "backend" is not internal' /tmp/notify.log || fail "the alert does not carry the verifier's reason: $(cat /tmp/notify.log)"
+printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
+echo egress-good >>/srv/work/docker-compose.yml && commit "rt-egress-good"
+run >/tmp/out.log 2>&1 || fail "a deploy the egress gate passes failed: $(cat /tmp/out.log)"
+[[ "$(live)" == "$(tip)" ]] || fail "a deploy the egress gate passes is not live"
+rm -f /tmp/egress-verifier
+ok "release tree: the egress gate refuses before the switch with one alert, and a pass deploys"
 
 echo "all vps-deploy checks passed"

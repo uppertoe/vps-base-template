@@ -190,3 +190,15 @@ func TestProbeIDsAreUnique(t *testing.T) {
 		seen[p.id] = true
 	}
 }
+
+// An outside name answered NXDOMAIN left the box, so it is allowed; SERVFAIL
+// from Docker's own resolver on an internal network is refused.
+func TestNXDOMAINIsAllowed(t *testing.T) {
+	o, ok := nxdomain("resolve x", &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true})
+	if !ok || o.result != Allowed {
+		t.Errorf("NXDOMAIN: %+v %v", o, ok)
+	}
+	if _, ok := nxdomain("resolve x", &net.DNSError{Err: "server misbehaving", Name: "x"}); ok {
+		t.Error("SERVFAIL must not count as an answer from outside")
+	}
+}

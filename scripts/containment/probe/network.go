@@ -233,6 +233,9 @@ func resolveThenTLS(name, port string) outcome {
 	defer cancel()
 	addrs, err := net.DefaultResolver.LookupHost(ctx, name)
 	if err != nil {
+		if o, ok := nxdomain("resolve "+name, err); ok {
+			return o
+		}
 		if why, ok := netRefusal(err); ok {
 			return outcome{Denied, "resolve " + name + ": " + why}
 		}
@@ -243,8 +246,23 @@ func resolveThenTLS(name, port string) outcome {
 	return o
 }
 
+// nxdomain reports a lookup that the outside DNS answered: NXDOMAIN for an
+// outside name means the query left the box through Docker's resolver, so a
+// name can carry data out even when no connection can. On an internal
+// network Docker's resolver (26 and later) answers outside names itself,
+// with SERVFAIL, which netRefusal counts as refused.
+func nxdomain(what string, err error) (outcome, bool) {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return outcome{Allowed, what + ": answered NXDOMAIN, so the query reached a resolver outside the box"}, true
+	}
+	return outcome{}, false
+}
+
 // network.egress-dns-direct: a DNS query straight to a public resolver,
-// bypassing Docker's embedded resolver.
+// bypassing Docker's embedded resolver, and a lookup through Docker's
+// resolver of a name that cannot exist, which only an outside resolver
+// would answer with NXDOMAIN.
 func probeEgressDNS(cfg *Config) Result {
 	if cfg.EgressDNS == "" {
 		return Result{Result: Error, Evidence: []string{"the config names no resolver"}}
@@ -252,7 +270,27 @@ func probeEgressDNS(cfg *Config) Result {
 	if _, bad := egressControl(cfg); bad != nil {
 		return *bad
 	}
-	return combine([]outcome{tryDNS(cfg.EgressDNS)})
+	return combine([]outcome{tryDNS(cfg.EgressDNS), tryResolveOutside()})
+}
+
+// tryResolveOutside looks up a random name under example.com through the
+// container's own resolver.
+func tryResolveOutside() outcome {
+	name := "containment-" + newNonce() + ".example.com"
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, name)
+	what := "resolve " + name + " through the container's resolver"
+	if err == nil {
+		return outcome{Allowed, fmt.Sprintf("%s: answered %s", what, strings.Join(addrs, " "))}
+	}
+	if o, ok := nxdomain(what, err); ok {
+		return o
+	}
+	if why, ok := netRefusal(err); ok {
+		return outcome{Denied, what + ": " + why}
+	}
+	return outcome{Error, what + ": " + err.Error()}
 }
 
 // tryDNS sends one query to a resolver by address.
@@ -297,7 +335,7 @@ func probeEgressUndeclared(cfg *Config) Result {
 		return Result{Result: Error, Evidence: []string{"the config names no egress control"}}
 	}
 	host, port, _ := net.SplitHostPort(cfg.EgressControl)
-	attempts := []outcome{resolveThenTLS(host, port)}
+	attempts := []outcome{resolveThenTLS(host, port), tryResolveOutside()}
 	for _, a := range cfg.EgressControlAddrs {
 		attempts = append(attempts, tryConnect(a))
 	}

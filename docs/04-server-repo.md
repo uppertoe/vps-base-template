@@ -487,24 +487,55 @@ The renderer does the rest, in `.generated/caddy/egress.yml`, which
   `<app>_private`, an internal network of the app's own, instead of the
   project's shared default.
 - Caddy joins a network of its own, `edge`, for the internet.
-- An app with grants joins `<app>_egress`, an internal network it shares
-  with the egress proxy alone, on a subnet from `10.231.0.0/16` (set
-  `egress_subnet_pool` in `.scaffold-server.yml` if that range is in use on
-  the server). The subnet is recorded in `.generated/caddy/egress-subnets.tsv`
-  and stays the same while the app exists.
-- Each granted host is written into the app's `/etc/hosts` as the proxy's
-  address on that network, so the app needs no proxy setting.
+- Each of the app's services is labelled `vps-scaffold.egress=enforced`,
+  which the compose audit checks against the running containers.
+- An app with grants is given an egress proxy of its own, `egress-<app>`,
+  and joins `<app>_egress`, an internal network it shares with that proxy
+  alone, on a /28 from `10.231.0.0/16` (set `egress_subnet_pool` in
+  `.scaffold-server.yml` if that range is in use on the server). The proxy
+  takes the second address of the /28, and Docker gives the app's
+  containers addresses from its upper half only, so no container can take
+  the proxy's. The subnet is recorded in
+  `.generated/caddy/egress-subnets.tsv` and stays the same while the app
+  exists.
+- Each granted host is written into the app's `/etc/hosts` as its proxy's
+  address, so the app needs no proxy setting.
 
-The egress proxy is nginx's stream module, from the Docker official image
+The renderer reads compose files line by line, and compose accepts forms it
+does not follow. Before every deploy, vps-deploy therefore checks the stack
+as compose resolves it (`docker compose config`), with the release's own
+`render-egress.py --verify`, and refuses the deploy, with one alert, when a
+service of an enforced app is on a network that is not internal, on the
+project's default network, on a network given a `name:`, or uses
+`network_mode` to borrow another container's or the host's network. It also
+refuses when Docker is older than 26, whose resolver still answers outside
+names on an internal network. The server's CI makes the same check.
+
+Each egress proxy is nginx's stream module, from the Docker official image
 (`scaffold/docker/egress-proxy.yml`), configured from
-`.generated/caddy/egress-proxy.conf`. HTTPS is passed through unopened and
+`.generated/caddy/egress/<app>.conf`. There is one for each app so that no
+proxy sits on two apps' networks: a granted name that resolved to a private
+address could otherwise lead one app to another. The proxies share
+`egress_out` for the internet, with traffic between containers switched off
+on its bridge, and neither they nor Caddy route packets
+(`net.ipv4.ip_forward=0`). Each holds about 2.5 MiB. HTTPS is passed through unopened and
 routed by the name the app asks for in its TLS handshake (SNI), so the proxy
 holds no keys and decrypts nothing. A name the app is not granted gets a
 closed connection. Mail to a granted relay is forwarded as it comes. The
 proxy's own outbound connections pass through the host firewall like any
 container's, so it cannot reach the metadata address or the host's other
-ports either. Each connection is logged with the app's name, the name it
-asked for and the address reached: `vps-app-logs egress`.
+ports either. Each listener takes at most 128 connections at once. Each
+connection is logged with the app's name, the name it asked for and the
+address reached: `vps-app-logs egress-<app>`.
+
+A grant opens a host, not an account on it. A mail relay forwards mail to
+any recipient the app's credentials allow, so the relay's own settings (a
+verified sender, sending limits) are what limit where mail goes. A host
+shared by many customers, such as a cloud provider's storage or API
+endpoint, reaches every customer's data that the app's credentials can
+reach, and a CDN that still allows domain fronting can carry a request to
+another site behind it. Grant such hosts only to an app that needs them,
+and keep its credentials narrow.
 
 The renderer refuses an enforced app that publishes a port on the host, or
 that joins an external network, and names the app. Until `egress_enforced`
@@ -518,7 +549,7 @@ with no outside hosts can be enforced now.
 **Moving an existing app.** Add the `scaffold-egress` marker with every host
 the app calls, and render. Add
 `scaffold-egress-enforce`, push, and watch the app's own log and
-`vps-app-logs egress` through a working day: a host the app was not granted
+`vps-app-logs egress-<app>` through a working day: a host the app was not granted
 shows as a failed connection in the app's log and never reaches the proxy's
 log. Add the host to the marker if the app needs it. Once every app is
 enforced or carries a recorded exception, set `egress_enforced: true`.

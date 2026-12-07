@@ -5,6 +5,7 @@ any regression — wired into CI's Python checks.
 
 Run: python3 ansible/files/compose-audit/test_check_compose_hardening.py
 """
+import copy
 import importlib.util
 import os
 import sys
@@ -121,12 +122,25 @@ NET_CASES = [
             "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
             "cases": netc("cases", ["cases_proxy", "cases_egress"]),
             "rota": netc("rota", ["rota_proxy", "rota_egress"]),
-            "egress": netc("egress", ["egress_out", "cases_egress", "rota_egress"], "nginx:1"),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress"], "nginx:1"),
+            "egress-rota": netc("egress-rota", ["egress_out", "rota_egress"], "nginx:1"),
         },
         {
             "cases": {"internal_network_isolated": True},
             "rota": {"internal_network_isolated": True},
-            "egress": {"internal_network_isolated": True},
+            "egress-cases": {"internal_network_isolated": True},
+        },
+    ),
+    (
+        "one app's egress proxy on another app's egress network -> internal isolation fails",
+        {
+            "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "rota": netc("rota", ["rota_proxy", "rota_egress"]),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress", "rota_egress"], "nginx:1"),
+        },
+        {
+            "rota": {"internal_network_isolated": False},
         },
     ),
     (
@@ -135,7 +149,7 @@ NET_CASES = [
             "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
             "cases": netc("cases", ["cases_proxy", "cases_egress"]),
             "rota": netc("rota", ["rota_proxy", "cases_egress"]),
-            "egress": netc("egress", ["egress_out", "cases_egress"], "nginx:1"),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress"], "nginx:1"),
         },
         {
             "cases": {"internal_network_isolated": False},
@@ -344,6 +358,30 @@ def main():
         print(f"[FAIL] static naming: {sorted(named)}")
     else:
         print("[OK] static naming: <project>-<service>-1, or the container_name")
+    # An enforced app's container must join internal networks alone.
+    enforced = {"Config": {"Labels": {"vps-scaffold.egress": "enforced"}}, "HostConfig": {"NetworkMode": "deploy_notes_proxy"},
+                "NetworkSettings": {"Networks": {"deploy_notes_proxy": {}, "deploy_backend": {}}}}
+    cases = [
+        ("all internal", {"deploy_notes_proxy": True, "deploy_backend": True}, None, True),
+        ("one network not internal", {"deploy_notes_proxy": True, "deploy_backend": False}, None, False),
+        ("a network not inspected", {"deploy_notes_proxy": True}, None, False),
+        ("network_mode service:caddy", {}, "service:caddy", False),
+        ("network_mode container:x", {}, "container:x", False),
+        ("network_mode host", {}, "host", False),
+        ("network_mode none", {}, "none", True),
+    ]
+    for label, internal, mode, want in cases:
+        c = copy.deepcopy(enforced)
+        if mode:
+            c["HostConfig"]["NetworkMode"] = mode
+            c["NetworkSettings"]["Networks"] = {}
+        got = cch.egress_internal(c, internal)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] egress_internal: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] egress_internal: {label}")
+
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),

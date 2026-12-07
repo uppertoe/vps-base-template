@@ -106,6 +106,7 @@ jobs:
           REQUIRED_CHECKS: |
             Lint (shellcheck, python, playbook syntax) | .github/workflows/ci.yml
             Deploy Wrapper | .github/workflows/ci.yml
+            Deploy Engine | .github/workflows/ci.yml
             Molecule Default | .github/workflows/ci.yml
             Molecule Backup | .github/workflows/ci.yml
             Molecule SSH Socket | .github/workflows/ci.yml

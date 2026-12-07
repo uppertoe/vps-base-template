@@ -182,6 +182,13 @@ deploy_engine_memory_reserve_mb: 128
 # Check each site through public DNS with the certificate verified after a
 # deploy. Switch off only for a server whose names do not resolve publicly.
 deploy_engine_verify_external: true
+# The engine's smoke test. gateway: /etc/vps-scaffold/deploy-smoke is this
+# role's hook, which asks the gateway for a smoke session that every guard
+# refuses and checks the sign-in page and one gated site through Caddy; a
+# server with no gateway, or one built before the smoke session, is skipped.
+# none: the path is left to the administrator (an own hook, or none). With
+# gateway, the play refuses to replace a hook it did not install.
+deploy_engine_smoke: gateway
 
 # The server repo's GitHub URL. Empty: read from the existing checkout's
 # origin, then from /etc/vps-scaffold/release.env.

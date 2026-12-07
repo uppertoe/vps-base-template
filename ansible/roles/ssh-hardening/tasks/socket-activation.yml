@@ -28,7 +28,9 @@
 # checks that ssh.service is active, and carries on. A fresh Hetzner build on
 # 2026-12-07 stopped here for a person, who did exactly that. A play run on
 # the box itself (-c local) cannot reboot under itself, and still stops with
-# the instruction.
+# the instruction. Both messages carry the marker SSH-SOCKET-REBOOT-NEEDED,
+# which scripts/drillbox/build.sh and scripts/cis/cis-scan.sh look for to
+# reboot and run the play again (scripts/tests/test-ssh-socket-marker.sh).
 #
 # A server whose ssh.socket is already masked skips this entirely, so the
 # nightly host apply on a running server changes nothing.
@@ -47,7 +49,7 @@
     systemctl enable ssh.service
     systemctl disable --now ssh.socket
     if ! systemctl is-active --quiet ssh.service; then
-      echo "ssh.service is not active after the switch. The sshd that the socket started still answers on port 22; ssh.service is enabled and the socket disabled, so a reboot brings sshd up from ssh.service." >&2
+      echo "SSH-SOCKET-REBOOT-NEEDED: ssh.service is not active after the switch. The sshd that the socket started still answers on port 22; reboot the server (ssh.service is enabled and the socket disabled), then run the play again." >&2
       exit 3
     fi
   register: ssh_socket_switch
@@ -61,10 +63,11 @@
 - name: Refuse to reboot under a play that does not reach the box over SSH
   ansible.builtin.fail:
     msg: >-
-      ssh.service is not active after the switch, and this play does not
-      reach the box over SSH, so it cannot reboot it and reconnect. The sshd the socket
-      started still answers on port 22. Reboot the server (ssh.service is
-      enabled and the socket disabled), then run the play again.
+      SSH-SOCKET-REBOOT-NEEDED: ssh.service is not active after the switch,
+      and this play does not reach the box over SSH, so it cannot reboot it
+      and reconnect. The sshd the socket started still answers on port 22;
+      reboot the server (ssh.service is enabled and the socket disabled), then
+      run the play again.
   when:
     - ssh_socket_switch.rc | default(0) == 3
     - ansible_connection | default('ssh') not in ['ssh', 'smart', 'paramiko']

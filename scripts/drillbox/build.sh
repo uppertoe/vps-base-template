@@ -147,7 +147,7 @@ BOX_AS="admin"
 stage admin-login box_wait_ssh 120
 first_run() {
   if play site-first-run; then return 0; fi
-  if grep -q 'reboot the server (ssh.service is enabled and the socket disabled)' "$OUT/site-first-run.log"; then
+  if grep -q 'SSH-SOCKET-REBOOT-NEEDED' "$OUT/site-first-run.log"; then
     log "site-first-run asked for a reboot after the SSH socket switch; rebooting and running it again"
     modules && box_reboot && play site-first-run
   else

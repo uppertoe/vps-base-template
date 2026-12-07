@@ -71,6 +71,39 @@ app only to its own. Apps can never reach each other's backends or forge the
 `Remote-*` auth headers. Don't add proxy networks to app compose files; private
 backend networks (app ↔ its own db) are yours to define as usual.
 
+### An app built from vps-app-template
+
+An app made from vps-app-template hands itself over as one file: its author
+runs `make handover`, which writes `handover.json`. The file holds the
+published image pinned by digest, the app's declaration (the same object its
+image carries in the label `org.vps-app-kit.declaration`), the server bundle
+from the app's `deploy/apps/<name>/` unchanged, the setting names, the
+address, who the author wants to hold each role, and the outside accounts the
+app uses. It holds no secret.
+
+From the server repo, check the file and write the app's folder:
+
+```bash
+python3 scaffold/scripts/server/register-app.py --check handover.json
+python3 scaffold/scripts/server/register-app.py handover.json
+```
+
+The script writes `apps/<name>/`: the compose file with the image pinned by
+digest, the `.caddy` snippet and `.env.example` as the app generated them,
+`backup.env.example` when the app has one, and `accounts.yaml`
+([25-handover.md](25-handover.md)) with the accounts the author declared and
+the owner, payer and vault item left for you to fill in. It refuses a
+handover that lists a hard-to-undo decision nobody has confirmed, a role
+mapping that does not match the app's declared roles, a credential's value
+in `.env.example`, a brace in a snippet comment, a published port, and an
+existing `apps/<name>/` unless `--force` is given. It never commits and never
+sets a secret. It then lists the steps that remain: the `include:` line, the
+route render, each setting with `set-app-secret.sh`, the backup settings,
+DNS, and the roles to give on the sign-in service's admin pages. Review the
+folder with `git diff` before committing it.
+
+### Writing an app's files by hand
+
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5
 runtime hardening block (see below):
 ```yaml

@@ -144,6 +144,17 @@ NET_CASES = [
         },
     ),
     (
+        "a service named like a proxy, with another image, is not exempt",
+        {
+            "caddy": netc("caddy", ["cases_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress"], "alpine:3"),
+        },
+        {
+            "cases": {"internal_network_isolated": False},
+        },
+    ),
+    (
         "a second app on another app's egress network -> internal isolation fails",
         {
             "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),

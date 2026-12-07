@@ -369,6 +369,12 @@ def is_egress_proxy(c, net):
     svc = compose_service(c) or ""
     if not svc.startswith("egress-"):
         return False
+    # The scaffold's proxies run the nginx official image (docker/egress-
+    # proxy.yml); a service an app names egress-<x> with another image is
+    # not exempt (review 2026-12-07, R2).
+    image = str((c.get("Config") or {}).get("Image") or "")
+    if not re.match(r"^(docker\.io/)?(library/)?nginx:", image):
+        return False
     own = svc[len("egress-"):] + "_egress"
     project = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project", "")
     # egress_out is shared by the proxies alone, with inter-container traffic

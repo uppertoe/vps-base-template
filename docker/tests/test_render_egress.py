@@ -251,6 +251,97 @@ class Verify(unittest.TestCase):
                 self.assertEqual(rc, 1, name)
                 self.assertIn("ERROR: egress:", err)
 
+    def plan(self, app="notes"):
+        d = os.path.join(self.r.dir, ".generated", "caddy", "egress")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{app}.conf"), "w") as f:
+            f.write("# conf\n")
+        with open(os.path.join(self.r.dir, ".generated", "caddy", "egress-subnets.tsv"), "w") as f:
+            f.write(f"{app}\t10.231.0.0/28\n")
+        return os.path.join(self.r.dir, ".generated", "caddy", "egress", f"{app}.conf")
+
+    def proxy(self, conf, **over):
+        image = open(os.path.join(HERE, "..", "egress-proxy.yml")).read().split("image: ", 1)[1].split("\n", 1)[0].strip()
+        p = {"image": image, "user": "101:101", "networks": {"egress_out": {}, "notes_egress": {}},
+             "volumes": [{"type": "bind", "source": conf, "target": "/etc/nginx/nginx.conf", "read_only": True}]}
+        p.update(over)
+        return p
+
+    def with_proxy(self, cfg):
+        cfg["networks"].update(egress_out={"name": "deploy_egress_out"},
+                               notes_egress={"name": "deploy_notes_egress", "internal": True})
+        return cfg
+
+    def test_the_planned_proxy_passes(self):
+        conf = self.plan()
+        cfg = self.with_proxy(self.good())
+        cfg["services"]["egress-notes"] = self.proxy(conf)
+        rc, err = self.verify(cfg)
+        self.assertEqual(rc, 0, err)
+
+    def test_proxy_refusals(self):
+        """Review 2026-12-07, R2: egress-<app> is trusted only as the render
+        planned it."""
+        conf = self.plan()
+        for name, svc in {
+            "not planned": ("egress-other", self.proxy(conf)),
+            "another image": ("egress-notes", self.proxy(conf, image="alpine:3")),
+            "another configuration": ("egress-notes", self.proxy(conf, volumes=[
+                {"type": "bind", "source": "/tmp/mine.conf", "target": "/etc/nginx/nginx.conf"}])),
+            "root": ("egress-notes", self.proxy(conf, user="0:0")),
+            "a capability": ("egress-notes", self.proxy(conf, cap_add=["NET_RAW"])),
+        }.items():
+            with self.subTest(name):
+                cfg = self.with_proxy(self.good())
+                cfg["services"][svc[0]] = svc[1]
+                rc, err = self.verify(cfg)
+                self.assertEqual(rc, 1, name)
+
+    def test_a_proxy_defined_by_an_app_is_refused(self):
+        with open(os.path.join(self.r.dir, "apps", "notes", "docker-compose.yml"), "a") as f:
+            pass
+        self.r.app("notes", compose=COMPOSE.format(app="notes") .replace("networks:\n  backend: {}\n",
+                   "  egress-notes:\n    image: x\nnetworks:\n  backend: {}\n"))
+        rc, err = self.verify(self.good())
+        self.assertEqual(rc, 1)
+        self.assertIn("a name the scaffold keeps", err)
+        rc, _, err = self.r.run("notes", "ntfy")
+        self.assertEqual(rc, 1)
+        self.assertIn("a name the scaffold keeps", err)
+
+    def test_foreign_networks_are_refused(self):
+        """Review 2026-12-07, R1: an app may not join another app's networks,
+        internal and correctly named though they are."""
+        for name, change in {
+            "another app's proxy network": lambda c: c["services"]["notes-worker"]["networks"].update(ntfy_proxy={}),
+            "another app's egress network": lambda c: c["services"]["notes-worker"]["networks"].update(ntfy_egress={}),
+            "another app's members network": lambda c: c["services"]["notes"]["networks"].update(ntfy_members={}),
+            "egress_out": lambda c: c["services"]["notes-worker"]["networks"].update(egress_out={}),
+            "edge": lambda c: c["services"]["notes"]["networks"].update(edge={}),
+            "an open app on an enforced app's network": lambda c: c["services"]["ntfy"]["networks"].update(notes_proxy={}),
+            "an unknown service on an app's network": lambda c: c["services"].update(stray={"networks": {"notes_private": {}}}),
+        }.items():
+            with self.subTest(name):
+                cfg = self.good()
+                cfg["networks"].update(ntfy_egress={"name": "deploy_ntfy_egress", "internal": True},
+                                       ntfy_members={"name": "deploy_ntfy_members", "internal": True},
+                                       egress_out={"name": "deploy_egress_out"})
+                cfg["networks"]["ntfy_proxy"]["internal"] = True
+                change(cfg)
+                rc, err = self.verify(cfg)
+                self.assertEqual(rc, 1, name)
+
+    def test_a_gateway_may_join_members_networks(self):
+        self.r.app("auth")
+        with open(os.path.join(self.r.dir, "docker-compose.yml"), "a") as f:
+            f.write("  - apps/auth/docker-compose.yml\n")
+        cfg = self.good()
+        cfg["services"]["auth"] = {"networks": {"auth_proxy": {}, "notes_members": {}}}
+        cfg["networks"].update(auth_proxy={"name": "deploy_auth_proxy", "internal": True},
+                               notes_members={"name": "deploy_notes_members", "internal": True})
+        rc, err = self.verify(cfg)
+        self.assertEqual(rc, 0, err)
+
     def test_old_docker_is_refused(self):
         rc, err = self.verify(self.good(), "25.0.3")
         self.assertEqual(rc, 1)

@@ -308,6 +308,10 @@ def render(root, out_dir, apps):
     for app in apps:
         mk, errs = read_markers(root, app)
         errors += errs
+        for svc in compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))[0]:
+            if RESERVED.match(svc):
+                errors.append(f"apps/{app}/docker-compose.yml defines \"{svc}\", a name the scaffold keeps for its own "
+                              "services (Caddy, the egress proxies and the volume-owner inits)")
         if errs:
             continue
         if mk["enforce"] or (server_wide and not mk["open"]):
@@ -461,6 +465,41 @@ def enabled_apps(root):
     return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
 
 
+RESERVED = re.compile(r"^(caddy|caddy-init|egress|egress-.*|.*-uid-init)$")
+OWN_SUFFIXES = ("_proxy", "_egress", "_members", "_private")
+GATEWAY = re.compile(r"^auth(-[a-z0-9][a-z0-9-]*)?$")
+
+
+def template_image():
+    """The image of scaffold/docker/egress-proxy.yml, beside this script."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "egress-proxy.yml")
+    for line in open(path, encoding="utf-8"):
+        m = re.match(r"^\s+image:\s*(\S+)\s*$", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def planned_proxies(root):
+    """The apps the committed render gave an egress proxy: a row in
+    egress-subnets.tsv and a configuration in egress/."""
+    rows = previous_subnets(root)
+    conf = os.path.join(root, ".generated", "caddy", "egress")
+    return {a for a in rows if os.path.isfile(os.path.join(conf, f"{a}.conf"))}
+
+
+def network_owner(key, apps):
+    """The app a network key belongs to (<app>_proxy, _egress, _members or
+    _private), the longest app name winning, or None."""
+    best = None
+    for suffix in OWN_SUFFIXES:
+        if key.endswith(suffix):
+            a = key[: -len(suffix)]
+            if a in apps and (best is None or len(a) > len(best)):
+                best = a
+    return best
+
+
 def verify(root, cfg, docker_version=None):
     """Check the resolved stack (docker compose config --format json) against
     the egress markers. The renderer reads compose files line by line, and
@@ -468,26 +507,32 @@ def verify(root, cfg, docker_version=None):
     network's name:), so this is the check that counts: it runs before every
     deploy and in the server's CI.
 
-    Every service is held to the rule unless it belongs, by the renderer's
-    reading, to an app that is not enforced, or is Caddy, an init container
-    with no network, or an app's own egress proxy. A service the renderer did
-    not see is therefore held to the rule too. Returns a list of refusals."""
+    Every service, open or enforced, is refused on a network that belongs to
+    another app (<app>_proxy, _egress, _members, _private) or on egress_out
+    or edge, except Caddy, a gateway on members networks, and an app's own
+    generated egress proxy, which must be the one the committed render
+    planned, from the template's image with its generated configuration.
+    Every service of an enforced app, and every service the renderer did not
+    see, is also held to internal networks alone. Returns a list of
+    refusals."""
     setting = server_setting(root, "egress_enforced")
     if setting not in (None, "true", "false"):
         return [f".scaffold-server.yml: egress_enforced must be exactly true or false, not \"{setting}\""]
     server_wide = setting == "true"
-    enforced, open_services, refusals = [], set(), []
-    for app in enabled_apps(root):
-        if not os.path.isdir(os.path.join(root, "apps", app)):
-            continue
+    apps = [a for a in enabled_apps(root) if os.path.isdir(os.path.join(root, "apps", a))]
+    enforced, owner, refusals = [], {}, []
+    for app in apps:
         mk, errs = read_markers(root, app)
         if errs:
             refusals += errs
             continue
         if mk["enforce"] or (server_wide and not mk["open"]):
             enforced.append(app)
-        else:
-            open_services |= set(compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))[0])
+        for svc in compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))[0]:
+            owner[svc] = app
+            if RESERVED.match(svc):
+                refusals.append(f"apps/{app}/docker-compose.yml defines \"{svc}\", a name the scaffold keeps for its own "
+                                "services (Caddy, the egress proxies and the volume-owner inits)")
     if not enforced:
         return refusals
     if docker_version is not None:
@@ -500,19 +545,38 @@ def verify(root, cfg, docker_version=None):
                             "an internal network; outbound access cannot be enforced on it")
     project = cfg.get("name", "")
     networks = cfg.get("networks") or {}
+    planned = planned_proxies(root)
+    image = template_image()
     for name, svc in sorted((cfg.get("services") or {}).items()):
         mode = svc.get("network_mode")
         if name == "caddy" or (mode == "none" and name.endswith("-init")):
             continue
-        if name in open_services and not (name.startswith(PROXY + "-") and name[len(PROXY) + 1:] in enforced):
-            continue
         nets = svc.get("networks") or {}
         if isinstance(nets, list):
             nets = {n: {} for n in nets}
-        if name.startswith(PROXY + "-") and name[len(PROXY) + 1:] in enforced:
-            own = {"egress_out", f"{name[len(PROXY) + 1:]}_egress"}
-            if mode or set(nets) - own:
+        if name.startswith(PROXY + "-"):
+            app = name[len(PROXY) + 1:]
+            conf = os.path.join(".generated", "caddy", "egress", f"{app}.conf")
+            mounts = [v for v in svc.get("volumes") or [] if isinstance(v, dict)]
+            ok_mount = len(mounts) == 1 and mounts[0].get("target") == "/etc/nginx/nginx.conf" and \
+                str(mounts[0].get("source", "")).endswith(os.sep + conf)
+            if app not in planned:
+                refusals.append(f"{name}: no egress proxy was rendered for {app}; only the renderer defines egress-<app>")
+            elif svc.get("image") != image or not ok_mount or svc.get("cap_add") or str(svc.get("user")) != "101:101":
+                refusals.append(f"{name}: an egress proxy must be the template's ({image}, user 101:101, no capabilities) "
+                                f"with {conf} as its only mount")
+            elif mode or set(nets) != {"egress_out", f"{app}_egress"}:
                 refusals.append(f"{name}: an app's egress proxy joins only egress_out and its own app's egress network")
+            continue
+        app = owner.get(name)
+        for key in sorted(nets):
+            other = network_owner(key, apps)
+            if key in ("egress_out", "edge"):
+                refusals.append(f"{name}: joins {key}, which only the egress proxies and Caddy may join")
+            elif other is not None and other != app and not (key.endswith("_members") and app and GATEWAY.match(app)):
+                refusals.append(f"{name}: joins {key}, which belongs to apps/{other}"
+                                + (f", not apps/{app}" if app else "; the renderer could not tell which app this service is"))
+        if app is not None and app not in enforced:
             continue
         if mode and mode != "none":
             refusals.append(f"{name}: network_mode \"{mode}\" would give an enforced app another container's or the "
@@ -529,7 +593,7 @@ def verify(root, cfg, docker_version=None):
             elif net.get("name") not in (None, f"{project}_{key}"):
                 refusals.append(f"{name}: the network \"{key}\" is named \"{net.get('name')}\", so it may be another "
                                 "project's or another app's; an enforced app's networks take no name:")
-            elif not net.get("internal"):
+            elif not net.get("internal") and key not in ("egress_out", "edge"):
                 refusals.append(f"{name}: the network \"{key}\" is not internal, so the service can reach the internet")
     return refusals
 

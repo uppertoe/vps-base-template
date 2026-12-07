@@ -89,7 +89,7 @@ components:
       - docs/07-auth.md
       - scripts/server/ci-forward-auth-test.sh
     evidence_external:
-      - "uppertoe/vps-scaffold-auth [security/asvs/register.yaml](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/security/asvs/register.yaml) and [docs/security-assumptions.md](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/docs/security-assumptions.md) at d37e672"
+      - "uppertoe/vps-scaffold-auth at 1471b0d: [the assurance case](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/assurance-case.md), [the app identity contract, version 1](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/app-identity-contract.md), [the security defaults](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/defaults.md), [the ASVS register](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/asvs/register.yaml) and [the security assumptions](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/docs/security-assumptions.md)"
     ci:
       - "{asvs_ci}"
       - The forward-auth test, which checks that client-supplied identity headers are stripped

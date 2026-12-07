@@ -141,10 +141,10 @@ are deliberately absent or different.
   Let's Encrypt and port 443, so certificate issuance, HTTP to HTTPS
   redirects and HSTS preloading are not as on a server.
 - The gateway and its catalogue are the containment suite's pins, which can
-  trail the gateway's main branch. At the time of writing the pins are at
-  vps-scaffold-auth 6a8b6e4, which predates the fix for containment finding
-  F7, so a public route still passes a client's `X-Auth-*` headers to the
-  app. No app reads them; the pins move when the containment suite's do.
+  trail the gateway's main branch. At the time of writing both are at
+  vps-scaffold-auth 1471b0d, which strips a client's `X-Auth-*` headers on
+  public routes (containment finding F7) and a client's `Remote-Tenant`
+  everywhere. The pins move when the containment suite's do.
 - The apps' images are built on the reviewer's computer from pinned
   commits, so they are not the images a registry holds for a real app.
   Their base images are pinned by digest in the template's Dockerfile.
@@ -170,9 +170,17 @@ is equally welcome here, and will be passed to that repository.
   evidence for each part of the platform and who produced it.
 - The containment suite, `scripts/containment/README.md`, tests what a
   compromised app can and cannot do on a hardened server.
-- The gateway keeps its own OWASP ASVS 5.0.0 register and its security
-  assumptions in `uppertoe/vps-scaffold-auth`, at
-  [security/asvs/register.yaml](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/security/asvs/register.yaml)
-  and
-  [docs/security-assumptions.md](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/docs/security-assumptions.md),
-  linked here at commit d37e672.
+- The gateway argues its own case in `uppertoe/vps-scaffold-auth`, at the
+  commit the lab runs, 1471b0d:
+  - [security/assurance-case.md](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/assurance-case.md), which
+    argues claim by claim why the gateway can be relied on, and says where
+    it cannot;
+  - [security/app-identity-contract.md](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/app-identity-contract.md),
+    version 1 of the interface an app behind the gateway relies on, which
+    the lab's apps hold the gateway to with signed identity in enforce;
+  - [security/defaults.md](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/defaults.md), the default of every
+    security setting the gateway reads, and whether it is the conservative
+    choice;
+  - [security/asvs/register.yaml](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/security/asvs/register.yaml), its
+    OWASP ASVS 5.0.0 register, and
+    [docs/security-assumptions.md](https://github.com/uppertoe/vps-scaffold-auth/blob/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/docs/security-assumptions.md).

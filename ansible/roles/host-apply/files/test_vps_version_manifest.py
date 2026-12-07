@@ -146,6 +146,43 @@ class VersionManifest(unittest.TestCase):
         with open(b.out) as f:
             self.assertNotIn("tok", f.read())
 
+    def test_every_shape_of_source_is_safe(self):
+        withheld = "(withheld: the label could not be shown safely)"
+        cases = {
+            "badport": ("https://u:x@host:notaport/r", "https://host:notaport/r"),
+            "noscheme": ("u:tok@host/r", withheld),
+            "noschemenoslash": ("tok@host", withheld),
+            "ipv6": ("https://u:tok@[2001:db8::1]:8443/r", "https://[2001:db8::1]:8443/r"),
+            "ipv6clean": ("https://[2001:db8::1]/r", "https://[2001:db8::1]/r"),
+            "twoats": ("https://a@b:c@host/r", "https://host/r"),
+            "atinpath": ("https://host/r@v1", "https://host/r@v1"),
+            "atinpathnoscheme": ("host/r@v1", "host/r@v1"),
+            "query": ("https://u:tok@host?x=1", "https://host?x=1"),
+            "git": ("git+ssh://git:tok@host/r.git", "git+ssh://host/r.git"),
+            "control": ("https://host/r\nu:tok@x", withheld),
+            "backslash": ("https://host\\u:tok@x/r", withheld),
+        }
+        b = self.b
+        b.containers([container(str(i), name, "x:1", {"org.opencontainers.image.source": src})
+                      for i, (name, (src, _)) in enumerate(sorted(cases.items()))])
+        p = b.run()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = {r["service"]: r["source"] for r in b.read()["services"]}
+        self.assertEqual(got, {name: want for name, (_, want) in cases.items()})
+        with open(b.out) as f:
+            self.assertNotIn("tok", f.read())
+
+    def test_one_bad_label_does_not_stop_the_manifest(self):
+        # A label value that is not a string at all (a broken image config).
+        b = self.b
+        b.containers([container("1", "odd", "x:1", {"org.opencontainers.image.source": ["u:tok@host"]}),
+                      container("2", "fine", "x:1", {"org.opencontainers.image.source": "https://host/r"})])
+        p = b.run()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = {r["service"]: r["source"] for r in b.read()["services"]}
+        self.assertEqual(got["odd"], "(withheld: the label could not be shown safely)")
+        self.assertEqual(got["fine"], "https://host/r")
+
     def test_a_rollback_hold_is_reported(self):
         b = self.b
         b.put("vps-deploy/hold", C + "\n")

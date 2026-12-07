@@ -282,10 +282,13 @@ holds the scaffold commit the live release pins, the scaffold the host layer
 last applied and when, and the one word `vps-host-apply --plan` prints. It
 lists every container of the stack with the image reference it started
 from, the pinned digest, the image ID, the registry digests and the image's
-source, revision and version labels, with any user name or password
-removed from the source address, and it repeats the sign-in gateways'
+source, revision and version labels, and it repeats the sign-in gateways'
 rows under `gateways`. A value that cannot be read is `null`. The manifest
-reports what the server runs, not what its repository pins.
+reports what the server runs, not what its repository pins. Any user name,
+password or token is cut from an image's source address, and an address
+whose shape is unclear is replaced by a fixed placeholder. Only root and
+Monitor's collector can read the file, because `/var/lib/vps-deploy` is
+root's alone.
 
 Read it with `sudo cat /var/lib/vps-deploy/version-manifest.json`, or print
 a fresh one without writing it with `sudo vps-version-manifest --print`.

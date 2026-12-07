@@ -156,7 +156,7 @@ file_cron_allow_exists	implemented	baseline-hardening		2.4.1.9
 file_cron_deny_not_exist	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.1.9
 file_group_ownership_var_log_audit	implemented	baseline-hardening		6.2.4.4
 file_groupowner_at_allow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.2.1
-file_groupowner_at_deny	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.2.1
+file_groupowner_at_deny	implemented	baseline-hardening		2.4.2.1
 file_groupowner_backup_etc_group	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.4
 file_groupowner_backup_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.8
 file_groupowner_backup_etc_passwd	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.2
@@ -200,7 +200,7 @@ file_groupownerships_var_log_gdm3	default		Ubuntu 24.04 meets it as installed, a
 file_groupownerships_var_log_landscape	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.1.3.1
 file_groupownerships_var_log_sssd	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.1.3.1
 file_owner_at_allow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.2.1
-file_owner_at_deny	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.2.1
+file_owner_at_deny	implemented	baseline-hardening		2.4.2.1
 file_owner_backup_etc_group	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.4
 file_owner_backup_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.8
 file_owner_backup_etc_passwd	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.2
@@ -248,7 +248,7 @@ file_ownerships_var_log_sssd	default		Ubuntu 24.04 meets it as installed, and no
 file_permission_user_bash_history	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.2.10
 file_permission_user_init_files	implemented	baseline-hardening		7.2.10
 file_permissions_at_allow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.2.1
-file_permissions_at_deny	default		Ubuntu 24.04 meets it as installed, and no task changes it.	2.4.2.1
+file_permissions_at_deny	implemented	baseline-hardening		2.4.2.1
 file_permissions_audit_binaries	default		Ubuntu 24.04 meets it as installed, and no task changes it.	6.2.4.8
 file_permissions_backup_etc_group	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.4
 file_permissions_backup_etc_gshadow	default		Ubuntu 24.04 meets it as installed, and no task changes it.	7.1.8

@@ -428,6 +428,27 @@
     group: root
     mode: "0640"
 
+# The at package ships /etc/at.deny as root:daemon. Ubuntu's minimal cloud
+# image leaves at out, but some providers' images (Hetzner Cloud's, for one)
+# install it, and the CIS check wants the file owned by root's group. With
+# at.allow naming only root, the group grants nothing anyone needs.
+- name: Check for at.deny
+  ansible.builtin.stat:
+    path: /etc/at.deny
+  register: baseline_at_deny
+
+- name: Restrict at.deny to root when the at package is installed
+  tags:
+    - cis:file_groupowner_at_deny
+    - cis:file_owner_at_deny
+    - cis:file_permissions_at_deny
+  ansible.builtin.file:
+    path: /etc/at.deny
+    owner: root
+    group: root
+    mode: "0640"
+  when: baseline_at_deny.stat.exists
+
 - name: Ensure cron.allow exists
   tags:
     - cis:file_cron_allow_exists

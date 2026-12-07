@@ -393,8 +393,8 @@ cat > /usr/local/sbin/vps-host-txn <<'STUB'
 #!/bin/bash
 echo "$*" >> /tmp/test-host-apply-txn.log
 full() {
-  for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot docker; do echo "PASS $c: stub"; done
-  echo "SKIP external: unverified, stub"; echo "END 14"
+  for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin packages txn-boot docker; do echo "PASS $c: stub"; done
+  echo "SKIP external: unverified, stub"; echo "END 15"
 }
 case "$1" in
   begin)
@@ -412,9 +412,10 @@ case "$1" in
   rollback)
     rm -f /tmp/stub-txn-open
     cp /tmp/stub-txn-applied /var/lib/vps-site-applied   # the records come back, as in the real restore
-    if [[ "$*" == *"widens access"* ]]; then
+    if [[ "$*" == *"widens access"* || "$*" == *"changed packages"* ]]; then
       dep="$(sed -n 's/^scaffold=//p' /opt/deploy/.release)"; mkdir -p /var/lib/vps-host-apply
-      echo "$dep the change widens access, which needs a person (stub)" > /var/lib/vps-host-apply/needs-person
+      why="$*"; why="${why#*--reason }"; why="${why% --after*}"
+      echo "$dep $why" > /var/lib/vps-host-apply/needs-person
     fi ;;
 esac
 exit 0
@@ -422,8 +423,8 @@ STUB
 chmod 0755 /usr/local/sbin/vps-host-txn
 echo "HOST_APPLY_TRANSACTION=true" >> /etc/vps-scaffold/host-apply.env
 fullset() {
-  for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot docker; do echo "PASS $c: stub"; done
-  echo "SKIP external: unverified, stub"; echo "END 14"
+  for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin packages txn-boot docker; do echo "PASS $c: stub"; done
+  echo "SKIP external: unverified, stub"; echo "END 15"
 }
 treset() {
   reset; : > "$TXNLOG"; rm -f /etc/vps/stub-txn-pre /etc/vps/stub-txn-post /etc/vps/stub-txn-begin-lies /tmp/stub-txn-open
@@ -489,6 +490,17 @@ run --notes-done
 grep -q '^begin .*--allow-widening /var/lib/vps-host-apply/needs-person.lines' "$TXNLOG" && ok || bad "--notes-done did not approve exactly the recorded widening"
 grep -q '^begin .*--strict' "$TXNLOG" && ok || bad "an approved run did not keep the origin check (--strict)"
 [[ ! -e /var/lib/vps-host-apply/needs-person ]] && ok || bad "the approved widening's record was kept"
+
+# 17b. A release whose play changes packages always ends needing a person:
+#      the configuration is rolled back, the packages are left, and the plan
+#      stays "person" until --notes-done.
+treset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+fullset | sed 's/^PASS packages: stub/FAIL packages: the play changed packages, which needs a person: zstd 1.5.5 (installed) -> 1.5.6 (installed)/' > /etc/vps/stub-txn-post
+run
+grep -q '^rollback --reason the play changed packages, which needs a person (zstd' "$TXNLOG" && ok || bad "a package change was not rolled back as one: $(grep rollback "$TXNLOG")"
+grep -q '^commit' "$TXNLOG" && bad "a package change was committed" || ok
+[[ "$($HA --plan)" == person ]] && [[ "$($HA --status)" == *"changed packages"* ]] && ok || bad "after a package change the plan is not person: $($HA --status)"
+[[ "$(cat /var/lib/vps-site-applied)" == "$c4" ]] && ok || bad "a package change was recorded as applied"
 
 # 18. A firewall change needs an external witness; with one configured it
 #     applies, and an unverified witness rolls it back.

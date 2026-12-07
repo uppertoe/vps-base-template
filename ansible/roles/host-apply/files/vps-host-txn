@@ -89,7 +89,7 @@ else
 fi
 
 # The access checks: each must print PASS, before the change and after it.
-ACCESS_CHECKS="sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot"
+ACCESS_CHECKS="sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin packages txn-boot"
 
 # What a transaction snapshots, by group. Directories are restored whole: a
 # file the play added is removed again, and a path that did not exist before
@@ -529,111 +529,75 @@ check_origin() {
 # origin_restored names the files put back; origin_left names any that still
 # differ afterwards.
 # --- Packages ---------------------------------------------------------------------
-# dpkg owns some of the files the transaction saves (conffiles under /etc,
-# unit files under /usr/lib/systemd/system). If the play installs or upgrades
-# a package, putting back or removing those files one by one leaves dpkg
-# believing they are still as the package left them, and a later install
-# does not restore them. So a rollback never deletes or overwrites a file of
-# a package whose state or version changed during the transaction: a package
-# the play newly installed is purged (at runtime) as a whole, and the files
-# of any other changed package are left as the play left them, and named.
+# A transaction never undoes a package change. begin records every package's
+# version and installed state; if the play changed either (not the selection
+# flag, so a hold alone is no change), the packages check fails, the play's
+# configuration changes are rolled back as for any other refusal, and the
+# packages stay as the play left them for a person to handle, as with any
+# "Auto-apply: no" change.
 package_list() {
   if command -v dpkg-query >/dev/null 2>&1; then
     dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' 2>/dev/null | LC_ALL=C sort
   fi
 }
 
-# package_changes: compare packages-before.txt with now; writes
-# packages-changed.txt ("new|changed|removed PKG BEFORE -> NOW" lines) and
-# sets pkg_new, pkg_changed and pkg_removed (space-separated names).
-pkg_new=""; pkg_changed=""; pkg_removed=""
+# package_changes [DIR]: compare DIR/packages-before.txt with now. Writes
+# DIR/packages-changed.txt and sets pkg_changes (one "PKG BEFORE -> NOW"
+# per package, separated by "; ").
+pkg_changes=""
 package_changes() {
-  pkg_new=""; pkg_changed=""; pkg_removed=""
-  [[ -f "$txn_dir/packages-before.txt" ]] || return 0
-  package_list > "$txn_dir/packages-now.txt"
-  python3 -I - "$txn_dir/packages-before.txt" "$txn_dir/packages-now.txt" > "$txn_dir/packages-changed.txt" <<'PY' || return 0
+  local d="${1:-$txn_dir}"
+  pkg_changes=""
+  [[ -f "$d/packages-before.txt" ]] || return 0
+  package_list > "$d/packages-now.txt"
+  python3 -I - "$d/packages-before.txt" "$d/packages-now.txt" > "$d/packages-changed.txt" <<'PY' || return 0
 import sys
 def load(p):
     m = {}
     for l in open(p, encoding="utf-8", errors="replace"):
         f = l.rstrip("\n").split("\t")
         if len(f) == 3 and f[0]:
-            m[f[0]] = (f[1], f[2].strip())
+            st = (f[2] + "   ")[1]          # the installed state; [0] is the selection
+            if st in ("n", " "):
+                continue                    # not installed: the same as absent
+            m[f[0]] = (f[1], st)
     return m
 b, a = load(sys.argv[1]), load(sys.argv[2])
+fmt = lambda v: f"{v[0]} ({'installed' if v[1] == 'i' else 'state ' + v[1]})" if v else "absent"
 for pkg in sorted(set(a) | set(b)):
-    was, now = b.get(pkg), a.get(pkg)
-    if was == now:
-        continue
-    was_in = was is not None and was[1][1:2] not in ("n", "c")
-    now_in = now is not None and now[1][1:2] not in ("n", "c")
-    if now_in and not was_in:
-        kind = "new"
-    elif was_in and not now_in:
-        kind = "removed"
-    else:
-        kind = "changed"
-    fmt = lambda st: f"{st[0]}({st[1]})" if st else "absent"
-    print(f"{kind}\t{pkg}\t{fmt(was)} -> {fmt(now)}")
+    if a.get(pkg) != b.get(pkg):
+        print(f"{pkg} {fmt(b.get(pkg))} -> {fmt(a.get(pkg))}")
 PY
-  pkg_new="$(awk -F'\t' '$1 == "new" { print $2 }' "$txn_dir/packages-changed.txt" | paste -sd' ' -)"
-  pkg_changed="$(awk -F'\t' '$1 == "changed" { print $2 }' "$txn_dir/packages-changed.txt" | paste -sd' ' -)"
-  pkg_removed="$(awk -F'\t' '$1 == "removed" { print $2 }' "$txn_dir/packages-changed.txt" | paste -sd' ' -)"
+  pkg_changes="$(sed '/^$/d' "$d/packages-changed.txt" | paste -sd';' - | sed 's/;/; /g')"
 }
 
-# purge_new_packages: at runtime, purge the packages the play newly installed,
-# so that dpkg and the files agree. Sets pkg_purged and pkg_unpurged.
-pkg_purged=""; pkg_unpurged=""
-purge_new_packages() {
-  local pkg
-  pkg_purged=""; pkg_unpurged=""
-  [[ -n "$pkg_new" ]] || return 0
-  # shellcheck disable=SC2086
-  if DEBIAN_FRONTEND=noninteractive timeout 900 apt-get purge -y -q $pkg_new >"$txn_dir/purge.log" 2>&1; then :; fi
-  for pkg in $pkg_new; do
-    if dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null | grep -q '^.[ic]'; then
-      pkg_unpurged="${pkg_unpurged:+$pkg_unpurged }$pkg"
-    else
-      pkg_purged="${pkg_purged:+$pkg_purged }$pkg"
-    fi
-  done
-}
-
-# protect_packages LIST: the files of these packages under the saved groups
-# and the origin roots go to pkg-protected.txt and their current copies to
-# pkg-keep.tar, so the restore can leave them as the play left them.
-protect_packages() {
-  local pkg
-  : > "$txn_dir/pkg-protected.txt"
-  rm -f "$txn_dir/pkg-keep.tar"
-  [[ -n "${1:-}" ]] || return 0
-  for pkg in $1; do dpkg -L "$pkg" 2>/dev/null || true; done \
-    | while IFS= read -r p; do
-        [[ -f "$p" || -L "$p" ]] || continue
-        case "$p" in
-          /etc/*|/usr/local/*|/usr/lib/systemd/system/*|/usr/share/polkit-1/*|/usr/share/pam-configs/*|/root/*|/home/*) echo "$p" ;;
-        esac
-      done | LC_ALL=C sort -u > "$txn_dir/pkg-protected.txt"
-  if [[ -s "$txn_dir/pkg-protected.txt" ]]; then
-    sed 's|^/||' "$txn_dir/pkg-protected.txt" \
-      | tar -C / --acls --xattrs --numeric-owner --no-recursion --verbatim-files-from "${TAR_COMP[@]}" -cpf "$txn_dir/pkg-keep.tar" -T - 2>/dev/null || true
+check_packages() {
+  if ! read_active || [[ ! -f "$txn_dir/packages-before.txt" ]]; then
+    out_pass packages "no open transaction to compare with"; return
   fi
+  package_changes
+  if [[ -z "$pkg_changes" ]]; then out_pass packages "the play changed no package"
+  else out_fail packages "the play changed packages, which needs a person: $(printf '%s' "$pkg_changes" | head -c 300)"; fi
 }
 
-# Put the protected files back as the play left them, after the restore.
-unprotect_packages() {
-  [[ -s "$txn_dir/pkg-keep.tar" ]] || return 0
-  tar -C / --acls --xattrs --numeric-owner -xpf "$txn_dir/pkg-keep.tar" 2>/dev/null || true
-}
-
-# One sentence or two for the alert about packages.
+# The sentence for the alert after a rollback, when packages changed.
 package_note() {
-  local n=""
-  [[ -n "$pkg_purged" ]] && n="$n The play had installed these packages, and the rollback removed them: $pkg_purged."
-  [[ -n "$pkg_unpurged" ]] && n="$n The play installed these packages, and they could not be removed, so their files were left as the play left them: $pkg_unpurged."
-  [[ -n "$pkg_changed" ]] && n="$n The play upgraded or changed these packages, and their files were left as the play left them, so a person needs to check them: $pkg_changed."
-  [[ -n "$pkg_removed" ]] && n="$n The play removed these packages, which the rollback did not reinstall: $pkg_removed."
-  printf '%s' "$n"
+  [[ -n "$pkg_changes" ]] || return 0
+  printf ' The play changed these packages, and the rollback left them as the play left them, so a person needs to check them: %s. A package whose configuration files the rollback put back or removed can be repaired with: sudo apt-get install --reinstall -o Dpkg::Options::=--force-confmiss PACKAGE.' \
+    "$(printf '%s' "$pkg_changes" | head -c 400)"
+}
+
+# residual_widening DIR: what the server lets people do beyond what it let
+# them do at begin, after a rollback. Empty when nothing widened.
+residual_widening() {
+  local d="$1" now
+  [[ -f "$d/authority.txt" ]] || return 0
+  now="$(mktemp)" || return 0
+  if cmd_authority > "$now" 2>/dev/null; then
+    cp "$now" "$d/authority-after-rollback.txt" 2>/dev/null || true
+    widening "$d/authority.txt" "$now" 2>/dev/null | sed '/^$/d' | paste -sd';' - || true
+  fi
+  rm -f "$now"
 }
 
 origin_restored=""; origin_left=""
@@ -644,8 +608,7 @@ restore_origin() {
   [[ "$txn_strict" == 1 && -f "$txn_dir/manifest-before.txt" && -f "$txn_dir/origin.tar" ]] || return 0
   after="$(mktemp)" || return 1
   config_manifest > "$after"
-  mapfile -t changed < <(origin_diff "$after" | sed '/^$/d' \
-    | if [[ -s "$txn_dir/pkg-protected.txt" ]]; then grep -vxFf "$txn_dir/pkg-protected.txt" || true; else cat; fi)
+  mapfile -t changed < <(origin_diff "$after" | sed '/^$/d')
   if (( ${#changed[@]} == 0 )); then rm -f "$after"; return 0; fi
   printf '%s\n' "${changed[@]}" > "$txn_dir/origin-changed.txt"
   for p in "${changed[@]}"; do
@@ -662,8 +625,7 @@ restore_origin() {
   fi
   for p in "${gone[@]}"; do rm -f -- "$p" || true; done
   config_manifest > "$after"
-  origin_left="$(origin_diff "$after" | sed '/^$/d' \
-    | if [[ -s "$txn_dir/pkg-protected.txt" ]]; then grep -vxFf "$txn_dir/pkg-protected.txt" || true; else cat; fi | paste -sd' ' -)"
+  origin_left="$(origin_diff "$after" | sed '/^$/d' | paste -sd' ' -)"
   rm -f "$after"
   origin_restored="$(printf '%s\n' "${changed[@]}" | paste -sd' ' -)"
   printf '%s\n' "$origin_left" | sed '/^$/d' > "$txn_dir/origin-left.txt"
@@ -755,6 +717,7 @@ cmd_verify() {
   check_boot
   check_no_widening
   check_origin
+  check_packages
   check_containers
   code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)"
   if [[ "$code" =~ ^[1-4][0-9][0-9]$ ]]; then out_pass caddy "Caddy answers on 127.0.0.1 ($code)"
@@ -1121,9 +1084,6 @@ cmd_rollback() {
   { grep -rhoE '^[[:space:]]*-?[a-z0-9_.-]+[[:space:]]*=' /etc/sysctl.conf /etc/sysctl.d 2>/dev/null || true; } > "$txn_dir/play-sysctl-keys"
   : > "$txn_dir/digests-play"
   for g in "${SNAPSHOT_GROUPS[@]}"; do printf '%s %s\n' "$g" "$(digest "$g")" >> "$txn_dir/digests-play"; done
-  package_changes
-  purge_new_packages
-  protect_packages "$pkg_changed $pkg_unpurged"
   if ! restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id"; then
     # The transaction stays open; the rollback runs again shortly, and the
     # boot-time restore also covers it.
@@ -1137,7 +1097,9 @@ cmd_rollback() {
   restored="$restored_groups"
   disarm
   restore_origin || true
-  unprotect_packages
+  # For test_vps_host_txn.sh only: a change made after the restore.
+  if [[ -n "${VPS_HOST_TXN_TEST_AFTER_RESTORE:-}" && -x "${VPS_HOST_TXN_TEST_AFTER_RESTORE}" ]]; then "$VPS_HOST_TXN_TEST_AFTER_RESTORE"; fi
+  package_changes
   # shellcheck disable=SC2086
   reload_groups $restored
   restore_sysctl_runtime "$txn_dir"
@@ -1154,7 +1116,7 @@ cmd_rollback() {
   # A play state that widened access or changed files outside the snapshot is
   # never put back, however the restored state fares.
   if [[ -n "$bad" && -n "$after_file" && -r "$after_file" && -f "$txn_dir/play-state.tar" ]] \
-     && ! grep -qE '^FAIL (no-widening|origin):' "$after_file" && [[ "$reason" != *"widens access"* ]] \
+     && ! grep -qE '^FAIL (no-widening|origin|packages):' "$after_file" && [[ "$reason" != *"widens access"* ]] \
      && (( $(count_access_failures "$after_file") < $(count_access_failures "$vfile") )); then
     if restore_from "$txn_dir/play-state.tar" "$txn_dir/existed" "$txn_dir/digests-play" "/.vps-txn-stage-$txn_id-play"; then
       unrestore_origin
@@ -1181,7 +1143,10 @@ cmd_rollback() {
     origin_note="$origin_note These files still differ from before the play, and a person needs to check them: $(printf '%s' "$origin_left" | head -c 300)."
   fi
   origin_note="$origin_note$(package_note)"
-  if [[ "$reason" == *"widens access"* || "$reason" == *"outside the transaction"* ]]; then
+  # Whatever the reason for the rollback, nothing may stay wider than before.
+  local residual
+  residual="$(residual_widening "$txn_dir")"
+  if [[ "$reason" == *"widens access"* || "$reason" == *"outside the transaction"* || "$reason" == *"changed packages"* ]]; then
     # The widening lines are what a person approves with --notes-done; nothing
     # else that widens is approved with them.
     install -d -m 0700 "$HA_STATE"
@@ -1189,13 +1154,19 @@ cmd_rollback() {
     { if [[ -s "$txn_dir/widening.txt" ]]; then cat "$txn_dir/widening.txt"; fi
       if [[ -s "$txn_dir/origin.txt" ]]; then sed 's/^/origin /' "$txn_dir/origin.txt"; fi; } > "$HA_STATE/needs-person.lines"
   fi
-  if (( kept_play )); then
+  if [[ -n "$residual" ]]; then
+    notify "Host rollback left access wider than before" \
+"vps-host-apply's change for scaffold ${txn_scaffold:0:7} was undone, because $reason, but the server still lets people do more than it did before the play: $(printf '%s' "$residual" | head -c 400).$origin_note
+Check this now from a session you already have open, or from the provider's console. The comparison is in $txn_dir (authority.txt and authority-after-rollback.txt, root only)." \
+      urgent rotating_light
+  elif (( kept_play )); then
     notify "Host rollback made things worse; kept the play's state" \
 "vps-host-apply's change for scaffold ${txn_scaffold:0:7} failed its checks ($reason), and the files saved before the play failed more of them, so the server put the play's files back. These checks fail now: ${bad:-none}. Check from a session you already have open or the provider's console. The snapshot and the check results are in $txn_dir (root only)." \
       urgent rotating_light
   elif [[ -z "$bad" ]]; then
     local next="The host layer stays at the scaffold it had; the apply tries again on its own, nightly at first and then weekly."
     [[ "$reason" == *"widens access"* ]] && next="The change widens access, so the apply waits for a person: once someone has reviewed it, sudo vps-host-apply --notes-done applies it."
+    [[ "$reason" == *"changed packages"* ]] && next="The play changed packages, so the apply waits for a person: once someone has checked the packages, sudo vps-host-apply --notes-done applies the change."
     notify "Host change rolled back" \
 "vps-host-apply's change for scaffold ${txn_scaffold:0:7} was undone, because $reason. The server restored the files it saved before the play (${what:-nothing differed}), reloaded what they belong to, and every check that passed before the play passes again.$origin_note $next The snapshot and the check results are in $txn_dir (root only)." \
       urgent rotating_light
@@ -1206,7 +1177,7 @@ $(grep '^FAIL' <<<"$vout" | head -8)
 Check from a session you already have open, or from the provider's console. The snapshot is in $txn_dir (root only)." \
       urgent rotating_light
   fi
-  log "rolled back transaction $txn_id (groups restored: ${what:-none}${origin_restored:+; files outside them: $origin_restored}${origin_left:+; still changed: $origin_left}${pkg_purged:+; packages purged: $pkg_purged}${pkg_changed:+; packages left as the play left them: $pkg_changed}); checks after: $([[ -n "$bad" ]] && echo "FAIL $bad" || echo pass)"
+  log "rolled back transaction $txn_id (groups restored: ${what:-none}${origin_restored:+; files outside them: $origin_restored}${origin_left:+; still changed: $origin_left}${pkg_changes:+; packages left as the play left them: $pkg_changes}${residual:+; STILL WIDER: $residual}); checks after: $([[ -n "$bad" ]] && echo "FAIL $bad" || echo pass)"
   return 0
 }
 
@@ -1225,16 +1196,12 @@ cmd_boot_restore() {
   if [[ "$(sha256sum "$txn_dir/snapshot.tar" 2>/dev/null | cut -d' ' -f1)" != "$txn_sha" ]]; then
     printf 'damaged %s %s -\n' "$txn_id" "$txn_scaffold" > "$PENDING_ALERT"; exit 1
   fi
-  # No purge this early in boot: every package the play installed or
-  # changed keeps its files, and the alert names it.
-  package_changes
-  pkg_unpurged="$pkg_new"
-  protect_packages "$pkg_changed $pkg_new"
   if ! restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id"; then
     printf 'restore-failed %s %s -\n' "$txn_id" "$txn_scaffold" > "$PENDING_ALERT"; exit 1
   fi
   restore_origin || true
-  unprotect_packages
+  # Packages stay as the play left them; the alert names them.
+  package_changes
   package_note > "$txn_dir/package-note.txt"
   # The restored fstab, units and sysctl files are the ones this boot uses.
   systemctl daemon-reload >/dev/null 2>&1 || true
@@ -1265,7 +1232,14 @@ cmd_postboot() {
       left=" These configuration files still differ from before the play, and a person needs to check them: $(paste -sd' ' - < "$BASE/$id/origin-left.txt" | head -c 300)."
     fi
     if [[ -s "$BASE/$id/package-note.txt" ]]; then left="$left$(head -c 600 "$BASE/$id/package-note.txt")"; fi
-    if [[ "$kind" == restored && -z "$bad" ]]; then
+    local residual=""
+    [[ -d "$BASE/$id" ]] && residual="$(residual_widening "$BASE/$id")"
+    if [[ -n "$residual" ]]; then
+      notify "Host rollback at boot left access wider than before" \
+"The server restarted while a host transaction was open ($id) and restored the files it saved, but it still lets people do more than it did before the play: $(printf '%s' "$residual" | head -c 400).$left
+Check this now from a session you already have open, or from the provider's console." \
+        urgent rotating_light
+    elif [[ "$kind" == restored && -z "$bad" ]]; then
       notify "Host change rolled back at boot" \
 "The server restarted while vps-host-apply's change for scaffold ${sha:0:7} was still unverified, so it restored the files it saved before the play (${what:-nothing differed}) before SSH, the firewall, Docker and the local mounts started. Every check passes.$left The apply tries again in the next window." \
         urgent rotating_light

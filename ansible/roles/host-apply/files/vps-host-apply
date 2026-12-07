@@ -475,6 +475,11 @@ finish_txn() {
     reason="the change widens access, which needs a person ($(sed -n 's/^FAIL no-widening: //p' "$workdir/txn-after.txt" | head -c 300))"
   elif [[ ",$bad," == *",origin,"* ]]; then
     reason="the play changed files outside the transaction's saved files, which needs a person ($(sed -n 's/^FAIL origin: //p' "$workdir/txn-after.txt" | head -c 300))"
+  elif [[ ",$bad," == *",packages,"* ]]; then
+    # A transaction never undoes a package change: the configuration is
+    # rolled back, the packages stay as the play left them, and a person
+    # decides (the same as an "Auto-apply: no" change).
+    reason="the play changed packages, which needs a person ($(sed -n 's/^FAIL packages: the play changed packages, which needs a person: //p' "$workdir/txn-after.txt" | head -c 300))"
   fi
   echo "vps-host-apply: after the $why: ${bad:-no result}; rolling back"
   "$TXN_TOOL" rollback --reason "$reason" --after "$workdir/txn-after.txt" || true

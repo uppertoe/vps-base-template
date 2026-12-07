@@ -44,7 +44,7 @@ cat > "$STUB" <<'EOF'
 #!/bin/bash
 if [[ -f /tmp/txn-test-verify ]]; then cat /tmp/txn-test-verify; exit 0; fi
 n=0
-for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot docker caddy; do
+for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin packages txn-boot docker caddy; do
   echo "PASS $c: stub"; n=$((n + 1))
 done
 echo "SKIP external: unverified, stub"; n=$((n + 1))
@@ -467,56 +467,66 @@ out="$(VPS_HOST_TXN_MIN_FREE_MB=999999999 "$T" begin --scaffold "$SHA" --seconds
 [[ ! -e "$B/active" && "$(find "$B" -mindepth 1 -maxdepth 1 -type d -name '2*' | wc -l)" -le "$before" ]] && ok || bad "a refused begin left a transaction or a partial snapshot"
 clear_hist
 
-# 20. Packages (the third final review, M-C): a rollback never deletes or
-#     overwrites the files of a package the play installed or changed. A
-#     newly installed package is purged as a whole, so a later install puts
-#     its files back; an upgraded one keeps the play's files and is named.
-if command -v dpkg-deb >/dev/null && command -v apt-get >/dev/null; then
-  mkdeb() {   # mkdeb VERSION WORD
-    local d; d="$(mktemp -d /root/txnpkg.XXXXXX)"
-    mkdir -p "$d/DEBIAN" "$d/etc" "$d/usr/lib/systemd/system"
-    printf 'Package: txnpkg\nVersion: %s\nArchitecture: all\nMaintainer: test <test@example.invalid>\nDescription: transaction test package\n' "$1" > "$d/DEBIAN/control"
-    echo /etc/txnpkg.conf > "$d/DEBIAN/conffiles"
-    echo "$2" > "$d/etc/txnpkg.conf"
-    printf '[Service]\nExecStart=/bin/true\n# %s\n' "$2" > "$d/usr/lib/systemd/system/txnpkg.service"
-    dpkg-deb -b --root-owner-group "$d" "/root/txnpkg_$1.deb" >/dev/null; rm -rf "$d"
+# 20. Packages (the fourth review, H-B and H-C): a transaction never undoes a
+#     package change. A changed version or installed state fails the
+#     packages check and asks for a person; the rollback restores the
+#     configuration as for any other refusal, never purges, never shields a
+#     file, and names the packages. A hold alone is no change. After every
+#     rollback, a widening that remains is an urgent alert.
+if command -v dpkg-deb >/dev/null; then
+  unset VPS_HOST_TXN_TEST_VERIFY
+  W=/root/txndebs; rm -rf "$W"; mkdir -p "$W"
+  mk() {   # mk NAME VERSION DEPENDS WORD
+    local d="$W/$1-$2"; mkdir -p "$d/DEBIAN" "$d/etc/$1" "$d/usr/lib/systemd/system"
+    printf 'Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: t <t@example.invalid>\nDescription: t\n' "$1" "$2" > "$d/DEBIAN/control"
+    [[ -n "$3" ]] && echo "Depends: $3" >> "$d/DEBIAN/control"
+    echo "$4" > "$d/etc/$1/$1.conf"; echo "/etc/$1/$1.conf" > "$d/DEBIAN/conffiles"
+    printf '[Service]\nExecStart=/bin/true\n' > "$d/usr/lib/systemd/system/$1.service"
+    dpkg-deb -b --root-owner-group "$d" "$W/$1_$2.deb" >/dev/null
   }
-  mkdeb 1.0 one; mkdeb 1.1 two
-  dpkg -P txnpkg >/dev/null 2>&1 || true
-  # a) Installed inside a strict transaction: the rollback purges it.
-  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 600 --strict 2>/dev/null)"
-  dpkg -i /root/txnpkg_1.0.deb >/dev/null 2>&1
+  st() { local p; for p in "$@"; do printf '%s=%s ' "$p" "$(dpkg-query -W -f='${Version}/${db:Status-Abbrev}' "$p" 2>/dev/null || echo absent)"; done; }
+  mk advold 1 "" v1; mk advold 2 advnew v2; mk advnew 1 "" n1; mk advdep 1 advold d1
+  dpkg --purge advdep advold advnew >/dev/null 2>&1 || true
+  dpkg -i "$W/advold_1.deb" "$W/advdep_1.deb" >/dev/null
+  # Q1/Q2: advold 1 (advdep depends on it) upgraded to 2, which newly
+  # depends on advnew. The rollback purges nothing and removes no package.
+  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 --strict 2>/dev/null)"
+  dpkg -i "$W/advnew_1.deb" "$W/advold_2.deb" >/dev/null
+  { "$tool" verify 2>/dev/null || true; } | grep -q '^FAIL packages: the play changed packages, which needs a person: .*advnew.*advold' \
+    && ok || bad "a package change did not fail the packages check: $("$tool" verify 2>/dev/null | grep packages)"
   : > "$NOTES"
-  "$tool" rollback --reason "the play changed files outside the transaction's saved files, which needs a person (test)" >/dev/null 2>&1 || true
-  ! dpkg-query -W -f='${db:Status-Abbrev}' txnpkg 2>/dev/null | grep -q '^.i' && ok || bad "a package the play installed was not purged"
-  grep -q "installed these packages, and the rollback removed them: txnpkg" "$NOTES" && ok || bad "the alert does not name the purged package: $(head -c 500 "$NOTES")"
-  dpkg -i /root/txnpkg_1.0.deb >/dev/null 2>&1
-  [[ -e /etc/txnpkg.conf && -e /usr/lib/systemd/system/txnpkg.service ]] && ok || bad "a later install did not put the package's files back"
-  # b) Upgraded inside a strict transaction: its files stay as the play left
-  #    them, and the alert names it.
-  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 600 --strict 2>/dev/null)"
-  dpkg -i /root/txnpkg_1.1.deb >/dev/null 2>&1
-  : > "$NOTES"
-  "$tool" rollback --reason "the play changed files outside the transaction's saved files, which needs a person (test)" >/dev/null 2>&1 || true
-  [[ "$(cat /etc/txnpkg.conf 2>/dev/null)" == two ]] && grep -q '# two' /usr/lib/systemd/system/txnpkg.service 2>/dev/null \
-    && ok || bad "the rollback overwrote the files of a package the play upgraded"
-  grep -q "upgraded or changed these packages.*txnpkg" "$NOTES" && ok || bad "the alert does not name the upgraded package"
-  dpkg -P txnpkg >/dev/null 2>&1 || true; rm -f /root/txnpkg_1.0.deb /root/txnpkg_1.1.deb
-  # c) The reviewer's case: vnstat from the archive (skipped offline).
-  if ! dpkg -s vnstat >/dev/null 2>&1; then
-    read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 600 --strict 2>/dev/null)"
-    if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq vnstat >/dev/null 2>&1; then
-      "$tool" rollback --reason "the play changed files outside the transaction's saved files, which needs a person (test)" >/dev/null 2>&1 || true
-      ! dpkg-query -W -f='${db:Status-Abbrev}' vnstat 2>/dev/null | grep -q '^.i' && ok || bad "vnstat was not purged by the rollback"
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq vnstat >/dev/null 2>&1
-      [[ -e /etc/vnstat.conf ]] && systemctl cat vnstat.service >/dev/null 2>&1 && ok || bad "after the rollback, a fresh install of vnstat lacks its files"
-      DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq vnstat >/dev/null 2>&1 || true
-    else
-      "$tool" commit >/dev/null 2>&1 || true
-      echo "test_vps_host_txn: vnstat case skipped (apt could not install it)"
-    fi
+  "$tool" rollback --reason "the play changed packages, which needs a person (test)" >/dev/null 2>&1 || true
+  after="$(st advold advnew advdep)"
+  [[ "$after" == *"advold=2/ii"* && "$after" == *"advnew=1/ii"* && "$after" == *"advdep=1/ii"* ]] \
+    && ok || bad "the rollback changed packages: $after"
+  grep -q "changed these packages, and the rollback left them as the play left them.*advnew.*advold" "$NOTES" \
+    && ok || bad "the alert does not name the changed packages: $(head -c 600 "$NOTES")"
+  grep -q "^[0-9a-f]\{40\} the play changed packages" /var/lib/vps-host-apply/needs-person && ok || bad "a package change did not wait for a person"
+  dpkg --purge advdep advold advnew >/dev/null 2>&1 || true
+  rm -f /var/lib/vps-host-apply/needs-person /var/lib/vps-host-apply/needs-person.lines; clear_hist
+  # Q4: a hold alone is no package change, and nothing shields an access
+  # file: /etc/sudoers comes back.
+  if command -v sudo >/dev/null && dpkg -s sudo >/dev/null 2>&1; then
+    cp -a /etc/sudoers /root/txn-sudoers.bak
+    read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+    echo "sudo hold" | dpkg --set-selections
+    { "$tool" verify 2>/dev/null || true; } | grep -q '^PASS packages' && ok || bad "a hold alone counted as a package change"
+    echo "txnadm4 ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
+    "$tool" rollback --reason "test sudoers" >/dev/null 2>&1 || true
+    cmp -s /etc/sudoers /root/txn-sudoers.bak && ok || bad "/etc/sudoers was left as the play left it"
+    echo "sudo install" | dpkg --set-selections; cp -a /root/txn-sudoers.bak /etc/sudoers; rm -f /root/txn-sudoers.bak
+    clear_hist
   fi
-  clear_hist
+  # A widening that remains after a rollback is an urgent alert.
+  printf '#!/bin/sh\necho "txnadm5 ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/txn-late; chmod 0440 /etc/sudoers.d/txn-late\n' > /root/txn-after-restore
+  chmod 0755 /root/txn-after-restore
+  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+  : > "$NOTES"
+  VPS_HOST_TXN_TEST_AFTER_RESTORE=/root/txn-after-restore "$tool" rollback --reason "test residual" >/dev/null 2>&1 || true
+  grep -q "Host rollback left access wider than before" "$NOTES" && grep -q "txn-late" "$NOTES" \
+    && ok || bad "a widening left after the rollback was not alerted: $(head -c 400 "$NOTES")"
+  rm -f /etc/sudoers.d/txn-late /root/txn-after-restore; rm -rf "$W"; clear_hist
+  export VPS_HOST_TXN_TEST_VERIFY="$STUB"
 fi
 
 # 15. Nothing open: rollback and boot-restore do nothing.

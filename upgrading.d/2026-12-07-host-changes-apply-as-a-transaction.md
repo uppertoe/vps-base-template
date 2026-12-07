@@ -30,7 +30,9 @@ access changed, the play must also leave every configuration file outside
 the transaction's snapshot as it was; the transaction saves those files as
 well, and a rollback puts them back. `sudo vps-host-apply --notes-done` is a
 person's approval of exactly the widening and the files the refused run
-recorded, and of nothing else. sshd now reads authorized keys from `.ssh/authorized_keys`
+recorded, and of nothing else. A release whose play installs, removes or upgrades a
+package is never applied unattended: the configuration is rolled back, the
+packages are left as the play left them, and the alert asks for a person. sshd now reads authorized keys from `.ssh/authorized_keys`
 alone (`ssh_authorized_keys_file`), so a key in `authorized_keys2` no longer
 signs anyone in. `ansible/host-apply-needs-person.tsv`
 lists the deploy-user role, `ansible/group_vars/all.yml` (which names who may

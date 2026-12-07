@@ -627,6 +627,20 @@ func (h *host) Now() time.Time { return time.Unix(h.S.ClockSec, 0) }
 
 type gates Host
 
+// Stack is the stack gate: Fail["stack:<title>"] refuses with that title,
+// Fail["stack-cannot-run"] means the gate could not run.
+func (g *gates) Stack(dir string) (*engine.StackRefusal, error) {
+	if g.S.Fail["stack-cannot-run"] {
+		return nil, fmt.Errorf("vps-deploy-stack-gate: exit 2")
+	}
+	for _, t := range []string{"rendered files", "outbound access", "volume owners", "compose config"} {
+		if g.S.Fail["stack:"+t] {
+			return &engine.StackRefusal{Title: t, Why: "the stack gate refused " + t, Detail: "detail for " + t}, nil
+		}
+	}
+	return nil, nil
+}
+
 func (g *gates) Declarations(checkerRoot, dir string) ([]engine.Hold, bool, error) {
 	if g.S.Fail["no-checker:"+checkerRoot] {
 		return nil, false, nil

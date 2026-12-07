@@ -641,6 +641,22 @@ func (e *Engine) gates(p *plan.Plan) error {
 	if e.W.Gates == nil {
 		return nil
 	}
+	// The stack gate first, as in the shell: a structural failure refuses
+	// the deploy, and the declaration check then reads the stack that
+	// passed. A gate that cannot run refuses it too.
+	refusal, err := e.W.Gates.Stack(r.Release)
+	if err != nil {
+		e.W.Host.Notify("Deploy refused: the stack gate could not run",
+			fmt.Sprintf("vps-deployd has not deployed %s, because the stack gate (vps-deploy-stack-gate) could not check the release: %v. The running release has not changed.", short(r.NewHead), err),
+			"high", "warning")
+		return stop(ExitFailed, journal.Failed, "the stack gate could not run (%v). Nothing has changed.", err)
+	}
+	if refusal != nil {
+		e.W.Host.Notify("Deploy refused: "+refusal.Title,
+			fmt.Sprintf("vps-deployd did not deploy %s, and the running containers are unchanged, because %s:\n%s", short(r.NewHead), refusal.Why, refusal.Detail),
+			"high", "warning")
+		return stop(ExitFailed, journal.Failed, "refusing to deploy: %s. Nothing has changed.", refusal.Why)
+	}
 	held := map[string]bool{}
 	apps := map[string]bool{}
 	holds, present, err := e.W.Gates.Declarations(r.Release, r.Release)

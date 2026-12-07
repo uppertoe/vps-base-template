@@ -126,7 +126,7 @@ func run(args []string) int {
 		Prober: &system.Prober{R: r, Stack: stack, Caddy: "caddy",
 			Probes: "/usr/local/sbin/vps-deploy-probes", SmokeHook: "/etc/vps-scaffold/deploy-smoke"},
 		Host:  &system.Host{R: r, Link: c.Link, Notifier: "/usr/local/bin/vps-notify", HeavyBin: "/usr/local/sbin/vps-heavy-lock"},
-		Gates: &system.Gates{R: r, PrecheckBin: "/usr/local/sbin/vps-deploy-precheck"},
+		Gates: &system.Gates{R: r, PrecheckBin: "/usr/local/sbin/vps-deploy-precheck", StackGateBin: "/usr/local/sbin/vps-deploy-stack-gate"},
 	}
 	e := &engine.Engine{W: w, J: j, C: c}
 	switch cmd {

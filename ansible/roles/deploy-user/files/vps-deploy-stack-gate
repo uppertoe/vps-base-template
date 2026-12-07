@@ -1,0 +1,63 @@
+#!/bin/bash
+# vps-deploy-stack-gate: the stack gate both deploy paths run (docs/15, the
+# shell wrapper's stack_gate; docs/deploy-engine.md, "Admission and the
+# per-app gates"). Managed by Ansible (deploy-user role). One script, so the
+# shell and vps-deployd cannot drift apart.
+#
+#   vps-deploy-stack-gate RELEASE_DIR
+#
+# It checks the release in RELEASE_DIR, after the pull and before anything
+# changes, with the release's own scaffold:
+# - the committed .generated/caddy must equal a fresh render of its sources,
+#   because the checks below take it as their authority
+#   (check-generated-sync.sh);
+# - docker compose config must resolve the stack;
+# - render-egress.py --verify must pass it: every service attributed to one
+#   app, no app on another's network or namespace, the rendered proxies
+#   exactly as rendered, declared links as declared, and an enforced app on
+#   internal networks alone (docs/04, "Outbound access");
+# - render-app-uids.py --verify: no service runs as another app's uid, and
+#   no app's volume-owner init reaches a volume that is not its own (docs/04,
+#   "A uid for each app").
+#
+# Exit 0: the stack passed, or the release's scaffold predates the gate (no
+# render-egress.py), which is said on stdout. Exit 1: the stack is refused;
+# the first line of stdout is "TITLE<TAB>WHY" for the caller's alert, and the
+# lines after it are the check's own output. Exit 2: the gate could not run.
+# The callers refuse the deploy on 1 and on 2.
+set -uo pipefail
+dir="${1:-}"
+if [[ -z "$dir" || ! -d "$dir" ]]; then
+  echo "vps-deploy-stack-gate: give the release directory" >&2
+  exit 2
+fi
+refuse() {  # refuse TITLE WHY DETAIL
+  printf '%s\t%s\n%s\n' "$1" "$2" "$3"
+  exit 1
+}
+if [[ ! -f "$dir/scaffold/docker/render-egress.py" ]]; then
+  echo "vps-deploy-stack-gate: the release's scaffold predates the stack gate; nothing to check."
+  exit 0
+fi
+if ! command -v python3 >/dev/null 2>&1 || ! command -v docker >/dev/null 2>&1; then
+  echo "vps-deploy-stack-gate: python3 or docker is missing, so the gate cannot run" >&2
+  exit 2
+fi
+if [[ -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
+  out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
+    || refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+fi
+cfg="$(mktemp)" || exit 2
+trap 'rm -f "$cfg"' EXIT
+if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+  refuse "compose config" "docker compose could not resolve the release" "$out"
+fi
+if ! out="$(python3 -I "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
+    "$(docker version -f '{{.Server.Version}}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then
+  refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
+fi
+if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
+    && ! out="$(python3 -I "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
+  refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
+fi
+exit 0

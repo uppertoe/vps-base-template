@@ -37,6 +37,8 @@ type fakeHetzner struct {
 	unavailable map[string]bool
 	deprecated  map[string]bool
 	userData    map[int64]string
+	// clock, when set, is the creation time the fake gives new servers.
+	clock time.Time
 }
 
 func newFake(t *testing.T) (*fakeHetzner, *httptest.Server) {
@@ -227,8 +229,12 @@ func (f *fakeHetzner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.userData[id], _ = body["user_data"].(string)
+		created := time.Now().UTC()
+		if !f.clock.IsZero() {
+			created = f.clock
+		}
 		f.servers[id] = map[string]any{"id": id, "name": body["name"], "status": "initializing",
-			"created": time.Now().UTC().Format(time.RFC3339), "labels": labels,
+			"created": created.Format(time.RFC3339), "labels": labels,
 			"public_net":  map[string]any{"ipv4": map[string]any{"ip": "198.51.100.9"}, "ipv6": map[string]any{"ip": "2001:db8:1::/64"}},
 			"server_type": map[string]any{"name": body["server_type"]}, "datacenter": map[string]any{"location": map[string]any{"name": body["location"]}}}
 		w.WriteHeader(201)
@@ -267,7 +273,8 @@ func testApp(t *testing.T, f *fakeHetzner, url string, now time.Time) (*app, *by
 			return os.WriteFile(path+".pub", []byte("ssh-ed25519 AAAAtest "+comment+"\n"), 0o644)
 		},
 		waitSSH: func(context.Context, string, string, time.Duration) error { return nil },
-		poll:    time.Millisecond, maxWait: 5 * time.Second}, out
+		poll:    time.Millisecond, maxWait: 5 * time.Second,
+		budgetUSD: 10, prices: stubPrices}, out
 }
 
 func drillLabels(run string, expires time.Time) map[string]string {

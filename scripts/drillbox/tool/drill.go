@@ -105,6 +105,10 @@ type app struct {
 	waitSSH  func(ctx context.Context, cfg, host string, timeout time.Duration) error
 	poll     time.Duration
 	maxWait  time.Duration
+	// The spend ledger (spend.go): the monthly budget in US dollars, and a
+	// stand-in for the price list that tests supply.
+	budgetUSD float64
+	prices    func(ctx context.Context) priceTable
 }
 
 func (a *app) logf(format string, args ...any) {
@@ -179,6 +183,10 @@ func (a *app) up(ctx context.Context, o upOptions) error {
 			len(servers), o.maxServers, runNames(servers))
 	}
 
+	if err := a.budgetCheck(ctx, servers, o); err != nil {
+		return err
+	}
+
 	expires := a.now().Add(o.ttl)
 	labels := map[string]string{
 		labelDrill:   "1",
@@ -241,6 +249,10 @@ func (a *app) up(ctx context.Context, o upOptions) error {
 		return fmt.Errorf("could not create the server: %w", err)
 	}
 	a.logf("created the server %s (id %s, %s in %s), expiring at %s", srv.Name, srv.ID, o.serverType, o.location, expires.UTC().Format(time.RFC3339))
+
+	if err := a.ledgerAppend(a.upEvent(srv, "up")); err != nil {
+		a.logf("could not write the spend ledger %s: %v (a later up or drillbox spend adopts the box)", a.ledgerPath(), err)
+	}
 
 	// From here a failure leaves a labelled server that down or reap removes.
 	deadline := a.now().Add(a.maxWait)
@@ -358,6 +370,9 @@ func (a *app) down(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	if err := a.reconcile(servers); err != nil {
+		a.logf("could not update the spend ledger: %v", err)
+	}
 	for _, s := range servers {
 		if s.Labels[labelRun] != name {
 			continue
@@ -367,6 +382,7 @@ func (a *app) down(ctx context.Context, name string) error {
 		}
 		a.logf("deleted the server %s (id %s)", s.Name, s.ID)
 		res.DeletedServers = append(res.DeletedServers, s.ID)
+		a.ledgerEnd([]string{s.ID}, "down")
 	}
 	ks, err := a.drillKeys(ctx)
 	if err != nil {
@@ -417,6 +433,11 @@ func (a *app) reap(ctx context.Context, dryRun bool) error {
 	if err != nil {
 		return err
 	}
+	if !dryRun {
+		if err := a.reconcile(servers); err != nil {
+			a.logf("could not update the spend ledger: %v", err)
+		}
+	}
 	live := map[string]bool{}
 	for _, s := range servers {
 		e := reapEntry{Kind: "server", ID: s.ID, Name: s.Name, Run: s.Labels[labelRun]}
@@ -440,6 +461,9 @@ func (a *app) reap(ctx context.Context, dryRun bool) error {
 			}
 		}
 		res.Reaped = append(res.Reaped, e)
+		if !dryRun {
+			a.ledgerEnd([]string{e.ID}, "reap")
+		}
 	}
 	ks, err := a.drillKeys(ctx)
 	if err != nil {

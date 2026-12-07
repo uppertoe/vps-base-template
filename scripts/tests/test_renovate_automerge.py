@@ -358,7 +358,10 @@ def main():
     failures += 0 if same else 1
     listed = [l.split("|")[0].strip() for l in scaffold_step["env"]["REQUIRED_CHECKS"].splitlines() if l.strip()]
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    names = [j.get("name", k) for k, j in ci["jobs"].items()]
+    # A job that runs only on the schedule never reports on a pull request,
+    # so it cannot be required (the scheduled-failure alert).
+    names = [j.get("name", k) for k, j in ci["jobs"].items()
+             if "github.event_name == 'schedule'" not in str(j.get("if", ""))]
     full = sorted(listed) == sorted(names)
     print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
     failures += 0 if full else 1

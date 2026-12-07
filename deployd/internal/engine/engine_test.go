@@ -595,8 +595,16 @@ func TestAutomaticRollbackExitCodes(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		prevFail bool
+		fail     string
 		want     int
-	}{{"clean", false, engine.ExitRolledBack}, {"previous release fails too", true, engine.ExitFailed}} {
+	}{
+		{"clean", false, "", engine.ExitRolledBack},
+		{"previous release fails too", true, "", engine.ExitFailed},
+		// The reviewer's Lows on #387: a rollback whose hold, or whose
+		// last-deployed record, could not be written is not clean.
+		{"the hold cannot be recorded", false, "hold", engine.ExitFailed},
+		{"last-deployed cannot be recorded", false, "record:" + A, engine.ExitFailed},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
 			b, a := r.h.S.Releases[fake.Dir(B)], r.h.S.Releases[fake.Dir(A)]
@@ -607,6 +615,9 @@ func TestAutomaticRollbackExitCodes(t *testing.T) {
 			}
 			r.h.S.Fail["probes:"+fake.Dir(B)] = true
 			r.h.S.Fail["probes:"+fake.Dir(A)] = tc.prevFail
+			if tc.fail != "" {
+				r.h.S.Fail[tc.fail] = true
+			}
 			r.h.Save()
 			if code := r.run("deploy"); code != tc.want {
 				t.Fatalf("exit %d, want %d\n%s", code, tc.want, r.out)

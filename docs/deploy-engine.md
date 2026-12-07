@@ -48,13 +48,16 @@ The exit codes are those of the shell, with three additions. Exit 0 means
 committed, 1 failed, 2 usage, 3 a held commit skipped, 4 live with at least
 one app held back by a gate (already alerted, as the shell's auto-deploy
 reads it), and 5 means a person must look before another deploy can start.
-The engine adds 6 and 7. Exit 6 means the deploy is live, a check after it
-failed, it was not rolled back, and that has been alerted. Exit 7 means a
-check after the deploy failed, the previous release is live again and has
-passed its probes, and that has been alerted. `auto-deploy` reads 6 and 7 as
-it reads 4, so the engine's alert is the only one. A rollback that does not
-switch exits 1, one that does not come up exits 5, and one whose restored
-release fails its probes as well exits 1, so `auto-deploy` alerts as well. The wrapper's 75 (the heavy lock
+The engine adds 6 and 7. Exit 6 means the deploy is live, its local probes
+passed, a later check (external, release, smoke or negative) failed, and
+that has been alerted. Exit 7 means a check failed, the previous release is
+live again, its probes passed, its hold and its last-deployed record were
+written and any recreate it needed succeeded, and that has been alerted.
+`auto-deploy` reads 6 and 7 as it reads 4, so the engine's alert is the only
+one. Everything else exits 1 or 5 and fails the unit, so `auto-deploy`
+alerts as well. That includes a live deploy whose local probes failed, which
+is an outage, and a rollback that did not switch, did not come up, failed
+its probes too, or could not record its hold or its last-deployed commit. The wrapper's 75 (the heavy lock
 timed out) is unchanged.
 
 `sudo vps-deployd status` prints the current or last journal record, and

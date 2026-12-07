@@ -208,7 +208,14 @@ func (r *rel) Switch(dir string) error {
 	r.h().Save()
 	return nil
 }
-func (r *rel) Hold(c string) error   { r.S.Hold = c; r.h().Save(); return nil }
+func (r *rel) Hold(c string) error {
+	if r.S.Fail["hold"] {
+		return fmt.Errorf("the hold could not be written")
+	}
+	r.S.Hold = c
+	r.h().Save()
+	return nil
+}
 func (r *rel) Held() (string, error) { return r.S.Hold, nil }
 func (r *rel) Unhold() error         { r.S.Hold = ""; r.h().Save(); return nil }
 func (r *rel) Prune() error          { return nil }
@@ -285,6 +292,9 @@ func (r *rel) ExecutableHooks(dir string) []string {
 	return nil
 }
 func (r *rel) RecordDeployed(c string) error {
+	if r.S.Fail["record"] || r.S.Fail["record:"+c] {
+		return fmt.Errorf("last-deployed could not be written")
+	}
 	r.S.LastDeployed = c
 	r.h().Save()
 	return nil

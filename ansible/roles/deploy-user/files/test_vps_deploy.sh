@@ -900,5 +900,184 @@ if grep -q 'docker compose up' /tmp/docker.log; then fail "compose up ran althou
 ok "release tree: a check that cannot run refuses the deploy and leaves the running release"
 rm -f /tmp/with-checker /tmp/next-scaffold
 
+# Section 24 leaves an unreadable compose.json at the tip; the engine's
+# sections start from the readable one before it.
+git -C /srv/work show HEAD~1:compose.json >/srv/work/compose.json && commit "rt-readable"
+
+# 25. The deploy engine (docs/deploy-engine.md). With deploy_engine: deployd on the release
+#     tree, the wrapper keeps its own preamble (here, the apt wait) and then
+#     hands the run, with its arguments, to vps-deployd, whose exit status
+#     becomes the wrapper's. Without it, or in checkout mode, the shell path
+#     above is unchanged and vps-deployd is never called.
+render_wrapper() {  # render_wrapper <release_tree> <engine>
+  python3 - "$1" "$2" <<'PY'
+import jinja2, sys
+env = jinja2.Environment()
+env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "1", "yes")
+src = open("/t/templates/vps-deploy.j2").read()
+out = env.from_string(src).render(deploy_release_tree=sys.argv[1] == "true", deploy_engine=sys.argv[2],
+                                  deploy_verify_signature=False, deploy_user="deploy", deploy_branch="main")
+open("/usr/local/sbin/vps-deploy", "w").write(out)
+PY
+  chmod 0750 /usr/local/sbin/vps-deploy
+}
+cat >/usr/local/sbin/vps-deployd <<'STUB'
+#!/bin/bash
+echo "vps-deployd $*" >>/tmp/engine.log
+case "$1" in
+  version) exit "$(cat /tmp/engine-version-rc 2>/dev/null || echo 0)" ;;
+  reconcile) exit "$(cat /tmp/engine-reconcile-rc 2>/dev/null || echo 0)" ;;
+esac
+exit "$(cat /tmp/engine-rc 2>/dev/null || echo 0)"
+STUB
+chmod 0750 /usr/local/sbin/vps-deployd
+render_wrapper true deployd
+: >/tmp/engine.log; : >/tmp/docker.log
+run --auto >/tmp/out.log 2>&1 || fail "the hand-over failed: $(cat /tmp/out.log)"
+[[ "$(grep -v ' version$' /tmp/engine.log)" == "vps-deployd deploy --auto" ]] || fail "the engine was not given the arguments: $(cat /tmp/engine.log)"
+[[ ! -s /tmp/docker.log ]] || fail "the shell path ran after the hand-over: $(cat /tmp/docker.log)"
+echo 5 >/tmp/engine-rc
+rc=0; run --rollback >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" -eq 5 ]] || fail "the engine's exit status was not the wrapper's (got $rc)"
+rm -f /tmp/engine-rc
+# The engine is handed the run only after the wrapper's own preamble.
+awk '/^apt_wait_deadline=/ { a = NR } /^  exec \/usr\/local\/sbin\/vps-deployd deploy/ { e = NR } END { exit !(a && e && a < e) }' /usr/local/sbin/vps-deploy \
+  || fail "the hand-over comes before the apt wait"
+ok "deploy_engine: deployd hands the run to vps-deployd after the wrapper's preamble"
+
+# 26. A broken engine never blocks a deploy: one that does not run, or the
+#     administrator's switch-off file, sends the deploy down the shell path.
+: >/tmp/notify.log; : >/tmp/engine.log
+echo 1 >/tmp/engine-version-rc
+run >/tmp/out.log 2>&1 || fail "the shell path did not deploy when the engine did not run: $(cat /tmp/out.log)"
+grep -q 'docker compose up' /tmp/docker.log || fail "the shell path did not bring the stack up: $(cat /tmp/docker.log)"
+grep -q '^notify: The deploy engine does not run$' /tmp/notify.log || fail "a broken engine was not alerted: $(cat /tmp/notify.log)"
+if grep -q 'vps-deployd deploy' /tmp/engine.log; then fail "a broken engine was handed the deploy"; fi
+rm -f /tmp/engine-version-rc
+touch /etc/vps-scaffold/deploy-engine-off; : >/tmp/engine.log
+run >/tmp/out.log 2>&1 || fail "the shell path did not deploy with the engine switched off: $(cat /tmp/out.log)"
+if grep -q 'vps-deployd deploy' /tmp/engine.log; then fail "the switched-off engine was handed the deploy"; fi
+grep -q 'deploy-engine-off exists' /tmp/out.log || fail "the switch-off was not logged: $(cat /tmp/out.log)"
+rm -f /etc/vps-scaffold/deploy-engine-off
+ok "an engine that does not run, or is switched off, leaves the deploy to the shell path"
+
+# 27. The shell path reconciles a deploy the engine left unfinished, stops
+#     when that fails, and goes on with a warning when the engine is off.
+render_wrapper true shell
+mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
+: >/tmp/engine.log
+run >/tmp/out.log 2>&1 || fail "the shell path did not deploy after a reconcile: $(cat /tmp/out.log)"
+grep -q '^vps-deployd reconcile$' /tmp/engine.log || fail "the unfinished record was not reconciled: $(cat /tmp/engine.log)"
+echo 5 >/tmp/engine-reconcile-rc
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+[[ $rc -eq 5 ]] || fail "a failed reconcile did not stop the shell path (rc=$rc)"
+touch /etc/vps-scaffold/deploy-engine-off
+run >/tmp/out.log 2>&1 || fail "with the engine off, the shell path should go on: $(cat /tmp/out.log)"
+grep -q 'the shell wrapper goes on because the engine is switched off' /tmp/out.log || fail "the warning is missing: $(cat /tmp/out.log)"
+rm -f /etc/vps-scaffold/deploy-engine-off /tmp/engine-reconcile-rc /var/lib/vps-deploy/journal/current
+ok "an unfinished engine deploy is reconciled before the shell deploys, and a failed reconcile stops it"
+
+for combo in "false deployd" "false shell"; do
+  # shellcheck disable=SC2086  # two words on purpose
+  render_wrapper $combo
+  if grep -q 'vps-deployd' /usr/local/sbin/vps-deploy; then fail "the checkout-mode wrapper names vps-deployd ($combo)"; fi
+done
+render_wrapper true shell
+if grep -q 'vps-deployd deploy' /usr/local/sbin/vps-deploy; then fail "the release-tree shell wrapper hands the deploy over"; fi
+rm -f /usr/local/sbin/vps-deployd
+ok "without deploy_engine: deployd on the release tree, the wrapper never hands a deploy to the engine"
+
+# 28. auto-deploy (release tree): it runs a deploy when the branch moved, and
+#     also when the engine left a deploy unfinished although the branch did
+#     not move; exit 4 (live, an app held back) is not a failure. The
+#     engine's files count only while the engine deploys and is switched on,
+#     the shell path clears the bring-up marker, and a live release never
+#     brought up is retried once for each pair of commits.
+mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+run >/tmp/out.log 2>&1 || fail "the shell path did not deploy with the bring-up marker present: $(cat /tmp/out.log)"
+[[ ! -e /var/lib/vps-deploy/journal/converge ]] || fail "the shell path left the engine's bring-up marker after recording the deploy"
+section_env="$(cat /etc/vps-scaffold/release.env)"; echo DEPLOY_ENGINE=deployd >>/etc/vps-scaffold/release.env
+rm -f /var/lib/vps-deploy/auto-retry
+mv /usr/local/sbin/vps-release /usr/local/sbin/vps-release.real
+mv /usr/local/sbin/vps-deploy /usr/local/sbin/vps-deploy.real
+cat >/usr/local/sbin/vps-release <<'STUB'
+#!/bin/bash
+case "$1" in
+  current) cat /tmp/ad-current ;;
+  fetch) cat /tmp/ad-remote ;;
+  held) cat /tmp/ad-held 2>/dev/null ;;
+esac
+STUB
+cat >/usr/local/sbin/vps-deploy <<'STUB'
+#!/bin/bash
+echo "vps-deploy $*" >>/tmp/ad.log
+exit "$(cat /tmp/ad-rc 2>/dev/null || echo 0)"
+STUB
+chmod 0755 /usr/local/sbin/vps-release /usr/local/sbin/vps-deploy
+autodeploy() { : >/tmp/ad.log; bash /t/files/auto-deploy >/tmp/ad-out.log 2>&1; }
+A1=1111111111111111111111111111111111111111; A2=2222222222222222222222222222222222222222
+section_last="$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)"; echo $A1 >/var/lib/vps-deploy/last-deployed
+echo $A1 >/tmp/ad-current; echo $A1 >/tmp/ad-remote; rm -f /var/lib/vps-deploy/journal/current
+autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with nothing new and nothing unfinished"
+mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
+autodeploy || fail "auto-deploy failed finishing an interrupted deploy: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "an unfinished deploy was not finished: $(cat /tmp/ad.log)"
+# The tip is the held commit (a rollback held it), and a deploy is unfinished.
+echo $A1 >/tmp/ad-held
+autodeploy || fail "auto-deploy failed with a held tip and an unfinished deploy: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "a held tip stopped the finish of an interrupted deploy"
+rm -f /tmp/ad-held
+echo 4 >/tmp/ad-rc
+autodeploy || fail "exit 4 (live, an app held back) failed auto-deploy: $(cat /tmp/ad-out.log)"
+echo 5 >/tmp/ad-rc
+if autodeploy; then fail "exit 5 (a person must look) did not fail auto-deploy"; fi
+# The bring-up marker, or a live release that is not the commit last brought
+# up, also finishes the deploy, with no record current.
+rm -f /var/lib/vps-deploy/journal/current /tmp/ad-rc
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+autodeploy || fail "auto-deploy failed with the bring-up marker: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the bring-up marker did not finish the deploy"
+rm -f /var/lib/vps-deploy/journal/converge
+echo $A2 >/var/lib/vps-deploy/last-deployed
+autodeploy || fail "auto-deploy failed with the live release not last brought up: $(cat /tmp/ad-out.log)"
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "a live release that was never brought up was not finished"
+autodeploy || fail "auto-deploy failed after a successful retry: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy retried a pair it had already retried"
+rm -f /var/lib/vps-deploy/auto-retry
+echo 1 >/tmp/ad-rc
+if autodeploy; then fail "a failed retry of a live release never brought up did not fail auto-deploy"; fi
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the retry did not run"
+autodeploy || fail "auto-deploy failed after its one retry: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy retried the same live and last-deployed pair twice"
+rm -f /tmp/ad-rc
+echo $A1 >/var/lib/vps-deploy/last-deployed
+autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with the live release last brought up and nothing new"
+# The reviewer's case: the marker with everything else caught up, and the
+# engine switched off or not the deploy path. Nothing runs.
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+touch /etc/vps-scaffold/deploy-engine-off
+autodeploy || fail "auto-deploy failed with the marker and the engine off: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy redeployed for the bring-up marker with the engine switched off"
+rm -f /etc/vps-scaffold/deploy-engine-off
+sed -i 's/^DEPLOY_ENGINE=.*/DEPLOY_ENGINE=shell/' /etc/vps-scaffold/release.env
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
+autodeploy || fail "auto-deploy failed with the engine's files and deploy_engine: shell: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy redeployed for the engine's files with deploy_engine: shell"
+sed -i 's/^DEPLOY_ENGINE=.*/DEPLOY_ENGINE=deployd/' /etc/vps-scaffold/release.env
+rm -f /var/lib/vps-deploy/journal/converge /var/lib/vps-deploy/journal/current
+# A held tip with nothing unfinished is skipped, as before.
+rm -f /var/lib/vps-deploy/journal/current /tmp/ad-rc
+echo $A2 >/tmp/ad-remote; echo $A2 >/tmp/ad-held
+autodeploy || fail "a held tip failed auto-deploy: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "a held tip was deployed with nothing unfinished"
+rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held
+if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last-deployed; else rm -f /var/lib/vps-deploy/last-deployed; fi
+printf '%s\n' "$section_env" >/etc/vps-scaffold/release.env; rm -f /var/lib/vps-deploy/auto-retry
+mv -f /usr/local/sbin/vps-release.real /usr/local/sbin/vps-release
+mv -f /usr/local/sbin/vps-deploy.real /usr/local/sbin/vps-deploy
+ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 4 and 5 rightly"
+
 echo "all vps-deploy checks passed"
 

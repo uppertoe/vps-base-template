@@ -205,7 +205,9 @@ baseline_aide_protected_paths:
   - /usr/bin/sudo
   - /usr/sbin/sshd
   - /usr/lib/x86_64-linux-gnu/libc.so.6
-  - /usr/local/bin/vps-deploy
+  - /usr/local/sbin/vps-deploy
+  - /usr/local/sbin/vps-deployd
+  - /usr/local/sbin/vps-release
   - /bin/sh
   - /sbin/init
   - /lib/systemd/systemd

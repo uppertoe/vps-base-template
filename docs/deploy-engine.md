@@ -88,10 +88,15 @@ When the interrupted run had begun to activate, reconcile also writes a
 durable marker, `journal/converge`, naming it. Only a later run that brings
 the stack up clears the marker, so a run that fails early (the fetch at
 boot, the disk check, the pull, a gate) cannot make the interruption
-forgotten. `auto-deploy` and a oneshot after `docker.service` at boot run
-`vps-deploy --auto` whenever a record is unfinished, the marker is set, or
-the live release differs from the last deployed commit, even when the
-branch has not moved. When the tip is held after a rollback, that run
+forgotten. A shell deploy that records its commit also clears the marker,
+because the shell brings up the whole live release. `auto-deploy` and a
+oneshot after `docker.service` at boot run `vps-deploy --auto` whenever a
+record is unfinished or the marker is set, even when the branch has not
+moved. `auto-deploy` acts on these two files only while `deploy_engine` is
+`deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
+live release differs from the last deployed commit, once for each such
+pair of commits, so a fault that recurs sends one alert rather than one an
+hour. When the tip is held after a rollback, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.
@@ -323,6 +328,30 @@ checked against the same checksum.
 
 A Renovate bump of the Go image changes the bytes, so the bump also needs a
 rebuilt `SHA256SUMS`. CI fails until it has one, which is intended.
+
+### When the engine itself is at fault
+
+A broken engine must never block the deploy that fixes it.
+- The wrapper asks `vps-deployd version` before it hands a deploy over. An
+  engine that does not run sends that deploy down the shell path, with one
+  alert.
+- An administrator can send every deploy down the shell path by creating
+  `/etc/vps-scaffold/deploy-engine-off` (root-owned) through the admin
+  alias, and remove it to return to the engine.
+- The play keeps the engine it replaces as `/usr/local/sbin/vps-deployd.prev`,
+  and installs a new one only after it has matched the checksum and run
+  `version` on the host. An engine already matching the checksum is not
+  downloaded again, so a play does not depend on GitHub when nothing changed.
+- A change to `SHA256SUMS` needs a new `VERSION`, which CI checks, so new
+  bytes are never published under a version a server has already installed.
+
+The shell path first asks the engine to reconcile any deploy it left
+unfinished. When that fails and the engine is switched off on purpose, the
+shell goes on with a warning; otherwise it stops with exit 5. This is the
+one case where a broken engine holds deploys back: a deploy it left
+unfinished, which it can no longer reconcile, stops the shell path until an
+administrator has checked that Caddy routes to no candidate and created
+`/etc/vps-scaffold/deploy-engine-off`. The message says so.
 
 ## 9. Migration
 

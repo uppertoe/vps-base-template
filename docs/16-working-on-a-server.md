@@ -66,6 +66,13 @@ the settings they had before the deploy. `sudo tail
 /var/lib/vps-deploy/prechecks.jsonl` shows each check's result (docs/04, "A
 pre-deploy check").
 
+On a server that has opted into the deploy engine (`deploy_engine:
+deployd`, [deploy-engine.md](deploy-engine.md)), the log ends with
+`vps-deployd: deploy <id> committed` instead, and `sudo vps-deployd
+status` prints the deploy's record: its plan, each verification layer and
+the outcome. A blue/green app keeps answering throughout, and its old
+container is stopped about a minute after the deploy switched traffic.
+
 Check an app's settings by length or by name, never by printing them:
 
 ```bash

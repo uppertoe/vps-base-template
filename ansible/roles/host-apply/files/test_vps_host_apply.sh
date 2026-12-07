@@ -182,7 +182,9 @@ HA=/usr/local/sbin/vps-host-apply
 run() { "$HA" "$@" >/dev/null 2>&1 || true; }
 plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
 reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/host-auto-apply.hold; }
-journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -q -- "$1"; }
+# grep reads the whole journal (no -q): an early exit would end journalctl with
+# SIGPIPE, which pipefail reports as a failure once the journal is long.
+journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -- "$1" >/dev/null; }
 
 # 1. A classified-yes change: check run, real run, records both commits. The
 #    applied scaffold is in the old layout and has done N3, so N3 is not

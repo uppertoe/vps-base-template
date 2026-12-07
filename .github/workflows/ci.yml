@@ -607,11 +607,14 @@ jobs:
         with:
           python-version: "3.15"
 
+      # The restic the backup role pins, checked against its pinned checksum,
+      # not Ubuntu's older package: the tests include restores that only a
+      # restic at the role's floor refuses (restic #22180).
       - name: Install restic
         if: steps.scope.outputs.run == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y restic
+          bash backup/tests/integration/install-pinned-restic.sh "$RUNNER_TEMP/restic-bin"
+          echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
 
       - name: Run backup integration tests
         if: steps.scope.outputs.run == 'true'

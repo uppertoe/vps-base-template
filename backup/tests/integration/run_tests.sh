@@ -32,10 +32,19 @@
 #     the same retention and stopped-family expiry
 #   - Each dump's size is compared with the database container's mem_limit,
 #     and one at or past DUMP_MEMORY_WARN_PERCENT is logged and notified
+#   - The restic pin and the role's floor are at least 0.20.0, with checksums
+#   - A crafted snapshot (restic #22180) makes the drill fail and writes
+#     nothing beside its scratch target; a snapshot restic made restores its
+#     symlinks as links and sets setuid only where the snapshot recorded it
+#   - An OPTIONAL service with one path missing backs up the others, and a
+#     SQLite database named in BACKUP_PATHS is backed up as its staged copy
+#     (restic 0.19 changes: #4467, #5767)
 #
 # PREREQUISITES
 #   - Docker (for PostgreSQL container)
-#   - restic (brew install restic  /  apt install restic)
+#   - restic at the role's pin or later: CI installs it with
+#     backup/tests/integration/install-pinned-restic.sh. An older restic fails
+#     the crafted-snapshot test, as it should.
 #
 # USAGE
 #   cd vps-base-template
@@ -1346,6 +1355,268 @@ EOF
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Restores stay inside their target (CRM-010). The monthly drill restores as
+# root, so a restore that follows a symlink out of its target, or makes a file
+# setuid that the snapshot did not record, would act as root on the server.
+# ---------------------------------------------------------------------------
+
+# A temporary directory whose path has no symlink in it (macOS's /var is one).
+real_tmpdir() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    mktemp -d "/private/tmp/$1-XXXXXX"
+  else
+    mktemp -d
+  fi
+}
+
+# Prints one line for the given directory and for everything under it: path,
+# type, mode, link count, size, the link target and the content's hash. Two
+# prints differ when anything in the tree was added, removed, rewritten,
+# re-linked or chmod-ed.
+tree_print() {
+  python3 - "$1" <<'PY'
+import hashlib, os, stat, sys
+root = sys.argv[1]
+def line(p):
+    st = os.lstat(p)
+    kind = stat.S_IFMT(st.st_mode)
+    extra = ""
+    if stat.S_ISLNK(st.st_mode):
+        extra = os.readlink(p)
+    elif stat.S_ISREG(st.st_mode):
+        extra = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    rel = os.path.relpath(p, root)
+    print(f"{rel}|{kind:o}|{stat.S_IMODE(st.st_mode):o}|{st.st_nlink}|{st.st_size}|{st.st_mtime_ns}|{extra}")
+line(root)
+for d, dirs, files in os.walk(root):
+    for n in sorted(dirs + files):
+        line(os.path.join(d, n))
+PY
+}
+
+# The pinned restic, and the floor the role enforces, are at least 0.20.0,
+# with a checksum for each architecture the servers run.
+test_restic_version_floor() {
+  header "test_restic_version_floor"
+  local out
+  if out="$(python3 - "$REPO_ROOT/ansible/roles/backup/defaults/main.yml" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+def ver(s):
+    return tuple(int(x) for x in s.split("."))
+pin = re.search(r'^backup_restic_version: "([0-9.]+)"$', text, re.M)
+floor = re.search(r'^backup_restic_minimum_version: "([0-9.]+)"$', text, re.M)
+if not pin or not floor:
+    sys.exit("backup_restic_version or backup_restic_minimum_version is missing")
+if ver(floor.group(1)) < (0, 20, 0):
+    sys.exit(f"the floor {floor.group(1)} is below 0.20.0 (restic #22180)")
+if ver(pin.group(1)) < ver(floor.group(1)):
+    sys.exit(f"the pin {pin.group(1)} is below the floor {floor.group(1)}")
+block = re.search(r'^  "' + re.escape(pin.group(1)) + r'":\n((?:    .*\n)+)', text, re.M)
+for arch in ("amd64", "arm64"):
+    if not block or not re.search(r'^    ' + arch + r': "sha256:[0-9a-f]{64}"$', block.group(1), re.M):
+        sys.exit(f"no sha256 checksum pinned for {pin.group(1)} {arch}")
+print(pin.group(1))
+PY
+)"; then
+    pass "version_floor: restic $out is pinned, at or above the 0.20.0 floor, with both checksums"
+  else
+    fail "version_floor: $out"
+  fi
+}
+
+# The drill, given a snapshot shaped like restic #22180 (a symlink "a" to a
+# folder beside the target, then a directory "a" whose entries would be
+# written through it), restores nothing outside its scratch target and
+# reports the service as failed. The repository was built by
+# fixtures/crafted-22180/craft22180.go; a restic before 0.20.0 overwrites the
+# canary's victim2 and turns victim into a symlink.
+test_restore_drill_refuses_crafted_snapshot() {
+  header "test_restore_drill_refuses_crafted_snapshot"
+  local work state scratch before after exit_code=0 report rver
+  work="$(real_tmpdir crafted)"
+  state="$work/state"
+  scratch="$state/scratch"
+  cp -R "$SCRIPT_DIR/fixtures/crafted-22180/repo" "$work/repo"
+  # The canary sits where the snapshot's symlink points: ../canary, seen from
+  # the drill's scratch target $scratch/restore-drill.XXXXXX.
+  mkdir -p "$scratch/canary"
+  echo precious > "$scratch/canary/victim"
+  echo precious > "$scratch/canary/victim2"
+  chmod 700 "$scratch" "$scratch/canary"
+  before="$(tree_print "$scratch/canary")"
+
+  cat > "$CONFIG_DIR/services/crafted.env" <<EOF
+SERVICE_NAME=crafted
+RESTIC_REPOSITORY=${work}/repo
+RESTIC_PASSWORD=crm-010-crafted-fixture
+BACKUP_PATHS=/crafted
+EOF
+  BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$state" \
+    "$DRILL_SCRIPT" --service crafted --max-rpo-seconds 0 > "$work/drill.log" 2>&1 || exit_code=$?
+  after="$(tree_print "$scratch/canary")"
+  report="$(cat "$state/latest.txt" 2>/dev/null || true)"
+  local others
+  others="$(cd "$scratch" && find . -mindepth 1 -maxdepth 1 ! -name canary | tr '\n' ' ')"
+  rver="$(restic version 2>/dev/null | awk '{print $2}')"
+
+  if [[ "$before" != "$after" ]]; then
+    fail "crafted_snapshot: the restore changed files outside its target (restic $rver; restic 0.20.0 or later is needed): $(diff <(echo "$before") <(echo "$after") | head -5 | tr '\n' ' ')"
+  elif [[ -n "$others" ]]; then
+    fail "crafted_snapshot: the drill left $others beside the canary"
+  elif [[ "$exit_code" -eq 0 ]]; then
+    fail "crafted_snapshot: the drill passed a snapshot restic should refuse (restic $rver)"
+  elif ! grep -Eq '^crafted \| mode=files \| snapshot=\S+ \| rpo=\S+ \| rto=n/a \| FAIL \(restore error\)$' <<< "$report"; then
+    fail "crafted_snapshot: no 'FAIL (restore error)' row for the crafted service: $(grep '^crafted' <<< "$report")"
+  else
+    pass "crafted_snapshot: nothing outside the scratch target changed, and the drill reported the restore error"
+  fi
+  rm -f "$CONFIG_DIR/services/crafted.env"
+  chmod -R u+w "$work" 2>/dev/null || true
+  rm -rf "$work"
+}
+
+# A snapshot restic made itself, of a tree holding symlinks that point at the
+# canary (relative and absolute) and one setuid file: the drill restores it
+# without touching the canary, and the restore the drill runs leaves the
+# links as links and sets the setuid bit only where the snapshot recorded it.
+test_restore_stays_inside_target() {
+  header "test_restore_stays_inside_target"
+  local work src repo state scratch canary before after exit_code=0 target
+  work="$(real_tmpdir inside)"
+  src="$work/src"
+  repo="$work/repo"
+  state="$work/state"
+  scratch="$state/scratch"
+  canary="$scratch/canary"
+  mkdir -p "$src/data/sub" "$canary"
+  echo precious > "$canary/victim"
+  echo plain > "$src/data/plain.txt"
+  echo nested > "$src/data/sub/nested.txt"
+  echo tool > "$src/data/suid-recorded"
+  chmod 4755 "$src/data/suid-recorded"
+  echo tool > "$src/data/not-suid"
+  chmod 0755 "$src/data/not-suid"
+  ln -s ../../canary/victim "$src/data/sub/rel-out"
+  ln -s "$canary/victim" "$src/data/abs-out"
+  ln -s "$canary" "$src/data/dir-out"
+  chmod 700 "$scratch" "$canary"
+
+  export RESTIC_PASSWORD=inside-target-password
+  restic -r "$repo" init > /dev/null 2>&1
+  (cd "$src" && restic -r "$repo" backup data --tag inside-files > /dev/null 2>&1)
+  cat > "$CONFIG_DIR/services/inside.env" <<EOF
+SERVICE_NAME=inside
+RESTIC_REPOSITORY=${repo}
+RESTIC_PASSWORD=${RESTIC_PASSWORD}
+BACKUP_PATHS=${src}/data
+EOF
+  before="$(tree_print "$canary")"
+  BACKUP_CONFIG_DIR="$CONFIG_DIR" DRILL_STATE_DIR="$state" \
+    "$DRILL_SCRIPT" --service inside --max-rpo-seconds 0 > "$work/drill.log" 2>&1 || exit_code=$?
+  after="$(tree_print "$canary")"
+
+  # The drill's own restore, kept for inspection: the drill deletes its copy.
+  target="$scratch/kept"
+  restic -r "$repo" restore latest --tag inside-files --target "$target" > /dev/null 2>&1 || true
+  local recorded restored links
+  recorded="$(restic -r "$repo" ls --json latest --tag inside-files 2>/dev/null | python3 -c '
+import json, sys
+SETUID = 1 << 23  # Go os.ModeSetuid, as restic records a mode
+for line in sys.stdin:
+    n = json.loads(line)
+    if n.get("struct_type") == "node" and n.get("mode", 0) & SETUID:
+        print(n["path"].lstrip("/"))
+' | sort)"
+  restored="$(cd "$target" && find . -perm -4000 | sed 's#^\./##' | sort)"
+  links="$(cd "$target" && find . -type l | sort | tr '\n' ' ')"
+  unset RESTIC_PASSWORD
+
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "inside_target: the drill failed: $(tail -3 "$work/drill.log" | tr '\n' ' ')"
+  elif [[ "$before" != "$after" ]]; then
+    fail "inside_target: the canary beside the target changed during the drill"
+  elif [[ "$(tree_print "$canary")" != "$before" ]]; then
+    fail "inside_target: the canary changed during the restore"
+  elif [[ "$recorded" != "data/suid-recorded" ]]; then
+    fail "inside_target: the snapshot should record one setuid file, got '$recorded'"
+  elif [[ "$restored" != "$recorded" ]]; then
+    fail "inside_target: setuid files restored ('$restored') differ from those recorded ('$recorded')"
+  elif [[ "$links" != "./data/abs-out ./data/dir-out ./data/sub/rel-out " ]]; then
+    fail "inside_target: the symlinks were not restored as symlinks (got '$links')"
+  else
+    pass "inside_target: the drill left the canary alone; links stay links and only the recorded file is setuid"
+  fi
+  rm -f "$CONFIG_DIR/services/inside.env"
+  chmod -R u+w "$work" 2>/dev/null || true
+  rm -rf "$work"
+}
+
+# restic 0.19 and later exit 3 when a path on the command line does not exist
+# (restic #4467). An OPTIONAL service with one path missing still backs up the
+# others and succeeds, as it did under 0.17.
+test_optional_service_backs_up_present_paths() {
+  header "test_optional_service_backs_up_present_paths"
+  local files_dir exit_code=0 out listing
+  files_dir="$(real_tmpdir optpaths)"
+  echo kept > "$files_dir/kept.txt"
+  cat > "$CONFIG_DIR/services/optpaths.env" <<EOF
+SERVICE_NAME=optpaths
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/optpaths
+RESTIC_PASSWORD=optpaths-password
+BACKUP_PATHS=${files_dir}:/nonexistent/optpaths-missing
+OPTIONAL=true
+EOF
+  out="$(run_backup --service optpaths 2>&1)" || exit_code=$?
+  listing="$(RESTIC_PASSWORD=optpaths-password restic -r "${RESTIC_REPO_DIR}/optpaths" ls latest 2>/dev/null || true)"
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "optional_paths: backup exited $exit_code: $(tail -3 <<< "$out" | tr '\n' ' ')"
+  elif ! grep -qxF "$files_dir/kept.txt" <<< "$listing"; then
+    fail "optional_paths: the present path is not in the snapshot"
+  elif ! grep -q "left out (OPTIONAL=true): /nonexistent/optpaths-missing" <<< "$out"; then
+    fail "optional_paths: the missing path was not reported"
+  else
+    pass "optional_paths: an OPTIONAL service backs up the paths present and names the missing one"
+  fi
+  rm -f "$CONFIG_DIR/services/optpaths.env"
+  rm -rf "$files_dir"
+}
+
+# restic 0.19 and later never apply an exclude to a path named on the command
+# line (restic #5767). A SQLite database named in BACKUP_PATHS itself is still
+# backed up as its consistent staged copy, and the live file stays out.
+test_sqlite_named_database_path() {
+  header "test_sqlite_named_database_path"
+  local files_dir stage exit_code=0 out listing
+  files_dir="$(real_tmpdir sqlnamed)"
+  stage="$(real_tmpdir sqlnamed-stage)"
+  python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("create table t(x)"); c.execute("insert into t values (1)"); c.commit()' "$files_dir/app.db"
+  echo note > "$files_dir/notes.txt"
+  cat > "$CONFIG_DIR/services/sqlnamed.env" <<EOF
+SERVICE_NAME=sqlnamed
+RESTIC_REPOSITORY=${RESTIC_REPO_DIR}/sqlnamed
+RESTIC_PASSWORD=sqlnamed-password
+BACKUP_PATHS=${files_dir}/app.db:${files_dir}/notes.txt
+SQLITE_STAGING_DIR=${stage}
+EOF
+  out="$(SQLITE_STAGING_DIR="$stage" run_backup --service sqlnamed 2>&1)" || exit_code=$?
+  listing="$(RESTIC_PASSWORD=sqlnamed-password restic -r "${RESTIC_REPO_DIR}/sqlnamed" ls latest 2>/dev/null || true)"
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "sqlite_named: backup exited $exit_code: $(tail -3 <<< "$out" | tr '\n' ' ')"
+  elif grep -qxF "$files_dir/app.db" <<< "$listing"; then
+    fail "sqlite_named: the live database named in BACKUP_PATHS is in the snapshot"
+  elif ! grep -qxF "${stage}/sqlnamed${files_dir}/app.db" <<< "$listing"; then
+    fail "sqlite_named: the staged copy is not in the snapshot"
+  elif ! grep -qxF "$files_dir/notes.txt" <<< "$listing"; then
+    fail "sqlite_named: the other named file is not in the snapshot"
+  else
+    pass "sqlite_named: a database named in BACKUP_PATHS is backed up as its staged copy only"
+  fi
+  rm -f "$CONFIG_DIR/services/sqlnamed.env"
+  rm -rf "$files_dir" "$stage"
+}
+
 test_dump_size_warning() {
   header "test_dump_size_warning"
   # Give the database container a memory limit, then back up with a
@@ -1408,6 +1679,11 @@ test_stopped_family_newest_goes
 test_stopped_family_retired_optional
 test_other_family_ages_out
 test_dump_size_warning
+test_restic_version_floor
+test_restore_drill_refuses_crafted_snapshot
+test_restore_stays_inside_target
+test_optional_service_backs_up_present_paths
+test_sqlite_named_database_path
 
 header "Results"
 printf "  Passed: %d\n" "$PASS"

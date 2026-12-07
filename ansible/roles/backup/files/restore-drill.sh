@@ -245,15 +245,20 @@ drill_service() {
     fi
     # Every restored SQLite database must open and pass an integrity check,
     # or the restore is not a restore (2026-11-04 review: a file restoring
-    # was all the drill used to ask).
+    # was all the drill used to ask). The check reads regular files only: a
+    # restored symlink is left alone, because following it as root would read
+    # outside the scratch target, and one that dangles there is no fault of
+    # the backup.
     local bad_dbs
     bad_dbs="$(python3 - "$scratch" <<'PY'
-import os, sqlite3, sys
+import os, sqlite3, stat, sys
 bad = []
 for root, _, files in os.walk(sys.argv[1]):
     for name in files:
         p = os.path.join(root, name)
         if name.endswith(("-wal", "-shm", "-journal")):
+            continue
+        if not stat.S_ISREG(os.lstat(p).st_mode):
             continue
         try:
             with open(p, "rb") as f:

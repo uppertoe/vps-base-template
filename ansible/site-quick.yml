@@ -69,6 +69,9 @@
     # so every unit-installing role must have run before it.
     - role: log-export
       tags: [logging, log-export]
+    # Monitor's evidence collector; off unless monitor_collector_enabled.
+    - role: monitor-collector
+      tags: [monitor-collector]
     - role: notify
       tags: [notify]
 

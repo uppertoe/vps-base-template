@@ -400,6 +400,16 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
 
+      # Monitor's collector role: off by default and inert while off, the
+      # binary pinned and verified, the configuration rendered for real and
+      # hostile inventories and checked against the collector's own rules,
+      # the unit's sandbox and the platform bookkeeping (needs ansible-playbook).
+      - name: Monitor collector role tests
+        run: |
+          for t in ansible/roles/monitor-collector/files/test_monitor_collector_*.py; do
+            python3 "$t" || exit 1
+          done
+
       # The dead-man heartbeat (docs/03, Step 10): the stack template, with
       # the subscription's ntfy templates rendered against sample messages;
       # vps-heartbeat's signature, checked against AWS's SigV4 test vector and

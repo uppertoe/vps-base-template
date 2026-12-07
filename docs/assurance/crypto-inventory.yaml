@@ -130,11 +130,11 @@ mechanisms:
     lifetime: Made when the server is built; replaced only by a rebuild.
     pq_status: vulnerable
     asd_target: below
-    replacement: A post-quantum or hybrid SSH signature algorithm.
-    blocker: Released OpenSSH offers no post-quantum host key type (not checked against OpenSSH's development branch). An attacker needs a quantum computer at the time of the connection.
+    replacement: The hybrid ssh-mldsa44-ed25519 host key, beside Ed25519.
+    blocker: OpenSSH 10.6 (2026-10-06) enabled ssh-mldsa44-ed25519, but Ubuntu 24.04 ships 9.6. ML-DSA-44 is below ASD's ML-DSA-87 target. An attacker needs a quantum computer at the time of the connection.
     where:
       - ansible/group_vars/all.yml
-    verified: ssh_host_key_files in group_vars/all.yml.
+    verified: ssh_host_key_files in group_vars/all.yml; OpenSSH's release notes for 10.4 (experimental) and 10.6 (enabled), read 2026-12-07.
 
   - id: ssh-user-keys
     name: SSH user keys (deploy, admin, GitHub deploy key)
@@ -147,8 +147,8 @@ mechanisms:
     lifetime: Until rotated by hand; rotate.sh covers machine-made secrets only (vps-base-template PR 269, open).
     pq_status: vulnerable
     asd_target: below
-    replacement: A post-quantum or hybrid SSH key type, when OpenSSH and GitHub accept one.
-    blocker: OpenSSH and GitHub accept no post-quantum key type.
+    replacement: ssh-mldsa44-ed25519 keys for deploy and admin once the servers run OpenSSH 10.6 or later; for the GitHub deploy key, when GitHub accepts the type.
+    blocker: Ubuntu 24.04's OpenSSH 9.6 on the servers. Whether GitHub accepts ssh-mldsa44-ed25519 keys was not checked.
     where:
       - ansible/roles/deploy-user/tasks/main.yml
     unverified: The key type of every operator's key; Ed25519 is what the docs ask for.
@@ -388,7 +388,7 @@ mechanisms:
     pq_status: vulnerable
     asd_target: below
     replacement: A dual signature, classical and post-quantum, both required (docs/24).
-    blocker: Neither git nor OpenSSH has a post-quantum signature format. A forgery needs a quantum computer at the time of the attack.
+    blocker: OpenSSH 10.6 can make ssh-mldsa44-ed25519 keys, but the box verifies with 9.6, and whether git's SSH signing works with that key type was not tested. ML-DSA-44 is below ASD's target. A forgery needs a quantum computer at the time of the attack.
     where:
       - ansible/roles/deploy-user/files/vps-release
       - docs/15-release-tree.md

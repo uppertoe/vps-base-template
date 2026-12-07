@@ -389,7 +389,7 @@ the entry names.
 | Library and version | git and OpenSSH ssh-keygen -Y on the box. |
 | Lifetime and rotation | Each signer's key lives until removed from deploy_allowed_signers. |
 | Replacement | A dual signature, classical and post-quantum, both required (docs/24). |
-| Blocker | Neither git nor OpenSSH has a post-quantum signature format. A forgery needs a quantum computer at the time of the attack. |
+| Blocker | OpenSSH 10.6 can make ssh-mldsa44-ed25519 keys, but the box verifies with 9.6, and whether git's SSH signing works with that key type was not tested. ML-DSA-44 is below ASD's target. A forgery needs a quantum computer at the time of the attack. |
 | Verified | vps-release reads gpg.ssh.allowedSignersFile and runs verify-commit. |
 | Where | `ansible/roles/deploy-user/files/vps-release`<br>`docs/15-release-tree.md` |
 | Component | scaffold (`commit-signing`) |
@@ -420,9 +420,9 @@ the entry names.
 | Key or output size | Ed25519; RSA 4096 |
 | Library and version | OpenSSH 9.6p1 |
 | Lifetime and rotation | Made when the server is built; replaced only by a rebuild. |
-| Replacement | A post-quantum or hybrid SSH signature algorithm. |
-| Blocker | Released OpenSSH offers no post-quantum host key type (not checked against OpenSSH's development branch). An attacker needs a quantum computer at the time of the connection. |
-| Verified | ssh_host_key_files in group_vars/all.yml. |
+| Replacement | The hybrid ssh-mldsa44-ed25519 host key, beside Ed25519. |
+| Blocker | OpenSSH 10.6 (2026-10-06) enabled ssh-mldsa44-ed25519, but Ubuntu 24.04 ships 9.6. ML-DSA-44 is below ASD's ML-DSA-87 target. An attacker needs a quantum computer at the time of the connection. |
+| Verified | ssh_host_key_files in group_vars/all.yml; OpenSSH's release notes for 10.4 (experimental) and 10.6 (enabled), read 2026-12-07. |
 | Where | `ansible/group_vars/all.yml` |
 | Component | scaffold (`ssh-host-keys`) |
 
@@ -436,8 +436,8 @@ the entry names.
 | Key or output size | Ed25519 |
 | Library and version | OpenSSH |
 | Lifetime and rotation | Until rotated by hand; rotate.sh covers machine-made secrets only (vps-base-template PR 269, open). |
-| Replacement | A post-quantum or hybrid SSH key type, when OpenSSH and GitHub accept one. |
-| Blocker | OpenSSH and GitHub accept no post-quantum key type. |
+| Replacement | ssh-mldsa44-ed25519 keys for deploy and admin once the servers run OpenSSH 10.6 or later; for the GitHub deploy key, when GitHub accepts the type. |
+| Blocker | Ubuntu 24.04's OpenSSH 9.6 on the servers. Whether GitHub accepts ssh-mldsa44-ed25519 keys was not checked. |
 | Verified | Not verified. |
 | Not verified | The key type of every operator's key; Ed25519 is what the docs ask for. |
 | Where | `ansible/roles/deploy-user/tasks/main.yml` |

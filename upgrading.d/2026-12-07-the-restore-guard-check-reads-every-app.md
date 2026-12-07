@@ -12,9 +12,14 @@ review of that change named.
   depth, needs Docker to check.
 - The check refuses a guard mounted through `volume.subpath`, and a second
   service that mounts the guard volume writable.
-- `/opt/backup/restore.sh` treats a `BACKUP_PATHS` of `/` as holding every
-  volume, so a restore of it stops and marks the gateway as a restore of the
-  gateway's own volume does.
+- The check refuses, in every enabled app, a writable mount of a guard
+  volume other than the gateway's own, and a writable bind of a guard's
+  directory or of a directory above the volumes directory.
+- `/opt/backup/restore.sh` decides which gateways to stop from the paths the
+  latest snapshot holds as well as from `BACKUP_PATHS`, and compares each
+  path in its canonical form (`./`, `//`, `..` and links resolved), so a
+  restore of `/`, of a path written another way, or under a setting changed
+  since the backup, stops and marks the gateway.
 
 **Operator actions.** None. A server whose render now needs Docker is one
 that already uses the guard.

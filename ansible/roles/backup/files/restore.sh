@@ -302,35 +302,60 @@ guard_excludes() {
   [[ "$real" == "$VOLUMES_DIR" ]] || printf '%s\n' --exclude "$real/*_guard"
 }
 
-# path_holds P T: P is T, or a directory above it. P has no trailing slash,
-# except "/" itself.
+# path_holds P T: P is T, or a directory above it. Both are canonical.
 path_holds() { [[ -n "$1" && ( "$1" == / || "$2" == "$1" || "$2" == "$1"/* ) ]]; }
 
-# clean_path P: P without trailing slashes; "/" (or "//") stays "/".
-clean_path() {
-  local p="$1"
-  while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
-  printf '%s' "$p"
+# canon_paths LIST: each colon-separated path of LIST in its canonical forms,
+# one per line: normalised ("./", "//" and ".." resolved, as restic records
+# a path) and with every link that exists resolved. A form that differs
+# from the other is printed too, so a path is compared as written and as it
+# lands on disk.
+canon_paths() {
+  python3 -c '
+import os, sys
+seen = set()
+for p in sys.argv[1].split(":"):
+    if not p.strip():
+        continue
+    for c in (os.path.normpath("/" + p.lstrip("/")) if p.startswith("/") else os.path.normpath(p),
+              os.path.realpath(p)):
+        if c not in seen:
+            seen.add(c)
+            print(c)
+' "$1"
+}
+
+# snapshot_paths TAG: the paths the latest snapshot with TAG holds, colon-
+# separated; the restore writes these, whatever BACKUP_PATHS says now.
+snapshot_paths() {
+  restic snapshots latest --tag "$1" --json 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print(":".join(s[-1].get("paths") or []) if s else "")
+'
 }
 
 # gateways_for_paths PATHS: one line, "service TAB guard-volume TAB
 # data-volume", for each gateway whose data volume a colon-separated PATH
-# names, lies inside, or lies above (the volumes directory, say), so that a
-# broad restore stops the gateway too. Nothing when there is none. A path in
-# the volumes directory that cannot be checked stops the restore.
+# names, lies inside, or lies above (the volumes directory, or "/"), so that
+# a broad restore stops the gateway too. Every path, and the volumes
+# directory, is compared in its canonical forms. Nothing when there is none.
+# A path that holds or lies in the volumes directory, when the release
+# cannot be read, stops the restore.
 gateways_for_paths() {
-  local list line p svc gvol vol
-  local -a fields
+  local list line p svc gvol vol v
+  local -a fields paths vdirs
+  while IFS= read -r p; do if [[ -n "$p" ]]; then paths+=("$p"); fi; done < <(canon_paths "$1")
+  while IFS= read -r v; do if [[ -n "$v" ]]; then vdirs+=("$v"); fi; done < <(canon_paths "$VOLUMES_DIR")
+  [[ ${#paths[@]} -gt 0 ]] || return 0
   if ! list="$(gateways)"; then
-    while IFS= read -r -d: p || [[ -n "$p" ]]; do
-      p="$(clean_path "$p")"
-      # The here-string's final newline arrives as an item of its own, which
-      # cleans to nothing; an empty path would hold every path.
-      [[ -n "$p" ]] || continue
-      if path_holds "$p" "$VOLUMES_DIR" || path_holds "$VOLUMES_DIR" "$p"; then
-        die "[$SERVICE_NAME] The deployed release's compose configuration cannot be read in $RESTORE_DEPLOY_DIR, so restore.sh cannot tell whether $p holds a sign-in gateway's database. Nothing has been restored. Fix the release (sudo vps-deploy), or restore by hand (docs/gateway-restores.md)."
-      fi
-    done <<< "$1:"
+    for p in "${paths[@]}"; do
+      for v in "${vdirs[@]}"; do
+        if path_holds "$p" "$v" || path_holds "$v" "$p"; then
+          die "[$SERVICE_NAME] The deployed release's compose configuration cannot be read in $RESTORE_DEPLOY_DIR, so restore.sh cannot tell whether $p holds a sign-in gateway's database. Nothing has been restored. Fix the release (sudo vps-deploy), or restore by hand (docs/gateway-restores.md)."
+        fi
+      done
+    done
     return 0
   fi
   while IFS= read -r line; do
@@ -338,14 +363,14 @@ gateways_for_paths() {
     IFS=$'\t' read -r -a fields <<< "$line"
     svc="${fields[0]}" gvol="${fields[1]}"
     for vol in "${fields[@]:2}"; do
-      while IFS= read -r -d: p || [[ -n "$p" ]]; do
-        p="$(clean_path "$p")"
-        [[ -n "$p" ]] || continue
-        if path_holds "$p" "$VOLUMES_DIR/$vol" || path_holds "$VOLUMES_DIR/$vol" "$p"; then
-          printf '%s\t%s\t%s\n' "$svc" "$gvol" "$vol"
-          continue 3
-        fi
-      done <<< "$1:"
+      for p in "${paths[@]}"; do
+        for v in "${vdirs[@]}"; do
+          if path_holds "$p" "$v/$vol" || path_holds "$v/$vol" "$p"; then
+            printf '%s\t%s\t%s\n' "$svc" "$gvol" "$vol"
+            continue 3
+          fi
+        done
+      done
     done
   done <<< "$list"
 }
@@ -564,7 +589,11 @@ gateway_start() {
 restore_live_files() {
   local gws line svc gvol dvol src failed=0 snap_time
   local -a g_svc=() g_guard=() g_data=() excludes=()
-  gws="$(gateways_for_paths "$BACKUP_PATHS")" || return 1
+  # The paths the snapshot holds are what the restore writes; a BACKUP_PATHS
+  # changed since the backup must not let a gateway's database past.
+  local snap
+  snap="$(snapshot_paths "${SERVICE_NAME}-files")" || { warn "[$SERVICE_NAME] Could not read the latest snapshot's paths; nothing has been restored."; return 1; }
+  gws="$(gateways_for_paths "$BACKUP_PATHS:$snap")" || return 1
   while IFS=$'\t' read -r svc gvol dvol; do
     [[ -n "$svc" ]] || continue
     g_svc+=("$svc") g_guard+=("$gvol") g_data+=("$dvol")
@@ -791,7 +820,7 @@ restore_service() {
 
     if "$DRY_RUN"; then
       local gws
-      gws="$(gateways_for_paths "$BACKUP_PATHS")"
+      gws="$(gateways_for_paths "$BACKUP_PATHS:$(snapshot_paths "${SERVICE_NAME}-files" || true)")"
       [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
       echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
       while IFS=$'\t' read -r svc gvol _; do

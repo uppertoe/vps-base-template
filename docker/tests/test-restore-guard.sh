@@ -853,6 +853,78 @@ volumes:
 EOF
 expect_guard refuse "gap 3: a guard mounted through volume.subpath is refused"
 
+# --- Review of #389, finding 2: a second writer in another app ---------------
+# other_app <compose>: apps/notes replaced by the given compose (stdin).
+other_app() { cat > "$root/apps/notes/docker-compose.yml"; }
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - stolen:/somewhere
+volumes:
+  stolen:
+    external: true
+    name: deploy_auth_guard
+EOF
+expect_guard refuse "finding 2: another app mounting the guard as an external volume, writable, is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - stolen:/somewhere:ro
+volumes:
+  stolen:
+    external: true
+    name: deploy_auth_guard
+EOF
+expect_guard pass "finding 2: another app mounting the guard read-only passes"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker/volumes/deploy_auth_guard/_data:/somewhere
+EOF
+expect_guard refuse "finding 2: another app binding the guard's directory writable is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker//volumes/./deploy_auth_guard/_data/ledger:/somewhere
+EOF
+expect_guard refuse "finding 2: a bind of the guard written with // and ./ is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker:/somewhere
+EOF
+expect_guard refuse "finding 2: a writable bind of a directory above the volumes directory is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker/volumes/deploy_notes_data/_data:/somewhere
+EOF
+expect_guard pass "finding 2: a bind of another, non-guard volume's directory passes"
+
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
 # =============================================================================

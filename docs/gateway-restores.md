@@ -51,7 +51,12 @@ A tmpfs, an anonymous volume or a bind mount at the guard is refused, and so
 is any other mount inside it, a guard mounted through `volume.subpath`
 (the ledger would sit where the log export never looks), another service
 that mounts the guard volume writable, `RESTORE_GUARD_DIR` set in the app's
-secrets, and a mention of the variable that sets it on no service. Without these rules, every recreate would empty the guard,
+secrets, and a mention of the variable that sets it on no service. Only the
+gateway writes its guard. In every enabled app, the check refuses a writable
+mount of a Docker volume named `*_guard` other than the gateway's own (an
+`external` volume named `deploy_auth_guard`, say), and a writable bind of a
+guard's directory or of a directory above the volumes directory. A read-only
+mount is allowed. Without these rules, every recreate would empty the guard,
 and every deploy would look like a rebuild and sign everyone out. The
 gateway's own `-check-config` refuses a guard directory that is not a mount
 point, and the pre-deploy check runs it once the server labels the gateway
@@ -83,9 +88,12 @@ entries kept.
 ## Restoring on the same host
 
 `sudo /opt/backup/restore.sh --service auth` handles the gateway by itself.
-When a service's backup paths lie in, or above, the data volume of a compose
-service that sets `RESTORE_GUARD_DIR` (a path of `/` included), it holds the deploy lock and then
-works through these steps:
+It takes a service's paths from the latest snapshot as well as from
+`BACKUP_PATHS`, so a setting changed since the backup cannot let the
+gateway's database past. It compares each path in its canonical form, with
+`./`, `//`, `..` and links resolved. When a path lies in or above the data
+volume of a compose service that sets `RESTORE_GUARD_DIR` (`/` included),
+`restore.sh` holds the deploy lock and then works through these steps:
 
 1. It stops the gateway, and moves the database's `-wal`, `-shm` and
    `-journal` files aside, to a root-only directory outside the volume.

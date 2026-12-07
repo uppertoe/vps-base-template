@@ -52,28 +52,22 @@ for b in vps-deployd-e2e vps-deployd-e2e-broken loadgen; do
   on "cat >/root/e2e/$b && chmod 0755 /root/e2e/$b" <"$base/deployd/dist/$b"
 done
 
-on "bash /root/scaffold/deployd/e2e/setup.sh $commit /root/scaffold /root/e2e/vps-deployd-e2e" | tail -3
-C=/root/scaffold/deployd/e2e/continuity.sh L=/root/e2e/loadgen
-status=0
-step() {
-  echo "== $*"
-  # pipefail: the remote scenario's exit is the pipeline's.
-  if ! on "bash $C $L $*" | tail -8; then status=1; fi
-}
-step bluegreen "$bg"
-step stopfirst "$sf"
-step unhealthy
-step hb031-compatible
-# The negative control for the drain: the broken engine must be noticed.
-on 'install -m 0750 /root/e2e/vps-deployd-e2e-broken /usr/local/sbin/vps-deployd'
-step broken 5
-on 'install -m 0750 /root/e2e/vps-deployd-e2e /usr/local/sbin/vps-deployd'
-step reset-records
-step hb031-incompatible
-step reset-records
-step hb031-control
-
+# The run itself is detached on the box, so a dropped connection does not
+# stop it; this side waits for it, retrying ssh, then fetches the results.
+on "systemd-run --unit=deployd-e2e --collect bash /root/scaffold/deployd/e2e/remote.sh $commit $bg $sf"
+while :; do
+  sleep 60
+  st="$(on 'cat /root/e2e/status 2>/dev/null; systemctl is-active deployd-e2e 2>/dev/null' 2>/dev/null || echo unreachable)"
+  case "$st" in
+    PASS*|FAIL*) break ;;
+    *inactive*|*failed*) echo "run.sh: the run stopped without a status"; break ;;
+  esac
+  on 'grep "^== " /root/e2e/run.log | tail -1' 2>/dev/null || true
+done
+on 'cat /root/e2e/run.log' >"$here/results/run-$box.log" 2>/dev/null || true
+grep -E '^== |RESULT|^(PASS|FAIL|N/A|NOTE) [0-9]|must|did not fail|FAIL:' "$here/results/run-$box.log" || true
+status=1; [[ "$st" == PASS* ]] && status=0
 on 'tar -C /root/e2e -czf - --exclude tpl --exclude server --exclude "vps-deployd-*" --exclude loadgen .' \
   >"$here/results/e2e-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
-echo "run.sh: results in $here/results"
+echo "run.sh: results in $here/results; overall: $([[ $status -eq 0 ]] && echo PASS || echo FAIL)"
 exit "$status"

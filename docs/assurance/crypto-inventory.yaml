@@ -66,6 +66,23 @@ mechanisms:
       - docker/caddy.base.yml
     verified: Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07.
 
+  - id: tls-web-record
+    name: Browser-facing TLS record encryption
+    component: scaffold
+    exposure: transit
+    purpose: Encrypts and authenticates the data in each TLS 1.3 connection once the keys are agreed.
+    algorithm: AES-128-GCM was negotiated with a client that also offers AES-256-GCM and ChaCha20-Poly1305.
+    key_size: 128-bit
+    library: Caddy 2.11.7 (Go crypto/tls)
+    lifetime: Per connection.
+    pq_status: symmetric
+    asd_target: below
+    replacement: AES-256-GCM for TLS 1.3.
+    blocker: Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry).
+    where:
+      - docker/caddy.base.yml
+    verified: openssl s_client -brief against RCH reported TLS_AES_128_GCM_SHA256, 2026-12-07.
+
   - id: tls-web-cert
     name: Browser-facing TLS certificates
     component: scaffold
@@ -406,11 +423,11 @@ mechanisms:
     pq_status: vulnerable
     asd_target: below
     replacement: ML-DSA-87 alongside Ed25519, with a per-app policy that never accepts a downgrade (docs/24).
-    blocker: Go's standard library has no ML-DSA (not checked against the newest Go release), and an ML-DSA-87 assertion is about 6.7 KB, close to the kit's 8 KiB cap. Short lifetimes mean only a live forgery matters.
+    blocker: The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4; but an assertion carrying both signatures is about 6.7 KB, close to the kit's 8 KiB cap, and the gateway's inventory still records ML-DSA as waiting on Go. Short lifetimes mean only a live forgery matters.
     where:
       - vps-app-kit:gateway/assertion.go
       - vps-scaffold-auth:security/policies/crypto-inventory.md
-    verified: Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10.
+    verified: Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10. src/crypto/mldsa exists at go1.27.0 and go1.27.4 but not at go1.26.0 (read from golang/go on GitHub, 2026-12-07).
 
   - id: webauthn
     name: Passkeys (WebAuthn)

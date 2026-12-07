@@ -52,11 +52,11 @@ A fact that has not been checked is marked "Not verified" in its entry.
 <!-- crypto:summary:begin -->
 | Exposure | Vulnerable | Hybrid | Symmetric | Not applicable | Below ASD's target |
 |---|---|---|---|---|---|
-| In transit | 3 | 4 | 0 | 1 | 7 |
+| In transit | 3 | 4 | 1 | 1 | 8 |
 | At rest | 1 | 1 | 5 | 0 | 2 |
 | Signatures | 8 | 0 | 0 | 0 | 8 |
 | Integrity | 0 | 0 | 7 | 1 | 6 |
-| **All** | **12** | **5** | **12** | **2** | **23** |
+| **All** | **12** | **5** | **13** | **2** | **24** |
 <!-- crypto:summary:end -->
 
 ## What this means in practice
@@ -206,6 +206,22 @@ the entry names.
 | Verified | Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
 | Where | `docker/caddy.base.yml` |
 | Component | scaffold (`tls-web-kex`) |
+
+#### Browser-facing TLS record encryption
+
+| | |
+|---|---|
+| Post-quantum status | **Symmetric**; ASD's long-term target: below |
+| Purpose | Encrypts and authenticates the data in each TLS 1.3 connection once the keys are agreed. |
+| Algorithm | AES-128-GCM was negotiated with a client that also offers AES-256-GCM and ChaCha20-Poly1305. |
+| Key or output size | 128-bit |
+| Library and version | Caddy 2.11.7 (Go crypto/tls) |
+| Lifetime and rotation | Per connection. |
+| Replacement | AES-256-GCM for TLS 1.3. |
+| Blocker | Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry). |
+| Verified | openssl s_client -brief against RCH reported TLS_AES_128_GCM_SHA256, 2026-12-07. |
+| Where | `docker/caddy.base.yml` |
+| Component | scaffold (`tls-web-record`) |
 
 #### Caddy to app, and app to the gateway's member list
 
@@ -389,8 +405,8 @@ the entry names.
 | Library and version | Go crypto/ed25519 with filippo.io/edwards25519 1.2.0 (kit gateway package) |
 | Lifetime and rotation | Each assertion lives 60 seconds; the signing key is rotated over three deployments (the gateway's key-management policy). |
 | Replacement | ML-DSA-87 alongside Ed25519, with a per-app policy that never accepts a downgrade (docs/24). |
-| Blocker | Go's standard library has no ML-DSA (not checked against the newest Go release), and an ML-DSA-87 assertion is about 6.7 KB, close to the kit's 8 KiB cap. Short lifetimes mean only a live forgery matters. |
-| Verified | Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10. |
+| Blocker | The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4; but an assertion carrying both signatures is about 6.7 KB, close to the kit's 8 KiB cap, and the gateway's inventory still records ML-DSA as waiting on Go. Short lifetimes mean only a live forgery matters. |
+| Verified | Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10. src/crypto/mldsa exists at go1.27.0 and go1.27.4 but not at go1.26.0 (read from golang/go on GitHub, 2026-12-07). |
 | Where | uppertoe/vps-app-kit `gateway/assertion.go`<br>uppertoe/vps-scaffold-auth `security/policies/crypto-inventory.md` |
 | Component | kit (`identity-assertion`) |
 

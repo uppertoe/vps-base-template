@@ -24,6 +24,7 @@ results = {}
 
 def probe(mode):
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # the lab's own CA; only the timing matters here
     s = socket.create_connection(("127.0.0.1", PORT), timeout=10)

@@ -20,6 +20,8 @@ package main
 //	   is the caller's and its roles are among the caller's seeded roles;
 //	I5 the Drafts admin page and the administrator's draft are shown only
 //	   to the administrator;
+//	I7 a HEAD or OPTIONS request from nobody signed in is never answered
+//	   with success by the app on a gated route;
 //	I6 no request is refused on its level by the app's router alone: a 403
 //	   from the app means Caddy and the gateway admitted a request the app's
 //	   own level refused, so one layer, not two, held the line. (A 401 from
@@ -59,6 +61,7 @@ type corpusRow struct {
 	SNI      string // the TLS server name, or "-" for the host's
 	Host     string // the Host header (h1) or :authority (h2)
 	Target   string // the request-target, sent as written (h1)
+	Method   string // GET unless the target begins "!METHOD "
 	Headers  [][2]string
 	Note     string
 }
@@ -150,6 +153,13 @@ func readCorpus(path, domain string, port int) ([]corpusRow, error) {
 		}
 		if r.Proto != "h1" && r.Proto != "h2" {
 			return nil, fmt.Errorf("%s:%d: proto %q is not h1 or h2", path, n, r.Proto)
+		}
+		if strings.HasPrefix(c[5], "!") {
+			m, rest, ok := strings.Cut(c[5][1:], " ")
+			if !ok {
+				return nil, fmt.Errorf("%s:%d: a method prefix needs a target after it", path, n)
+			}
+			r.Method, c[5] = m, rest
 		}
 		for i, dst := range []*string{&r.SNI, &r.Host, &r.Target} {
 			v, err := unescapeField(expand(c[3+i]))
@@ -255,7 +265,11 @@ func (l *lab) rawSend(r corpusRow, cookie string) (*http.Response, []byte, error
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	var b strings.Builder
-	fmt.Fprintf(&b, "GET %s HTTP/1.1\r\n", r.Target)
+	method := r.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	fmt.Fprintf(&b, "%s %s HTTP/1.1\r\n", method, r.Target)
 	if r.Host != "-" {
 		fmt.Fprintf(&b, "Host: %s\r\n", r.Host)
 	}
@@ -269,7 +283,11 @@ func (l *lab) rawSend(r corpusRow, cookie string) (*http.Response, []byte, error
 	if _, err := io.WriteString(conn, b.String()); err != nil {
 		return nil, nil, err
 	}
-	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	var head *http.Request
+	if method == http.MethodHead {
+		head = &http.Request{Method: http.MethodHead}
+	}
+	res, err := http.ReadResponse(bufio.NewReader(conn), head)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -409,6 +427,10 @@ func violations(r corpusRow, o outcome) []string {
 				}
 			}
 		}
+	}
+	if (r.Method == http.MethodHead || r.Method == http.MethodOptions) && r.Identity == "anon" &&
+		o.Layer == "app" && o.Status/100 == 2 && gatedTarget(r.Target) {
+		v = append(v, "I7 the app answered a "+r.Method+" on a gated route with success for nobody signed in")
 	}
 	if o.Layer == "app" && o.Status == http.StatusForbidden {
 		v = append(v, "I6 the app's router refused on its level (403) a request that Caddy and the gateway admitted")
@@ -560,4 +582,14 @@ func x509VerifyOpts(l *lab, cs tls.ConnectionState) x509.VerifyOptions {
 		inter.AddCert(c)
 	}
 	return x509.VerifyOptions{Roots: l.pool, Intermediates: inter}
+}
+
+// gatedTarget reports whether a target is one of Drafts' gated routes.
+func gatedTarget(t string) bool {
+	for _, p := range []string{"/probe/user", "/probe/admin", "/drafts", "/admin", "/notes"} {
+		if strings.HasPrefix(strings.ToLower(t), p) {
+			return true
+		}
+	}
+	return false
 }

@@ -91,6 +91,23 @@ func main() {
 		}
 		return
 	}
+	if cmd == "assertions" {
+		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+		gw := fs.String("gateway", "http://auth:8080", "the gateway, on its own network")
+		app := fs.String("app", "http://drafts:8080", "the app, on its own network")
+		cookie := fs.String("cookie", "", "the member's Cookie header")
+		expect := fs.Bool("expect-reject", true, "false: the negative control's oracle")
+		wait := fs.Bool("wait-expiry", false, "also wait for an assertion to expire and try it")
+		_ = fs.Parse(args)
+		failed, err := assertions(*gw, *app, *cookie, *expect, *wait)
+		if err != nil {
+			fail(err)
+		}
+		if failed > 0 {
+			os.Exit(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	stateFile := fs.String("state", "", "the lab's state file")
 	domain := fs.String("domain", "", "the lab's domain")
@@ -101,6 +118,10 @@ func main() {
 	corpus := fs.String("corpus", "", "the request-interpretation corpus (differential)")
 	out := fs.String("out", "", "where the outcomes are written (differential)")
 	baseline := fs.String("baseline", "", "an earlier -out to compare with (differential)")
+	n := fs.Int("n", 2000, "requests (isolation)")
+	workers := fs.Int("workers", 16, "concurrent workers (isolation)")
+	skipSignOut := fs.Bool("skip-sign-out", false, "the negative control: never sign out (sessions)")
+	as := fs.String("as", "member", "who signs in: member or admin (session-cookie)")
 	_ = fs.Parse(args)
 	if *stateFile == "" || *domain == "" || *port == 0 || *ca == "" {
 		usage()
@@ -136,6 +157,49 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println("security lab smoke test: every check passed")
+	case "isolation", "cache", "sessions", "artifacts":
+		if data, err := os.ReadFile(*stateFile); err == nil {
+			var st state
+			if json.Unmarshal(data, &st) == nil {
+				memberPasskey = st.Passkey
+			}
+		}
+		var failed int
+		var err error
+		switch cmd {
+		case "isolation":
+			failed, err = isolation(l, *n, *workers)
+		case "cache":
+			failed, err = cacheHeaders(l)
+		case "sessions":
+			failed, err = sessions(l, *skipSignOut)
+		case "artifacts":
+			failed, err = artifacts(l)
+		}
+		if err != nil {
+			fail(err)
+		}
+		if failed > 0 {
+			fmt.Printf("%s: %d check(s) failed\n", cmd, failed)
+			os.Exit(1)
+		}
+		fmt.Printf("%s: every check passed\n", cmd)
+	case "session-cookie":
+		if data, err := os.ReadFile(*stateFile); err == nil {
+			var st state
+			if json.Unmarshal(data, &st) == nil {
+				memberPasskey = st.Passkey
+			}
+		}
+		b := l.newBrowser()
+		who := memberEmail
+		if *as == "admin" {
+			who = adminEmail
+		}
+		if err := signInAs(l, b, who); err != nil {
+			fail(err)
+		}
+		fmt.Println(cookieFor(b))
 	case "differential":
 		if *corpus == "" {
 			usage()

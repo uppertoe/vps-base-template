@@ -110,6 +110,23 @@ on its admin routes; each passes only if the test catches it. CI runs both after
 smoke test. `SECLAB_PROJECT` names the Compose project, so that a second lab
 can run beside another.
 
+The owner's reviewer handbook (its cases are HB-001 to HB-032 in the
+regression-mining register's `handbook-map.yaml`) adds these checks. Each one
+runs with its negative control, which must make the check fail, and an exit
+status of 2 means that the harness could not run, which is neither a pass
+nor a detection.
+
+| Command | Case | What it checks |
+|---|---|---|
+| `lab.sh assertions [--expiry]` | HB-007 | From a throwaway container, Drafts admits only a valid signed identity. The control is Drafts in warn mode. |
+| `lab.sh network-claim` | CRM-016 | A claimed client address never becomes a listed network. |
+| `lab.sh handbook hb009` | HB-009 | Concurrent requests on shared connections are each answered by the intended service for the intended person. |
+| `lab.sh handbook hb011` | HB-011 | Signing out ends the session on the gateway, and signing out on every device ends other browsers' sessions. |
+| `lab.sh handbook hb012` | HB-012 | Answers that carry an identity forbid a shared cache. |
+| `lab.sh handbook hb026` | HB-026 | The static site's signed-in section leaks into nothing that a reader admitted by its network can fetch. |
+| `browser-history.py` | HB-014 | In a throwaway headless Chrome profile, history and saved copies after signing out or switching accounts. |
+
+
 ## The trust boundaries to probe
 
 Every boundary below is in scope, and each is the same code a server runs.

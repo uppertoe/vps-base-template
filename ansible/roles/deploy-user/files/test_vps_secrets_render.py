@@ -1020,6 +1020,66 @@ class RealSopsTests(Base):
         os.rename(path, os.path.join(self.repo, "secrets", "apps", "authelia", "config", "wrong.env.sops"))
         self.assertEqual(render.main(argv), 1)
 
+    def test_a_tampered_dotenv_stops_every_file_and_prints_no_value(self):
+        # Handbook case HB-027 (regression-mining register): after a failed
+        # integrity check, no secret is consumed or partly deployed, and the
+        # output holds no plaintext. Two apps' files, one good and one whose
+        # encrypted value was altered after sops wrote its MAC: neither is
+        # written, and nothing of either's values reaches the output.
+        import contextlib
+        import io
+        os.unlink(self.key)
+        subprocess.run(["age-keygen", "-o", self.key], check=True, capture_output=True)
+        pub = subprocess.run(["age-keygen", "-y", self.key], check=True, capture_output=True, text=True).stdout.strip()
+
+        def encrypt(body):
+            plain = os.path.join(self.tmp, "p.env")
+            with open(plain, "w") as f:
+                f.write(body)
+            return subprocess.run(
+                ["sops", "--encrypt", "--age", pub, "--input-type", "dotenv", "--output-type", "dotenv", plain],
+                check=True, capture_output=True, text=True,
+            ).stdout
+
+        good = encrypt("GOOD_SECRET=g00d-plaintext-71\n")
+        intact = encrypt("BAD_SECRET=b4d-plaintext-38\n")
+        # Change one character of the value's ciphertext, keeping its form.
+        line = next(l for l in intact.splitlines() if l.startswith("BAD_SECRET=ENC["))
+        start = line.index("data:") + 5
+        flipped = line[:start] + ("B" if line[start] != "B" else "C") + line[start + 1:]
+        bad = intact.replace(line, flipped)
+        self.assertNotEqual(bad, intact)
+
+        def place(app, body):
+            os.makedirs(os.path.join(self.repo, "apps", app), exist_ok=True)
+            path = os.path.join(self.repo, "secrets", "apps", app, ".env.sops")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(body)
+
+        argv = ["--repo", self.repo, "--sops", shutil.which("sops"), "--key", self.key, "--owner", ME]
+        # Positive control: both files intact render, so the refusal below
+        # is the tampering's doing.
+        place("alpha", good)
+        place("beta", intact)
+        self.assertEqual(render.main(argv), 0)
+        for app in ("alpha", "beta"):
+            os.unlink(os.path.join(self.repo, "apps", app, ".env"))
+        place("beta", bad)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = render.main(argv)
+        self.assertEqual(code, 1)
+        self.assertFalse(self.exists("apps/alpha/.env"), "the good file was deployed beside a tampered one")
+        self.assertFalse(self.exists("apps/beta/.env"))
+        printed = out.getvalue() + err.getvalue()
+        for secret in ("g00d-plaintext-71", "b4d-plaintext-38"):
+            self.assertNotIn(secret, printed)
+        # Without the tampered file, the good one deploys.
+        os.unlink(os.path.join(self.repo, "secrets", "apps", "beta", ".env.sops"))
+        self.assertEqual(render.main(argv), 0)
+        self.assertEqual(self.read("apps/alpha/.env"), "GOOD_SECRET=g00d-plaintext-71\n")
+
     def test_a_tampered_whole_file_fails_cleanly(self):
         import json
         os.unlink(self.key)

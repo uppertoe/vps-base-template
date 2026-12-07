@@ -134,7 +134,7 @@ step bootstrap guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play b
 # dropped the socket-started sshd; the play then stops and asks for a reboot
 # (roles/ssh-hardening/tasks/socket-activation.yml). Do what it asks, once.
 if ! guest bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-first-run >>"$OUT/site-first-run.log" 2>&1; then
-  if grep -q 'reboot the server (ssh.service is enabled and the socket disabled)' "$OUT/site-first-run.log"; then
+  if grep -q 'SSH-SOCKET-REBOOT-NEEDED' "$OUT/site-first-run.log"; then
     log "site-first-run asked for a reboot after the SSH socket switch; rebooting and running it again"
     modules 2
     step reboot-ssh limactl restart "$VM"

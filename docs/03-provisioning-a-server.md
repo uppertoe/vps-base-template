@@ -585,9 +585,10 @@ scripts) changes on a site play, which a release-tree server runs itself
 each night unless an upgrade note needs a person; the "Host play due" alert
 says when a person is needed. The runbook is
 [12-applying-scaffold-updates.md](12-applying-scaffold-updates.md); the
-**per-change operator actions** live in [../UPGRADING.md](../UPGRADING.md) —
-read every entry newer than your current pointer before re-running the site
-play.
+**per-change operator actions** live in the upgrade notes,
+[../upgrading.d/](../upgrading.d/), one file per change, and
+[../UPGRADING.md](../UPGRADING.md) says how to read them. Read every note
+newer than your current pointer before re-running the site play.
 
 ---
 

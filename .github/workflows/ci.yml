@@ -20,9 +20,11 @@ jobs:
           # The upgrade-notes check compares a pull request with its merge base.
           fetch-depth: 0
 
-      # Every UPGRADING.md entry says whether a server may apply it by itself
-      # (vps-host-apply reads the line), and a pull request that changes the
-      # host layer must add an entry. See docs/12-applying-scaffold-updates.md.
+      # Every upgrade note (upgrading.d/, one file per note) says whether a
+      # server may apply it by itself (vps-host-apply reads the line), and a
+      # pull request that changes the host layer must add a note. The
+      # migration test proves the move from UPGRADING.md changed nothing a
+      # server reads. See docs/12-applying-scaffold-updates.md.
       - name: Upgrade notes are classified
         env:
           EVENT: ${{ github.event_name }}
@@ -35,7 +37,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/tests/test_upgrading_notes.py
-          python3 scripts/upgrading-notes.py check UPGRADING.md
+          python3 scripts/tests/test_upgrading_migration.py
+          python3 scripts/upgrading-notes.py check
           if [ "$EVENT" = pull_request ]; then
             python3 scripts/upgrading-notes.py pr-check "$BASE_SHA" HEAD
           fi

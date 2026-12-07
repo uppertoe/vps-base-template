@@ -611,7 +611,7 @@ window, announced via ntfy, and reversible via git.
 The host layer (the Ansible roles) has a third channel. Since December 2026
 each server applies a deployed scaffold's host changes itself, in the nightly
 window, through `vps-host-apply` (docs/12). It waits for a person instead
-whenever an `UPGRADING.md` entry in the range says `Auto-apply: no`, and
+whenever an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no`, and
 whenever a changed file is on `ansible/host-apply-needs-person.tsv`, which
 lists the SSH, PAM, sudoers, account, Docker daemon and firewall settings. A
 change that could lock everyone out therefore lands only when an operator runs

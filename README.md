@@ -1,6 +1,6 @@
 # vps-base-template
 
-> Upgrading an existing instance? Read [UPGRADING.md](UPGRADING.md) — it records the operator actions required for each scaffold change.
+> Upgrading an existing instance? Read [UPGRADING.md](UPGRADING.md). The upgrade notes in [upgrading.d/](upgrading.d/) record the operator actions required for each scaffold change.
 
 [![CI](https://github.com/uppertoe/vps-base-template/actions/workflows/ci.yml/badge.svg)](https://github.com/uppertoe/vps-base-template/actions/workflows/ci.yml)
 

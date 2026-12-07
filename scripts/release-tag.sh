@@ -8,8 +8,9 @@
 # that day) and writes the release notes to <notes-file>, or prints nothing
 # when nothing shipped has changed since the last release tag. "Shipped" is
 # every path except docs/, design-docs/ and Markdown files. The notes list the
-# UPGRADING.md entries added since the last tag, each with its Auto-apply line,
-# so a server that follows releases sees the operator actions in one place.
+# upgrade notes (upgrading.d/) added since the last tag, each with its
+# Auto-apply line, so a server that follows releases sees the operator actions
+# in one place.
 # The date is the commit's own (UTC), so a re-run names the same tag.
 set -euo pipefail
 
@@ -37,16 +38,15 @@ while git rev-parse -q --verify "refs/tags/$tag" >/dev/null; do
 done
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-if [[ -n "$last" ]]; then git show "$last:UPGRADING.md" > "$tmp/old.md" 2>/dev/null || : > "$tmp/old.md"; else : > "$tmp/old.md"; fi
-git show "$commit:UPGRADING.md" > "$tmp/new.md"
-python3 "$(dirname "$0")/upgrading-notes.py" new "$tmp/old.md" "$tmp/new.md" > "$tmp/new.json"
+# The last tag may predate upgrading.d/; the script reads either layout.
+python3 "$(dirname "$0")/upgrading-notes.py" new "${last:--}" "$commit" > "$tmp/new.json"
 python3 - "$tmp/new.json" "$last" "$commit" > "$notes" <<'PY'
 import json, sys
 entries, last, commit = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
 print(f"Scaffold release at {commit[:12]}" + (f", after {last}." if last else "."))
 print()
 if not entries:
-    print("No new UPGRADING.md entries: no operator action, and servers apply the host layer themselves.")
+    print("No new upgrade notes: no operator action, and servers apply the host layer themselves.")
 else:
     flagged = [e for e in entries if not e["auto_apply"]]
     if flagged:
@@ -55,7 +55,7 @@ else:
         for e in flagged:
             print(f"- **{e['heading']}**: {e['action']}")
         print()
-    print("UPGRADING.md entries in this release:")
+    print("Upgrade notes in this release:")
     print()
     for e in entries:
         print(f"- {e['heading']} (Auto-apply: {'yes' if e['auto_apply'] else 'no'})")

@@ -11,7 +11,7 @@ stops for a person when an upgrade note asks for one.
 | Lane | What flows | How it applies | Speed |
 |---|---|---|---|
 | **Compose / Caddy** | app images, routes, the Caddy base, `run-caddy.sh`, the route renderer, the scaffold pointer | Renovate bumps the `scaffold` pointer and the image digests, CI proves the merged stack, Renovate automerges, and `auto-deploy` ships it | within minutes when the push trigger is on, otherwise at the next daily run |
-| **Host / Ansible** | hardening roles, timers, scripts, the wrappers | `vps-host-apply` on the box runs `site-quick.yml` against itself from the deployed release, unless an `UPGRADING.md` entry in the range says `Auto-apply: no` | the next nightly window (13:10 UTC by default) after the deploy |
+| **Host / Ansible** | hardening roles, timers, scripts, the wrappers | `vps-host-apply` on the box runs `site-quick.yml` against itself from the deployed release, unless an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no` | the next nightly window (13:10 UTC by default) after the deploy |
 
 On a server where Renovate manages the `scaffold` submodule (every server
 made from the instance template), Renovate opens the bump pull request, its
@@ -131,9 +131,9 @@ maintenance window. In order, it:
    the applied one;
 3. sends one **"Host play needs you"** alert naming the reasons, and stops,
    when any of these holds:
-   - an `UPGRADING.md` entry the applied scaffold lacks says
+   - an upgrade note in `upgrading.d/` that the applied scaffold lacks says
      `Auto-apply: no — <action>`;
-   - the host layer (`ansible/`) changed and no new entry says whether it
+   - the host layer (`ansible/`) changed and no new note says whether it
      may be applied unattended;
    - a changed scaffold file is listed in
      `ansible/host-apply-needs-person.tsv`: the SSH, PAM, sudoers, account,
@@ -184,7 +184,7 @@ What to do about each alert, and the commands on the box (as admin):
 
 | Situation | What to do |
 |---|---|
-| **"Host play needs you"** | Carry out the actions the alert names (they are the entries' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
+| **"Host play needs you"** | Carry out the actions the alert names (they are the notes' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
 | **"Host play failed"** | Read the newest log in `/var/lib/vps-host-apply/logs`, fix the cause, then run `sudo vps-host-apply --retry`, or wait for the next night's retry. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
 | You want to know what will happen | `sudo vps-host-apply --status` prints one sentence, and `--plan` prints one word (`current`, `auto`, `person`, `disabled`, `held` or `failed`); the "Host play due" alerts carry the same sentence. |
@@ -291,28 +291,37 @@ On the box, `sudo vps-job-freshness` prints every job's state, and
 ## Writing an upgrade note
 
 Every pull request to the scaffold that changes the host layer (`ansible/`,
-apart from the audit plays, their files and role tests) must add an
-`UPGRADING.md` entry, and every entry carries one classification line under
-its heading:
+apart from the audit plays, their files and role tests) must add an upgrade
+note. A note is a new file of its own, `upgrading.d/<YYYY-MM-DD>-<slug>.md`,
+so that pull requests adding notes never touch the same lines. The slug uses
+lower-case letters, digits and hyphens. The note opens with its heading,
+`## <YYYY-MM-DD> — <title>`, with the same date as the file name, and
+carries one classification line under the heading:
 
 ```
 Auto-apply: yes
 Auto-apply: no — <the operator action>
 ```
 
+A server identifies a note by its heading, so a merged heading must not
+change: a changed heading reads as a new note, and a server would ask about
+it again. The notes are read newest first, in reverse order of file name.
+`UPGRADING.md` holds only the instructions for upgrading, and CI refuses a
+dated entry added to it.
+
 A change to a path listed in `ansible/host-apply-needs-person.tsv` always
-waits for a person on the box, whatever its entry says. Add a path there,
+waits for a person on the box, whatever its note says. Add a path there,
 with its reason, when a mistake in it could lock people out.
 
 Choose `no` when a person must do anything before the unattended play, or
 instead of it: a new required inventory variable, a server-repo change that
 `check-server-files.sh --fix` does not write, a one-way migration, or a play
 that must run at a particular time. Choose `yes` when the play alone carries
-the change. CI (`scripts/upgrading-notes.py`) refuses an entry without the
-line and a host-layer change without a new entry. A pull request opened by
-Renovate (its author is one of the Renovate identities in the CI job), which
-moves pins only, is exempt from the new-entry rule. The box applies the same
-rule again: a host-layer change with no new entry waits for a person.
+the change. CI (`scripts/upgrading-notes.py`) refuses a note without the
+line, a changed or removed heading, and a host-layer change without a new
+note. A pull request opened by Renovate (its author is one of the Renovate
+identities in the CI job), which moves pins only, is exempt from the new-note rule. The box applies the same
+rule again: a host-layer change with no new note waits for a person.
 
 ## Running the play by hand
 
@@ -323,8 +332,10 @@ or on a server that does not apply its own host layer.
    In the server repo, `git -C scaffold log --oneline <applied>..HEAD` lists
    what the host layer is missing.
 
-2. **Read the notes.** Read the `UPGRADING.md` entries for that range and
-   carry out every `Auto-apply: no` action.
+2. **Read the notes.** Read the upgrade notes for that range and carry out
+   every `Auto-apply: no` action. From the server repo,
+   `python3 scaffold/scripts/upgrading-notes.py show --since <date> scaffold`
+   prints the notes dated on or after a day, newest first.
 
 3. **Bump the pointer, if Renovate has not.** Where you bump by hand, follow
    docs/14 "Bumping the pointer": check out the commit, run
@@ -382,7 +393,7 @@ not follow by itself: `vps-host-apply` refuses a deployed scaffold that does
 not descend from the applied one, so a person runs the play
 (`bash scripts/site-play.sh scaffold/ansible/site-quick.yml`). The roles are
 idempotent, so re-applying the previous scaffold restores the previous
-posture, except where a change altered on-disk data; those entries say so.
+posture, except where a change altered on-disk data; those notes say so.
 On a release-tree server `sudo vps-deploy --rollback` as admin switches to
 the previous release without a commit.
 
@@ -390,7 +401,7 @@ the previous release without a commit.
 
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later
 one the same day), each time CI passes on a commit on `main` that changes
-anything shipped. The release notes list the new `UPGRADING.md` entries,
+anything shipped. The release notes list the new upgrade notes,
 with the `Auto-apply: no` actions first.
 
 Renovate's `git-submodules` manager can follow tags: it updates a submodule

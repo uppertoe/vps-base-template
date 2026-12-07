@@ -442,6 +442,8 @@ jobs:
           docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
             sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+      - name: Every shell gate also runs in the engine
+        run: bash scripts/tests/test_engine_gate_parity.sh
       - name: Reproducible build matches SHA256SUMS
         run: bash deployd/build.sh
       # A server installs the binary named by deployd/VERSION from the

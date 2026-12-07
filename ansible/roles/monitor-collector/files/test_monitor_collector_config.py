@@ -438,5 +438,22 @@ class MirrorMatchesTheCollector(unittest.TestCase):
         self.assertEqual(set(re.findall(r'"([^"]+)":', m.group(1))), lib.TARGET_CLASSES)
 
 
+class CaddyLogPath(unittest.TestCase):
+    """Caddy's access log is read on the HOST, in the caddy_logs volume of the
+    Compose project the collector names, never at Caddy's own in-container
+    path (/var/log/caddy/access.log)."""
+
+    def test_host_volume_path_of_the_compose_project(self):
+        with open(os.path.join(lib.ROLE, "templates", "collector.json.j2")) as f:
+            tpl = f.read()
+        self.assertNotIn("/var/log/caddy", tpl)
+        # The deploy wrapper's project name, which names the volume.
+        with open(os.path.join(lib.ROOT, "ansible", "roles", "deploy-user", "templates", "vps-deploy.j2")) as f:
+            self.assertIn("export COMPOSE_PROJECT_NAME=deploy", f.read())
+        self.assertIn("'caddy_access_log': '/var/lib/docker/volumes/' ~ project ~ '_caddy_logs/_data/access.log'", tpl)
+        self.assertIn("'compose_project': project,", tpl)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

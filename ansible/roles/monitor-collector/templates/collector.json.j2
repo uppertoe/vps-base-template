@@ -1,6 +1,10 @@
 {# The collector's settings (backbar.monitor.collector-config/1). Written by
    the scaffold's monitor-collector role; the collector refuses any field it
    does not know. #}
+{#- vps-deploy runs every server's stack as the Compose project "deploy"
+    (COMPOSE_PROJECT_NAME), so Caddy's caddy_logs volume is
+    <project>_caddy_logs on the host; both settings come from this one name. -#}
+{%- set project = 'deploy' -%}
 {%- set apps = [] -%}
 {%- for a in monitor_collector_apps -%}
 {%-   set _ = apps.append({'name': a.name, 'title': a.title, 'services': a.services | default([a.name]), 'hosts': a.hosts | default([])}) -%}
@@ -25,7 +29,7 @@
   'records_dir': '/opt/deploy/evidence/records',
   'job_results': '/var/lib/vps-notify/job-results',
   'interventions': '/var/lib/vps-notify/interventions.jsonl',
-  'caddy_access_log': '/var/lib/docker/volumes/deploy_caddy_logs/_data/access.log',
+  'caddy_access_log': '/var/lib/docker/volumes/' ~ project ~ '_caddy_logs/_data/access.log',
 } -%}
 {%- if notify_cis_scan_enabled | default(false) | bool -%}
 {%-   set _ = sources.xccdf.append({
@@ -46,7 +50,7 @@
   'target_class': monitor_collector_target_class,
   'sample_interval_seconds': 30,
   'keep_snapshots': 5,
-  'compose_project': 'deploy',
+  'compose_project': project,
   'apps': apps,
   'disks': [{'label': 'data volume', 'path': '/'}],
   'backups': backups,

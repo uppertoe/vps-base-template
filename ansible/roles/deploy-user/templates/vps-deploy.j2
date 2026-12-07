@@ -940,7 +940,9 @@ if [[ "$old_scaffold" != "$new_scaffold" ]]; then
       host_plan="$(/usr/local/sbin/vps-host-apply --plan 2>/dev/null)" || host_plan=unknown
       host_next="$(/usr/local/sbin/vps-host-apply --status 2>/dev/null)" || host_next="Roles, timers and scripts only change on a play: run site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md)."
     fi
-    if [[ "$host_plan" == auto || "$host_plan" == current ]]; then
+    # "held": a person put /etc/vps/host-auto-apply.hold in place and knows;
+    # scaffold-drift.timer reminds them once the hold is two weeks old.
+    if [[ "$host_plan" == auto || "$host_plan" == current || "$host_plan" == held ]]; then
       echo "vps-deploy: scaffold moved ${old_scaffold:0:7} -> ${new_scaffold:0:7}; the last site play applied ${applied:0:7}. $host_next"
     else
       /usr/local/bin/vps-notify "Host play due: scaffold moved to ${new_scaffold:0:7}" \

@@ -64,6 +64,7 @@ type entry struct {
 	Seq     int    `json:"seq,omitempty"`
 	Status  int    `json:"status"`
 	Release string `json:"release,omitempty"`
+	Proto   string `json:"proto,omitempty"`
 	Err     string `json:"error,omitempty"`
 	// A read's answer, summarised: the highest number, how many there were,
 	// and how many of 1..max were missing. Writers post 1, 2, 3 ... in turn,
@@ -120,7 +121,8 @@ func main() {
 	out := flag.String("o", "load", "output prefix for the -t summary and errors")
 	logPath := flag.String("log", "", "write every request as a JSON line here")
 	records := flag.String("records", "", "the records app's host name")
-	writers := flag.Int("writers", 0, "writer clients for -records")
+	writers := flag.Int("writers", 0, "writer clients for -records, over HTTP/1.1")
+	h2writers := flag.Int("h2writers", 0, "writer clients for -records, over HTTP/2 (as a browser would)")
 	readers := flag.Int("readers", 0, "reader clients for -records")
 	stream := flag.String("stream", "", "host name for back-to-back streaming requests")
 	streamSecs := flag.Int("stream-seconds", 20, "length of each stream")
@@ -152,6 +154,16 @@ func main() {
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // local test CA
 		MaxIdleConnsPerHost: 64,
 	}
+	// HTTP/2, which browsers use over TLS: a server that is reloading sends
+	// GOAWAY, and a request it did not take is retried on a new connection.
+	tr2 := &http.Transport{
+		DialContext:         tr.DialContext,
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // local test CA
+		ForceAttemptHTTP2:   true,
+		MaxIdleConnsPerHost: 64,
+	}
+	cl2 := &http.Client{Transport: tr2, Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	cl := &http.Client{Transport: tr, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	long := &http.Client{Transport: tr, Timeout: time.Duration(*streamSecs+30) * time.Second}
@@ -212,13 +224,16 @@ func main() {
 	// the app has acknowledged the number.
 	var clientsMu sync.Mutex
 	var clients []string
-	for i := 0; i < *writers && *records != ""; i++ {
-		name := fmt.Sprintf("w%d-%s", i, *run)
+	for i := 0; i < (*writers+*h2writers) && *records != ""; i++ {
+		name, c := fmt.Sprintf("w%d-%s", i, *run), cl
+		if i >= *writers {
+			name, c = fmt.Sprintf("h2w%d-%s", i-*writers, *run), cl2
+		}
 		clientsMu.Lock()
 		clients = append(clients, name)
 		clientsMu.Unlock()
 		wg.Add(1)
-		go func(name string) {
+		go func(name string, cl *http.Client) {
 			defer wg.Done()
 			seq := 1
 			for ctx.Err() == nil {
@@ -234,7 +249,7 @@ func main() {
 				if err != nil {
 					e.Err = err.Error()
 				} else {
-					e.Status, e.Release = resp.StatusCode, resp.Header.Get("X-Release")
+					e.Status, e.Release, e.Proto = resp.StatusCode, resp.Header.Get("X-Release"), resp.Proto
 					_, _ = io.Copy(io.Discard, resp.Body)
 					resp.Body.Close()
 				}
@@ -247,7 +262,7 @@ func main() {
 					time.Sleep(200 * time.Millisecond)
 				}
 			}
-		}(name)
+		}(name, c)
 	}
 
 	// Readers: read a random writer's records.

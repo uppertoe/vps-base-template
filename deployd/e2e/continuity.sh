@@ -41,7 +41,7 @@ other() { for f in "$E"/records-r1 "$E"/records-r2; do [[ "$(cat "$f")" != "$(se
 
 start_load() {
   "$loadgen" -t records.e2e.test/healthz -t web.e2e.test/ -w 1 -o "$run/load" -log "$run/requests.jsonl" \
-    -records records.e2e.test -writers 3 -readers 2 -stream records.e2e.test -run "$scenario-$$" &
+    -records records.e2e.test -writers 3 -h2writers 3 -readers 2 -stream records.e2e.test -run "$scenario-$$" &
   load_pid=$!
   sleep 25   # a stream is in flight before the first deploy
 }

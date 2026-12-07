@@ -5,7 +5,7 @@
 # HB-008 and HB-031), then the two negative controls, then the box is deleted.
 # Heavy runs no longer go on a laptop VM.
 #
-#   bash deployd/e2e/run.sh <scaffold-commit> [--box NAME] [--quick] [--keep]
+#   bash deployd/e2e/run.sh <scaffold-commit> [--box NAME] [--quick] [--keep] [--only SCENARIO]...
 #
 # --quick runs 5 blue/green and 2 stop-first deploys instead of 50 and 10.
 # --keep leaves the box up (scripts/drillbox/drillbox down --name NAME).
@@ -18,12 +18,13 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 base="$(cd "$here/../.." && pwd)"
 commit="${1:?give the scaffold commit}"; shift
-box="deployd-e2e" bg=50 sf=10 keep=0
+box="deployd-e2e" bg=50 sf=10 keep=0 only=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --box) box="$2"; shift 2 ;;
     --quick) bg=5 sf=2; shift ;;
     --keep) keep=1; shift ;;
+    --only) only="$only $2"; shift 2 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -54,7 +55,7 @@ done
 
 # The run itself is detached on the box, so a dropped connection does not
 # stop it; this side waits for it, retrying ssh, then fetches the results.
-on "systemd-run --unit=deployd-e2e --collect bash /root/scaffold/deployd/e2e/remote.sh $commit $bg $sf"
+on "systemd-run --unit=deployd-e2e --collect bash /root/scaffold/deployd/e2e/remote.sh $commit $bg $sf$only"
 while :; do
   sleep 60
   st="$(on 'cat /root/e2e/status 2>/dev/null; systemctl is-active deployd-e2e 2>/dev/null' 2>/dev/null || echo unreachable)"

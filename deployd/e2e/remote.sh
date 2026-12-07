@@ -3,9 +3,11 @@
 # from the ssh session that starts it (run.sh starts it with systemd-run, so a
 # dropped connection does not stop it). It writes /root/e2e/run.log and, at
 # the end, /root/e2e/status (PASS or FAIL).
-#   remote.sh <scaffold-commit> <blue/green deploys> <stop-first deploys>
+#   remote.sh <scaffold-commit> <blue/green deploys> <stop-first deploys> [SCENARIO ...]
+# With scenarios named, only those run (after setup), in the order given.
 set -uo pipefail
-commit="$1" bg="$2" sf="$3"
+commit="$1" bg="$2" sf="$3"; shift 3
+only=("$@")
 E=/root/e2e here=/root/scaffold/deployd/e2e
 exec >>"$E/run.log" 2>&1
 rm -f "$E/status"
@@ -18,6 +20,18 @@ step() {
   echo "== $*"
   bash "$here/continuity.sh" "$E/loadgen" "$@" || status=FAIL
 }
+if [[ ${#only[@]} -gt 0 ]]; then
+  for sc in "${only[@]}"; do
+    case "$sc" in
+      bluegreen) step bluegreen "$bg" ;;
+      stopfirst) step stopfirst "$sf" ;;
+      broken) install -m 0750 "$E/vps-deployd-e2e-broken" /usr/local/sbin/vps-deployd; step broken 5
+              install -m 0750 "$E/vps-deployd-e2e" /usr/local/sbin/vps-deployd ;;
+      *) step "$sc" ;;
+    esac
+  done
+  echo "== $status"; echo "$status" >"$E/status"; exit 0
+fi
 step bluegreen "$bg"
 step stopfirst "$sf"
 step unhealthy

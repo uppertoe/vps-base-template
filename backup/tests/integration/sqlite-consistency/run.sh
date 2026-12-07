@@ -30,7 +30,14 @@ work=$(mktemp -d)
 vol=hb021-$$
 writer=hb021-writer-$$
 # shellcheck disable=SC2329  # run by the EXIT trap
-cleanup() { docker rm -f "$writer" >/dev/null 2>&1 || true; docker volume rm -f "$vol" >/dev/null 2>&1 || true; rm -rf "$work"; }
+cleanup() {
+  docker rm -f "$writer" >/dev/null 2>&1 || true
+  docker volume rm -f "$vol" >/dev/null 2>&1 || true
+  # The writer's container fills the module cache as root, which a Linux
+  # host's user cannot delete, so the container's image deletes it.
+  docker run --rm -v "$work:/w" "$GO_IMAGE" rm -rf /w/gomod >/dev/null 2>&1 || true
+  rm -rf "$work" || true
+}
 trap cleanup EXIT
 docker volume create "$vol" >/dev/null
 mkdir -p "$work/gomod"

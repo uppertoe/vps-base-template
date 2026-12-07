@@ -41,6 +41,13 @@ jobs:
     name: The lab starts, signs a member in and refuses the admin route
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # The job signs the same people in many times, more often than the
+      # gateway's per-address limits allow in an hour (each address is still
+      # sent at most 20 codes a day, which is fixed).
+      SECLAB_AUTH_ENV: |-
+        RATELIMIT_PER_EMAIL=100/15m
+        RATELIMIT_PER_EMAIL_CEILING=100/1h
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

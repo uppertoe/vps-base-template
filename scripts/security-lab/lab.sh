@@ -79,6 +79,9 @@
 #                   the static site template's commit to build the lab's
 #                   site from, to check a change to it before it is pinned
 #   SECLAB_REBUILD  1 rebuilds the apps and the site even when they are current
+#   SECLAB_AUTH_ENV extra settings for the gateway, one KEY=VALUE a line, such
+#                   as raised per-address sign-in limits for a run that
+#                   signs the same people in many times
 #
 # Needs Docker with Compose v2.24 or later, Go, git, curl and python3.
 set -euo pipefail
@@ -273,6 +276,9 @@ TOTP_ENABLED=true
 PASSKEYS_ENABLED=true
 LOG_DECISIONS=all
 EOF
+  # Extra gateway settings, one per line, for a run that signs in more often
+  # than the default limits allow (CI raises the per-address limits).
+  [[ -z ${SECLAB_AUTH_ENV:-} ]] || printf '%s\n' "$SECLAB_AUTH_ENV" >>"$SRV/apps/auth/.env"
   for name in drafts noticeboard; do
     cat >"$SRV/apps/$name/.env" <<EOF
 PUBLIC_URL=$(url "$name" "")

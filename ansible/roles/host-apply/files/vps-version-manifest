@@ -33,6 +33,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
@@ -138,9 +139,27 @@ def services():
         }
         for key, label in LABELS.items():
             row[key] = labels.get(label) or None
+        row["source"] = without_credentials(row["source"])
         rows.append(row)
     rows.sort(key=lambda r: (r["service"] or "", r["container"] or ""))
     return rows
+
+
+def without_credentials(url):
+    """URL with any user name or password removed: an image's source label is
+    set by whoever built the image, and the manifest is readable by others."""
+    if not url:
+        return url
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
 def is_gateway(row):

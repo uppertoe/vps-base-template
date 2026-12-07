@@ -282,7 +282,8 @@ holds the scaffold commit the live release pins, the scaffold the host layer
 last applied and when, and the one word `vps-host-apply --plan` prints. It
 lists every container of the stack with the image reference it started
 from, the pinned digest, the image ID, the registry digests and the image's
-source, revision and version labels, and it repeats the sign-in gateways'
+source, revision and version labels, with any user name or password
+removed from the source address, and it repeats the sign-in gateways'
 rows under `gateways`. A value that cannot be read is `null`. The manifest
 reports what the server runs, not what its repository pins.
 

@@ -5,7 +5,7 @@
 # classical one; --recovery writes a hybrid recovery key into a new temporary
 # folder, never beside the owner key; and an age-keygen too old for -pq is
 # refused. Needs age-keygen 1.3.0 or later.
-# shellcheck disable=SC2015  # ok/bad report and never fail
+# shellcheck disable=SC2015,SC2016  # ok/bad report and never fail; the stub is written literally
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 setup="$here/../../scripts/server/setup.sh"

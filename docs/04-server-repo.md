@@ -91,7 +91,7 @@ python3 scaffold/scripts/server/register-app.py handover.json
 The script writes `apps/<name>/`: the compose file with the image pinned by
 digest, the `.caddy` snippet and `.env.example` as the app generated them,
 `backup.env.example` when the app has one, and `accounts.yaml`
-([25-handover.md](25-handover.md)) with the accounts the author declared and
+([handover.md](handover.md)) with the accounts the author declared and
 the owner, payer and vault item left for you to fill in. It refuses a
 handover that lists a hard-to-undo decision nobody has confirmed, a role
 mapping that does not match the app's declared roles, a credential's value

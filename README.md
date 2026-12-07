@@ -80,6 +80,7 @@ a submodule and includes the backup configuration structure.
 | [docs/22-quarantine.md](docs/22-quarantine.md) | Quarantining one app, and routine drift against security drift |
 | [docs/23-crypto-inventory.md](docs/23-crypto-inventory.md) | Every cryptographic mechanism on the platform and where it stands against a quantum computer (generated) |
 | [docs/post-quantum-plan.md](docs/post-quantum-plan.md) | The next stage of the move to post-quantum cryptography: existing secrets, release signatures, restic and the gateway's notes (design only) |
+| [docs/handover.md](docs/handover.md) | Handing an estate over: one shared vault, the GitHub organisation, and each app's declared accounts |
 
 New docs are named by topic, not by the next number, and CI refuses a new
 numbered doc. Maintainers of the platform will find their docs in

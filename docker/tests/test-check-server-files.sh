@@ -191,6 +191,25 @@ if grep -qF "uses: uppertoe/vps-base-template/.github/workflows/server-ci.yml@$c
   expect_pass "moving .gitmodules back renders the old owner again, and the check passes" run
 else bad "moving .gitmodules back renders the old owner again"; fi
 rm -f "$srv/.gitmodules"; run --fix >/dev/null
+# The handover check: a server without vault.yaml is warned and passes; an
+# app secret that no declaration accounts for is a warning; a credential's
+# value in accounts.yaml fails, and the value is never printed.
+if out="$(run 2>&1)" && grep -qF "warning: no-vault-file" <<<"$out"; then ok "a server without vault.yaml is warned and passes"
+else bad "a server without vault.yaml is warned and passes"; echo "$out"; fi
+mkdir -p "$srv/secrets/apps/demo" "$srv/apps/demo"
+printf 'API_TOKEN=ENC[AES256_GCM,data:x]\nsops_version=3.9.0\n' > "$srv/secrets/apps/demo/.env.sops"
+if out="$(run 2>&1)" && grep -qF "warning: undeclared-secret: secrets/apps/demo/.env.sops sets API_TOKEN" <<<"$out"; then
+  ok "an undeclared app secret is a warning and the check passes"
+else bad "an undeclared app secret is a warning and the check passes"; echo "$out"; fi
+fake_key="ghp_$(printf 'a%.0s' {1..36})"
+printf '%s\n' 'accounts:' '  - provider: Example' '    purpose: A test' '    settings: [API_TOKEN]' \
+  '    owner: organisation' '    paid_by: free' '    vault: Backbar - Example' "    notes: $fake_key" \
+  > "$srv/apps/demo/accounts.yaml"
+if out="$(run 2>&1)"; then bad "a credential in accounts.yaml fails"
+elif grep -qF "handover: apps/demo/accounts.yaml.accounts[0].notes looks like a GitHub token" <<<"$out" && ! grep -qF "$fake_key" <<<"$out"; then
+  ok "a credential in accounts.yaml fails, without printing it"
+else bad "a credential in accounts.yaml fails, without printing it"; echo "$out"; fi
+rm -rf "$srv/apps" "$srv/secrets"
 
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"

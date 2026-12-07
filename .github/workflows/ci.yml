@@ -141,6 +141,7 @@ jobs:
           python3 scripts/tests/test_register_app.py
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
+          python3 scripts/tests/test_check_ownership.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh

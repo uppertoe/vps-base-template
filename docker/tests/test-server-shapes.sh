@@ -54,6 +54,32 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     if [[ -f scaffold/docker/render-app-uids.py ]]; then
       python3 -I scaffold/docker/render-app-uids.py --verify . <full.json
     fi
+    # A declared link between the first two apps that are not a gateway
+    # (render-app-links.py): one internal network that those two web services
+    # alone join, and the deploy checks still pass. Apps that extend Caddy are
+    # among them on some shapes.
+    pair=()
+    while IFS= read -r a; do pair+=("$a"); done < <(grep -oE '^  - apps/[^/]+/docker-compose\.yml' docker-compose.yml \
+      | sed -E 's#.*apps/([^/]+)/.*#\1#' | grep -vE '^(auth(-.*)?|ntfy)$' \
+      | while IFS= read -r a; do grep -q '^  caddy:' "apps/$a/docker-compose.yml" && echo "0 $a" || echo "1 $a"; done \
+      | sort -s -k1,1 | cut -d' ' -f2 | head -2)
+    if [[ ${#pair[@]} -eq 2 ]]; then
+      printf '# scaffold-link-from: %s 8081 lifecycle -- the shape test\n' "${pair[0]}" >>"apps/${pair[1]}/docker-compose.yml"
+      printf '# scaffold-link-from: %s 2525 mail -- the shape test\n' "${pair[1]}" >>"apps/${pair[0]}/docker-compose.yml"
+      bash scaffold/docker/render-caddy-routes.sh >render.log 2>&1 || { echo "render with a link failed:"; tail -5 render.log; exit 1; }
+      docker compose config --format json >full.json 2>config.err || { echo "config with a link failed: $(head -c 300 config.err)"; exit 1; }
+      python3 -I scaffold/docker/render-egress.py --verify . 29.0 <full.json
+      python3 -I scaffold/docker/render-app-links.py --verify . <full.json
+      python3 - "${pair[@]}" <<'PY' || { echo "the link network is not as declared"; exit 1; }
+import json, sys
+a, b = sorted(sys.argv[1:3])
+key = f"link_{a}_{b}"
+c = json.load(open("full.json"))
+on = sorted(s for s, v in c["services"].items() if key in (v.get("networks") or {}))
+sys.exit(0 if on == [a, b] and c["networks"][key].get("internal") is True else 1)
+PY
+      echo "  $name: a link between ${pair[0]} and ${pair[1]} renders and passes" >&2
+    fi
   ); then
     echo "ok: $name renders and passes the deploy checks"
   else

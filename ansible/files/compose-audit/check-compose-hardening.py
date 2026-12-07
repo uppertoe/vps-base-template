@@ -382,6 +382,83 @@ def is_egress_proxy(c, net):
     return net in (own, f"{project}_{own}", "egress_out", f"{project}_egress_out")
 
 
+# Declared links between two apps (render-app-links.py): an internal network
+# link_<a>_<b> that only the two apps' web services join, never Caddy. The
+# server's .generated/caddy/app-links.tsv lists them (--app-links); without
+# that file a link network fails internal_network_isolated, as any shared
+# network does.
+LINK_CONTROLS = [
+    ("scaffold app: its link networks declared, internal, two apps, no Caddy", "link_network_declared"),
+]
+LINK_APP_SUFFIXES = ("proxy", "members", "egress", "private")
+
+
+def read_app_links(path):
+    """{network key: {compose services}} from app-links.tsv, whose rows are
+    network<TAB>caller<TAB>listener<TAB>port<TAB>purpose."""
+    links = {}
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) != 5:
+            continue
+        links.setdefault(parts[0], set()).update(parts[1:3])
+    return links
+
+
+def _project(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project", "")
+
+
+def link_key(c, net, links):
+    """The declared link key a container's network is, or None."""
+    project = _project(c)
+    for key in links or {}:
+        if net in (key, f"{project}_{key}"):
+            return key
+    return None
+
+
+def link_shaped(c, net):
+    """True for a network named like a link: link_... or <project>_link_...,
+    other than the networks the scaffold renders for an app."""
+    project = _project(c)
+    if project and net.startswith(f"{project}_link_"):
+        net = net[len(project) + 1:]
+    return net.startswith("link_") and not any(net.endswith(f"_{s}") for s in LINK_APP_SUFFIXES)
+
+
+def link_controls(inspected, links, internal):
+    """{name: {"link_network_declared": bool}} for every container on a
+    declared or link-shaped network. It passes only when each such network is
+    declared for the container's compose service, holds the two declared
+    services alone (one container each), is not joined by Caddy, and is
+    internal. internal maps a network name, as containers list it, to its
+    Internal flag."""
+    on = {}
+    for name, c in inspected.items():
+        for net in container_networks(c):
+            on.setdefault(net, []).append(c)
+    out = {}
+    for name, c in inspected.items():
+        if compose_service(c) == "caddy" or is_init_container(c):
+            continue
+        nets = [n for n in container_networks(c) if link_key(c, n, links) or link_shaped(c, n)]
+        if not nets:
+            continue
+        ok = True
+        for net in nets:
+            key = link_key(c, net, links)
+            allowed = (links or {}).get(key, set())
+            members = [compose_service(m) or "" for m in on.get(net, [])]
+            if (key is None or compose_service(c) not in allowed or internal.get(net) is not True
+                    or "caddy" in members or sorted(members) != sorted(allowed)):
+                ok = False
+        out[name] = {"link_network_declared": ok}
+    return out
+
+
 # A uid for each app (render-app-uids.py): an app's volume-owner init changes
 # the owner of the volumes it is given, so each volume of an app labelled
 # vps-scaffold.app must be mounted by that app's containers alone. Another
@@ -461,7 +538,7 @@ def uid_matches_app(c, uids, moved=None):
     return True
 
 
-def network_controls(inspected):
+def network_controls(inspected, links=None):
     """Cross-container network-topology controls (pure — no docker calls).
 
     Given {name: inspected_container}, returns {name: {control_key: bool}} for
@@ -474,6 +551,10 @@ def network_controls(inspected):
 
     Both defend the same invariant (an app's peers on a shared network can
     forge Remote-* past forward_auth) on the two network classes.
+
+    links ({key: {services}}, from --app-links) names the declared link
+    networks: there, each of the two declared services does not count as the
+    other's peer. link_controls() checks those networks themselves.
     """
     proxy_networks = set()
     for c in inspected.values():
@@ -501,6 +582,11 @@ def network_controls(inspected):
             # alone, as Caddy shares each proxy network; it forwards only to
             # the hosts the app is granted, and is not the app's peer.
             if is_egress_proxy(c, net):
+                continue
+            # A declared link network holds two apps' web services by design;
+            # link_controls() holds it to exactly those two.
+            key = link_key(c, net, links)
+            if key is not None and compose_service(c) in links[key]:
                 continue
             if not is_db_container(c):
                 nondb_apps_per_net[net] = nondb_apps_per_net.get(net, 0) + 1
@@ -679,6 +765,11 @@ def main():
         "app's uid or carries its vps-scaffold.app label must be a service that file gives that app",
     )
     ap.add_argument(
+        "--app-links",
+        help="The server repo's .generated/caddy/app-links.tsv: the declared links between two apps, "
+        "whose internal networks the two web services alone may share",
+    )
+    ap.add_argument(
         "--exceptions",
         help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
     )
@@ -697,6 +788,8 @@ def main():
         with open(args.exceptions) as fh:
             exceptions = json.load(fh)
 
+    links = (read_app_links(args.app_links)
+             if args.app_links and os.path.isfile(args.app_links) else {})
     internal = {}
     if args.compose_config:
         if not args.compose_project:
@@ -724,6 +817,7 @@ def main():
         for c in inspected.values():
             if egress_enforced(c):
                 seen |= container_networks(c)
+            seen |= {n for n in container_networks(c) if link_key(c, n, links) or link_shaped(c, n)}
         for net in sorted(seen):
             try:
                 internal[net] = bool(json.loads(docker(["network", "inspect", net]))[0].get("Internal"))
@@ -737,7 +831,8 @@ def main():
             proxy_networks.update(container_networks(c))
 
     # Cross-container network-topology controls (proxy + internal isolation).
-    net_controls = network_controls(inspected)
+    net_controls = network_controls(inspected, links)
+    lnk_controls = link_controls(inspected, links, internal)
     vol_controls = volume_controls(inspected)
     app_users, app_uids = (read_app_services(args.app_services)
                            if args.app_services and os.path.isfile(args.app_services) else (None, None))
@@ -767,6 +862,9 @@ def main():
         if is_db_container(c):
             results.update(evaluate_db(c, proxy_networks))
             controls += DB_CONTROLS
+        if name in lnk_controls:
+            results.update(lnk_controls[name])
+            controls += LINK_CONTROLS
         if name in vol_controls:
             results.update(vol_controls[name])
             controls += VOLUME_CONTROLS
@@ -806,7 +904,7 @@ def main():
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS
-                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + VOLUME_CONTROLS + UID_CONTROLS
+                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + LINK_CONTROLS + VOLUME_CONTROLS + UID_CONTROLS
             ):
                 if k not in cols:
                     cols.append(k)

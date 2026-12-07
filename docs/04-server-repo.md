@@ -560,6 +560,9 @@ vps-deploy holds an image back in these cases:
   decision in the declaration, under `hard_unconfirmed`. No setting turns
   this off, because nobody with the authority has made the decision yet; the
   app's author confirms it, removes the marker and publishes a new image.
+  register-app refuses such a handover in the first place ("An app built
+  from vps-app-template"); this hold covers an image that reaches the server
+  another way, such as a digest bump.
   The kit writes `hard_unconfirmed` on every declaration, as an empty list
   when nothing waits. A declaration without it comes from a kit release that
   could not list these decisions, so it counts as one that cannot be read,

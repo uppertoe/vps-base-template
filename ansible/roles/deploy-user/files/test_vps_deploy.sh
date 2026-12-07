@@ -1,8 +1,10 @@
 #!/bin/bash
 # Test of the checkout-mode vps-deploy wrapper's refusals (docs/05). Run as
-# root in a throwaway Ubuntu container, with the role directory mounted:
+# root in a throwaway Ubuntu container, with the role directory, the heavy
+# lock and the app declaration check mounted:
 #   docker run --rm -v "$PWD/ansible/roles/deploy-user":/t:ro \
 #     -v "$PWD/ansible/roles/host-apply/files/vps-heavy-lock":/h/vps-heavy-lock:ro \
+#     -v "$PWD/scripts/server/check-app-declarations.py":/checker/check-app-declarations.py:ro \
 #     ubuntu:24.04 bash /t/files/test_vps_deploy.sh
 # The template is rendered here with python3-jinja2 for a checkout-mode,
 # unsigned server; docker, the renderer, the notifier and the heal helper are
@@ -24,26 +26,47 @@ git config --system protocol.file.allow always
 # account; the checks under test pass safe.directory explicitly themselves.
 git config --system --add safe.directory '*'
 
-# Stubs. docker records its arguments; compose config prints no services.
-mkdir -p /usr/local/sbin /usr/local/bin /var/lib/vps-deploy /run
+[[ -f /checker/check-app-declarations.py ]] || fail "mount scripts/server/check-app-declarations.py at /checker (see the header)"
+
+# Stubs. docker records its arguments. compose config prints compose.json
+# from the stack directory, or no services; --images and --services read
+# images.txt and services.txt there, so a test commit can change them.
+# image inspect prints /tmp/labels/<image name>.<digest> when it exists, else
+# /tmp/labels/<image name>, or null (no labels), and fails when
+# /tmp/labels/<image name>.fail exists.
+mkdir -p /usr/local/sbin /usr/local/bin /var/lib/vps-deploy /run /tmp/labels
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
 echo "docker $*" >>/tmp/docker.log
-# compose config --images reads images.txt from the release, so a test commit
-# can change an image.
 if [ "$1 $2 $3" = "compose config --images" ]; then cat images.txt 2>/dev/null || echo app:1; exit 0; fi
-# compose config --services lists the stack's services, for the pre-deploy
-# check's hold.
-if [ "$1 $2 $3" = "compose config --services" ]; then printf 'app\nauth\n'; exit 0; fi
-# compose config (JSON) shows one service, "app", with the release's image
-# and, when the release has a migration.txt, its declared migration.
+# compose config --services lists the stack's services, for the holds:
+# services.txt when the stack has one (the declaration scenarios), else
+# "app" and "auth".
+if [ "$1 $2 $3" = "compose config --services" ]; then
+  if [ -f services.txt ]; then cat services.txt; else printf 'app\nauth\n'; fi
+  exit 0
+fi
+# compose config (JSON) prints compose.json when the stack has one (the
+# declaration scenarios); otherwise it shows one service, "app", with the
+# release's image and, when the release has a migration.txt, its declared
+# migration.
 if [ "$1 $2" = "compose config" ]; then
+  if [ -f compose.json ]; then cat compose.json; exit 0; fi
   img="$(head -n1 images.txt 2>/dev/null || echo app:1)"; mig="$(cat migration.txt 2>/dev/null || true)"
   if [ -n "$mig" ]; then
     printf '{"services":{"app":{"image":"%s","labels":{"vps-scaffold.deploy.migration":"%s"}}}}\n' "$img" "$mig"
   else
     printf '{"services":{"app":{"image":"%s"}}}\n' "$img"
   fi
+  exit 0
+fi
+if [ "$1 $2" = "image inspect" ]; then
+  for ref in "$@"; do :; done
+  name="${ref%%@*}"; name="${name##*/}"; digest="${ref##*@sha256:}"
+  [ -e "/tmp/labels/$name.fail" ] && exit 1
+  if [ -e "/tmp/labels/$name.$digest" ]; then cat "/tmp/labels/$name.$digest"; exit 0; fi
+  cat "/tmp/labels/$name" 2>/dev/null || echo null
+  exit 0
 fi
 exit 0
 EOF
@@ -276,6 +299,67 @@ rm -f /tmp/precheck-rc
 run >/tmp/out.log 2>&1 || fail "the deploy after the runner recovered failed: $(cat /tmp/out.log)"
 ok "pre-deploy checks run before compose up; a held app is left out (--no-deps), recorded and reported with exit 4; an unreadable configuration stops the deploy"
 
+# App declarations. Two kit apps (notes, with a deploy hook and an egress
+# marker, and board), a third-party Caddy, and a server set up for personal
+# information. label APP DECLARATION writes what docker image inspect prints
+# for the app's image; decl NAME [FIELD=JSON...] prints a declaration.
+NOTES_REF="ghcr.io/example-org/notes:main@sha256:$(printf 'a%.0s' $(seq 64))"
+BOARD_REF="ghcr.io/example-org/board:main@sha256:$(printf 'b%.0s' $(seq 64))"
+decl() {
+  python3 -c '
+import json, sys
+d = {"card_pages": [], "card_roles": [], "data_class": "personal", "members": [], "name": sys.argv[1],
+     "network": [], "outbound": [], "public": [], "roles": [], "schema": 1, "smtp": "", "webhooks": []}
+for kv in sys.argv[2:]:
+    k, v = kv.split("=", 1)
+    d[k] = json.loads(v)
+print(json.dumps(d, separators=(",", ":")))
+' "$@"
+}
+label() { python3 -c 'import json,sys; print(json.dumps({"org.vps-app-kit.declaration": sys.argv[1]}))' "$2" >"/tmp/labels/$1"; }
+declaration_apps() {  # declaration_apps DIR: the two apps and the server's settings in a work tree
+  mkdir -p "$1/apps/notes" "$1/apps/board" "$1/ansible"
+  printf 'services:\n  notes:\n    image: %s\n' "$NOTES_REF" >"$1/apps/notes/docker-compose.yml"
+  printf '# scaffold-egress: api.example.org -- looks up drug names\nnotes.example.org {\n\trespond 200\n}\n' >"$1/apps/notes/notes.caddy"
+  printf '#!/bin/bash\necho notes-hook-ran >>/tmp/hook.log\n' >"$1/apps/notes/deploy.sh" && chmod +x "$1/apps/notes/deploy.sh"
+  printf 'services:\n  board:\n    image: %s\n' "$BOARD_REF" >"$1/apps/board/docker-compose.yml"
+  printf 'board.example.org {\n\trespond 200\n}\n' >"$1/apps/board/board.caddy"
+  printf 'all:\n  hosts:\n    prod:\n      provision_data_class: personal\n' >"$1/ansible/inventory.yml"
+  printf 'first_party_owners: example-org\n' >"$1/.scaffold-server.yml"
+  printf '{"services":{"caddy":{"image":"caddy:2@sha256:%s"},"notes":{"image":"%s"},"board":{"image":"%s"}}}\n' \
+    "$(printf 'c%.0s' $(seq 64))" "$NOTES_REF" "$BOARD_REF" >"$1/compose.json"
+  printf 'caddy\nnotes\nboard\n' >"$1/services.txt"
+}
+
+# 10b. Checkout mode: the check runs from the checkout's own scaffold after
+#      the pull. An image that declares health information on a personal
+#      server is held back: its hook is skipped, compose up names only the
+#      other services, and one alert names the app. The rest deploys.
+mkdir -p /srv/scaffold-src/scripts/server && cp /checker/check-app-declarations.py /srv/scaffold-src/scripts/server/
+(cd /srv/scaffold-src && git add . && git commit -qm checker)
+declaration_apps /srv/work
+(cd /srv/work/scaffold && git pull -q origin main)
+(cd /srv/work && git add -A && git commit -qm "declaration apps" && git push -q origin main)
+label notes "$(decl notes data_class='"health"')"
+label board "$(decl board)"
+: >/tmp/notify.log
+run >/tmp/out.log 2>&1 || fail "a deploy with one held image failed: $(cat /tmp/out.log)"
+grep -q 'refused: notes: The new image declares health information' /tmp/out.log || fail "the refusal is not in the deploy log: $(cat /tmp/out.log)"
+grep -q 'docker compose up -d --remove-orphans --wait --no-deps caddy board$' /tmp/docker.log || fail "compose up did not leave out the held service: $(cat /tmp/docker.log)"
+if grep 'docker compose up' /tmp/docker.log | grep -qw notes; then fail "compose up named the held service"; fi
+if grep -q notes-hook-ran /tmp/hook.log; then fail "the held app's hook ran"; fi
+grep -q '^hook-ran$' /tmp/hook.log || fail "the other app's hook did not run"
+# (The scaffold moved too, so a host play is also due; that alert is not this one.)
+[[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected one deploy alert: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the alert does not name the app: $(cat /tmp/notify.log)"
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(git -C /opt/deploy rev-parse HEAD)" ]] || fail "the deploy was not recorded"
+ok "checkout mode: an image that declares more than the server allows is held back, and the rest deploys"
+: >/tmp/notify.log
+# The stack's compose configuration goes back to the stub's default ("app",
+# with images.txt and migration.txt) for the rollback scenarios; scenario 19
+# writes the declaration apps' configuration again.
+(cd /srv/work && git rm -q compose.json services.txt && git commit -qm "default compose config" && git push -q origin main)
+
 # ---------------------------------------------------------------------------
 # The release tree (docs/15): the same template rendered with
 # deploy_release_tree, against a stub vps-release that keeps the switch
@@ -304,6 +388,11 @@ case "$1" in
     c="$(git --git-dir=$STATE/repo.git rev-parse refs/remotes/origin/main)"; d="$R/$c"
     if [[ ! -f "$d/.release" ]]; then
       mkdir -p "$d"; git --git-dir=$STATE/repo.git archive "$c" | tar -x -C "$d"
+      # The real export includes the scaffold submodule; this one carries
+      # only the declaration check, and only once a test asks for it.
+      if [[ -e /tmp/with-checker ]]; then
+        mkdir -p "$d/scaffold/scripts/server" && cp /checker/check-app-declarations.py "$d/scaffold/scripts/server/"
+      fi
       printf 'commit=%s\nscaffold=%s\nexported=now\n' "$c" "$(cat /tmp/next-scaffold 2>/dev/null || echo none)" >"$d/.release"
       # The release's own egress verifier, when a scenario supplies one.
       if [[ -f /tmp/egress-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"; fi
@@ -574,8 +663,8 @@ echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the volume-owner gate refuses before the switch with one alert"
 
-# 19. The interventions ledger: a deploy or rollback a person runs is recorded
-#     once (the heavy-lock re-run is the same deploy); auto-deploy is not.
+# 18b. The interventions ledger: a deploy or rollback a person runs is recorded
+#      once (the heavy-lock re-run is the same deploy); auto-deploy is not.
 cat >/usr/local/sbin/vps-intervention <<'STUB'
 #!/bin/bash
 echo "$*" >>/tmp/interventions.log
@@ -595,4 +684,209 @@ grep -q '^record rollback-by-hand vps-deploy --rollback' /tmp/interventions.log 
 rm -f /usr/local/sbin/vps-intervention
 ok "the ledger records a deploy or rollback a person runs, once, and never auto-deploy"
 
+# 19. The release tree. The check runs in the prepared release, before the
+#     switch. An image within the server's allowance deploys as usual. The
+#     scaffold stays put from here, so no host-play alert is mixed in.
+touch /tmp/with-checker
+declaration_apps /srv/work
+echo 4444444444444444444444444444444444444444 >/tmp/next-scaffold
+label notes "$(decl notes outbound='["api.example.org"]')"
+label board "$(decl board)"
+: >/tmp/notify.log
+echo within >>/srv/work/docker-compose.yml && commit "rt-within"
+run >/tmp/out.log 2>&1 || fail "a deploy within the allowance failed: $(cat /tmp/out.log)"
+[[ "$(live)" == "$(tip)" ]] || fail "the release was not switched"
+grep -q 'check-app-declarations: OK' /tmp/out.log || fail "the check did not run: $(cat /tmp/out.log)"
+if grep -q -- '--no-deps' /tmp/docker.log; then fail "a deploy with nothing held confined compose up"; fi
+grep -q notes-hook-ran /tmp/hook.log || fail "the notes hook did not run"
+if grep -q '^notify: Deploy' /tmp/notify.log; then fail "a deploy within the allowance notified: $(cat /tmp/notify.log)"; fi
+ok "release tree: an image within the allowance deploys as usual"
+
+# 20. A wider data class: only that image is held back. The switch happens,
+#     the deploy is recorded, and one alert names the app and the reason.
+label notes "$(decl notes data_class='"health"' outbound='["api.example.org"]')"
+echo wider >>/srv/work/docker-compose.yml && commit "rt-wider"
+run >/tmp/out.log 2>&1 || fail "a deploy with one held image failed: $(cat /tmp/out.log)"
+[[ "$(live)" == "$(tip)" ]] || fail "the release was not switched with one image held"
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(tip)" ]] || fail "the deploy was not recorded"
+grep -q 'docker compose up -d --remove-orphans --wait --no-deps caddy board$' /tmp/docker.log || fail "compose up did not leave out the held service: $(cat /tmp/docker.log)"
+if grep 'docker compose up' /tmp/docker.log | grep -qw notes; then fail "compose up named the held service"; fi
+if grep -q notes-hook-ran /tmp/hook.log; then fail "the held app's hook ran"; fi
+[[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected one alert: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the alert title does not name the app: $(cat /tmp/notify.log)"
+grep -q '^notes: The new image declares health information, and this server is set up for personal information at most' /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
+grep -q "^precheck --commit $(tip).* --skip notes" /tmp/docker.log || fail "the pre-deploy checks were not told to skip the held service: $(grep '^precheck' /tmp/docker.log)"
+ok "release tree: a wider data class holds back only that image, with one alert"
+
+# 20b. The held image is still pinned; the next commit changes no image and
+#      its probes fail. The automatic rollback keeps notes held: every compose
+#      up names only the other services, with --no-deps.
+: >/tmp/notify.log
+heldrel="$(tip)"
+echo rollme >>/srv/work/docker-compose.yml && commit "rt-rollme"
+tip >/tmp/probes-fail
+: >/tmp/docker.log
+run >/tmp/out.log 2>&1 || true
+rm -f /tmp/probes-fail
+[[ "$(live)" == "$heldrel" ]] || fail "the failed deploy was not rolled back: $(cat /tmp/out.log)"
+[[ "$(grep -c 'docker compose up' /tmp/docker.log)" -ge 2 ]] || fail "the rollback did not bring the stack up: $(cat /tmp/docker.log)"
+if grep 'docker compose up' /tmp/docker.log | grep -v -- '--no-deps caddy board$' | grep -q .; then fail "a compose up started the held image: $(grep 'docker compose up' /tmp/docker.log)"; fi
+/usr/local/sbin/vps-release unhold
+ok "release tree: an automatic rollback keeps an image held back"
+
+# 20c. With notes held, a change to a file board mounts recreates board with
+#      --no-deps, so compose does not start notes as its dependency.
+: >/tmp/notify.log
+mkdir -p /srv/work/apps/board/conf && echo one >/srv/work/apps/board/conf/board.toml
+python3 - <<'PY'
+import json
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+c["services"]["board"]["volumes"] = [{"type": "bind", "source": "/opt/deploy/apps/board/conf", "target": "/conf"}]
+c["services"]["board"]["depends_on"] = {"notes": {"condition": "service_started"}}
+json.dump(c, open(p, "w"))
+PY
+echo mount-base >>/srv/work/docker-compose.yml && commit "rt-mount-base"
+run >/tmp/out.log 2>&1 || fail "the mount base deploy failed: $(cat /tmp/out.log)"
+echo two >/srv/work/apps/board/conf/board.toml && commit "rt-mount"
+: >/tmp/docker.log
+run >/tmp/out.log 2>&1 || fail "a deploy changing board's mounted file failed: $(cat /tmp/out.log)"
+grep -q '^docker compose up -d --remove-orphans --wait --force-recreate --no-deps board$' /tmp/docker.log || fail "board was not recreated alone with --no-deps: $(grep 'docker compose up' /tmp/docker.log)"
+if grep 'docker compose up' /tmp/docker.log | grep -v -- '--no-deps' | grep -q .; then fail "a compose up without --no-deps ran: $(grep 'docker compose up' /tmp/docker.log)"; fi
+python3 - <<'PY'
+import json
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+c["services"]["board"].pop("volumes"); c["services"]["board"].pop("depends_on")
+json.dump(c, open(p, "w"))
+PY
+commit "rt-mount-done"
+run >/tmp/out.log 2>&1 || fail "the deploy after the mount scenario failed: $(cat /tmp/out.log)"
+ok "release tree: a mounted-file recreate passes --no-deps while an image is held back"
+
+# 20d. notes is held in the live release A (its image declares health
+#      information). Release B moves notes to a new, acceptable image whose
+#      migration is declared none, and B's probes fail. The rollback restores
+#      A, which still pins the held image, so A is checked before the
+#      rollback and notes is left out of its bring_up.
+: >/tmp/notify.log
+relA="$(tip)"
+label "notes.$(printf 'a%.0s' $(seq 64))" "$(decl notes data_class='"health"' outbound='["api.example.org"]')"
+label notes "$(decl notes outbound='["api.example.org"]')"
+python3 - <<'PY'
+import json
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+c["services"]["notes"]["image"] = "ghcr.io/example-org/notes:main@sha256:" + "d" * 64
+c["services"]["notes"]["labels"] = {"vps-scaffold.deploy.migration": "none"}
+json.dump(c, open(p, "w"))
+PY
+commit "rt-fixnotes"
+tip >/tmp/probes-fail
+: >/tmp/docker.log
+run >/tmp/out.log 2>&1 || true
+rm -f /tmp/probes-fail
+[[ "$(live)" == "$relA" ]] || fail "the failed deploy was not rolled back: $(cat /tmp/out.log)"
+grep -q "the previous release ${relA:0:7} also holds back: notes" /tmp/out.log || fail "the rollback did not check the release it restores: $(cat /tmp/out.log)"
+if grep 'docker compose up' /tmp/docker.log | tail -n +2 | grep -v -- '--no-deps caddy board$' | grep -q .; then fail "the rollback started the image A pins, which was held: $(grep 'docker compose up' /tmp/docker.log)"; fi
+/usr/local/sbin/vps-release unhold
+
+# 20e. When the release a rollback would restore cannot be checked, the
+#      deploy is not rolled back: it stays live, the commit is held, and the
+#      alert says why. Release A's configuration is made one the check
+#      cannot read (a list of services), which the rollback's own comparison
+#      still accepts.
+: >/tmp/notify.log
+rm -f "/tmp/labels/notes.$(printf 'a%.0s' $(seq 64))"
+echo rollcheck >>/srv/work/docker-compose.yml && commit "rt-rollcheck"
+relC="$(tip)"
+cp "/opt/deploy-releases/$relA/compose.json" /tmp/compose-A.json
+echo '{"services":["x"]}' >"/opt/deploy-releases/$relA/compose.json"
+tip >/tmp/probes-fail
+run >/tmp/out.log 2>&1 || true
+rm -f /tmp/probes-fail
+cp /tmp/compose-A.json "/opt/deploy-releases/$relA/compose.json"
+[[ "$(live)" == "$relC" ]] || fail "a deploy whose previous release could not be checked was rolled back: $(cat /tmp/out.log)"
+[[ "$(/usr/local/sbin/vps-release held)" == "$relC" ]] || fail "the commit was not held"
+grep -q "outcome=The deploy is live and has not been rolled back, because the images of the previous release ${relA:0:7} could not be compared with what this server allows" /tmp/docker.log || fail "the outcome does not say why: $(grep ^probes /tmp/docker.log)"
+/usr/local/sbin/vps-release unhold
+ok "release tree: a rollback checks the release it restores, and does not roll back when that check cannot run"
+
+# 21. A new outbound host only warns while egress is not enforced.
+: >/tmp/notify.log
+label notes "$(decl notes outbound='["api.example.org","new.example.net"]')"
+echo outbound >>/srv/work/docker-compose.yml && commit "rt-outbound"
+run >/tmp/out.log 2>&1 || fail "a deploy with a new outbound host failed: $(cat /tmp/out.log)"
+grep -q 'warning: notes: The new image sends information to hosts that the scaffold-egress marker in apps/notes does not list: new.example.net.' /tmp/out.log || fail "no warning for the new host: $(cat /tmp/out.log)"
+if grep -q -- '--no-deps' /tmp/docker.log; then fail "a warning held an image back"; fi
+if grep -q '^notify: Deploy' /tmp/notify.log; then fail "a warning notified: $(cat /tmp/notify.log)"; fi
+ok "release tree: a new outbound host warns and deploys"
+
+# 22. A first-party image with no declaration warns until signing is enforced.
+rm -f /tmp/labels/board
+echo nolabel >>/srv/work/docker-compose.yml && commit "rt-nolabel"
+run >/tmp/out.log 2>&1 || fail "a deploy with an unlabelled image failed: $(cat /tmp/out.log)"
+grep -q 'warning: board: The image carries no declaration' /tmp/out.log || fail "no warning for the missing declaration: $(cat /tmp/out.log)"
+if grep -q -- '--no-deps' /tmp/docker.log; then fail "a missing declaration held an image back"; fi
+if grep -q '^notify: Deploy' /tmp/notify.log; then fail "a missing declaration notified: $(cat /tmp/notify.log)"; fi
+ok "release tree: an image with no declaration warns and deploys"
+
+# 23. A declaration that cannot be read, and an image docker cannot inspect:
+#     each holds back only its own image.
+label notes '{"schema":1,"name":"notes","name":"x"}'
+label board "$(decl board)"
+echo unreadable >>/srv/work/docker-compose.yml && commit "rt-unreadable"
+run >/tmp/out.log 2>&1 || fail "a deploy with an unreadable declaration failed: $(cat /tmp/out.log)"
+grep -q -- '--no-deps caddy board$' /tmp/docker.log || fail "the unreadable image was not held back alone: $(cat /tmp/docker.log)"
+grep -q "notes: The image's declaration could not be read" /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
+: >/tmp/notify.log
+label notes "$(decl notes outbound='["api.example.org"]')"
+touch /tmp/labels/board.fail
+echo noinspect >>/srv/work/docker-compose.yml && commit "rt-noinspect"
+run >/tmp/out.log 2>&1 || fail "a deploy with an uninspectable image failed: $(cat /tmp/out.log)"
+rm -f /tmp/labels/board.fail
+grep -q -- '--no-deps caddy notes$' /tmp/docker.log || fail "the uninspectable image was not held back alone: $(cat /tmp/docker.log)"
+grep -q '^notify: Deploy did not update board$' /tmp/notify.log || fail "the alert does not name board: $(cat /tmp/notify.log)"
+ok "release tree: an unreadable declaration or image holds back only that image"
+
+# 23b. Two images held in one deploy: one alert names both apps.
+: >/tmp/notify.log
+label notes "$(decl notes data_class='"health"' outbound='["api.example.org"]')"
+label board "$(decl board data_class='"health"')"
+echo twoheld >>/srv/work/docker-compose.yml && commit "rt-twoheld"
+run >/tmp/out.log 2>&1 || fail "a deploy with two held images failed: $(cat /tmp/out.log)"
+grep -q -- '--no-deps caddy$' /tmp/docker.log || fail "compose up did not leave out both held services: $(cat /tmp/docker.log)"
+[[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected one alert for two held images: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy did not update board, notes$' /tmp/notify.log || fail "the alert does not name both apps: $(cat /tmp/notify.log)"
+ok "release tree: two held images give one alert naming both"
+
+# 23c. The stack gate runs first. A stack it refuses is refused with its one
+#      alert, and the declaration check does not run, so the two images that
+#      23b held are not reported a second time.
+: >/tmp/notify.log
+before="$(live)"
+printf 'import sys\nsys.stdin.read()\nprint("ERROR: egress: notes: not internal", file=sys.stderr)\nsys.exit(1)\n' >/tmp/egress-verifier
+echo gate-first >>/srv/work/docker-compose.yml && commit "rt-gate-first"
+if run >/tmp/out.log 2>&1; then fail "a deploy the stack gate refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the stack gate did not keep the running release: $(cat /tmp/out.log)"
+[[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected the stack gate's alert alone: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy refused: outbound access$' /tmp/notify.log || fail "the stack gate's alert is missing: $(cat /tmp/notify.log)"
+if grep -q 'holding back' /tmp/out.log; then fail "the declaration check ran on a stack the gate refused: $(cat /tmp/out.log)"; fi
+rm -f /tmp/egress-verifier
+ok "release tree: the stack gate refuses before the declaration check, with one alert"
+
+# 24. A check that cannot run at all refuses the deploy before the switch,
+#     with one alert, and the running release is untouched.
+: >/tmp/notify.log
+before="$(live)"
+echo 'not json' >/srv/work/compose.json && commit "rt-broken"
+if run >/tmp/out.log 2>&1; then fail "a deploy whose check could not run exited 0"; fi
+[[ "$(live)" == "$before" ]] || fail "the release was switched although the check could not run"
+grep -q 'the app declaration check could not run' /tmp/out.log || fail "the refusal is not explained: $(cat /tmp/out.log)"
+grep -q '^notify: Deploy refused: the app declaration check could not run$' /tmp/notify.log || fail "no alert: $(cat /tmp/notify.log)"
+if grep -q 'docker compose up' /tmp/docker.log; then fail "compose up ran although the check could not run"; fi
+ok "release tree: a check that cannot run refuses the deploy and leaves the running release"
+rm -f /tmp/with-checker /tmp/next-scaffold
+
 echo "all vps-deploy checks passed"
+

@@ -587,6 +587,13 @@ jobs:
             ansible/audit-compose.yml ansible/audit-lynis.yml ansible/audit-vuln.yml \
             ansible/image-verify.yml
 
+      # A failed site play gives back its own site-play lock (the rescue in
+      # both site plays, run for real with a stand-in lock), and a new pin set
+      # installs its collections with a clean environment and checks them
+      # before it is marked complete.
+      - name: Site play rescue and pin set tests
+        run: python3 scripts/tests/test_site_play_rescue.py
+
   deploy-wrapper:
     name: Deploy Wrapper
     # The checkout-mode vps-deploy refusals (docs/05) and the release tree's

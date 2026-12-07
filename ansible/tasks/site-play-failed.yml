@@ -1,0 +1,21 @@
+---
+# The rescue of both site plays (site-quick.yml, site-first-run.yml): a role
+# failed part-way. The handlers the roles have already notified run first, as
+# force_handlers would have run them, then the play gives back the site-play
+# lock it took (tasks/site-lock-release.yml), even if a handler fails, and
+# then the play fails with the original error. A lock held for the play by
+# vps-host-apply is left for vps-host-apply, which releases it itself.
+- name: Finish after a failed role
+  tags: [always]
+  block:
+    - name: Run the handlers the roles notified before the failure
+      ansible.builtin.meta: flush_handlers
+  always:
+    - name: Release the site-play lock
+      ansible.builtin.import_tasks: site-lock-release.yml
+
+    - name: Fail the play with the original error
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_task.name | default('A task') }} failed:
+          {{ ansible_failed_result.msg | default('no message') }}

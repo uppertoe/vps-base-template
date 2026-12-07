@@ -573,11 +573,26 @@ class HostVarsTests(Base):
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
         self.assertFalse(self.exists(".env"))  # nothing else is rendered
 
-    def test_no_host_vars_file_gives_no_variables(self):
+    def test_no_host_vars_file_gives_an_empty_mapping(self):
+        # ansible-playbook -e @file refuses a file that is not a mapping, so a
+        # repo without host secrets must still yield {} (2026-12-07 drill).
         out = os.path.join(self.out_dir(), "vars.yml")
         self.assertEqual(self.host_vars(out), 0)
         with open(out) as f:
-            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], [])
+            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], ["{}"])
+        try:
+            import yaml
+        except ImportError:
+            return
+        with open(out) as f:
+            self.assertEqual(yaml.safe_load(f), {})
+
+    def test_a_host_vars_file_of_comments_gives_an_empty_mapping(self):
+        self.secret("host/vars.env.sops", "# nothing set yet\n")
+        out = os.path.join(self.out_dir(), "vars.yml")
+        self.assertEqual(self.host_vars(out), 0)
+        with open(out) as f:
+            self.assertEqual([l for l in f.read().splitlines() if not l.startswith("#")], ["{}"])
 
     def test_a_non_ascii_value_is_refused(self):
         self.secret("host/vars.env.sops", "x=caf\u00e9\n")

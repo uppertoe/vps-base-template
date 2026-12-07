@@ -216,19 +216,19 @@ for entry, mode, upgrade in (("site-quick.yml", "quick apply", "false"), ("site-
 for play in ("site-common.yml",):
     path = ROOT / "ansible" / play
     text = path.read_text()
-    m = re.search(r"^    - role: backup\n((?:      .*\n)+)", text, re.M)
+    m = re.search(r"^        - name: Apply the backup role\n((?:          .*\n)+)", text, re.M)
     if not m:
         problem(path, "has no backup role; the host layer must install the backup scripts "
                       "and units so a scaffold change reaches every server (restore it)")
         continue
     body = m.group(1)
-    if not re.search(r"^        backup_require_sops_set: true$", body, re.M):
+    if not re.search(r"^            backup_require_sops_set: true$", body, re.M):
         problem(path, "runs the backup role without backup_require_sops_set: true, so it would "
                       "install backups on a server with no SOPS backup set (restore the line)")
     if '"{{ playbook_dir }}/../../backup"' not in body:
         problem(path, "the backup role's backup_config_src must be the server repo's backup/ "
                       '("{{ playbook_dir }}/../../backup")')
-    notify_at = text.find("    - role: notify\n")
+    notify_at = text.find("        - name: Apply the notify role\n")
     if notify_at != -1 and notify_at < m.start():
         problem(path, "runs the backup role after notify, which then misses the backup units "
                       "when it wires OnFailure alerts; move backup above notify")

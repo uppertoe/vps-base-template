@@ -1,8 +1,10 @@
 ---
 # Give back the site-play lock this play took (site-lock-acquire.yml). A lock
 # held for the play by vps-host-apply ("held") is left for it to release. A
-# play that fails before this task leaves the lock until its holder unit times
-# out; `sudo vps-site-lock release --force` frees it sooner.
+# play whose role fails gives the lock back through its rescue
+# (site-play-failed.yml). Only a play that is killed or loses its connection
+# leaves the lock, until its holder unit times out; `sudo vps-site-lock
+# release --force` frees it sooner.
 - name: Release the site-play lock
   ansible.builtin.command:
     argv:

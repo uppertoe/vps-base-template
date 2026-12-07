@@ -65,6 +65,8 @@ func newProvider(name, endpoint, token string) (provider, error) {
 	switch name {
 	case "", "hetzner":
 		return newHetzner(endpoint, token)
+	case "binarylane":
+		return nil, fmt.Errorf("drill boxes run at Hetzner only; BinaryLane is for production servers (drillbox server)")
 	default:
 		return nil, fmt.Errorf("unknown provider %q (only hetzner is built; docs/maintainers/drill-boxes.md says how to add one)", name)
 	}

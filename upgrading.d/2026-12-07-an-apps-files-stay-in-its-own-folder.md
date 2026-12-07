@@ -7,7 +7,10 @@ vps-deploy before each switch and by the server's CI) now refuses an app
 whose files reach outside `apps/<app>/`. An `env_file`, a bind-mount source,
 a `configs` or `secrets` file, or an `extends` file of the app's services
 must lie under its own folder; a bind mount may also read the rendered
-`.generated/caddy`, read-only. What an app adds to Caddy must be read-only
+`.generated/caddy`, read-only. None of these paths, and no `include:` path,
+may carry a `${VARIABLE}`, and the filled-in stack is checked too. No service
+may take another app's volumes with `volumes_from`, or any container's. What
+an app adds to Caddy must be read-only
 mounts of its own named volumes or of paths under its own folder, and
 environment. Before this, one app's file could name another app's `.env`,
 and an app could mount any host path into Caddy, which faces the internet.

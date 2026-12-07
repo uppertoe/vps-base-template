@@ -229,26 +229,60 @@ class Stack:
             p = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
             return p == base or p.startswith(base + os.sep)
 
+        def filled(path, what, app):
+            # The app's files are read unfilled, so a ${VARIABLE} in a path
+            # would be checked as a folder name and filled in when compose
+            # runs (review P1). No path may carry one.
+            if "$" in str(path):
+                out.append(f"apps/{app}: the {what} {path} carries a variable; write the path out")
+                return True
+            return False
+
+        files = app_files(self.root)
+        for app in sorted(self.alone):
+            for rel in files.get(app, []):
+                try:
+                    text = open(os.path.join(root, rel), encoding="utf-8", errors="replace").read()
+                except OSError:
+                    continue
+                block = False
+                for line in text.splitlines():
+                    if re.match(r"^include:\s*$", line):
+                        block = True
+                        continue
+                    if block and line and not line[0].isspace() and not line.startswith("#"):
+                        block = False
+                    if block and "$" in line.split("#", 1)[0]:
+                        out.append(f"{rel}: an include path carries a variable; write the path out")
+
         for app, alone in sorted(self.alone.items()):
             own = os.path.join(root, "apps", app)
             declared = set(alone.get("volumes") or {})
             for top in ("configs", "secrets"):
                 for key, body in (alone.get(top) or {}).items():
                     f = (body or {}).get("file")
+                    if f and filled(f, f"{top[:-1]} file", app):
+                        continue
                     if f and not inside(f, own):
                         out.append(f"apps/{app}: the {top[:-1]} \"{key}\" reads {f}, outside apps/{app}/")
             for svc, body in sorted((alone.get("services") or {}).items()):
                 for e in body.get("env_file") or []:
                     path = e.get("path") if isinstance(e, dict) else e
+                    if path and filled(path, "env_file", app):
+                        continue
                     if path and not inside(path, own):
                         out.append(f"{svc}: env_file {path} lies outside apps/{app}/")
                 ext = body.get("extends")
-                if isinstance(ext, dict) and ext.get("file") and not inside(ext["file"], own):
+                if isinstance(ext, dict) and ext.get("file") and filled(ext["file"], "extends file", app):
+                    pass
+                elif isinstance(ext, dict) and ext.get("file") and not inside(ext["file"], own):
                     out.append(f"{svc}: extends {ext['file']}, outside apps/{app}/")
                 for m in body.get("volumes") or []:
                     if not isinstance(m, dict):
                         continue
                     src = m.get("source") or ""
+                    if m.get("type") == "bind" and filled(src, "bind source", app):
+                        continue
                     if m.get("type") == "bind":
                         ok = inside(src, own) or (svc != "caddy" and m.get("read_only") and inside(src, generated))
                         if not ok:
@@ -262,6 +296,29 @@ class Stack:
                         elif not m.get("read_only"):
                             out.append(f"caddy: apps/{app} mounts its volume {src} into Caddy writable; mount it "
                                        "read-only")
+        # A second line: the bind sources and env files of each app's services
+        # in the stack as compose fills it in, against the same folder.
+        for name, svc in sorted(self.services.items()):
+            app = self.owner.get(name)
+            if app is None or name == "caddy":
+                continue
+            own = os.path.join(root, "apps", app)
+            for m in svc.get("volumes") or []:
+                if not isinstance(m, dict) or m.get("type") != "bind":
+                    continue
+                src = m.get("source") or ""
+                gateway_keys = any(inside(src, os.path.join(root, "apps", g, "signing-keys.pub"))
+                                   for g in self.gateways)
+                if not (inside(src, own) or (m.get("read_only") and (inside(src, generated) or gateway_keys))):
+                    msg = f"{name}: mounts {src}, outside apps/{app}/"
+                    if msg not in out:
+                        out.append(msg)
+            for e in svc.get("env_file") or []:
+                path = e.get("path") if isinstance(e, dict) else e
+                if path and not inside(path, own):
+                    msg = f"{name}: env_file {path} lies outside apps/{app}/"
+                    if msg not in out:
+                        out.append(msg)
         return out
 
     def nets_of(self, name):
@@ -289,6 +346,14 @@ class Stack:
                     if self.owner.get(target) != app or app is None:
                         out.append(f"{name}: {key} \"{val}\" borrows the namespace of a service that is not of the "
                                    f"same app")
+            for ref in svc.get("volumes_from") or []:
+                ref = str(ref)
+                if ref.startswith("container:"):
+                    out.append(f"{name}: takes the volumes of {ref} (volumes_from), which cannot be tied to an app")
+                    continue
+                target = (ref.split(":", 1)[1] if ref.startswith("service:") else ref).split(":", 1)[0]
+                if app is None or self.owner.get(target) != app:
+                    out.append(f"{name}: takes the volumes of {target} (volumes_from), which is not of the same app")
             if name == "caddy" or name in generated:
                 continue
             for key in sorted(set(named_mounts(svc))):

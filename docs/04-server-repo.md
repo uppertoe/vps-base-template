@@ -551,7 +551,10 @@ enforced:
 - An app's files reach no file outside `apps/<app>/`: every `env_file`,
   bind-mount source, `configs` or `secrets` file and `extends` file of its
   services lies under its own folder (a bind mount may also read the
-  rendered `.generated/caddy`, read-only). What an app adds to Caddy is
+  rendered `.generated/caddy`, read-only). No such path may carry a
+  `${VARIABLE}`, and neither may an `include:` path; the filled-in stack is
+  checked as well. No service takes another app's volumes with
+  `volumes_from`, or any container's. What an app adds to Caddy is
   read-only mounts of its own named volumes or of paths under its own
   folder, and environment; Caddy faces the internet, and an app's snippet
   could otherwise serve anything Caddy can read.

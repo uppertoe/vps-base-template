@@ -102,5 +102,44 @@ class RegisterTest(unittest.TestCase):
         self.assertTrue(self.mutate(lambda e: e["upstream"][0].pop("licence")))
 
 
+class HandbookMapTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def errs(self, cases):
+        with open(os.path.join(self.tmp, "handbook-map.yaml"), "w") as f:
+            yaml.safe_dump({"cases": cases}, f)
+        return rm.check_handbook_map(self.tmp, {"CRM-001"})
+
+    def full(self):
+        return [{"hb": f"HB-{i:03d}", "wave": "A", "crm": [], "outcome": "not_checked"} for i in range(1, 33)]
+
+    def test_full_map_passes(self):
+        self.assertEqual(self.errs(self.full()), [])
+
+    def test_missing_case_refused(self):
+        self.assertTrue(self.errs(self.full()[:-1]))
+
+    def test_unknown_crm_refused(self):
+        c = self.full()
+        c[0]["crm"] = ["CRM-999"]
+        self.assertTrue(self.errs(c))
+
+    def test_run_needs_a_date(self):
+        c = self.full()
+        c[0]["outcome"] = "pass"
+        self.assertTrue(self.errs(c))
+        c[0]["observed"] = "2026-12-07"
+        self.assertEqual(self.errs(c), [])
+
+    def test_outcome_vocabulary(self):
+        c = self.full()
+        c[0]["outcome"] = "passed"
+        self.assertTrue(self.errs(c))
+
+
 if __name__ == "__main__":
     unittest.main()

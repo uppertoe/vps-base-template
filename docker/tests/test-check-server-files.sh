@@ -211,6 +211,28 @@ elif grep -qF "handover: apps/demo/accounts.yaml.accounts[0].notes looks like a 
 else bad "a credential in accounts.yaml fails, without printing it"; echo "$out"; fi
 rm -rf "$srv/apps" "$srv/secrets"
 
+# The app declaration settings are exact booleans, as the others are.
+if grep -q '^declarations_enforced: false$' "$srv/.scaffold-server.yml" && grep -q '^image_signing_enforced: false$' "$srv/.scaffold-server.yml"; then
+  ok "the seeded settings carry the declaration switches, off"
+else bad "the seeded settings carry the declaration switches, off"; fi
+sed -i.bak 's/^declarations_enforced: false$/declarations_enforced: yes/' "$srv/.scaffold-server.yml"
+if out="$(run 2>&1)"; then bad "declarations_enforced refuses a value other than true or false"
+elif grep -q "'declarations_enforced' must be exactly true or false" <<<"$out"; then ok "declarations_enforced refuses a value other than true or false"
+else bad "declarations_enforced refuses a value other than true or false"; echo "$out"; fi
+cp "$srv/cfg.bak" "$srv/.scaffold-server.yml"
+
+# A scaffold-data or scaffold-egress marker the declaration check cannot read
+# fails the check, naming the file and line; a well-formed one passes.
+mkdir -p "$srv/apps/notes"
+printf 'services:\n  notes:\n    image: ghcr.io/example-org/notes@sha256:%s\n' "$(printf 'a%.0s' $(seq 64))" > "$srv/apps/notes/docker-compose.yml"
+printf '# scaffold-data: personal -- notes about rosters\n# scaffold-egress: api.example.org -- lookups\n' > "$srv/apps/notes/notes.caddy"
+expect_pass "well-formed scaffold-data and scaffold-egress markers pass" run
+printf '# scaffold-data: secret -- no\n' > "$srv/apps/notes/notes.caddy"
+if out="$(run 2>&1)"; then bad "a malformed scaffold-data marker fails"
+elif grep -q "apps/notes/notes.caddy:1" <<<"$out"; then ok "a malformed scaffold-data marker fails, naming the line"
+else bad "a malformed scaffold-data marker fails, naming the line"; echo "$out"; fi
+rm -rf "$srv/apps"
+
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"
 

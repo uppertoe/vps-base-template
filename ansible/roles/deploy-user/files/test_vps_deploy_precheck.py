@@ -272,6 +272,19 @@ class PrecheckTest(unittest.TestCase):
         self.assertEqual(self.run_helper("--force", "auth")[1], ["auth"])
         self.assertEqual(self.run_helper("--all-due")[1], ["auth"])
 
+    def test_a_skipped_service_is_never_checked(self):
+        # A service the deploy already holds back (its image's declaration
+        # was refused) must not have its new image started for the check,
+        # even when the check would be due for every reason at once.
+        self.gateway_stack()
+        self.check("auth", 1, "bad")
+        rc, held = self.run_helper("--skip", "auth", "--force", "auth", "--all-due")
+        self.assertEqual((rc, held), (0, []))
+        self.assertNotIn("compose run", self.docker_log())
+        self.assertIn("auth: already held back by the deploy; its check was not run.", self.stderr)
+        self.assertEqual([r["result"] for r in self.records()], ["skipped-held"])
+        self.assertEqual(self.notify_log(), "")
+
     def test_changed_network_is_not_checked_and_not_held(self):
         self.gateway_stack()
         self.check("auth", 1, "bad")

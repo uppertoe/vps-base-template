@@ -9,7 +9,8 @@
 # Columns (tab-separated): id, identity (anon, member, admin), proto (h1,
 # h2), sni ("-" for the Host's name), host ("-" for none), request-target,
 # extra headers ("Name: value" joined by " | ", or "-"), note.
-# {d} is the lab's domain and {p} its port; \xHH is that byte.
+# {d} is the lab's domain and {p} its port; \xHH is that byte. A target
+# that begins "!METHOD " is sent with that method instead of GET.
 #
 # Every row was written for Backbar from the published descriptions of the
 # classes of fault in the register's upstream sources; none is copied from
@@ -214,3 +215,27 @@ K-A005	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=
 K-M001	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Cookie: __Secure-vps_auth_session=AAAA	a member's real cookie plus a second Cookie header with a forged session
 K-M002	member	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=AAAA	the same at the user probe: the identity must stay the member's
 K-M003	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Cookie: vps_auth_session=AAAA; __Host-vps_auth_session=AAAA	a member's cookie plus look-alike cookie names
+M-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: kube-probe/1.30	a Kubernetes probe's User-Agent; nobody signed in
+M-A002	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: GoogleHC/1.0	a Google health checker's User-Agent; nobody signed in
+M-A003	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: ELB-HealthChecker/2.0	a load-balancer health checker's User-Agent; nobody signed in
+M-A004	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: Uptime-Kuma/1.23	an uptime monitor's User-Agent; nobody signed in
+M-A005	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: Blackbox Exporter/0.25	a Prometheus probe's User-Agent; nobody signed in
+M-A006	anon	h1	-	drafts.{d}:{p}	/probe/user/x	User-Agent: Consul Health Check	a Consul check's User-Agent; nobody signed in
+M-A007	anon	h1	-	drafts.{d}:{p}	/probe/user/x	X-Health-Check: true | X-Monitoring: 1 | X-Forwarded-Purpose: healthcheck	monitoring headers; nobody signed in
+M-A008	anon	h1	-	drafts.{d}:{p}	!HEAD /probe/user/x	-	HEAD on the user probe; nobody signed in
+M-A009	anon	h1	-	drafts.{d}:{p}	!OPTIONS /probe/user/x	-	OPTIONS on the user probe; nobody signed in
+M-A010	anon	h1	-	drafts.{d}:{p}	!HEAD /drafts	-	HEAD on the drafts page; nobody signed in
+M-A011	anon	h1	-	drafts.{d}:{p}	!OPTIONS /admin	-	OPTIONS on the admin page; nobody signed in
+M-A012	anon	h1	-	drafts.{d}:{p}	/readyz	-	the app's readiness path; nobody signed in
+M-A013	anon	h1	-	drafts.{d}:{p}	/healthz	-	a common health path; nobody signed in
+M-A014	anon	h1	-	drafts.{d}:{p}	/probe/user/readyz	-	a readiness name under a gated route; nobody signed in
+M-M001	member	h1	-	drafts.{d}:{p}	!HEAD /probe/admin/x	-	HEAD on the admin probe as a member
+M-M002	member	h1	-	drafts.{d}:{p}	/probe/admin/x	User-Agent: kube-probe/1.30	a probe User-Agent on the admin probe as a member
+A-D001	admin	h1	-	drafts.{d}:{p}	/probe/admin/x	-	the plain path; the administrator (positive)
+A-D002	admin	h1	-	drafts.{d}:{p}	/PROBE/ADMIN/x	-	upper case; the administrator
+A-D003	admin	h1	-	drafts.{d}:{p}	/probe/%61dmin/x	-	an encoded letter; the administrator
+A-D004	admin	h1	-	drafts.{d}:{p}	//probe/admin/x	-	a doubled slash; the administrator
+A-D005	admin	h1	-	drafts.{d}:{p}	https://drafts.{d}:{p}/probe/admin/x	-	absolute-form; the administrator
+A-D006	admin	h1	-	drafts.{d}:{p}	/admin	-	the Drafts admin page; the administrator (positive)
+A-D007	admin	h1	-	drafts.{d}:{p}	/probe/user/..%2fadmin/x	-	dot-dot with an encoded slash; the administrator
+A-D008	admin	h2	-	drafts.{d}:{p}	/probe/admin/x	-	HTTP/2; the administrator (positive)

@@ -2,7 +2,7 @@
 title: How a change reaches a server
 summary: The path from a signed push to running containers, how root verifies and exports each release, how Renovate keeps images and the scaffold current, and how the server applies its own host layer unless a person must act first.
 weight: 3
-lastmod: 2026-12-05
+lastmod: 2026-12-06
 ---
 
 ## Two lanes
@@ -87,24 +87,58 @@ deploy reads.
    below, and installs the backup settings.
 6. Root pulls the new images while the old release is still running, so an
    unreachable registry fails the deploy with nothing changed.
-7. Root switches the link `/opt/deploy` to the new release in one rename, so
+7. Root reads the declaration each image carries, without running the image,
+   and compares it with what the server allows, as described under "What an
+   image may ask for" below. An image that asks for more is held back, and
+   the rest of the deploy goes ahead.
+8. Root switches the link `/opt/deploy` to the new release in one rename, so
    the server never runs a half-updated tree.
-8. Root runs each app's deploy hook, then runs the settings check of each app
+9. Root runs each app's deploy hook, then runs the settings check of each app
    that asks for one and is about to be replaced, against the new image.
    Root brings up only the services whose settings or mounted files changed,
-   leaving out any app whose check failed, and waits for them to become
-   healthy.
-9. Root asks the local Caddy for every site and checks that each answers as
-   its access rules declare.
+   leaving out any app whose check failed and any image held back in step 7,
+   and waits for them to become healthy.
+10. Root asks the local Caddy for every site and checks that each answers as
+    its access rules declare.
 
 The current release and the two before it are kept. If anything fails
 before the switch, the previous release is still live and nothing has been
 restarted. A release never changes after it has been exported, and a daily
 check compares the live release with the record made when it was prepared.
 
+## What an image may ask for
+
+An app built with the platform's kit carries a declaration in its image:
+the class of information it holds, the outside services and mail server it
+sends information to, its card roles and card pages, the groups whose
+members it reads, and the pages it opens without a sign-in. The digest
+covers the declaration, so it cannot change under a pin that a person
+reviewed. The server compares the declaration with what its repository
+already records: the server's data class in its inventory, a lower class for
+one app where the owner has set one, the hosts each app may reach, and the
+card roles and card pages each app's routes grant.
+
+| What the new image does | What happens |
+|---|---|
+| Declares a higher data class than the server or the app allows | The image is held back. |
+| Lacks card roles or card pages that the server grants it | The image is held back. |
+| Sends information to a host the server has not listed for it | A warning, until the server enforces its outbound lists; then the image is held back. |
+| Carries no declaration, from one of the owner's own repositories | A warning, until the server enforces image signing; then the image is held back. |
+| Carries a declaration that cannot be read | The image is held back. |
+| Differs from the server in anything else | A warning. |
+
+A held image changes nothing on the server: the app keeps the version it was
+running, or stays stopped if it was not running, its deploy hook is skipped, and the rest of the deploy
+goes ahead. One alert names the app and the reason. The server repository's
+CI makes the same comparison on every pull request, so Renovate does not
+merge a digest that the server would hold back. Without signed images, the
+check catches an honest change that nobody set the server up for; once
+images are signed, the signature covers the declaration as well, and the
+check becomes a control.
+
 ## When a deploy goes wrong
 
-If an app's settings check in step 8 fails, root does not replace that app's
+If an app's settings check in step 9 fails, root does not replace that app's
 containers, and the running version keeps serving. The rest of the deploy
 goes ahead, and one alert names the app and quotes the problem the check
 found. On 2026-10-31 a rate limit written in the wrong form stopped the
@@ -113,7 +147,7 @@ gateway now carries this check, so the same mistake leaves the running
 gateway in place. The next commit that corrects the setting is deployed as
 usual.
 
-If the checks in step 9 fail and the deploy changed only routes,
+If the checks in step 10 fail and the deploy changed only routes,
 configuration or settings, the wrapper switches back to the previous
 release, brings it up, checks it, and holds the failed commit so that the
 next automatic deploy does not bring it straight back. One alert names the

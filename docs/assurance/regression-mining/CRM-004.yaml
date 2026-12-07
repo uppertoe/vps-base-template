@@ -1,6 +1,6 @@
 id: CRM-004
 title: The time the sign-in flow takes does not show whether an address is known
-status: defect-confirmed
+status: fix-verified
 severity: low
 upstream:
   - project: Django
@@ -45,6 +45,15 @@ verification:
         failing). The agreed rule (KS p < 0.001 and medians more than 2 ms
         apart) found no step distinguishable. The 20 ms variant was found at
         every relay and step, so the probe detects what it is for.
+    - target: "Interlock@2f5422e (main, with #207 'Sign-in reads the lists for every address')"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        The regression-mining lead's own run of TestTimingProbe in process:
+        N=400 and N=2000 per address, step and relay; no step was
+        distinguishable (largest KS D 0.065, smallest p 0.27 at N=2000; the
+        /request medians equal to the microsecond). TestTimingProbeDetects
+        still caught the 20 ms variant at all six relay and step pairs.
 verification_level: test_executed
 findings:
   - id: CRM-004-F1
@@ -64,7 +73,11 @@ findings:
       over the internet). The agreed 2 ms floor hid it; the probe's
       statistics found it.
     routed_to: the Interlock owner session, which is opening fix/signin-timing-equal (with a call-count test in CI); found alongside it, fix/ratelimit-ipv6-prefix (per-IP limits keyed by the full IPv6 address, so a /64 had no cap)
-    state: fix in progress by the Interlock owner session; to be verified independently by the regression-mining lead
+    state: fixed by Interlock #207 and verified independently on 2026-12-08
+fix:
+  fixed_by: the Interlock owner session (#207)
+  verified_by: the regression-mining lead
+  at: Interlock@2f5422e
 owner: the Interlock owner session
 next:
   - Once fix/signin-timing-equal lands, re-run TestTimingProbe in process at N=400 and N=2000 and record that the /request difference is no longer significant.

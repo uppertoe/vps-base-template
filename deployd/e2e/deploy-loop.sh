@@ -42,9 +42,12 @@ for i in $(seq 1 "$n"); do
     # Kill the engine with SIGKILL at a random point of its run, then deploy
     # again: the second run must reconcile and finish.
     /usr/local/sbin/vps-deploy >"$run/deploy-$i-killed.log" 2>&1 &
+    dpid=$!
     sleep $(( (RANDOM % 100) + 2 ))
     pkill -KILL -f '^/usr/local/sbin/vps-deployd' || true
-    wait || true
+    # Wait for this deploy only: a bare wait would also wait for the load
+    # generator, which runs until the end.
+    wait "$dpid" || true
     echo "--- killed at $(date -u +%FT%TZ)" >>"$run/deploy-$i-killed.log"
   fi
   rc=0

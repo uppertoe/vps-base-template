@@ -246,26 +246,56 @@ gates_report
 # box is touched. Only the ledger members are read from a log archive.
 GATEWAY_GUARDED=0
 if grep -lsqE '^[[:space:]]*-?[[:space:]]*"?RESTORE_GUARD_DIR[=:]' apps/*/docker-compose.yml; then GATEWAY_GUARDED=1; fi
+# The guard volumes this server declares, by their Docker names (the project
+# is "deploy"; check-restore-guard.py refuses any other naming).
+GUARD_VOLS=()
+while IFS= read -r v; do if [[ -n "$v" ]]; then GUARD_VOLS+=("deploy_$v"); fi; done < <(
+  grep -ohE '^[[:space:]]*-[[:space:]]*"?[A-Za-z0-9][A-Za-z0-9_.-]*_guard:/' apps/*/docker-compose.yml 2>/dev/null \
+    | sed -E 's/^[[:space:]]*-[[:space:]]*"?//; s/:\/$//' | sort -u)
+ledger_newest_local() {  # the newest clear time ("t") in a ledger copy
+  python3 -I -c '
+import datetime, json, sys
+t = 0
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        t = max(t, int(json.loads(line).get("t") or 0))
+    except (ValueError, AttributeError, TypeError):
+        pass
+if t > 10**11:
+    t //= 1000
+print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if t else "an unknown time")
+' "$1" 2>/dev/null || echo "an unknown time"
+}
 if [[ -n "$GATEWAY_LEDGER" ]]; then
   LEDGER_STAGE="$(umask 077 && mktemp -d)"
-  ledger_vol="deploy_auth_guard" ledger_file="$GATEWAY_LEDGER"
+  ledger_vol="" ledger_file="$GATEWAY_LEDGER"
   if [[ "$GATEWAY_LEDGER" =~ ^([A-Za-z0-9][A-Za-z0-9_.-]*_guard)=(.+)$ ]]; then
     ledger_vol="${BASH_REMATCH[1]}" ledger_file="${BASH_REMATCH[2]}"
   fi
-  [[ -f "$ledger_file" ]] || die "--gateway-ledger: no file at $ledger_file"
+  [[ -f "$ledger_file" && ! -L "$ledger_file" ]] || die "--gateway-ledger: no regular file at $ledger_file"
   case "$ledger_file" in
     *.tar.zst|*.tar)
-      members="$(tar -tf "$ledger_file" 2>/dev/null | grep -E '^(\./)?files/var/lib/docker/volumes/[^/]+_guard/_data/ledger/revocations\.jsonl$' || true)"
-      [[ -n "$members" ]] || die "--gateway-ledger: $ledger_file holds no gateway ledger (files/var/lib/docker/volumes/*_guard/_data/ledger/revocations.jsonl). fetch-gateway-ledger.py finds the newest archive that does."
+      # Only regular-file members are taken (review L3): a link stored in the
+      # archive would otherwise be followed here on the laptop.
+      members="$(tar -tvf "$ledger_file" 2>/dev/null \
+        | awk '$1 ~ /^-/ { print $NF }' \
+        | grep -E '^(\./)?files/var/lib/docker/volumes/[^/]+_guard/_data/ledger/revocations\.jsonl$' || true)"
+      [[ -n "$members" ]] || die "--gateway-ledger: $ledger_file holds no gateway ledger as a regular file (files/var/lib/docker/volumes/*_guard/_data/ledger/revocations.jsonl). fetch-gateway-ledger.py finds the newest copy for each guard."
       while IFS= read -r m; do
         v="$(sed -E 's#.*/volumes/([^/]+)/_data/.*#\1#' <<<"$m")"
         [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*_guard$ ]] || die "--gateway-ledger: $ledger_file names an unexpected volume, $v"
-        mkdir -p "$LEDGER_STAGE/x" "$LEDGER_STAGE/$v"
+        rm -rf "$LEDGER_STAGE/x"; mkdir -p "$LEDGER_STAGE/x" "$LEDGER_STAGE/$v"
         tar -xf "$ledger_file" -C "$LEDGER_STAGE/x" "$m" || die "--gateway-ledger: could not extract $m from $ledger_file"
+        [[ -f "$LEDGER_STAGE/x/${m#./}" && ! -L "$LEDGER_STAGE/x/${m#./}" ]] || die "--gateway-ledger: $m is not a regular file"
         mv "$LEDGER_STAGE/x/${m#./}" "$LEDGER_STAGE/$v/revocations.jsonl"
         rm -rf "$LEDGER_STAGE/x"
       done <<<"$members" ;;
-    *) mkdir -p "$LEDGER_STAGE/$ledger_vol"; cp "$ledger_file" "$LEDGER_STAGE/$ledger_vol/revocations.jsonl" ;;
+    *)
+      if [[ -z "$ledger_vol" ]]; then
+        ((${#GUARD_VOLS[@]} <= 1)) || die "--gateway-ledger: this server has more than one restore guard (${GUARD_VOLS[*]-}), so a bare revocations.jsonl is ambiguous. Pass VOLUME=FILE, or the log archive from fetch-gateway-ledger.py."
+        ledger_vol="${GUARD_VOLS[0]:-deploy_auth_guard}"
+      fi
+      mkdir -p "$LEDGER_STAGE/$ledger_vol"; cp "$ledger_file" "$LEDGER_STAGE/$ledger_vol/revocations.jsonl" ;;
   esac
   for f in "$LEDGER_STAGE"/*/revocations.jsonl; do
     python3 -I -c '
@@ -277,7 +307,12 @@ for line in open(sys.argv[1], encoding="utf-8"):
 if n == 0:
     sys.exit("empty")
 ' "$f" 2>/dev/null || die "--gateway-ledger: $f is not a gateway ledger (one JSON object per line expected)"
-    ok "gateway ledger for $(basename "$(dirname "$f")"): $(grep -c . "$f") lines, put back before the gateway starts (stage 9)"
+    ok "gateway ledger for $(basename "$(dirname "$f")"): $(grep -c . "$f") lines, the newest from $(ledger_newest_local "$f"); put back before the gateway starts (stage 9)"
+  done
+  # Every guard the server declares needs its copy (review M3).
+  for v in ${GUARD_VOLS[@]+"${GUARD_VOLS[@]}"}; do
+    [[ -f "$LEDGER_STAGE/$v/revocations.jsonl" ]] \
+      || die "--gateway-ledger: there is no copy for the guard $v. fetch-gateway-ledger.py --volume $v fetches it; pass the copies together, or use --no-gateway-ledger."
   done
 elif ((NO_GATEWAY_LEDGER)); then
   ((GATEWAY_GUARDED == 0)) || warn "--no-gateway-ledger: the gateway will ask its administrators to repeat every removal made since the backup"
@@ -575,6 +610,7 @@ else
     done
     ledger_arg=" --gateway-ledger-dir /root/restore-ledger"
   fi
+  ((NO_GATEWAY_LEDGER == 0)) || ledger_arg=" --no-gateway-ledger"
   info "restoring all services from the latest snapshots..."
   run_box "sudo -n env RESTORE_NO_CONFIRM=true /opt/backup/restore.sh$ledger_arg && sudo -n touch /var/lib/vps-deploy/restore-data-done"
   [[ -z "$ledger_arg" ]] || run_box 'sudo -n rm -rf /root/restore-ledger'

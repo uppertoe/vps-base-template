@@ -36,12 +36,17 @@ volumes:
 A second gateway follows the same pattern with its own names, for example
 `auth_markbot_guard:/guard` under the service `auth-markbot`.
 
-The renderer refuses a compose file that sets `RESTORE_GUARD_DIR` without
-that volume (`docker/check-restore-guard.py`). The volume must be named, must
-end in `_guard`, must be writable and must be declared in the same file, and
-the service must run with `read_only: true`. A tmpfs, an anonymous volume or
-a bind mount at the guard is refused, and so is `RESTORE_GUARD_DIR` set in
-the app's secrets. Without these rules, every recreate would empty the guard,
+The renderer refuses a gateway whose guard is unsound
+(`docker/check-restore-guard.py`). The check reads what Docker Compose makes
+of each enabled app (`docker compose config --format json`), so anchors,
+`extends`, nested includes and the root include list's override files are
+read as on the box, and it needs Docker Compose only on a server whose apps
+mention `RESTORE_GUARD_DIR`. The guard must be a writable named volume whose
+key ends in `_guard`, declared in the project with no `name`, `external`,
+`driver` or `driver_opts`, and the service must run with `read_only: true`.
+A tmpfs, an anonymous volume or a bind mount at the guard is refused, and so
+is any other mount inside it, `RESTORE_GUARD_DIR` set in the app's secrets,
+and a mention of the variable that sets it on no service. Without these rules, every recreate would empty the guard,
 and every deploy would look like a rebuild and sign everyone out. The
 gateway's own `-check-config` refuses a guard directory that is not a mount
 point, and the pre-deploy check runs it once the server labels the gateway
@@ -52,6 +57,8 @@ with `vps-scaffold.deploy.precheck: "-check-config"`.
 `backup.sh` never backs up a Docker volume named `*_guard`. It leaves it out
 whether a service's `BACKUP_PATHS` names the guard, a path inside it, or a
 directory above it, and a service whose every path lies inside a guard fails.
+`restore.sh` passes the same exclusion to every restore, so an older
+snapshot that still holds a guard never writes it back.
 `check-backup-coverage.py` lists a guard as "never backed up".
 
 The gateway's data volume is backed up as before. On a server where the
@@ -63,23 +70,31 @@ and `auth.db-shm`, and `restore.sh` does this.
 The log export ships `/var/lib/docker/volumes/deploy_auth_guard/_data/ledger`
 every hour (`log_export_extra_paths`). Only `ledger/` leaves the box:
 `log-export.sh` never ships a guard's `generation` file, even when a setting
-names the whole volume. A second gateway's ledger is added to
+names the whole volume or reaches the guard through a link, and it never
+follows a link out of an exported directory. A second gateway's ledger is added to
 `log_export_extra_paths` in the server's inventory, with the four default
 entries kept.
 
 ## Restoring on the same host
 
 `sudo /opt/backup/restore.sh --service auth` handles the gateway by itself.
-When a service's backup paths lie in the data volume of a compose service
-that sets `RESTORE_GUARD_DIR`, it holds the deploy lock and then works
-through these steps:
+When a service's backup paths lie in, or above, the data volume of a compose
+service that sets `RESTORE_GUARD_DIR`, it holds the deploy lock and then
+works through these steps:
 
-1. It stops the gateway, and deletes the database's `-wal`, `-shm` and
-   `-journal` files.
-2. It restores the files.
+1. It stops the gateway, and moves the database's `-wal`, `-shm` and
+   `-journal` files aside, to a root-only directory outside the volume.
+2. It restores the files. If the restore fails, the side files go back, the
+   gateway is left stopped, and the commands that finish the job are printed.
+   Once the restore has succeeded, the side files are deleted.
 3. It runs `docker compose run --rm --no-deps auth -after-restore`.
 4. It starts the gateway with `docker compose up -d auth`.
 5. Once the gateway is healthy, it runs `-check-revocations`, which must pass.
+   If it fails, the restore fails, and the gateway is left serving. Whether
+   it should stop instead is the owner's decision.
+
+A restore of every service reports each service that failed, the gateway
+included, and exits non-zero.
 
 The gateway then signs everyone out, repeats the removals made since the
 backup from the ledger in its guard, and emails the administrators.
@@ -102,17 +117,26 @@ write to. With credentials that can read the bucket, fetch it on the laptop:
 
 ```bash
 python3 scaffold/scripts/server/fetch-gateway-ledger.py \
-  --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 --out ledger.tar.zst
-scripts/restore.sh --real --gateway-ledger ledger.tar.zst <new-ip>
+  --s3-uri s3://myorg-vps-logs/prod-host1 --host prod-host1 --out ledger.tar
+scripts/restore.sh --real --gateway-ledger ledger.tar <new-ip>
 ```
 
-`fetch-gateway-ledger.py` keeps the newest archive that holds a ledger.
-`restore.sh` reads only the ledger from it, copies it to the box, and passes
-it to the data restore. Once the backup is restored, and before
-`-after-restore`, the copy replaces `ledger/revocations.jsonl` in the guard.
-The copy is installed with owner 65532 and mode 0600, in a directory with
-mode 0700. It is never merged with the ledger the fresh gateway wrote, and
-the guard's `generation` file is never restored. The gateway then repeats the
+`fetch-gateway-ledger.py` keeps the newest copy of each guard's ledger, and
+prints how far each copy reaches. A second gateway's guard is named with
+`--volume deploy_auth_<name>_guard`, beside `--volume deploy_auth_guard`.
+`restore.sh` reads only regular-file ledger members, needs a copy for every
+guard the server declares, copies them to the box, and passes them to the
+data restore. The on-box restore refuses a gateway with no copy before it
+stops anything, unless `--no-gateway-ledger` is given. It prints the
+backup's time beside each copy's newest line, so that a stale copy is seen.
+Once the backup is restored, and before `-after-restore`, the copy replaces
+`ledger/revocations.jsonl` in the guard. The copy is written inside a
+throwaway container running as uid 65532, with no network and only the guard
+volume mounted. That container runs the Caddy image the scaffold pins, so no
+root process resolves a path in a directory the gateway can write. The file
+is installed with mode 0600, in a directory with mode 0700. It is never
+merged with the ledger the fresh gateway wrote, and the guard's `generation`
+file is never restored. The gateway then repeats the
 removals the copy holds and tells the administrators how far the copy
 reached.
 

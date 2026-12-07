@@ -55,6 +55,12 @@ wait_healthy() {
 started_at() { docker inspect -f '{{.State.StartedAt}}' "$(dc ps -q auth)"; }
 gen() { cat "$VOLS/deploy_auth_guard/_data/generation" 2>/dev/null || echo none; }
 
+# The ledger copy is written from the Caddy image the scaffold pins, as on a
+# server (restore.sh finds it in the release; the drill's project has none).
+RESTORE_UTILITY_IMAGE=$(grep -oE 'image:[[:space:]]*caddy:[^[:space:]]+@sha256:[0-9a-f]{64}' "$SCAFFOLD/docker/caddy.base.yml" | head -n1 | sed -E 's/^image:[[:space:]]*//')
+[[ -n $RESTORE_UTILITY_IMAGE ]] || die "no pinned Caddy image in the scaffold"
+export RESTORE_UTILITY_IMAGE
+docker pull -q "$RESTORE_UTILITY_IMAGE" >/dev/null || die "could not pull $RESTORE_UTILITY_IMAGE"
 command -v restic >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq restic >/dev/null; }
 command -v flock >/dev/null || die "flock is missing"
 
@@ -213,11 +219,25 @@ tar --zstd -xf "$archive" -C "$x" "./files$VOLS/deploy_auth_guard/_data/ledger/r
 install -d -m 0700 "$W/ledgers/deploy_auth_guard"
 install -m 0600 "$(find "$x" -name revocations.jsonl)" "$W/ledgers/deploy_auth_guard/revocations.jsonl"
 rm -rf "$x"
+# A link planted where the ledger goes, as a compromised gateway could plant
+# one: the copy must replace it from inside the container, and nothing on the
+# host may be written through it (review H2).
+install -d -m 0755 /root/drill/victim
+dc stop auth >/dev/null 2>&1
+rm -rf "$VOLS/deploy_auth_guard/_data/ledger"
+ln -s /root/drill/victim "$VOLS/deploy_auth_guard/_data/ledger"
 RESTORE_NO_CONFIRM=true bash "$SCAFFOLD/ansible/roles/backup/files/restore.sh" --service auth \
   --gateway-ledger-dir "$W/ledgers" >"$W/restore-rebuild.log" 2>&1 \
   || { tail -30 "$W/restore-rebuild.log"; die "restore.sh --gateway-ledger-dir failed"; }
 cmp -s "$W/ledgers/deploy_auth_guard/revocations.jsonl" "$VOLS/deploy_auth_guard/_data/ledger/revocations.jsonl" \
   || grep -q 'Ledger installed' "$W/restore-rebuild.log" || die "the ledger was not installed"
+[[ -z $(ls -A /root/drill/victim) && $(stat -c '%u %a' /root/drill/victim) == "0 755" ]] \
+  || die "the planted ledger link let something write on the host: $(ls -la /root/drill/victim)"
+[[ -d $VOLS/deploy_auth_guard/_data/ledger && ! -L $VOLS/deploy_auth_guard/_data/ledger ]] \
+  || die "the planted ledger link was not replaced"
+[[ $(stat -c '%u %a' "$VOLS/deploy_auth_guard/_data/ledger/revocations.jsonl") == "65532 600" ]] \
+  || die "the ledger copy is not owned by 65532 with mode 600"
+pass "the ledger copy replaced a planted link from inside the container (65532, 600); the host target is untouched"
 wait_healthy
 dc logs --no-color auth >"$W/gateway-rebuild.log" 2>&1
 grep -q 'restore: the database has been restored' "$W/gateway-rebuild.log" || die "the rebuilt gateway did not find the restore"

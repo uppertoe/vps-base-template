@@ -59,7 +59,9 @@
 #
 # Before it writes anything, the renderer refuses a compose service that sets
 # RESTORE_GUARD_DIR without its own named *_guard volume there, or without
-# read_only: true (check-restore-guard.py; docs/gateway-restores.md). The
+# read_only: true, read from `docker compose config`, which it needs only on a
+# server whose apps mention the variable (check-restore-guard.py;
+# docs/gateway-restores.md). The
 # app-roles manifests carry "@contract N" when apps/auth/auth.caddy declares
 # "# guard-contract: N" on its first line (render-app-roles.sh).
 #

@@ -73,6 +73,26 @@ cat > "$stubs/docker" <<'EOF'
 printf '%s\n' "$*" >> "${STUB_DOCKER_LOG:-/dev/null}"
 exit 1
 EOF
+# The ledger copy runs in a throwaway container as uid 65532 with only the
+# guard volume mounted (RESTORE_DOCKER). This stand-in records the call and
+# plays the container on the host: the volume named by -v VOL:/guard is the
+# fixture's directory, and the script after -c runs with /guard pointing at
+# it. GUARD_DOCKER_DRY=1 records only, to prove the root side writes nothing.
+cat > "$stubs/guard-docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${STUB_GUARD_DOCKER_LOG:?}"
+[[ "${GUARD_DOCKER_DRY:-0}" == 1 ]] && { cat > /dev/null; exit 0; }
+vol="" script=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -v) vol="${2%%:*}"; shift 2 ;;
+    -c) script="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+dir="${BACKUP_DOCKER_VOLUMES_DIR:?}/$vol/_data"
+exec sh -c "${script//\/guard/$dir}"
+EOF
 # flock is util-linux; macOS lacks it. This stand-in never contends.
 if ! command -v flock >/dev/null 2>&1; then
   cat > "$stubs/flock" <<'EOF'
@@ -106,6 +126,7 @@ gen=none; [[ -e "$guard/generation" ]] && gen="$(tr -d '\n' < "$guard/generation
 printf '%s\t%s\tdb=%s wal=%s ledger=%s gen=%s\n' "$PWD" "$*" "$db" "$wal" "$ledger" "$gen" >> "${STUB_LOG:?}"
 case " $* " in
   *" config "*) cat "${STUB_CONFIG_JSON:?}" ;;
+  *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; } ;;
 esac
 exit 0
 EOF
@@ -126,6 +147,9 @@ export BACKUP_STAMP_DIR="$W/stamps"
 export BACKUP_NOTIFY="$stubs/vps-notify"
 export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
 export STUB_DOCKER_LOG="$W/docker.log"
+export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
+export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
+export RESTORE_SIDEFILE_DIR="$W/sidefiles"
 export PATH="$stubs:$PATH"
 
 # service_env <name> <BACKUP_PATHS> [repo]: a files-only service config.
@@ -301,6 +325,12 @@ else
   lx_case root "$LXG" "EXTRA_PATHS names the whole guard volume" yes
   lx_case root-slash "$LXG/" "EXTRA_PATHS names the guard volume with a trailing slash" yes
   lx_case vols "$LXVOL" "EXTRA_PATHS names the whole volumes dir" any
+  # Review L4: a guard reached through a link that does not end in _guard.
+  ln -s "$LXG" "$W/lx/alias"
+  lx_case link-slash "$W/lx/alias/" "EXTRA_PATHS names a link to the guard volume, with a trailing slash" any
+  # A link planted inside an exported tree is never followed out of it.
+  ln -s "$LXG/generation" "$LXVOL/caddy_logs/_data/planted"
+  lx_case planted "$LXVOL/caddy_logs/_data" "a link planted in an exported tree" any
 fi
 
 # =============================================================================
@@ -451,8 +481,18 @@ restore_fixture
 rm -rf "$W/ledgers/deploy_auth_guard"; mkdir -p "$W/ledgers/deploy_other_guard"
 printf '{"other":1}\n' > "$W/ledgers/deploy_other_guard/revocations.jsonl"
 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+# Review M3: a ledger dir with no copy for this guard is refused before
+# anything is stopped, unless --no-gateway-ledger says so on purpose.
+[[ $rrc -ne 0 && "$(cat "$GUARD/ledger/revocations.jsonl")" == '{"old":1}' && -z "$(first_line "$STOP_RE")" ]] \
+  && ok "a ledger dir with no copy for this guard is refused before anything is stopped" || bad "a ledger dir with no copy for this guard (exit $rrc): $(calls | tr '\n' ';')"
+[[ "$(cat "$DATA/auth.db")" == db-v2 && -e "$DATA/auth.db-wal" && "$(cat "$GUARD/generation")" == gen-live ]] \
+  && ok "the refused restore leaves the gateway's files and guard alone" || bad "the refused restore changed the gateway's files"
+restore_fixture
+rm -rf "$W/ledgers/deploy_auth_guard"; mkdir -p "$W/ledgers/deploy_other_guard"
+printf '{"other":1}\n' > "$W/ledgers/deploy_other_guard/revocations.jsonl"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers" --no-gateway-ledger
 [[ $rrc -eq 0 && "$(cat "$GUARD/ledger/revocations.jsonl")" == '{"old":1}' && -n "$(first_line "$AFTER_RE")" ]] \
-  && ok "another guard's ledger is never installed into this one" || bad "another guard's ledger is never installed (exit $rrc): $(cat "$GUARD/ledger/revocations.jsonl")"
+  && ok "with --no-gateway-ledger, another guard's ledger is never installed into this one" || bad "--no-gateway-ledger with another guard's copy (exit $rrc): $(cat "$GUARD/ledger/revocations.jsonl")"
 
 # --- an existing ledger that is a symlink is replaced, not written through ------
 restore_fixture
@@ -537,6 +577,80 @@ st="$(call_state "$AFTER_RE")"
 a="$(first_line "$AFTER_RE")"; u="$(first_line "$UP_RE")"
 [[ -n "$a" && -n "$u" && "$a" -lt "$u" ]] && ok "a rebuild starts the gateway after -after-restore" || bad "a rebuild starts the gateway after -after-restore (after=$a up=$u)"
 [[ ! -e "$GUARD/generation" ]] && ok "a rebuild never creates the generation file" || bad "a rebuild created the generation file"
+
+# =============================================================================
+# 4. Regressions from the independent review of #362 (H1, H2, M2, M3, M4, L1, L2)
+# =============================================================================
+echo "--- review regressions"
+
+# H1: a restore of every service fails when the gateway's check fails.
+restore_fixture
+STUB_CHECK_FAIL=1 do_restore --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 ]] && grep -q -- '- auth' <<<"$rout" \
+  && ok "H1: restoring every service fails, naming auth, when -check-revocations fails" || bad "H1: every-service restore with a failing check exited $rrc"
+restore_fixture
+STUB_CHECK_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 ]] && ok "H1: restoring the gateway alone fails when -check-revocations fails" || bad "H1: single restore with a failing check exited $rrc"
+
+# H1 + M4 + L1: a failed restic restore of the gateway, every service: the
+# run fails, the gateway is not marked or started, the side files are put
+# back, and the commands that finish the job are printed.
+restore_fixture
+real_restic="$(command -v restic)"
+cat > "$stubs/restic" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == restore && " \$* " == *" auth-files "* ]]; then echo "simulated restore failure" >&2; exit 1; fi
+exec "$real_restic" "\$@"
+EOF
+chmod +x "$stubs/restic"
+do_restore --gateway-ledger-dir "$W/ledgers"
+rm -f "$stubs/restic"
+[[ $rrc -ne 0 ]] && ok "H1: a failed file restore fails a restore of every service" || bad "H1: a failed file restore exited $rrc"
+[[ -z "$(first_line "$AFTER_RE")" && -z "$(first_line "$UP_RE")" ]] \
+  && ok "H1: after a failed file restore the gateway is neither marked nor started" || bad "H1: after a failed file restore: $(calls | tr '\n' ';')"
+[[ "$(cat "$DATA/auth.db-wal" 2>/dev/null)" == stale-wal && "$(cat "$DATA/auth.db-shm" 2>/dev/null)" == stale-shm ]] \
+  && ok "M4: a failed restore puts the database's -wal and -shm back" || bad "M4: the side files after a failed restore: wal=$(cat "$DATA/auth.db-wal" 2>/dev/null || echo gone)"
+grep -q -- '-after-restore' <<<"$(grep 'WARN' <<<"$rout")" \
+  && ok "L1: a failed every-service restore prints the commands that finish the gateway's restore" || bad "L1: no finishing commands in the output"
+
+# M4: a successful restore deletes the side files it moved aside.
+restore_fixture
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -eq 0 && ! -e "$DATA/auth.db-wal" && -z "$(find "$W/sidefiles" -type f 2>/dev/null)" ]] \
+  && ok "M4: a successful restore leaves no side file, in the volume or aside" || bad "M4: side files after a successful restore (exit $rrc): $(find "$W/sidefiles" -type f 2>/dev/null | tr '\n' ' ')"
+
+# H2: the ledger is written only from inside a container as uid 65532 with
+# the guard volume alone mounted; the root side writes nothing in the guard,
+# so a link planted there leads nowhere.
+restore_fixture
+printf 'victim' > "$W/victim"; chmod 0644 "$W/victim"
+mkdir -p "$W/victimdir"; chmod 0755 "$W/victimdir"
+rm -rf "$GUARD/ledger"; ln -s "$W/victimdir" "$GUARD/ledger"
+: > "$STUB_GUARD_DOCKER_LOG"
+GUARD_DOCKER_DRY=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ -z "$(ls -A "$W/victimdir")" && "$(mode_of "$W/victimdir")" == 755 && "$(cat "$W/victim")" == victim ]] \
+  && ok "H2: a link planted as the guard's ledger leads root nowhere" || bad "H2: the link's target was written: $(ls -la "$W/victimdir")"
+dargs="$(cat "$STUB_GUARD_DOCKER_LOG")"
+[[ "$dargs" == *"--user 65532:65532"* && "$dargs" == *"--network none"* && "$dargs" == *"-v deploy_auth_guard:/guard"* \
+   && "$dargs" == *"--read-only"* && "$dargs" == *"--cap-drop ALL"* && "$dargs" != *"/data"* ]] \
+  && ok "H2: the copy runs in a container as 65532, offline, with only the guard volume" || bad "H2: the container call: $dargs"
+
+# M2: a restore never writes a guard, even from an old snapshot holding one.
+restore_fixture
+printf 'old-gen' > "$GUARD/generation"
+service_env vols "$VOL"
+rm -rf "$W/repos/vols"
+RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" init >/dev/null
+RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" backup --tag vols-files "$VOL" >/dev/null
+printf 'live-gen' > "$GUARD/generation"
+do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+[[ "$(cat "$GUARD/generation")" == live-gen ]] \
+  && ok "M2: restoring a snapshot that holds a guard leaves the live generation alone" || bad "M2: generation now $(cat "$GUARD/generation")"
+# L2: that path lies above the gateway's data volume, so the gateway is
+# stopped and marked as for its own path.
+[[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" ]] \
+  && ok "L2: a path above the data volume stops and marks the gateway" || bad "L2: parent path restore (exit $rrc): $(calls | tr '\n' ';')"
+rm -f "$W/config/services/vols.env"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi
 echo "all gateway restore checks passed"

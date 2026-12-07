@@ -141,10 +141,21 @@ for p in "${extra[@]}"; do
   # current, and the restore would go unseen (docs/09, "The gateway after a
   # restore"). The filter holds whatever EXTRA_PATHS names, the whole
   # volume or the volumes directory included.
+  # Each file is judged by its path as found and by its real path, so a guard
+  # reached through a link is still a guard (review L4); the check-restore-
+  # guard rule that every guard volume's name ends in _guard makes the name
+  # the test.
   newer=(); [[ -f "$NEWER_STAMP" ]] && newer=(-newer "$NEWER_STAMP")
-  find "$resolved" -type f ${newer[@]+"${newer[@]}"} \
-    \( ! -path '*_guard/_data/*' -o -path '*_guard/_data/ledger/*' \) \
-    -exec cp -a --parents {} "$WORK/files/" \; 2>/dev/null || true
+  while IFS= read -r -d '' f; do
+    real="$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")"
+    for cand in "$f" "$real"; do
+      case "$cand" in
+        *_guard/_data/ledger/*) ;;
+        *_guard/_data/*|*_guard/_data) continue 2 ;;
+      esac
+    done
+    cp -a --parents "$f" "$WORK/files/" 2>/dev/null || true
+  done < <(find "$resolved" -type f ${newer[@]+"${newer[@]}"} -print0 2>/dev/null)
 done
 
 # --- 2b. each container's own lines, one folder per app ---

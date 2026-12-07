@@ -25,8 +25,10 @@
 #    --gateway-ledger FILE or --no-gateway-ledger, and its dry run says at
 #    stage 9 what it would do with the gateway ledger.
 #
-# No network, no docker (a stub stands in for check-guard-contract.sh), no
-# server. Needs python3 with PyYAML, git and ssh-keygen.
+# No network and no server. The guard check reads Docker Compose's own
+# configuration (docker compose config), so part 1 needs Docker Compose;
+# a stub docker stands in for check-guard-contract.sh. Needs python3 with
+# PyYAML, git and ssh-keygen.
 # ok and bad always succeed, so 'test && ok || bad' cannot run both.
 # shellcheck disable=SC2015
 set -euo pipefail
@@ -565,6 +567,142 @@ volumes:
 EOF
 expect_guard refuse "a second gateway whose guard is its data volume is refused"
 
+# --- Review M1: shapes the YAML text hides, read from Compose's own config ----
+m1_compose() {  # m1_compose <extra service lines> <top-level volume lines>
+  set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+$1
+volumes:
+  auth_data:
+$2
+EOF
+}
+fresh_root; m1_compose "" "  auth_guard:
+    name: authguardstore"
+expect_guard refuse "M1: a guard volume renamed by name: (not *_guard on the box) is refused"
+fresh_root; m1_compose "" "  auth_guard:
+    external: true
+    name: something_else"
+expect_guard refuse "M1: an external guard volume is refused"
+fresh_root; m1_compose "" "  auth_guard:
+    driver_opts:
+      type: none
+      o: bind
+      device: /srv/guard"
+expect_guard refuse "M1: a guard volume bound to a host directory by driver_opts is refused"
+fresh_root; m1_compose "      - auth_data:/guard/ledger" "  auth_guard:"
+expect_guard refuse "M1: a second mount inside the guard is refused"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment: [RESTORE_GUARD_DIR=/guard]
+    tmpfs: [/guard]
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "M1: flow-style environment with a tmpfs at the guard is refused"
+
+fresh_root
+set_auth_compose <<EOF
+x-env: &env
+  RESTORE_GUARD_DIR: /guard
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment: *env
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "M1: the variable from an anchor, with no guard mount, is refused"
+
+fresh_root
+cat > "$root/apps/auth/base.yml" <<EOF
+services:
+  base:
+    image: $IMAGE
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+EOF
+set_auth_compose <<EOF
+services:
+  auth:
+    extends:
+      file: base.yml
+      service: base
+    read_only: true
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "M1: the variable from extends:, with no guard mount, is refused"
+
+fresh_root
+cat > "$root/apps/auth/inner.yml" <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    tmpfs:
+      - /guard
+EOF
+set_auth_compose <<EOF
+include:
+  - inner.yml
+EOF
+expect_guard refuse "M1: a nested include whose gateway has a tmpfs guard is refused"
+
+fresh_root
+cat > "$root/apps/auth/override.yml" <<EOF
+services:
+  auth:
+    read_only: false
+EOF
+printf 'include:\n  - path:\n      - apps/auth/docker-compose.yml\n      - apps/auth/override.yml\n  - apps/notes/docker-compose.yml\n' > "$root/docker-compose.yml"
+expect_guard refuse "M1: a root include override that drops read_only is refused"
+
+fresh_root
+cat > "$root/apps/auth/override.yml" <<EOF
+services:
+  auth:
+    environment:
+      - EXTRA=1
+EOF
+printf 'include:\n  - path:\n      - apps/auth/docker-compose.yml\n      - apps/auth/override.yml\n  - apps/notes/docker-compose.yml\n' > "$root/docker-compose.yml"
+expect_guard pass "M1: a root include override that keeps the guard passes"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - "RESTORE_GUARD_DIR_IS_NOT=1"
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard pass "M1: a longer name that merely contains the variable's is not a guard"
+
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
 # =============================================================================
@@ -726,6 +864,78 @@ EOF
   rc=0; out="$(orchestrate "$repo" --real --dry-run --no-gateway-ledger 192.0.2.20)" || rc=$?
   [[ $rc -eq 0 && "$out" != *"unknown option"* && "$out" == *"11/11 Verify"* ]] \
     && ok "the orchestrator accepts --no-gateway-ledger on a real dry run" || bad "the orchestrator accepts --no-gateway-ledger (rc $rc): $(tail -n5 <<<"$out")"
+
+  # --- review L3 and M3: the ledger copies on the laptop ----------------------
+  # A server with two guards, as markbot would have.
+  two_guards() {  # two_guards <repo>
+    mkdir -p "$1/apps/auth" "$1/apps/auth-markbot"
+    gateway_compose auth auth_data auth_guard > "$1/apps/auth/docker-compose.yml"
+    gateway_compose auth-markbot auth_markbot_data auth_markbot_guard > "$1/apps/auth-markbot/docker-compose.yml"
+  }
+  member() { printf 'files/var/lib/docker/volumes/%s/_data/ledger/revocations.jsonl' "$1"; }
+  mk_archive() {  # mk_archive <out.tar> <volume>...: a log archive holding those ledgers
+    local d; d="$(mktemp -d "$work/arch.XXXX")"
+    for v in "${@:2}"; do mkdir -p "$d/$(dirname "$(member "$v")")"; printf '{"t":1765090000,"v":"%s"}\n' "$v" > "$d/$(member "$v")"; done
+    (cd "$d" && tar -cf "$1" files)
+  }
+
+  repo="$work/two-bare"; new_repo "$repo" "$here"; two_guards "$repo"
+  rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$ledger" 192.0.2.20)" || rc=$?
+  [[ $rc -ne 0 && "$out" == *"more than one restore guard"* ]] \
+    && ok "M3: a bare revocations.jsonl is refused on a server with two guards" || bad "M3: bare ledger, two guards (rc $rc): $(tail -n3 <<<"$out")"
+
+  repo="$work/two-one"; new_repo "$repo" "$here"; two_guards "$repo"
+  mk_archive "$work/one.tar" deploy_auth_guard
+  rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$work/one.tar" 192.0.2.20)" || rc=$?
+  [[ $rc -ne 0 && "$out" == *"no copy for the guard deploy_auth_markbot_guard"* ]] \
+    && ok "M3: an archive missing one guard's ledger is refused" || bad "M3: one of two ledgers (rc $rc): $(tail -n3 <<<"$out")"
+
+  repo="$work/two-both"; new_repo "$repo" "$here"; two_guards "$repo"
+  mk_archive "$work/both.tar" deploy_auth_guard deploy_auth_markbot_guard
+  rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$work/both.tar" 192.0.2.20)" || rc=$?
+  [[ $rc -eq 0 && "$out" == *"deploy_auth_markbot_guard: 1 lines, the newest from 2025-12-07"* ]] \
+    && ok "M3: an archive with both guards' ledgers is taken, with each copy's newest time" || bad "M3: both ledgers (rc $rc): $(grep -i ledger <<<"$out" | head -3)"
+
+  # L3: a ledger member stored as a link is never followed on the laptop.
+  repo="$work/link-member"; new_repo "$repo" "$here"
+  d="$(mktemp -d "$work/arch.XXXX")"; mkdir -p "$d/$(dirname "$(member deploy_auth_guard)")"
+  printf 'laptop-secret\n' > "$work/laptop-secret"
+  ln -s "$work/laptop-secret" "$d/$(member deploy_auth_guard)"
+  (cd "$d" && tar -cf "$work/link.tar" files)
+  rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$work/link.tar" 192.0.2.20)" || rc=$?
+  [[ $rc -ne 0 && "$out" == *"no gateway ledger as a regular file"* ]] \
+    && ok "L3: a ledger member stored as a link is refused" || bad "L3: link member (rc $rc): $(tail -n3 <<<"$out")"
+
+  # M3: fetch-gateway-ledger.py keeps the newest copy for each guard, from a
+  # stand-in boto3 serving a local directory as the bucket.
+  fake="$work/fakeboto"; bucket="$work/bucket"; mkdir -p "$fake/boto3" "$bucket/srv/web1/$(date -u +%Y)"
+  cat > "$fake/boto3/__init__.py" <<'EOF'
+import os, shutil
+ROOT = os.environ["FAKE_BUCKET"]
+class _Pager:
+    def paginate(self, Bucket, Prefix):
+        out = []
+        for d, _, fs in os.walk(ROOT):
+            for f in fs:
+                k = os.path.relpath(os.path.join(d, f), ROOT)
+                if k.startswith(Prefix):
+                    out.append({"Key": k})
+        yield {"Contents": out}
+class _S3:
+    def get_paginator(self, name): return _Pager()
+    def download_file(self, Bucket, Key, Filename): shutil.copyfile(os.path.join(ROOT, Key), Filename)
+def client(name): return _S3()
+EOF
+  y="$(date -u +%Y)"
+  mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T000000Z.tar.zst" deploy_auth_guard deploy_auth_markbot_guard
+  mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T010000Z.tar.zst" deploy_auth_guard
+  rc=0; out="$(FAKE_BUCKET="$bucket" PYTHONPATH="$fake" python3 "$here/scripts/server/fetch-gateway-ledger.py" \
+    --s3-uri s3://b/srv --host web1 --out "$work/fetched.tar" --volume deploy_auth_guard --volume deploy_auth_markbot_guard 2>&1)" || rc=$?
+  got="$(tar -tf "$work/fetched.tar" 2>/dev/null | sort | tr '\n' ' ')"
+  [[ $rc -eq 0 && "$got" == *deploy_auth_guard* && "$got" == *deploy_auth_markbot_guard* \
+     && "$out" == *"deploy_auth_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T010000Z"* \
+     && "$out" == *"deploy_auth_markbot_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T000000Z"* ]] \
+    && ok "M3: fetch-gateway-ledger.py keeps the newest copy of each guard's ledger" || bad "M3: fetch per guard (rc $rc): $out / $got"
 
   export PATH="$orig_path" HOME="$orig_home"
 fi

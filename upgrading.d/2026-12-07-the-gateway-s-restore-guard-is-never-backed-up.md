@@ -12,13 +12,18 @@ does its part:
 - The log export ships `deploy_auth_guard/_data/ledger` every hour, and
   never a guard's `generation` file.
 - `/opt/backup/restore.sh` stops a gateway with a guard before it restores
-  the gateway's data, removes the database's `-wal` and `-shm` files, runs
-  `-after-restore`, starts the gateway and runs `-check-revocations`. With
-  `--gateway-ledger-dir` it first puts back the ledger copy from a rebuild.
-  It does none of this in a scratch restore.
+  the gateway's data, and moves the database's `-wal` and `-shm` files aside
+  until the restore has succeeded. It then runs `-after-restore`, starts the
+  gateway and runs `-check-revocations`. With `--gateway-ledger-dir` it first
+  puts back the ledger copy from a rebuild, writing it from a container as
+  uid 65532. No restore ever writes a guard volume, and a restore of every
+  service now fails when any service fails. None of this happens in a
+  scratch restore.
 - `scripts/restore.sh` takes `--gateway-ledger` and `--no-gateway-ledger`,
   and `fetch-gateway-ledger.py` fetches the newest ledger copy.
-- The renderer refuses `RESTORE_GUARD_DIR` without its own named volume.
+- The renderer refuses `RESTORE_GUARD_DIR` without its own named volume. It
+  reads Docker Compose's own configuration, so a server whose apps mention
+  the variable needs Docker Compose to render.
 - The renderer writes `@contract N` when `apps/auth/auth.caddy` declares
   `# guard-contract: N` on its first line, and server CI runs `-check-guards`
   then. Both are dormant until a server copies such a catalogue.

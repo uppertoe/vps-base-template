@@ -25,7 +25,12 @@
 #                    of removals (scaffold restore.sh extracts it from the log
 #                    archive). It replaces the guard's ledger before the
 #                    gateway starts on the restored database. See SIGN-IN
-#                    GATEWAY below.
+#                    GATEWAY below. A gateway with no copy there is refused
+#                    before anything is stopped, unless --no-gateway-ledger.
+#   --no-gateway-ledger
+#                    Restore a gateway without a ledger copy on purpose: the
+#                    gateway then asks its administrators to repeat every
+#                    removal made since the backup.
 #
 # CONFIGURATION
 #   Global config:   $BACKUP_CONFIG_DIR/config.env     (default: /etc/restic/config.env)
@@ -98,6 +103,7 @@ LIST_ONLY=false
 DRY_RUN=false
 NO_FILES=false
 GATEWAY_LEDGER_DIR=""
+NO_GATEWAY_LEDGER=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -111,9 +117,10 @@ while [[ $# -gt 0 ]]; do
     --gateway-ledger-dir)
                 [[ -n "${2:-}" && -d "${2:-}" ]] || { echo "--gateway-ledger-dir requires a directory" >&2; exit 1; }
                 GATEWAY_LEDGER_DIR="$2"; shift 2 ;;
+    --no-gateway-ledger) NO_GATEWAY_LEDGER=true; shift ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--gateway-ledger-dir DIR]" >&2
+      echo "Usage: $0 [--service NAME]... [--snapshot ID] [--target DB] [--list] [--dry-run] [--no-files] [--gateway-ledger-dir DIR] [--no-gateway-ledger]" >&2
       exit 1
       ;;
   esac
@@ -236,10 +243,10 @@ VOLUMES_DIR="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}"
 VOLUMES_DIR="${VOLUMES_DIR%/}"
 RESTORE_DEPLOY_DIR="${RESTORE_DEPLOY_DIR:-/opt/deploy}"
 RESTORE_DEPLOY_LOCK="${RESTORE_DEPLOY_LOCK:-/run/vps-deploy.lock}"
-RESTORE_GUARD_OWNER="${RESTORE_GUARD_OWNER:-65532:65532}"
 GATEWAY_HEALTH_WAIT="${GATEWAY_HEALTH_WAIT:-180}"
 # The gateway being restored, while it is stopped; read by _gateway_on_exit.
 GATEWAY_STOPPED=""
+SIDEFILES_DIR=""
 
 # compose ARGS...: docker compose on the deployed release, as vps-deploy runs
 # it (the real directory, the fixed project name). RESTORE_COMPOSE replaces
@@ -285,17 +292,31 @@ for svc, s in sorted((cfg.get("services") or {}).items()):
 '
 }
 
-# gateway_for_paths PATHS: the gateway whose data volume holds one of the
-# colon-separated PATHS, as "service TAB guard-volume TAB data-volume", or
-# nothing. Warns when the release cannot be read.
-gateway_for_paths() {
+# guard_excludes: restic --exclude arguments for every *_guard volume, so
+# that no restore writes a gateway's guard, even from an old snapshot that
+# holds one (backup.sh leaves the guards out of every new snapshot).
+guard_excludes() {
+  local real
+  printf '%s\n' --exclude "$VOLUMES_DIR/*_guard"
+  real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$VOLUMES_DIR")"
+  [[ "$real" == "$VOLUMES_DIR" ]] || printf '%s\n' --exclude "$real/*_guard"
+}
+
+# gateways_for_paths PATHS: one line, "service TAB guard-volume TAB
+# data-volume", for each gateway whose data volume a colon-separated PATH
+# names, lies inside, or lies above (the volumes directory, say), so that a
+# broad restore stops the gateway too. Nothing when there is none. A path in
+# the volumes directory that cannot be checked stops the restore.
+gateways_for_paths() {
   local list line p svc gvol vol
   local -a fields
   if ! list="$(gateways)"; then
-    case "$1" in
-      "$VOLUMES_DIR"/*_data*)
-        warn "[$SERVICE_NAME] The deployed release's compose configuration cannot be read in $RESTORE_DEPLOY_DIR, so restore.sh cannot tell whether this is a sign-in gateway. If it is, run its -after-restore by hand before it starts (docs/09, \"The gateway after a restore\")." ;;
-    esac
+    while IFS= read -r -d: p || [[ -n "$p" ]]; do
+      p="${p%/}"
+      if [[ -n "$p" && ( "$VOLUMES_DIR" == "$p" || "$VOLUMES_DIR" == "$p"/* || "$p" == "$VOLUMES_DIR"/* ) ]]; then
+        die "[$SERVICE_NAME] The deployed release's compose configuration cannot be read in $RESTORE_DEPLOY_DIR, so restore.sh cannot tell whether $p holds a sign-in gateway's database. Nothing has been restored. Fix the release (sudo vps-deploy), or restore by hand (docs/gateway-restores.md)."
+      fi
+    done <<< "$1:"
     return 0
   fi
   while IFS= read -r line; do
@@ -304,11 +325,11 @@ gateway_for_paths() {
     svc="${fields[0]}" gvol="${fields[1]}"
     for vol in "${fields[@]:2}"; do
       while IFS= read -r -d: p || [[ -n "$p" ]]; do
-        [[ -n "$p" ]] || continue
         p="${p%/}"
-        if [[ "$p" == "$VOLUMES_DIR/$vol" || "$p" == "$VOLUMES_DIR/$vol/"* ]]; then
+        [[ -n "$p" ]] || continue
+        if [[ "$p" == "$VOLUMES_DIR/$vol" || "$p" == "$VOLUMES_DIR/$vol/"* || "$VOLUMES_DIR/$vol" == "$p/"* ]]; then
           printf '%s\t%s\t%s\n' "$svc" "$gvol" "$vol"
-          return 0
+          continue 3
         fi
       done <<< "$1:"
     done
@@ -328,47 +349,110 @@ gateway_lock() {
 }
 gateway_unlock() { exec 8>&- 2>/dev/null || true; }
 
+# Set in each restore_service, which a multi-service restore runs in a
+# subshell, where an EXIT trap from outside does not run.
 _gateway_on_exit() {
   [[ -n "$GATEWAY_STOPPED" ]] || return 0
-  warn "The sign-in gateway '$GATEWAY_STOPPED' is stopped, and the restore did not finish. Once its data is in place, run these from the deployed release (cd -P /opt/deploy; COMPOSE_PROJECT_NAME=deploy):"
-  warn "  docker compose run --rm --no-deps -T $GATEWAY_STOPPED -after-restore"
-  warn "  docker compose up -d $GATEWAY_STOPPED"
+  local svc
+  for svc in $GATEWAY_STOPPED; do
+    warn "The sign-in gateway '$svc' is stopped, and the restore did not finish. Once its data is in place, run these from the deployed release (cd -P /opt/deploy; COMPOSE_PROJECT_NAME=deploy):"
+    warn "  docker compose run --rm --no-deps -T $svc -after-restore"
+    warn "  docker compose up -d $svc"
+  done
+  if [[ -n "$SIDEFILES_DIR" && -d "$SIDEFILES_DIR" ]]; then
+    warn "The gateway database's -wal/-shm files from before the restore are kept in $SIDEFILES_DIR."
+  fi
 }
-trap '_gateway_on_exit' EXIT
 
-# gateway_stop SERVICE DATA-VOLUME: stop the gateway, and remove its SQLite
-# side files, so that a write-ahead log from after the backup is never applied
-# to the restored database (a restore leaves files the snapshot lacks).
+# gateway_stop SERVICE DATA-VOLUME: stop the gateway, and move its SQLite
+# side files aside (to a root-only directory outside the volume), so that a
+# write-ahead log from after the backup is never applied to the restored
+# database. They are deleted once the restore has succeeded, and put back if
+# it fails, so a failed restore loses nothing.
 gateway_stop() {
-  local svc="$1" data="$VOLUMES_DIR/$2/_data"
-  gateway_lock
+  local svc="$1" data="$VOLUMES_DIR/$2/_data" f rel
   info "[$SERVICE_NAME] Stopping the sign-in gateway '$svc' for the restore..."
   compose stop "$svc" || die "[$SERVICE_NAME] could not stop the gateway '$svc'; nothing has been restored."
-  GATEWAY_STOPPED="$svc"
-  if [[ -d "$data" ]]; then
-    find "$data" -maxdepth 2 -type f \( -name '*.db-wal' -o -name '*.db-shm' -o -name '*.db-journal' \) -print -delete \
-      | sed 's/^/  removed /'
-  fi
+  GATEWAY_STOPPED="${GATEWAY_STOPPED:+$GATEWAY_STOPPED }$svc"
+  [[ -d "$data" && ! -L "$data" ]] || return 0
+  while IFS= read -r -d '' f; do
+    rel="${f#"$data"/}"
+    if ! { install -d -m 0700 "$SIDEFILES_DIR/$2/$(dirname "$rel")" && mv -f -- "$f" "$SIDEFILES_DIR/$2/$rel"; }; then
+      warn "[$SERVICE_NAME] Could not move $f aside."
+      return 1
+    fi
+    info "  moved aside $f"
+  done < <(find "$data" -maxdepth 2 -type f \( -name '*.db-wal' -o -name '*.db-shm' -o -name '*.db-journal' \) -print0)
+}
+
+# sidefiles_put_back: after a failed restore, each side file goes back where
+# it was, unless the restore has put a file there.
+sidefiles_put_back() {
+  local f rel vol
+  [[ -n "$SIDEFILES_DIR" && -d "$SIDEFILES_DIR" ]] || return 0
+  while IFS= read -r -d '' f; do
+    rel="${f#"$SIDEFILES_DIR"/}" vol="${rel%%/*}"
+    [[ -e "$VOLUMES_DIR/$vol/_data/${rel#*/}" ]] || mv -f -- "$f" "$VOLUMES_DIR/$vol/_data/${rel#*/}"
+  done < <(find "$SIDEFILES_DIR" -type f -print0)
+  warn "[$SERVICE_NAME] The restore failed; the database's side files are back in place."
+  rm -rf -- "$SIDEFILES_DIR"
+}
+
+# utility_image: a digest-pinned image with a shell, for the ledger copy:
+# the Caddy image the scaffold pins, which every server has pulled.
+utility_image() {
+  local dir img
+  if [[ -n "${RESTORE_UTILITY_IMAGE:-}" ]]; then printf '%s\n' "$RESTORE_UTILITY_IMAGE"; return 0; fi
+  dir="$(cd -P "$RESTORE_DEPLOY_DIR" 2>/dev/null && pwd)" || return 1
+  img="$(grep -oE 'image:[[:space:]]*caddy:[^[:space:]]+@sha256:[0-9a-f]{64}' "$dir/scaffold/docker/caddy.base.yml" 2>/dev/null | head -n1 | sed -E 's/^image:[[:space:]]*//')"
+  [[ -n "$img" ]] || return 1
+  printf '%s\n' "$img"
+}
+
+# ledger_copy GUARD-VOLUME: the copy for that guard in --gateway-ledger-dir.
+ledger_copy() { printf '%s\n' "$GATEWAY_LEDGER_DIR/$1/revocations.jsonl"; }
+
+# ledger_newest FILE: the time of the newest line in a ledger copy (its clear
+# "t" field), or "unknown".
+ledger_newest() {
+  python3 -c '
+import datetime, json, sys
+t = 0
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        v = json.loads(line).get("t") or 0
+    except (ValueError, AttributeError):
+        continue
+    t = max(t, int(v))
+if t > 10**11:
+    t //= 1000
+print(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if t else "unknown")
+' "$1" 2>/dev/null || echo unknown
 }
 
 # gateway_install_ledger GUARD-VOLUME: after a rebuild, the off-host copy of
-# the record of removals replaces the guard's own. Only ledger/ is written,
-# never the guard's generation file, and the copy is never merged.
+# the record of removals replaces the guard's own. The copy is written inside
+# a throwaway container as uid 65532 with only the guard volume mounted, so
+# no root process ever resolves a path in a directory the gateway can write
+# (a link planted there resolves inside the container). Only ledger/ is
+# written, never the guard's generation file, and the copy is never merged.
 gateway_install_ledger() {
-  local gvol="$1" src dst owner group
+  local gvol="$1" src img
   [[ -n "$GATEWAY_LEDGER_DIR" ]] || return 0
-  src="$GATEWAY_LEDGER_DIR/$gvol/revocations.jsonl"
-  if [[ ! -f "$src" ]]; then
-    warn "[$SERVICE_NAME] No copy of the ledger for $gvol in $GATEWAY_LEDGER_DIR. The gateway will ask the administrators to repeat every removal made since the backup."
-    return 0
-  fi
-  [[ -d "$VOLUMES_DIR/$gvol/_data" ]] || die "[$SERVICE_NAME] the guard volume $gvol does not exist; deploy the gateway once before the restore."
-  dst="$VOLUMES_DIR/$gvol/_data/ledger"
-  owner="${RESTORE_GUARD_OWNER%%:*}" group="${RESTORE_GUARD_OWNER##*:}"
-  install -o "$owner" -g "$group" -m 700 -d "$dst"
-  install -o "$owner" -g "$group" -m 600 "$src" "$dst/revocations.jsonl.restore-tmp"
-  mv -f "$dst/revocations.jsonl.restore-tmp" "$dst/revocations.jsonl"
-  info "[$SERVICE_NAME] Ledger installed from the off-host copy: $(wc -l < "$dst/revocations.jsonl" | tr -d ' ') lines."
+  src="$(ledger_copy "$gvol")"
+  [[ -f "$src" && ! -L "$src" ]] || return 0   # refused earlier unless --no-gateway-ledger
+  img="$(utility_image)" || { warn "[$SERVICE_NAME] No utility image (scaffold/docker/caddy.base.yml) to install the ledger with."; return 1; }
+  # shellcheck disable=SC2016  # expanded by the container's shell
+  ${RESTORE_DOCKER:-docker} run --rm -i --network none --user 65532:65532 --read-only \
+    --cap-drop ALL --security-opt no-new-privileges:true -v "$gvol:/guard" --entrypoint /bin/sh "$img" -c '
+      set -e; umask 077
+      [ ! -L /guard/ledger ] || rm -f /guard/ledger
+      mkdir -p /guard/ledger; chmod 700 /guard/ledger
+      t=/guard/ledger/.revocations.jsonl.restore-tmp
+      rm -f "$t"; cat > "$t"; chmod 600 "$t"
+      mv -f "$t" /guard/ledger/revocations.jsonl' < "$src" \
+    || { warn "[$SERVICE_NAME] Could not install the ledger copy in $gvol."; return 1; }
+  info "[$SERVICE_NAME] Ledger installed in $gvol from the off-host copy: $(grep -c . "$src") lines, the newest from $(ledger_newest "$src")."
 }
 
 # gateway_container_health SERVICE: the gateway's health, or nothing.
@@ -379,13 +463,13 @@ gateway_container_health() {
   docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null || true
 }
 
-# gateway_finish SERVICE GUARD-VOLUME: mark the restored database, start the
-# gateway, and check that every recorded removal holds once it has started.
-gateway_finish() {
-  local svc="$1" gvol="$2" out rc health waited=0
-  [[ "$gvol" == "-" ]] || gateway_install_ledger "$gvol"
+# gateway_mark SERVICE GUARD-VOLUME: put back the ledger and mark the
+# restored database. Returns non-zero, with the gateway still stopped, when
+# either fails.
+gateway_mark() {
+  local svc="$1" gvol="$2" out rc=0
+  if [[ "$gvol" != "-" ]]; then gateway_install_ledger "$gvol" || return 1; fi
   info "[$SERVICE_NAME] Marking the restored database (-after-restore)..."
-  rc=0
   out="$(compose run --rm --no-deps -T "$svc" -after-restore 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  /'
   if [[ $rc -ne 0 ]]; then
@@ -394,13 +478,20 @@ gateway_finish() {
       # and starting it is what a restore did before. Said loudly.
       warn "[$SERVICE_NAME] The gateway image predates restore detection, so it cannot sign everyone out after this restore. Sign everyone out from its admin pages, and repeat any removal made since the backup."
     else
-      die "[$SERVICE_NAME] -after-restore failed (exit $rc), so the gateway '$svc' has been left stopped."
+      warn "[$SERVICE_NAME] -after-restore failed (exit $rc), so the gateway '$svc' has been left stopped."
+      return 1
     fi
   fi
+}
+
+# gateway_start SERVICE: start the gateway and check that every recorded
+# removal holds once it has started. Non-zero when the check fails (the
+# gateway is left serving: whether it should stop is the owner's decision).
+gateway_start() {
+  local svc="$1" out rc=0 health waited=0
   info "[$SERVICE_NAME] Starting the gateway '$svc'; it signs everyone out and repeats the recorded removals."
-  compose up -d "$svc" || die "[$SERVICE_NAME] could not start the gateway '$svc'."
-  GATEWAY_STOPPED=""
-  gateway_unlock
+  compose up -d "$svc" || { warn "[$SERVICE_NAME] could not start the gateway '$svc'."; return 1; }
+  GATEWAY_STOPPED="$(tr ' ' '\n' <<< "$GATEWAY_STOPPED" | grep -vxF -- "$svc" | tr '\n' ' ' | sed 's/ *$//')"
   while health="$(gateway_container_health "$svc")"; [[ "$health" == starting ]] && (( waited < GATEWAY_HEALTH_WAIT )); do
     sleep 5; waited=$((waited + 5))
   done
@@ -408,7 +499,6 @@ gateway_finish() {
     warn "[$SERVICE_NAME] The gateway '$svc' is $health after ${waited}s; check its log before relying on the restore."
     return 1
   fi
-  rc=0
   out="$(compose run --rm --no-deps -T "$svc" -check-revocations 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  /'
   if [[ $rc -ne 0 ]] && grep -q 'flag provided but not defined' <<< "$out"; then
@@ -422,6 +512,65 @@ gateway_finish() {
     fi
     return 1
   fi
+}
+
+# restore_live_files: restore the service's latest file snapshot to /, the
+# live paths. Every gateway whose data the paths hold is stopped first (under
+# the deploy lock), its side files moved aside, its ledger copy put back and
+# its database marked before it starts again. No guard volume is ever
+# written by restic. Returns non-zero on any failure, never by errexit alone
+# (a multi-service restore runs this inside a condition, where errexit is off).
+restore_live_files() {
+  local gws line svc gvol dvol src failed=0 snap_time
+  local -a g_svc=() g_guard=() g_data=() excludes=()
+  gws="$(gateways_for_paths "$BACKUP_PATHS")" || return 1
+  while IFS=$'\t' read -r svc gvol dvol; do
+    [[ -n "$svc" ]] || continue
+    g_svc+=("$svc") g_guard+=("$gvol") g_data+=("$dvol")
+  done <<< "$gws"
+  while IFS= read -r line; do excludes+=("$line"); done < <(guard_excludes)
+
+  if [[ ${#g_svc[@]} -gt 0 ]]; then
+    # The ledger copies are checked before anything is stopped.
+    snap_time="$(restic snapshots --tag "${SERVICE_NAME}-files" --latest 1 --json 2>/dev/null \
+      | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["time"][:16].replace("T"," ")+" UTC" if s else "unknown")' 2>/dev/null || echo unknown)"
+    for i in "${!g_svc[@]}"; do
+      [[ -n "$GATEWAY_LEDGER_DIR" && "${g_guard[$i]}" != "-" ]] || continue
+      src="$(ledger_copy "${g_guard[$i]}")"
+      if [[ -f "$src" && ! -L "$src" ]]; then
+        info "[$SERVICE_NAME] Gateway '${g_svc[$i]}': the backup was taken at $snap_time, and the ledger copy for ${g_guard[$i]} reaches $(ledger_newest "$src")."
+      elif ! "$NO_GATEWAY_LEDGER"; then
+        warn "[$SERVICE_NAME] --gateway-ledger-dir has no copy for ${g_guard[$i]} (the guard of '${g_svc[$i]}'), so nothing has been stopped or restored. Pass the right copy, or add --no-gateway-ledger to restore without it."
+        return 1
+      fi
+    done
+    gateway_lock
+    SIDEFILES_DIR="${RESTORE_SIDEFILE_DIR:-/var/lib/vps-backup/restore-sidefiles}/$SERVICE_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
+    for i in "${!g_svc[@]}"; do
+      gateway_stop "${g_svc[$i]}" "${g_data[$i]}" || { sidefiles_put_back; gateway_unlock; return 1; }
+    done
+  fi
+
+  info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
+  if ! restic restore latest --tag "${SERVICE_NAME}-files" --target / "${excludes[@]}" \
+     || ! place_sqlite_copies "$SERVICE_NAME"; then
+    warn "[$SERVICE_NAME] The file restore failed."
+    sidefiles_put_back
+    gateway_unlock
+    return 1
+  fi
+  info "[$SERVICE_NAME] File paths restored."
+  [[ ${#g_svc[@]} -gt 0 ]] || return 0
+  rm -rf -- "$SIDEFILES_DIR"
+
+  for i in "${!g_svc[@]}"; do
+    gateway_mark "${g_svc[$i]}" "${g_guard[$i]}" || { gateway_unlock; return 1; }
+  done
+  for i in "${!g_svc[@]}"; do
+    gateway_start "${g_svc[$i]}" || failed=1
+  done
+  gateway_unlock
+  return "$failed"
 }
 
 # ---------------------------------------------------------------------------
@@ -539,6 +688,9 @@ log_live_restore_prereqs() {
 # ---------------------------------------------------------------------------
 
 restore_service() {
+  # A multi-service restore runs this in a subshell, where the main shell's
+  # EXIT trap does not run.
+  trap '_gateway_on_exit' EXIT
   local env_file="$1"
   local resolved_container_name=""
 
@@ -596,17 +748,16 @@ restore_service() {
     "$DRY_RUN" && info "  (dry-run mode — no changes will be made)"
     info "================================================================="
 
-    local gw="" gw_svc="" gw_guard="" gw_data=""
-    gw="$(gateway_for_paths "$BACKUP_PATHS")"
-    [[ -z "$gw" ]] || IFS=$'\t' read -r gw_svc gw_guard gw_data <<< "$gw"
-
     if "$DRY_RUN"; then
-      [[ -z "$gw_svc" ]] || echo "DRY-RUN: docker compose stop $gw_svc (the sign-in gateway), and remove its database's -wal and -shm"
-      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target /"
-      if [[ -n "$gw_svc" ]]; then
-        [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $GATEWAY_LEDGER_DIR/$gw_guard/revocations.jsonl as the guard's ledger"
-        echo "DRY-RUN: docker compose run --rm --no-deps -T $gw_svc -after-restore; docker compose up -d $gw_svc; -check-revocations"
-      fi
+      local gws
+      gws="$(gateways_for_paths "$BACKUP_PATHS")"
+      [[ -z "$gws" ]] || cut -f1 <<< "$gws" | sed 's/^/DRY-RUN: docker compose stop /; s/$/ (a sign-in gateway), and move its database'"'"'s -wal and -shm aside/'
+      echo "DRY-RUN: restic restore latest --tag ${SERVICE_NAME}-files --target / (every *_guard volume excluded)"
+      while IFS=$'\t' read -r svc gvol _; do
+        [[ -n "$svc" ]] || continue
+        [[ -z "$GATEWAY_LEDGER_DIR" ]] || echo "DRY-RUN: install $(ledger_copy "$gvol") as the ledger of $gvol, as uid 65532 in a container"
+        echo "DRY-RUN: docker compose run --rm --no-deps -T $svc -after-restore; docker compose up -d $svc; -check-revocations"
+      done <<< "$gws"
       return 0
     fi
 
@@ -620,12 +771,7 @@ restore_service() {
       return 1
     fi
 
-    [[ -z "$gw_svc" ]] || gateway_stop "$gw_svc" "$gw_data"
-    info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
-    restic restore latest --tag "${SERVICE_NAME}-files" --target /
-    place_sqlite_copies "$SERVICE_NAME"
-    info "[$SERVICE_NAME] File paths restored."
-    [[ -z "$gw_svc" ]] || gateway_finish "$gw_svc" "$gw_guard"
+    restore_live_files || return 1
 
     info "================================================================="
     info "Restore complete — $SERVICE_NAME (files-only)."
@@ -711,17 +857,16 @@ restore_service() {
       # A gateway is handled only when its live files are restored, which
       # here means the live database too (restore-drill.sh passes --target
       # and --no-files, and never reaches this).
-      local gw="" gw_svc="" gw_guard="" gw_data=""
       if [[ "$TARGET_DB" == "$DB_NAME" ]]; then
-        gw="$(gateway_for_paths "$BACKUP_PATHS")"
-        [[ -z "$gw" ]] || IFS=$'\t' read -r gw_svc gw_guard gw_data <<< "$gw"
+        restore_live_files || return 1
+      else
+        info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
+        local -a gx=()
+        while IFS= read -r line; do gx+=("$line"); done < <(guard_excludes)
+        restic restore latest --tag "${SERVICE_NAME}-files" --target / "${gx[@]}" || return 1
+        place_sqlite_copies "$SERVICE_NAME" || return 1
+        info "[$SERVICE_NAME] File paths restored."
       fi
-      [[ -z "$gw_svc" ]] || gateway_stop "$gw_svc" "$gw_data"
-      info "[$SERVICE_NAME] Restoring file paths (latest snapshot)..."
-      restic restore latest --tag "${SERVICE_NAME}-files" --target /
-      place_sqlite_copies "$SERVICE_NAME"
-      info "[$SERVICE_NAME] File paths restored."
-      [[ -z "$gw_svc" ]] || gateway_finish "$gw_svc" "$gw_guard"
     else
       warn "[$SERVICE_NAME] No file snapshots found — skipping file restore."
     fi
@@ -808,9 +953,14 @@ main() {
     # so rollback fires correctly inside each subshell. Failures are accumulated.
     local failed_services=()
     for env_file in "${service_files[@]}"; do
-      if ! ( restore_service "$env_file" ); then
-        failed_services+=("$(basename "$env_file" .env)")
-      fi
+      # Not "if ! ( ... )": inside a condition Bash ignores errexit, in the
+      # subshell too, so a failed step would not stop the service.
+      local rc=0
+      set +e
+      ( set -e; restore_service "$env_file" )
+      rc=$?
+      set -e
+      [[ $rc -eq 0 ]] || failed_services+=("$(basename "$env_file" .env)")
     done
 
     if [[ ${#failed_services[@]} -gt 0 ]]; then

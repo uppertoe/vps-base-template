@@ -172,7 +172,11 @@ so no query left the box. The probe's address was in the upper half of its
 packet forwarding off. The proxy held 2.4 MiB of memory. The same run after
 the review of 2026-12-07 gave the same result, and the deploy's check of
 the resolved stack refused a service with `network_mode: "service:caddy"`
-and one on a flow-style network that was not internal. `expected.tsv` names
+and one on a flow-style network that was not internal. After the re-review,
+on a fresh VM with the scaffold rebased onto main, the run denied 36 of 39,
+and the same check refused a service of the witness on the probe's egress
+or proxy network, and an `egress-witness` the witness defined for itself
+(the renderer refused that name too). `expected.tsv` names
 each probe's finding, and the probe keeps failing until the fix lands; the
 expected result is never changed to make a run pass.
 

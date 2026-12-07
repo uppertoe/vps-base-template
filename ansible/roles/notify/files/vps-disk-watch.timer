@@ -1,7 +1,8 @@
-# vps-disk-watch.timer — hourly disk-usage sweep. Installed by the notify role.
+# vps-disk-watch.timer — disk-usage sweep every 15 minutes (each volume is
+# measured at most hourly). Installed by the notify role.
 
 [Unit]
-Description=Hourly disk usage watch
+Description=Disk usage watch, every 15 minutes
 # NO Requires=<service> here: timers.target starts every timer at each boot, and
 # Requires= would start the service along with it — running the job on EVERY
 # boot (the actual boot-storm trigger). The Unit= line in [Timer] is the only
@@ -9,8 +10,8 @@ Description=Hourly disk usage watch
 
 [Timer]
 OnBootSec=10min
-OnUnitActiveSec=1h
-RandomizedDelaySec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=1min
 Unit=vps-disk-watch.service
 
 [Install]

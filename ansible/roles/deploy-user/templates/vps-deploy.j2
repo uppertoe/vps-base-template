@@ -166,6 +166,14 @@ stack_gate() {
     rm -f "$cfg"
     stack_refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
   fi
+  # A uid for each app (docs/04): who runs as an app's uid, by the compose
+  # files or by the image (read from the pulled image, a name looked up in
+  # its /etc/passwd), and which volumes the inits reach.
+  if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
+      && ! out="$(python3 -I "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
+    rm -f "$cfg"
+    stack_refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
+  fi
   rm -f "$cfg"
 }
 {% if deploy_release_tree | default(false) | bool %}

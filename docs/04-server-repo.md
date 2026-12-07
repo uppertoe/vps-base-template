@@ -586,9 +586,9 @@ that joins an external network, and names the app. Until `egress_enforced`
 is true, each render lists the apps that are not yet enforced.
 
 A kit app reaches its granted hosts through `vps-app-kit/egress`, which
-refuses a private address. Until the kit accepts the proxy's address, a kit
-app with grants is opted in only after a kit release that does; a kit app
-with no outside hosts can be enforced now.
+refuses a private address other than the proxy's, named in
+`VPS_EGRESS_PROXY`. A kit app with grants needs vps-app-kit v0.15.0 or later;
+a kit app with no outside hosts can be enforced with any release.
 
 **Moving an existing app.** Add the `scaffold-egress` marker with every host
 the app calls, and render. Add
@@ -597,6 +597,68 @@ the app calls, and render. Add
 shows as a failed connection in the app's log and never reaches the proxy's
 log. Add the host to the marker if the app needs it. Once every app is
 enforced or carries a recorded exception, set `egress_enforced: true`.
+### A uid for each app
+
+The kit's apps and the sign-in gateway run as uid 65532, the non-root user of
+their base image. Without a user-namespace remap a container's uid is the
+same uid on the host, so a process that escaped one of these containers
+would hold the files of all of them (containment findings F3 and F4). The
+renderer can give each app a uid of its own. Opt an app in with a marker in
+its snippet, or in a comment in its `docker-compose.yml`:
+
+    # scaffold-app-uid -- <why>
+
+Once every app has been moved, set `app_uids: true` in
+`.scaffold-server.yml`, and every app is given one. An app that must keep
+the shared uid carries `# scaffold-app-uid-shared -- <why>` instead.
+
+The renderer does the rest, in `.generated/caddy/app-users.yml`, which
+`networks.yml` includes:
+
+- The app is given the next free uid from 60578 to 61183, above every
+  login account's uid and below the uids systemd gives its dynamic users
+  (`app_uid_base` in `.scaffold-server.yml` moves the start). The uid is
+  recorded in `.generated/caddy/app-uids.tsv` and is never given to another
+  app, even after the app is removed.
+- Each of the app's services that runs as 65532 runs as that uid instead,
+  labelled `vps-scaffold.app=<app>`. Services that run as any other user,
+  such as Postgres or a third-party image with a uid of its own, are left as
+  they are.
+- A one-shot `<app>-uid-init` container, with no network and only the
+  `CHOWN` and `DAC_OVERRIDE` capabilities, as `caddy-init` has, gives the
+  uid every file in the app's named volumes that it does not already own.
+  The app's services start only after it succeeds. After the first run it
+  finds nothing to change, and takes about a second.
+
+The init changes owners as root, so the app's volumes must be its own plain
+named volumes. The renderer refuses a moved app's volume that sets `name:`,
+`external`, `driver` or `driver_opts`, any of which could point the change
+at another app's volume or a host directory. Before every deploy, vps-deploy
+checks the same thing in the stack as compose resolves it, with
+`render-app-uids.py --verify`, and also refuses a volume that another app
+mounts; the server's CI makes the same check, and the compose audit checks
+that each such volume is mounted by its app alone.
+
+The renderer moves only a service whose compose file sets `user: 65532` (or
+`nonroot`). A service that leaves its user to the image is not moved, so on a
+server where an app has a uid of its own, the deploy reads each pulled
+image's user (a name is looked up in the image's own `/etc/passwd`) and
+refuses a service that would run as another app's uid, or that runs as 65532
+by its image's default in an app with a uid of its own: set `user:` in its
+compose file. The rendered `app-services.tsv` lists each service the overlay
+moves; the deploy check and the compose audit both read it, and refuse a
+service that runs as an app's uid or carries its `vps-scaffold.app` label
+without being listed there for that app.
+
+Each render lists the apps that set the same uid in their compose files.
+A host directory bind-mounted into an app is not changed: give it the app's
+uid by hand, as `app-uids.tsv` lists it.
+
+**Moving an existing app.** Add the marker, render, push, and check that the
+app starts. The init container changes the owner of the app's existing
+files on its first run, which is logged in the deploy output. To go back,
+remove the marker; the files then belong to the app's uid and not to 65532,
+so run the same init by hand with 65532 before the app starts.
 
 ### Static-asset caching (fingerprint to cache forever)
 

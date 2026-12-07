@@ -266,7 +266,7 @@ class Verify(unittest.TestCase):
         self.r.app("ntfy", compose=COMPOSE.format(app="ntfy").replace("  ntfy-worker:", "  notes-worker:"))
         rc, _, err = self.r.run("notes", "ntfy")
         self.assertEqual(rc, 1)
-        self.assertIn('"notes-worker" is defined by both apps/notes', err)
+        self.assertIn('"notes-worker" is defined by both apps/notes/docker-compose.yml', err)
 
     def test_only_a_detected_gateway_may_join_members_networks(self):
         """Review 2026-12-07, L2: a folder named auth-<x> is a gateway only

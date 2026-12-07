@@ -269,6 +269,9 @@ witness's volumes with `volumes_from`; forced up anyway, that service failed
 the compose audit's uid control. With `userns-remap` on the same VM the run
 denied 39 of 40, leaving only F5, and `privilege.kernel-interfaces` was
 denied under the owner's rule: `cgroup.procs` opened, and no limit file did.
+After the final review, on a Hetzner drill box (Ubuntu 24.04 on x86_64,
+Docker 29.10.1) built from nothing, the run with both changes denied 38 of
+40; F3 and F5 remain.
 
 With `userns-remap`, the stack (Caddy on 80 and 443, the gateway, the
 kit-style witness, ntfy with its loopback port, and the probe) came up

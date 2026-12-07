@@ -48,7 +48,7 @@ jobs:
       - name: Shellcheck role scripts and repo tooling
         run: |
           set -euo pipefail
-          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' 'scripts/containment/*.sh' \
+          files="$(git ls-files 'ansible/roles/*/files/*' 'scripts/*.sh' 'scripts/cis/*.sh' 'ansible/files/openscap/*' 'scripts/server/*.sh' 'scripts/server/lib/*.sh' 'server-files/scripts/*' 'backup/tests/integration/*.sh' 'docker/*.sh' 'docker/tests/*.sh' 'scripts/tests/*.sh' 'scripts/trim/*.sh' 'ansible/files/image-verify/*' 'scripts/containment/*.sh' 'scripts/drillbox/*.sh' 'scripts/drillbox/drillbox' \
             | while read -r f; do head -n1 "$f" | grep -qE '^#!.*\b(ba)?sh\b' && echo "$f" || true; done)"
           echo "$files"
           # shellcheck disable=SC2086
@@ -59,7 +59,7 @@ jobs:
           python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
           python3 -m py_compile ansible/roles/notify/files/audit-notify
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
-          python3 -m py_compile scripts/server/check-renovate-config.py
+          python3 -m py_compile scripts/server/check-renovate-config.py scripts/drillbox/report.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
           python3 -m py_compile scripts/server/inventory-to-ini.py
           python3 -m py_compile scripts/server/sops-server-key.py
@@ -296,6 +296,18 @@ jobs:
           docker logs pq-caddy 2>&1 | tail -n 5 || true
           docker rm -f pq-caddy >/dev/null
           [ "$ok" = 1 ] || { echo "the pinned Caddy did not negotiate X25519MLKEM768" >&2; exit 1; }
+
+      # The drill box tool (docs/maintainers/drill-boxes.md), against a mock of the
+      # Hetzner Cloud API: the reaper never touches a server without the
+      # backbar-drill label, the limits hold, down is idempotent, and the
+      # token is never an argument or printed. No real API is called.
+      - name: Drill box tool checks
+        working-directory: scripts/drillbox/tool
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
 
       # notify.env and deploy-trigger.env are sourced as shell by root: render
       # both templates with URLs full of shell metacharacters and check every

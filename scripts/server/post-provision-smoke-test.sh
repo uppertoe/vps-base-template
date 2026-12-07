@@ -18,6 +18,8 @@ Options:
                      (alias: --require-monitoring)
   --identity FILE    Connect with this private key (restore.sh passes the
                      inventory's key, since a bare IP has no ~/.ssh/config entry)
+  --ssh-config FILE  Read this ssh_config instead of ~/.ssh/config (a drill
+                     box's own, from scripts/drillbox)
   -h, --help         Show this help
 EOF
 }
@@ -27,6 +29,7 @@ REQUIRE_BACKUP=false
 SKIP_BACKUP=false
 STRICT=false
 IDENTITY=""
+SSH_CONFIG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -49,6 +52,11 @@ while [[ $# -gt 0 ]]; do
     --identity)
       [[ $# -ge 2 && -f "$2" ]] || { echo "--identity needs an existing private key file" >&2; exit 1; }
       IDENTITY="$2"
+      shift 2
+      ;;
+    --ssh-config)
+      [[ $# -ge 2 && -f "$2" ]] || { echo "--ssh-config needs an existing ssh_config file" >&2; exit 1; }
+      SSH_CONFIG="$2"
       shift 2
       ;;
     --*)
@@ -148,18 +156,19 @@ SSH_CONTROL="$(mktemp -u /tmp/pps-ssh.XXXXXX)"
 SSH_OPTS=(-n -o BatchMode=yes -o ConnectTimeout=15
           -o ControlMaster=auto -o ControlPath="$SSH_CONTROL" -o ControlPersist=30s)
 [[ -z "$IDENTITY" ]] || SSH_OPTS+=(-i "$IDENTITY" -o IdentitiesOnly=yes)
+[[ -z "$SSH_CONFIG" ]] || SSH_OPTS+=(-F "$SSH_CONFIG")
 
 cleanup() {
   rm -f /tmp/post-provision-smoke.out /tmp/post-provision-smoke.err
   # Close the shared master connection (ControlPersist would otherwise linger).
-  [[ -n "${SSH_CONTROL:-}" ]] && ssh -O exit -o ControlPath="$SSH_CONTROL" "$HOST_ALIAS" 2>/dev/null || true
+  [[ -n "${SSH_CONTROL:-}" ]] && ssh ${SSH_CONFIG:+-F "$SSH_CONFIG"} -O exit -o ControlPath="$SSH_CONTROL" "$HOST_ALIAS" 2>/dev/null || true
 }
 
 trap cleanup EXIT
 
 header "Connection"
 
-if ssh -G "$HOST_ALIAS" >/tmp/post-provision-smoke.out 2>/tmp/post-provision-smoke.err; then
+if ssh ${SSH_CONFIG:+-F "$SSH_CONFIG"} -G "$HOST_ALIAS" >/tmp/post-provision-smoke.out 2>/tmp/post-provision-smoke.err; then
   pass "SSH config resolves for $HOST_ALIAS"
 else
   fail "SSH config resolves for $HOST_ALIAS"

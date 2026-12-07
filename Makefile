@@ -11,13 +11,23 @@
 # hostile test app beside ordinary apps, and check that every probe is
 # denied (scripts/containment/README.md). Exits non-zero on any finding.
 #
+# make drill-rebuild: make a fresh Hetzner Cloud server for this run only
+# (scripts/drillbox), harden it from nothing with this scaffold, run the
+# live-state checks, the smoke test and the containment suite on it, delete
+# it, and write report.json and report.md (docs/maintainers/drill-boxes.md). Needs a
+# Hetzner Cloud token (scripts/drillbox/drillbox store-token).
+# make containment-drillbox runs the containment suite alone on such a box,
+# and make drillbox ARGS="list" (or "reap --dry-run", "down --name RUN")
+# runs the drill box tool itself. Maintainer tooling only: nothing that
+# commissions or runs a server uses it.
+#
 # make security-lab: start the security lab on this computer's Docker, a
 # disposable copy of the whole sign-in and access boundary for an outside
 # reviewer, and print its addresses and seeded identities
 # (docs/security-lab.md). make security-lab-status prints them again, and
 # make security-lab-down stops the lab and deletes it.
 
-.PHONY: cis-scan cis-scan-update containment security-lab security-lab-status security-lab-down
+.PHONY: cis-scan cis-scan-update containment containment-drillbox drill-rebuild drillbox security-lab security-lab-status security-lab-down
 
 cis-scan:
 	bash scripts/cis/cis-scan.sh
@@ -27,6 +37,15 @@ cis-scan-update:
 
 containment:
 	bash scripts/containment/run.sh --lima
+
+containment-drillbox:
+	bash scripts/containment/run.sh --drillbox
+
+drill-rebuild:
+	bash scripts/drillbox/drill-rebuild.sh
+
+drillbox:
+	bash scripts/drillbox/drillbox $(ARGS)
 
 security-lab:
 	bash scripts/security-lab/lab.sh up

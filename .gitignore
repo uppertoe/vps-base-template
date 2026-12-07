@@ -42,3 +42,7 @@ reports/
 # The security lab (scripts/security-lab/lab.sh): its builds, caches and
 # throwaway server repo.
 .security-lab/
+
+# A `go build` in the drill box tool's directory (scripts/drillbox/drillbox
+# builds into a cache instead).
+scripts/drillbox/tool/tool

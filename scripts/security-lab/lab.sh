@@ -12,6 +12,15 @@
 #                   and server repo; the built images and caches stay, and
 #                   SECLAB_PURGE=1 removes those too
 #
+#   lab.sh up|status|smoke|down --drillbox NAME
+#                   the same, on a disposable Hetzner drill box instead of
+#                   this computer's Docker (scripts/drillbox, docs/maintainers/drill-boxes.md): up
+#                   makes the box, installs Docker, Go and git from Ubuntu's
+#                   archive, copies this working tree and starts the lab
+#                   there, and prints the SSH tunnel that reaches it; down
+#                   deletes the box. The box lives for SECLAB_TTL (default
+#                   6h, at most 12h), after which the reaper deletes it.
+#
 # Settings, from the environment:
 #   SECLAB_PORT     the port Caddy listens on, on 127.0.0.1 (default 8443)
 #   SECLAB_DIR      where the lab keeps its files (default .security-lab in
@@ -350,10 +359,75 @@ down() {
   log "the lab is down"
 }
 
+# --drillbox NAME: the lab on a drill box. The box is root's own and
+# disposable, so the lab runs there as root, from a copy of this working
+# tree, and Caddy listens on the box's 127.0.0.1 only; an SSH tunnel brings
+# the port here.
+DRILLBOX=$REPO/scripts/drillbox/drillbox
+remote_lab() {
+  local cmd=$1 name=$2 box=$LAB/drillbox-$2.json
+  [[ $name =~ ^[a-z0-9][a-z0-9-]{0,29}$ ]] || die "--drillbox needs a run name (a-z, 0-9 and -)"
+  if [[ $cmd == down ]]; then
+    "$DRILLBOX" down --name "$name" >/dev/null || die "could not delete the drill box $name"
+    rm -f "$box"
+    log "deleted the drill box $name and the lab on it"
+    return 0
+  fi
+  # shellcheck source=scripts/drillbox/lib.sh
+  source "$REPO/scripts/drillbox/lib.sh"
+  if [[ $cmd == up && ! -f $box ]]; then
+    mkdir -p "$LAB"
+    log "making the drill box $name"
+    # A failed start deletes the box it made.
+    trap '[[ $? == 0 ]] || { "$DRILLBOX" down --name "'"$name"'" >/dev/null 2>&1; rm -f "'"$box"'"; }' EXIT
+    "$DRILLBOX" up --name "$name" --ttl "${SECLAB_TTL:-6h}" >"$box" || die "the drill box was not made"
+    # shellcheck disable=SC2034  # read by lib.sh
+    BOX_AS=root
+    box_load "$box" || die "could not read $box"
+    log "installing Docker, Go and git on the box"
+    box_job lab-packages "$LAB/drillbox-$name.log" 'export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq && apt-get install -y -qq docker.io docker-compose-v2 golang-go git curl python3 >/dev/null
+      systemctl enable --now docker' || die "the packages did not install: see $LAB/drillbox-$name.log"
+    log "copying this working tree to the box"
+    git -C "$REPO" ls-files -z --cached --others --exclude-standard \
+      | (cd "$REPO" && COPYFILE_DISABLE=1 tar --null -T - -czf -) \
+      | box_root 'rm -rf /root/lab && install -d -m 0700 /root/lab && tar --warning=no-unknown-keyword --no-same-owner -xzf - -C /root/lab' \
+      || die "could not copy the working tree to the box"
+    log "starting the lab on the box; the first start takes about ten minutes"
+    box_job lab-up "$LAB/drillbox-$name.log" "cd /root/lab && SECLAB_PORT=$PORT bash scripts/security-lab/lab.sh up" \
+      || die "the lab did not start on the box: see $LAB/drillbox-$name.log"
+    trap - EXIT
+  else
+    [[ -f $box ]] || die "no drill box $name for the lab; start it with: lab.sh up --drillbox $name"
+    # shellcheck disable=SC2034  # read by lib.sh
+    BOX_AS=root
+    box_load "$box" || die "could not read $box"
+  fi
+  case $cmd in
+    up|status) box_root "cd /root/lab && SECLAB_PORT=$PORT bash scripts/security-lab/lab.sh status" ;;
+    smoke) box_root "cd /root/lab && SECLAB_PORT=$PORT bash scripts/security-lab/lab.sh smoke" ;;
+  esac
+  cat <<EOF
+
+The lab above runs on the drill box $name, so its paths are the box's.
+Bring its port to this computer with this tunnel, and leave it open:
+  ssh -F $BOX_SSH_CONFIG -N -L $PORT:127.0.0.1:$PORT $BOX_SSH_HOST
+Copy the lab's root certificate here with:
+  ssh -F $BOX_SSH_CONFIG $BOX_SSH_HOST cat /root/lab/.security-lab/server/lab/root.crt > lab-root.crt
+The box is deleted at $BOX_EXPIRES_AT, or sooner with: lab.sh down --drillbox $name
+EOF
+}
+
+if [[ ${2:-} == --drillbox ]]; then
+  case ${1:-} in
+    up|status|smoke|down) remote_lab "$1" "${3:-}"; exit 0 ;;
+  esac
+fi
+
 case ${1:-} in
   up) up ;;
   status) status ;;
   smoke) smoke ;;
   down) down ;;
-  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -516,6 +516,61 @@ After deploying, `docker compose exec <app> /app -members <group>` shows what
 the app receives. The gateway's README ("Group members for apps") describes
 the endpoint, and its access log lists each app's reads.
 
+### A link between two apps
+
+No app can reach another by default: each app's proxy network holds Caddy and
+that app alone. When one app must call another directly, such as the Front
+desk calling a club app's lifecycle listener, or a club app sending mail to
+the Front desk's capture listener, the app that listens declares who may
+reach it. Put a marker line in a comment in its `docker-compose.yml`, or in
+its snippet:
+
+    # scaffold-link-from: <caller> <port> <purpose> -- <why>
+
+The caller is another enabled app's folder name, the port is the listener's,
+from 1 to 65535, and the purpose is a short lower-case word. For the Front
+desk (`apps/frontdesk`) and one club app (`apps/harbour`), the two links are
+declared like this:
+
+    # in apps/harbour/docker-compose.yml
+    # scaffold-link-from: frontdesk 8081 lifecycle -- the Front desk calls the lifecycle listener
+    # in apps/frontdesk/docker-compose.yml
+    # scaffold-link-from: harbour 2525 mail -- harbour sends mail to the capture listener
+
+The renderer gives each pair of apps with at least one link an internal
+network of its own, `link_<a>_<b>` with the two names sorted by byte (the C collation),
+in `.generated/caddy/app-links.yml`, which `networks.yml` includes. Only the
+two web services (the services named after their folders) join it. Caddy
+never joins it, and it has no route out of the host. The caller reaches the
+listener by its service name, so the Front desk calls
+`http://harbour:8081` and harbour sends mail to `frontdesk:2525`. The renderer
+also writes `.generated/caddy/app-links.tsv`, one row for each declaration,
+which the compose audit reads. A server with no marker renders exactly as
+before.
+
+Docker lets the two apps reach each other on any port of their network, in
+both directions. The port and purpose are a record for the audit and for
+people reading the repo. The guarantee is about who is on the network: two
+apps, and nothing else. A listener that accepts connections without
+credentials, such as the capture SMTP listener, is acceptable only because of
+that guarantee.
+
+The renderer refuses a marker that does not parse, a caller that is not an
+enabled app, an app linking to itself, a gateway or Caddy as either party,
+and a network name that would collide with another network: one the scaffold
+renders for an app, one an app's own file defines, or another pair's (folder
+names with underscores can render the same name). Before every deploy,
+vps-deploy reads the markers again and checks the stack as compose resolves
+it, through `render-egress.py --verify`; the server's CI makes the same check.
+It refuses a `link_` network no marker declares, a link network that is not
+internal or carries a `name:`, a link network joined by any service other
+than its two web services (Caddy, a third app, or a worker or database of
+either app), a service that borrows a linked web service's network with
+`network_mode`, and an `app-links.tsv` that does not match the markers. The
+compose audit (`--app-links`) fails a container on a link network that is not
+declared for it, that holds anything but the two declared services, that
+Caddy joins, or that is not internal.
+
 ### What an app may declare
 
 An app built with vps-app-kit carries a declaration in its image, as the

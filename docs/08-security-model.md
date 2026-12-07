@@ -310,12 +310,18 @@ non-excepted container is missing any of:
 The daemon also sets `no-new-privileges: true` globally as a backstop, but each
 container declares it explicitly so the audit is unambiguous.
 
-Two network assertions ride along with the §5 checks:
+Three network assertions ride along with the §5 checks:
 
 - **Per-app proxy isolation** — every Caddy-reachable network must contain
   exactly one app container (the renderer generates one `<app>_proxy` network
   per app; the audit fails if two apps ever share one). This is what makes the
   `Remote-*` identity headers unforgeable from a compromised neighbour app.
+- **Declared links only** — two apps share a network only when the app that
+  listens declares the link (`scaffold-link-from`, docs/04, "A link between
+  two apps"). Each declared pair gets an internal network that holds those two
+  web services alone and never Caddy. The deploy check refuses a link network
+  that no marker declares, and the audit fails any other network two apps
+  share.
 - **Database tier separation** (ISM-1269/1270/1271) — database containers
   publish no host ports and sit off all Caddy-reachable networks.
 

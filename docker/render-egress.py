@@ -489,6 +489,15 @@ def load_stacklib():
     return mod
 
 
+def load_sibling_links(path):
+    """render-app-links.py, imported by path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("render_app_links", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 RESERVED = re.compile(r"^(caddy-init|egress|egress-.*|.*-uid-init)$")
 
 
@@ -539,6 +548,11 @@ def verify(root, cfg, docker_version=None, resolver=None):
     except stacklib.Unresolvable as e:
         return stack.refusals + [f"the rendered overlays could not be resolved on their own: {e}"]
     refusals = stack.common_checks(set(generated) | {"caddy", "caddy-init"})
+    # Declared links between two apps (render-app-links.py), checked here so
+    # that vps-deploy, which runs this check, runs that one too.
+    links = os.path.join(os.path.dirname(os.path.abspath(__file__)), "render-app-links.py")
+    if os.path.isfile(links):
+        refusals += [f"links: {r}" for r in load_sibling_links(links).verify(root, cfg, stack=stack)]
     # Every service the scaffold renders (the egress proxies, and the
     # volume-owner inits where those exist) must be exactly as rendered.
     for name, body in sorted(generated.items()):

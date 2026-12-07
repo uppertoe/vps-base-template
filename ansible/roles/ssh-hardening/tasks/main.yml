@@ -30,7 +30,7 @@
     sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['GSSAPIAuthentication no'] }}"
   when: "'GSSAPIAuthentication no' not in (sshd_custom_options | default([]))"
 
-# Post-quantum key exchange (docs/24): OpenSSH 9.9 added
+# Post-quantum key exchange (docs/post-quantum-plan.md): OpenSSH 9.9 added
 # mlkem768x25519-sha256, the ML-KEM hybrid. Where sshd has it, put it in
 # front of the pinned list from group_vars/all.yml; OpenSSH 9.6 (Ubuntu
 # 24.04) refuses to start with an algorithm it does not know, so the version

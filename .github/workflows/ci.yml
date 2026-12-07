@@ -118,6 +118,14 @@ jobs:
           python3 scripts/tests/test_check_dry_run_traps.py
           python3 scripts/check-dry-run-traps.py
 
+      # New docs are named by topic, never by the next number, so two pull
+      # requests cannot claim the same number (docs/maintainers/parallel-agents.md).
+      - name: Docs are named by topic
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_doc_names.py
+          python3 scripts/check-doc-names.py
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and

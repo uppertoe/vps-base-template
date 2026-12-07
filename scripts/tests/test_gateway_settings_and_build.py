@@ -423,6 +423,23 @@ class BuildAgainstMarker(Base):
                 s.labels[AUTH] = {BUILD: "standard"}
                 self.assertHeld(s.run(), {"auth": {"auth"}})
 
+    def test_demo_is_held_when_the_data_class_lines_are_not_all_public(self):
+        """Two data-class lines that disagree read as no class for the image
+        comparison; for the demonstration build they must still hold it."""
+        for extra, ok in (("      provision_data_class: health\n", False),
+                          ("      provision_data_class: personal\n", False),
+                          ("      provision_data_class: secret\n", False),
+                          ("      provision_data_class: public  # again\n", True)):
+            with self.subTest(extra.strip()):
+                s, _ = self.marked_server("true", "public")
+                s.write("ansible/inventory.yml", (s.root / "ansible" / "inventory.yml").read_text() + extra)
+                s.labels[AUTH] = {BUILD: "demo"}
+                r = s.run()
+                if ok:
+                    self.assertClean(r)
+                else:
+                    self.assertHeld(r, {"auth": {"auth"}}, "provision_data_class")
+
     def test_a_label_that_cannot_be_read_is_held(self):
         for value in ("", "Demo", "DEMO", "prod", "standard ", " demo", "demo,standard", 1, True, ["demo"],
                       {"value": "demo"}):

@@ -46,6 +46,6 @@ verification:
   test_executed_against: []
 verification_level: test_present
 findings: []
-owner: Machine (containment suite)
+owner: the containment agent (assigned 2026-12-07; both additions as one PR, each shown failing against a broken variant on a drill box)
 next:
   - "Proposed 2026-12-07; the containment agent has handed back and passed both to the coordinator for assignment. (1) run.sh --vm --keep, then ufw reload and a restart of docker.service, check the chain is still in DOCKER-USER, and re-run the probes that must stay denied (network.other-app-by-address, network.gateway-internal, network.host-ssh, network.host-ports, network.cloud-metadata). network.egress-dns-direct is allowed today under open finding F1, so it is not a reload check. (2) give the fixture a members-style internal network (a scaffold-members marker on the witness) and a probe from a container on it that a public name does not resolve through Docker's embedded resolver."

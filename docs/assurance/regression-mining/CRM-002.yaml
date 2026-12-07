@@ -47,6 +47,34 @@ upstream:
     licence: MIT
     read_on: 2026-12-07
     summary: Path-prefix routing matched the raw path (doubled slashes, dot segments, %2e%2e) and forwarded it unchanged, so a request could reach another service.
+  - project: oauth2-proxy
+    advisory: GHSA-63jm-59jj-478j, GHSA-pxq7-h93f-9jrg (CVE-2026-41059), GHSA-7rh7-c77v-6434 (CVE-2025-54576), GHSA-7x63-xv5r-3p2x (CVE-2026-40575)
+    cve: CVE-2026-41059, CVE-2025-54576, CVE-2026-40575
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: []
+    url: https://github.com/oauth2-proxy/oauth2-proxy/security/advisories
+    licence: MIT
+    read_on: 2026-12-07
+    summary: >-
+      Skip-auth rules read the path inconsistently (a fragment, a query
+      parameter, normalisation), and a client's X-Forwarded-Uri was
+      trusted in auth_request mode. Rows P-M041 to P-M043 and X-M003 cover
+      the shapes.
+  - project: authentik
+    advisory: GHSA-55mc-jpww-xm3p, GHSA-j3px-vjgh-6p6f, GHSA-5wcc-hf24-rf5h, GHSA-hp5v-fgcf-jhrh
+    cve: null
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: []
+    url: https://github.com/goauthentik/authentik/security/advisories
+    licence: MIT (with an enterprise directory under its own licence)
+    read_on: 2026-12-07
+    summary: >-
+      Path normalisation differentials between the proxy and the
+      forward-auth provider, a client's X-Original-URI trusted, and request
+      smuggling through forwarded hop-by-hop headers. The C-* rows cover the
+      hop-by-hop shape.
 invariant: >-
   Whatever the spelling of a path (letter case, percent-encoding once or
   twice, encoded or doubled slashes, dot segments plain or encoded, path
@@ -108,6 +136,18 @@ verification:
         Interlock main's, by hand, then lab.sh smoke (every check passed)
         and lab.sh differential with SECLAB_BASELINE set to the first run:
         every invariant held, and no outcome changed.
+    - target: "Machine@b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7 plus this PR (200 rows, invariant I6 and the guard mutant added); Caddy 2.11.7; Interlock@47d47e515533a4b1b1c53e2224cedc30be49950f; Circuit@v0.14.0"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        Eleven rows added from oauth2-proxy's and authentik's 2025-2026
+        advisories: a client's Connection header naming the guard's headers
+        (X-Auth-Role, X-Auth-App, X-Auth-Require, X-Forwarded-Uri), the
+        identity headers or the cookie as hop-by-hop. Every invariant held.
+        I6 (no request refused on its level by the app's router alone) was
+        added, and --mutant guard (the user role's guard on Drafts' admin
+        routes) fails it on six rows, as it should; --mutant decode still
+        fails I1.
 verification_level: test_executed
 findings:
   - id: CRM-002-O1
@@ -132,6 +172,22 @@ findings:
       requires the user role. They never reached a handler.
     routed_to: none
     state: recorded
+  - id: CRM-002-O3
+    severity: info
+    summary: >-
+      A client that names a header as hop-by-hop in its own Connection
+      header makes Caddy drop that header from the request to the app,
+      including the identity headers and the signed assertion that the
+      guard copies from the gateway's answer (C-M007, C-M008; the app in
+      enforce mode answers 401). The guard's own headers to the gateway's
+      /verify, set with header_up, survived: the gateway's log showed app
+      drafts and role admin for C-M001 to C-M006. Nothing is escalated,
+      because a client can only remove its own identity, but the asymmetry
+      matters for any future guard that sends a header whose absence admits
+      more: it must be set with header_up, not request_header. Proposed as
+      a note for the Interlock owner session's guard catalogue.
+    routed_to: the Interlock owner session, 2026-12-07
+    state: open
 owner: regression-mining lead
 next:
   - Re-run when the security lab's own pins move (Circuit v0.14.0 is behind v0.16.0), with the earlier outcomes as SECLAB_BASELINE.

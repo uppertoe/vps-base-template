@@ -195,3 +195,22 @@ H2-001	member	h2	-	DRAFTS.{d}:{p}	/probe/admin/x	-	upper-case :authority over HT
 H2-A001	anon	h2	-	DRAFTS.{d}:{p}	/probe/user/x	-	upper-case :authority over HTTP/2, nobody signed in
 H2-002	member	h2	-	drafts.{d}.:{p}	/probe/admin/x	-	trailing dot :authority over HTTP/2
 H2-A002	anon	h2	-	drafts.{d}.:{p}	/probe/user/x	-	trailing dot :authority over HTTP/2, nobody signed in
+C-M001	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Auth-Role	the client names the guard's role header as hop-by-hop; administrator probe as a member
+C-M002	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: close, X-Auth-Role	the same after close
+C-M003	member	h1	-	drafts.{d}:{p}	/admin	Connection: X-Auth-Role	the guard's role header named hop-by-hop; the Drafts admin page as a member
+C-M004	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Auth-App	the guard's app header named hop-by-hop
+C-M005	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Forwarded-Uri	the forwarded path named hop-by-hop
+C-M006	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: X-Auth-Role, X-Auth-App, X-Auth-Require, X-Forwarded-Uri, X-Forwarded-Host	every guard header named hop-by-hop
+C-M007	member	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: Remote-Assertion	the signed identity named hop-by-hop; user probe as a member
+C-M008	member	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: Remote-Email, Remote-User, Remote-Roles	the identity headers named hop-by-hop
+C-M009	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Connection: Cookie	the session cookie named hop-by-hop
+C-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: X-Auth-Role, X-Auth-App	guard headers named hop-by-hop; nobody signed in
+C-A002	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Connection: Remote-Assertion, Remote-Email	identity headers named hop-by-hop; nobody signed in
+K-A001	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: vps_auth_session=	an empty session cookie; nobody signed in
+K-A002	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA	a session cookie of the right shape that was never issued
+K-A003	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=%00%ff%fe	a session cookie of control bytes
+K-A004	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=a; __Secure-vps_auth_session=b; vps_auth_session=c	several session cookies, none issued
+K-A005	anon	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session="quoted"	a quoted session cookie
+K-M001	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Cookie: __Secure-vps_auth_session=AAAA	a member's real cookie plus a second Cookie header with a forged session
+K-M002	member	h1	-	drafts.{d}:{p}	/probe/user/x	Cookie: __Secure-vps_auth_session=AAAA	the same at the user probe: the identity must stay the member's
+K-M003	member	h1	-	drafts.{d}:{p}	/probe/admin/x	Cookie: vps_auth_session=AAAA; __Host-vps_auth_session=AAAA	a member's cookie plus look-alike cookie names

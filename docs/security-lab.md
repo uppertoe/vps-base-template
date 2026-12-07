@@ -105,7 +105,8 @@ results are recorded in the regression-mining register
 its outcomes to the lab's folder. If `SECLAB_BASELINE` names an earlier
 run's outcomes, the run also lists every request whose outcome changed.
 `lab.sh differential --mutant decode` runs the corpus against a deliberately
-broken probe and passes only if the test catches it. CI runs both after the
+broken probe, and `--mutant guard` against Drafts with the user role's guard
+on its admin routes; each passes only if the test catches it. CI runs both after the
 smoke test. `SECLAB_PROJECT` names the Compose project, so that a second lab
 can run beside another.
 

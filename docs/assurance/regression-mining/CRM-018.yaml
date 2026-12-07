@@ -1,0 +1,55 @@
+id: CRM-018
+title: An address's domain is read the same way wherever access depends on it
+status: candidate
+severity: null
+upstream:
+  - project: oauth2-proxy
+    advisory: GHSA-c5c4-8r6x-56w3
+    cve: CVE-2026-40574
+    affected: see the advisory
+    fixed_in: see the advisory
+    fixing_commits: []
+    url: https://github.com/oauth2-proxy/oauth2-proxy/security/advisories/GHSA-c5c4-8r6x-56w3
+    licence: MIT
+    read_on: 2026-12-07
+    summary: Email-domain checks were bypassed with malformed addresses holding more than one @.
+  - project: Authelia
+    advisory: GHSA-m5mf-3963-4x26, GHSA-hjj4-hfjm-fmrj
+    cve: CVE-2025-24806, CVE-2026-47203
+    affected: see the advisories
+    fixed_in: see the advisories
+    fixing_commits: []
+    url: https://github.com/authelia/authelia/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Rate limits kept apart for two spellings of one login, and a username not canonicalised.
+invariant: >-
+  Every check that depends on an address (who may sign in, domain groups,
+  the rate limits and caps, the decoy) reads the same canonical address and
+  the same domain, the last @'s, and an address that is quoted, has a
+  comment or display name, more than one @, a trailing dot, an IP literal or
+  a look-alike character is refused or matches nothing it should not.
+components:
+  - component: Interlock
+    part: validEmail and normalizeEmail (internal/server/handlers.go), DomainOf and DomainIn (internal/authz)
+    applicability: applies
+    reason: >-
+      A reading of the code found the shapes refused or harmless: quoted
+      and multi-@ forms fail validEmail's round trip, DomainOf takes the
+      last @, case is folded once. An IP literal (user@[127.0.0.1]) is
+      accepted as an address and matches no domain group unless one lists
+      it. This reading ran Go's net/mail on a copy of the logic, not
+      Interlock's own tests, so the entry stays a candidate.
+control: null
+control_pending: Would evidence the G11 and domain-group controls once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: uppertoe/vps-scaffold-auth, path: internal/server/handlers.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "validEmail requires the parsed address to equal the input"}
+    - {repo: uppertoe/vps-scaffold-auth, path: internal/authz/authz.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "DomainOf takes the last @"}
+  test_present: []
+  test_executed_against: []
+verification_level: documented_in_source
+findings: []
+owner: the Interlock owner session
+next:
+  - "Proposed to the Interlock owner session: one table test feeding these shapes to /request and to the domain-group decision, asserting each is refused or matches nothing, and that two spellings of one address share one rate-limit and cap key."

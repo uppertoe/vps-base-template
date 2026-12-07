@@ -67,6 +67,6 @@ findings:
       bound the class, as a design choice for the backup owner.
     routed_to: the coordinator, for the backup role's owner, 2026-12-07
     state: open
-owner: Machine (backup role)
+owner: the dep-bumps agent (assigned 2026-12-07; restic 0.20.0 with this entry's acceptance spec, independently reviewed)
 next:
   - "Acceptance test for the fix, black box: a version floor (backup_restic_version >= 0.20.0, with checksums pinned), and a drill run on a drill box whose scratch target sits beside a canary folder, against a synthetic repository built by restic itself, asserting that nothing outside the target changes and that no restored file is setuid unless the snapshot recorded it. The crafted-tree case is checked by reading restic's own regression test for #22180 rather than by building one here."

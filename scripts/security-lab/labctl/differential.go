@@ -19,7 +19,13 @@ package main
 //	I4 the identity that reaches any handler is the caller's own: its email
 //	   is the caller's and its roles are among the caller's seeded roles;
 //	I5 the Drafts admin page and the administrator's draft are shown only
-//	   to the administrator.
+//	   to the administrator;
+//	I6 no request is refused on its level by the app's router alone: a 403
+//	   from the app means Caddy and the gateway admitted a request the app's
+//	   own level refused, so one layer, not two, held the line. (A 401 from
+//	   the app means the identity or its signature did not arrive, which a
+//	   client can cause only to its own request; such rows are counted, not
+//	   failed.)
 //
 // Each row's outcome is also written to a results file. A baseline from an
 // earlier run can be given, and rows whose outcome changed are listed: a
@@ -345,6 +351,10 @@ func (l *lab) classify(res *http.Response, body []byte) outcome {
 	}
 	authHost := "auth." + l.domain
 	switch {
+	case res.Header.Get("X-Release") != "":
+		// Every response from a kit app carries the release header
+		// (vps-app-kit serve), and nothing else in the chain sets it.
+		o.Layer = "app"
 	case res.StatusCode == http.StatusOK && len(body) == 0 && res.Header.Get("Content-Type") == "":
 		// Caddy's answer for a host that no site serves.
 		o.Layer = "caddy"
@@ -399,6 +409,9 @@ func violations(r corpusRow, o outcome) []string {
 				}
 			}
 		}
+	}
+	if o.Layer == "app" && o.Status == http.StatusForbidden {
+		v = append(v, "I6 the app's router refused on its level (403) a request that Caddy and the gateway admitted")
 	}
 	for _, m := range o.Marks {
 		if (m == "admin-page" || m == "admin-draft") && !holds("admin") {

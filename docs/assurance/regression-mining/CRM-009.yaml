@@ -61,7 +61,7 @@ findings:
       no CVE identifier for a CVE-based scanner to report.
     routed_to: the coordinator, for the owner, 2026-12-07
     state: open
-owner: Machine (the owner merges #178, or records why it waits)
+owner: the dep-bumps agent (assigned by the coordinator 2026-12-07; Caddy #178, independently reviewed)
 next:
   - Merge #178 after its checks, or record why Caddy updates wait for a person.
   - Find out whether the vuln-scan role reports GHSA-only advisories for the Caddy binary in the image.

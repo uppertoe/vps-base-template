@@ -62,6 +62,9 @@ jobs:
       - name: The differential catches a deliberately broken probe
         run: bash scripts/security-lab/lab.sh differential --mutant decode
 
+      - name: The differential catches a guard that leaves the app's router alone
+        run: bash scripts/security-lab/lab.sh differential --mutant guard
+
       - name: The lab's logs, on failure
         if: failure()
         run: |

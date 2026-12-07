@@ -46,7 +46,7 @@ verification:
   test_executed_against: []
 verification_level: documented_in_source
 findings: []
-owner: the static site orchestrator's owner
+owner: the dep-bumps agent (assigned 2026-12-07; Hugo 0.171.1, independently reviewed)
 next:
   - Move the manifest to 0.171.1 or later; the orchestrator's manifest does not update itself.
   - "A regression test for the template: a page whose shortcode output carries a javascript: link and an event attribute, built in CI; the built HTML must not contain either."

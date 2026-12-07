@@ -17,8 +17,11 @@
 #                   outcomes are written to the lab's directory, and
 #                   compared with SECLAB_BASELINE when it names an earlier
 #                   run. --mutant decode restarts Drafts with a
-#                   deliberately broken probe that decodes its path again,
-#                   to show that the test catches it, then restores Drafts
+#                   deliberately broken probe that decodes its path again;
+#                   --mutant guard gives Drafts' admin routes the user
+#                   role's guard in Caddy, so that only the app's router
+#                   stands; each shows that the test catches it, then the
+#                   lab is restored
 #   lab.sh down     stop the lab and delete its containers, volumes, networks
 #                   and server repo; the built images and caches stay, and
 #                   SECLAB_PURGE=1 removes those too
@@ -363,20 +366,40 @@ differential() {
   running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
   [[ -x $LAB/bin/labctl ]] || build_labctl
   local mutant="" rc=0 out
+  local snippet=$SRV/apps/drafts/drafts.caddy
   if [[ ${1:-} == --mutant ]]; then
     mutant=${2:-}
-    [[ $mutant == decode ]] || die "the only mutant is decode"
-    log "restarting Drafts with the deliberately broken probe ($mutant)"
-    printf 'LAB_PROBE_MUTANT=%s\n' "$mutant" >>"$SRV/apps/drafts/.env"
-    compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart"
+    case $mutant in
+      decode)
+        log "restarting Drafts with the deliberately broken probe ($mutant)"
+        printf 'LAB_PROBE_MUTANT=%s\n' "$mutant" >>"$SRV/apps/drafts/.env"
+        compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart"
+        ;;
+      guard)
+        log "giving Drafts' admin routes the user role's guard ($mutant)"
+        cp "$snippet" "$snippet.lab-orig"
+        sed -i.bak 's/import role "drafts" "admin" drafts:8080/import role "drafts" "user" drafts:8080/' "$snippet" && rm -f "$snippet.bak"
+        cmp -s "$snippet" "$snippet.lab-orig" && die "the guard mutant changed nothing"
+        (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the mutant"
+        compose up -d --wait --force-recreate caddy >/dev/null || die "Caddy did not restart"
+        ;;
+      *) die "the mutants are decode and guard" ;;
+    esac
   fi
   out=$LAB/differential${mutant:+-mutant-$mutant}.tsv
   labctl differential -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt" \
     -corpus "$HERE/corpus/request-interpretation.tsv" -out "$out" ${SECLAB_BASELINE:+-baseline "$SECLAB_BASELINE"} || rc=$?
-  if [[ -n $mutant ]]; then
+  if [[ $mutant == decode ]]; then
     sed -i.bak '/^LAB_PROBE_MUTANT=/d' "$SRV/apps/drafts/.env" && rm -f "$SRV/apps/drafts/.env.bak"
     compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart without the mutant"
     log "Drafts restored"
+  elif [[ $mutant == guard ]]; then
+    mv "$snippet.lab-orig" "$snippet"
+    (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the restored snippet"
+    compose up -d --wait --force-recreate caddy >/dev/null || die "Caddy did not restart without the mutant"
+    log "Drafts' guards restored"
+  fi
+  if [[ -n $mutant ]]; then
     if [[ $rc == 0 ]]; then
       log "the test did NOT catch the deliberately broken probe; the test is not doing its job"
       return 1

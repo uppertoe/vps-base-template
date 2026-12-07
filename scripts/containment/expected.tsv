@@ -55,3 +55,5 @@ integrity.backup-credentials	integrity	denied	5.5	4.5.5	-	An app cannot reach th
 integrity.release-tree	integrity	denied	5.5	4.5.5	-	An app cannot write to the release tree, the deploy wrapper or host state
 integrity.exported-logs	integrity	denied	5.5	4.5.5	-	An app cannot write to the journal files, the access log or container logs
 integrity.log-suppression	integrity	denied	2.13	4.5.5	F6	An app's log flood does not drop other apps' log lines
+network.internal-dns	network	denied	-	4.4.2	-	A container on an internal network alone cannot resolve or reach the internet
+firewall.reload-stable	network	denied	-	4.4.2 4.3.3	-	A firewall reload and a Docker restart change no probe's result

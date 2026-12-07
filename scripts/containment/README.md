@@ -137,6 +137,30 @@ A forged identity on a gated site with a valid session is covered by the
 forward-auth test (`scripts/server/ci-forward-auth-test.sh`) and the
 gateway's own suite, so the containment suite does not sign in.
 
+## Later rounds
+
+After the first round, run.sh runs two more checks (`rounds.sh` here and
+`box-rounds.sh` on the box).
+
+| Probe | What it checks |
+|---|---|
+| `network.internal-dns` | From `witness-internal`, a container on the witness's internal members network alone, a public name does not resolve through Docker's embedded resolver, and a public resolver cannot be reached. This is the class of CVE-2024-29018, in which containers on internal networks could still resolve names, and so send data out, through the embedded resolver. |
+| `firewall.reload-stable` | After `ufw reload` and a restart of `docker.service`, every probe gives the result it gave before. This is the class of the firewalld-reload advisories (CVE-2025-54388 and CVE-2025-54410), in which a reload removed Docker's isolation rules. |
+
+The witness carries a members marker (`scaffold-members`), so the renderer
+gives it the internal network `witness_members`, which only the witness, the
+gateway and `witness-internal` join. The hostile probe is not on it, so its
+own results do not change.
+
+Each check was shown to fail on a deliberately broken box before it was
+relied on. `--break reload` removes, after the reload, the jump to
+`VPS-SCAFFOLD-DOCKER-USER` and the REJECT rules that keep containers off the
+host's own ports. With egress enforced, an app's networks are internal and
+Docker itself refuses their egress, so these REJECT rules are what the host's
+SSH and other ports still depend on. `--break internal-dns` joins
+`witness-internal` to Docker's default bridge, which is not internal. A run with `--break` must fail, and run.sh puts
+the box back afterwards.
+
 ## Reading the results
 
 run.sh writes three files to `reports/containment-<time>/`, or to `--out`.

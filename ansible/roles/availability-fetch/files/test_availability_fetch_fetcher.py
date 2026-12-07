@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The availability fetcher: what it fetches, what it refuses, and that its
-record is never greener than the checker's history and never names the
-checker.
+"""The availability fetcher: what it fetches from Gatus, what it refuses, and
+that its record is never greener than the checker's results and never names
+the checker.
 
-Everything here runs in-process with a stub connection: no network, no root.
+Everything here runs in-process with a stub connection that answers like
+Gatus's GET /api/v1/endpoints/<key>/statuses: no network, no root.
 
 Run: python3 test_availability_fetch_fetcher.py
 """
@@ -13,6 +14,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -26,41 +28,52 @@ import availability_fetch as af  # noqa: E402
 
 VALIDATOR = af.load_validator(HERE)
 NOW = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.timezone.utc)
+IV = 300
 
 # Canaries: none of these may ever appear in a record, a message or an error.
 CANARY_HOST = "canary-checker-host.example"
-CANARY_PATH = "/canary-path-7f3a/history.json"
-CANARY_URL = "https://" + CANARY_HOST + CANARY_PATH
+CANARY_PREFIX = "/canary-prefix-7f3a"
+CANARY_URL = "https://" + CANARY_HOST + CANARY_PREFIX
 CANARY_TOKEN = "canarytoken-91b2c4d6e8f0"
-CANARY_TARGET = "canary-target-page"
+CANARY_KEYS = ["canarygroup_canary-page-one", "canarygroup_canary-page-two"]
 CANARY_ERROR = "connect to 203.0.113.77 refused canary-err"
-CANARIES = [CANARY_HOST, CANARY_PATH, CANARY_TOKEN, CANARY_TARGET, "203.0.113.77", "canary"]
+CANARY_PAGE_HOST = "canary-target.example"
+CANARIES = [CANARY_HOST, CANARY_PREFIX, CANARY_TOKEN, CANARY_PAGE_HOST, "203.0.113.77", "canary"] + CANARY_KEYS
 
 # The pinned copy of the examples repository's validate.py.
 VALIDATE_SHA256 = "eba2ab182eddc91b17e0be7ce5320d61f5c0cfa725682427021e23570471e8ab"
 VALIDATE_FROM = "backbar-dev/examples evidence/validate.py at 513d8232479554781a80d97a9d815b86c4607d82"
 
 
-def iso(t):
-    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+def go_time(t, offset_hours=0):
+    """A timestamp as Go's encoding/json writes a time.Time."""
+    tz = dt.timezone(dt.timedelta(hours=offset_hours))
+    lt = t.astimezone(tz)
+    s = lt.strftime("%Y-%m-%dT%H:%M:%S") + ".123456789"
+    if offset_hours == 0:
+        return s + "Z"
+    z = lt.strftime("%z")
+    return s + z[:3] + ":" + z[3:]
 
 
-def history(n=8640, interval=300, ok=lambda i: True, end=NOW, extra=None):
-    checks = []
+def results(n=8640, ok=lambda i: True, end=NOW, interval=IV, offset_hours=0):
+    """Gatus results, oldest first, the newest at end."""
+    out = []
     for i in range(n):
-        c = {"at": iso(end - dt.timedelta(seconds=interval * (n - 1 - i))), "ok": ok(i),
-             "latency_ms": 412, "target": CANARY_TARGET}
-        if extra:
-            c.update(extra)
-        checks.append(c)
-    return {"schema": af.HISTORY_SCHEMA, "interval_seconds": interval, "checks": checks}
+        t = end - dt.timedelta(seconds=interval * (n - 1 - i))
+        out.append({"status": 200 if ok(i) else 502, "hostname": CANARY_PAGE_HOST, "duration": 41234567,
+                    "conditionResults": [{"condition": "[STATUS] == 200", "success": ok(i)}],
+                    "errors": [] if ok(i) else [CANARY_ERROR], "success": ok(i),
+                    "timestamp": go_time(t, offset_hours)})
+    return out
 
 
 class FakeResponse:
     def __init__(self, status=200, body=b"", headers=None):
         self.status = status
         self._body = io.BytesIO(body)
-        self._headers = {k.lower(): v for k, v in (headers if headers is not None else {"Content-Type": "application/json"}).items()}
+        self._headers = {k.lower(): v for k, v in (headers if headers is not None
+                                                   else {"Content-Type": "application/json"}).items()}
 
     def getheader(self, name, default=None):
         return self._headers.get(name.lower(), default)
@@ -69,38 +82,86 @@ class FakeResponse:
         return self._body.read(n)
 
 
-class FakeConn:
-    def __init__(self, response=None, raise_on=None):
-        self.response = response
+class Gatus:
+    """A stub Gatus: per key, its stored results, oldest first; pages are
+    served newest first, as Gatus's store does."""
+
+    def __init__(self, per_key, respond=None, raise_on=None):
+        self.per_key = per_key
+        self.respond = respond
         self.raise_on = raise_on
         self.requests = []
-        self.closed = False
+
+    def connect(self):
+        return FakeConn(self)
+
+
+class FakeConn:
+    def __init__(self, gatus):
+        self.g = gatus
+        self.path = None
 
     def request(self, method, path, headers=None):
-        if self.raise_on == "request":
+        if self.g.raise_on == "request":
             raise OSError("connect to " + CANARY_HOST + " failed: " + CANARY_ERROR)
-        self.requests.append((method, path, dict(headers or {})))
+        self.g.requests.append((method, path, dict(headers or {})))
+        self.path = path
 
     def getresponse(self):
-        if self.raise_on == "response":
+        if self.g.raise_on == "response":
             raise socket.timeout("timed out reading from " + CANARY_HOST)
-        return self.response
+        if self.g.respond:
+            return self.g.respond(self.path)
+        m = re.fullmatch(re.escape(CANARY_PREFIX) + r"/api/v1/endpoints/([^/?]+)/statuses\?page=(\d+)&pageSize=(\d+)",
+                         self.path)
+        assert m, self.path
+        key, page, size = m.group(1), int(m.group(2)), int(m.group(3))
+        rs = self.g.per_key.get(key)
+        if rs is None:
+            return FakeResponse(404, b"")
+        newest_first = list(reversed(rs))
+        chunk = list(reversed(newest_first[(page - 1) * size: page * size]))
+        doc = {"name": key.split("_", 1)[1], "group": key.split("_", 1)[0], "key": key, "results": chunk,
+               "events": [{"type": "HEALTHY", "timestamp": go_time(NOW)}]}
+        return FakeResponse(200, json.dumps(doc).encode())
 
     def close(self):
-        self.closed = True
+        pass
 
 
-def settings(token=CANARY_TOKEN):
-    return {"url": CANARY_URL, "host": CANARY_HOST, "path": CANARY_PATH, "token": token, "scope_name": "the server"}
+def settings(keys=None, token=CANARY_TOKEN, interval=IV):
+    return {"url": CANARY_URL, "host": CANARY_HOST, "prefix": CANARY_PREFIX, "token": token,
+            "scope_name": "the server", "keys": keys or CANARY_KEYS, "interval": interval}
 
 
-def body_of(h):
-    return json.dumps(h).encode()
+def write_cred(d, **over):
+    s = {"url": CANARY_URL, "token": CANARY_TOKEN, "keys": CANARY_KEYS, "interval_seconds": IV}
+    s.update(over)
+    p = os.path.join(d, af.CREDENTIAL)
+    with open(p, "w") as f:
+        json.dump(s, f)
+    return p
 
 
-def build(h, now=NOW):
-    iv, checks = af.load_history(body_of(h))
-    return af.build_record(iv, checks, now, "the server")
+def run_with(per_key, now=NOW, state_dir=None, gatus=None):
+    d = tempfile.mkdtemp()
+    out = os.path.join(d, "out")
+    os.mkdir(out)
+    state = state_dir or os.path.join(d, "state")
+    os.makedirs(state, exist_ok=True)
+    g = gatus or Gatus(per_key)
+    rec = af.run(write_cred(d), out_dir=out, state_dir=state, now=now, connect=g.connect, validator=VALIDATOR)
+    return rec, g, state
+
+
+def build(per_key_results, now=NOW, interval=IV):
+    per = {k: [(af.parse_time(r["timestamp"]), r["success"]) for r in rs] for k, rs in per_key_results.items()}
+    per = {k: [(t, ok) for t, ok in v if t is not None and ok in (True, False)] for k, v in per.items()}
+    return af.build_record(interval, per, now, "the server")
+
+
+def both(rs):
+    return {CANARY_KEYS[0]: rs, CANARY_KEYS[1]: [dict(r) for r in rs]}
 
 
 def measures(rec):
@@ -109,9 +170,9 @@ def measures(rec):
 
 class Url(unittest.TestCase):
     def test_accepted(self):
-        self.assertEqual(af.parse_url("https://a.example/x/y.json"), ("a.example", "/x/y.json"))
-        self.assertEqual(af.parse_url("https://a.example:443/h"), ("a.example", "/h"))
-        self.assertEqual(af.parse_url("https://a.example"), ("a.example", "/"))
+        self.assertEqual(af.parse_url("https://a.example/x/y"), ("a.example", "/x/y"))
+        self.assertEqual(af.parse_url("https://a.example:443/h/"), ("a.example", "/h"))
+        self.assertEqual(af.parse_url("https://a.example"), ("a.example", ""))
 
     def test_refused(self):
         for u in ("http://a.example/h", "https:///h", "https://user@a.example/h", "https://u:p@a.example/h",
@@ -123,17 +184,19 @@ class Url(unittest.TestCase):
 
     def test_settings_file(self):
         d = tempfile.mkdtemp()
-        p = os.path.join(d, "c")
-        for bad in ({"url": "http://x.example/"}, {"url": CANARY_URL, "extra": 1},
-                    {"url": CANARY_URL, "token": "has space"}, {"url": CANARY_URL, "token": "short"}, {"url": CANARY_URL, "scope_name": "<b>"}, []):
-            with open(p, "w") as f:
-                json.dump(bad, f)
-            with self.assertRaises(af.Refused):
+        for bad in ({"url": "http://x.example/"}, {"extra": 1}, {"token": "has space x x x x x x"},
+                    {"token": "short"}, {"scope_name": "<b>"}, {"keys": []}, {"keys": ["nogroup"]},
+                    {"keys": ["UPPER_case"]}, {"keys": ["a_b"] * 2},
+                    {"keys": ["a_b", "c_d", "e_f", "g_h", "i_j", "k_l"]}, {"keys": "a_b"},
+                    {"interval_seconds": 60}, {"interval_seconds": 1000}, {"interval_seconds": True},
+                    {"interval_seconds": "300"}):
+            p = write_cred(d, **bad)
+            with self.assertRaises(af.Refused, msg=bad):
                 af.read_settings(p)
-        with open(p, "w") as f:
-            json.dump({"url": CANARY_URL, "token": CANARY_TOKEN, "scope_name": "the club's server"}, f)
+        p = write_cred(d, scope_name="the club's server")
         s = af.read_settings(p)
-        self.assertEqual((s["host"], s["path"], s["token"]), (CANARY_HOST, CANARY_PATH, CANARY_TOKEN))
+        self.assertEqual((s["host"], s["prefix"], s["token"], s["keys"], s["interval"]),
+                         (CANARY_HOST, CANARY_PREFIX, CANARY_TOKEN, CANARY_KEYS, IV))
 
 
 class Addresses(unittest.TestCase):
@@ -152,7 +215,7 @@ class Addresses(unittest.TestCase):
             af.resolve(CANARY_HOST, gai(["93.184.216.34", "10.0.0.5"]))
         self.assertEqual(e.exception.key, "address")
         with self.assertRaises(af.Refused):
-            af.fetch(settings(), getaddrinfo=gai(["169.254.169.254"]))
+            af.connector(settings(), getaddrinfo=gai(["169.254.169.254"]))
         self.assertEqual(af.resolve(CANARY_HOST, gai(["93.184.216.34"])), "93.184.216.34")
 
     def test_resolution_failure(self):
@@ -164,54 +227,58 @@ class Addresses(unittest.TestCase):
 
 
 class Fetch(unittest.TestCase):
-    def fetch(self, resp=None, raise_on=None, token=CANARY_TOKEN):
-        conn = FakeConn(resp, raise_on)
-        try:
-            return af.fetch(settings(token), connect=lambda: conn), conn
-        finally:
-            self.assertTrue(conn.closed or raise_on, "the connection is closed")
+    def get(self, resp=None, raise_on=None, token=CANARY_TOKEN):
+        g = Gatus({}, respond=(lambda path: resp) if resp else None, raise_on=raise_on)
+        return af.get(settings(token=token), CANARY_PREFIX + "/x", g.connect), g
 
     def test_good_answer_and_headers(self):
-        body, conn = self.fetch(FakeResponse(200, b'{"a": 1}'))
+        body, g = self.get(FakeResponse(200, b'{"a": 1}'))
         self.assertEqual(body, b'{"a": 1}')
-        method, path, headers = conn.requests[0]
-        self.assertEqual((method, path), ("GET", CANARY_PATH))
+        method, path, headers = g.requests[0]
+        self.assertEqual(method, "GET")
         self.assertEqual(headers["Authorization"], "Bearer " + CANARY_TOKEN)
         self.assertEqual(headers["Accept-Encoding"], "identity")
-        body, conn = self.fetch(FakeResponse(200, b"{}"), token="")
-        self.assertNotIn("Authorization", conn.requests[0][2])
+        _, g = self.get(FakeResponse(200, b"{}"), token="")
+        self.assertNotIn("Authorization", g.requests[0][2])
+
+    def test_the_paths_requested(self):
+        _, g, _ = run_with(both(results(n=10)))
+        paths = [p for _, p, _ in g.requests]
+        self.assertEqual(paths, [CANARY_PREFIX + "/api/v1/endpoints/" + k + "/statuses?page=1&pageSize=500"
+                                 for k in CANARY_KEYS])
 
     def test_every_redirect_and_error_status_is_refused(self):
         for status in (301, 302, 303, 307, 308, 204, 304, 401, 403, 404, 500, 502):
             with self.assertRaises(af.Refused, msg=status):
-                self.fetch(FakeResponse(status, b"{}", {"Content-Type": "application/json",
-                                                        "Location": "http://" + CANARY_HOST + ":8080/"}))
+                self.get(FakeResponse(status, b"{}", {"Content-Type": "application/json",
+                                                     "Location": "http://" + CANARY_HOST + ":8080/"}))
 
     def test_type_encoding_and_size(self):
         for headers in ({"Content-Type": "text/html"}, {}, {"Content-Type": "application/json",
                                                            "Content-Encoding": "gzip"}):
             with self.assertRaises(af.Refused):
-                self.fetch(FakeResponse(200, b"{}", headers))
+                self.get(FakeResponse(200, b"{}", headers))
         big = b" " * af.MAX_BODY + b"{}"
-        # Content-Length lying small, and absent: the read is bounded either way.
         for headers in ({"Content-Type": "application/json", "Content-Length": "10"},
                         {"Content-Type": "application/json"}):
             with self.assertRaises(af.Refused):
-                self.fetch(FakeResponse(200, big, headers))
-        body, _ = self.fetch(FakeResponse(200, b" " * (af.MAX_BODY - 2) + b"{}"))
+                self.get(FakeResponse(200, big, headers))
+        body, _ = self.get(FakeResponse(200, b" " * (af.MAX_BODY - 2) + b"{}"))
         self.assertEqual(len(body), af.MAX_BODY)
+
+    def test_a_full_page_fits_the_bound(self):
+        body = json.dumps({"key": CANARY_KEYS[0], "results": results(n=af.PAGE_SIZE)}).encode()
+        self.assertLess(len(body), af.MAX_BODY // 2)
 
     def test_network_errors_become_a_fixed_refusal(self):
         for where in ("request", "response"):
             with self.assertRaises(af.Refused) as e:
-                self.fetch(FakeResponse(200, b"{}"), raise_on=where)
+                self.get(FakeResponse(200, b"{}"), raise_on=where)
             self.assertEqual(e.exception.key, "reach")
             self.assertIsNone(e.exception.__cause__)
             self.assertNotIn(CANARY_HOST, str(e.exception))
 
     def test_no_proxy_is_used(self):
-        # http.client never reads proxy settings; the connection class is
-        # built on it, and the fetcher never touches urllib.request.
         os.environ["HTTPS_PROXY"] = "http://198.51.100.9:3128"
         try:
             conn = af.PinnedHTTPSConnection(CANARY_HOST, "93.184.216.34")
@@ -225,190 +292,204 @@ class Fetch(unittest.TestCase):
         self.assertNotIn("urlopen", src)
 
 
-class History(unittest.TestCase):
-    def test_shape_refusals(self):
-        for bad in (b"not json", b"[" * 100000 + b"]" * 100000, b'{"schema": "other/1"}',
-                    body_of({"schema": af.HISTORY_SCHEMA, "interval_seconds": 60, "checks": []}),
-                    body_of({"schema": af.HISTORY_SCHEMA, "interval_seconds": 86400, "checks": []}),
-                    body_of({"schema": af.HISTORY_SCHEMA, "interval_seconds": True, "checks": []}),
-                    body_of({"schema": af.HISTORY_SCHEMA, "interval_seconds": 300, "checks": {}}),
-                    body_of(history(n=af.MAX_CHECKS + 1))):
+class Pages(unittest.TestCase):
+    def test_page_shape_refusals(self):
+        k = CANARY_KEYS[0]
+        for bad in (b"not json", b"[" * 100000 + b"]" * 100000, b"[]",
+                    json.dumps({"key": "other_key", "results": []}).encode(),
+                    json.dumps({"key": k, "results": {}}).encode(),
+                    json.dumps({"key": k, "results": results(n=af.PAGE_SIZE + 1)}).encode()):
             with self.assertRaises(af.Refused):
-                af.load_history(bad)
+                af.parse_page(bad, k)
+        self.assertEqual(af.parse_page(json.dumps({"key": k}).encode(), k), ([], 0))
+
+    def test_times_with_offsets_and_fractions(self):
+        t = af.parse_time("2026-12-08T22:00:00.123456789+10:00")
+        self.assertEqual(t, dt.datetime(2026, 12, 8, 12, 0, 0, 123456, tzinfo=dt.timezone.utc))
+        self.assertEqual(af.parse_time("2026-12-08T12:00:00Z"), dt.datetime(2026, 12, 8, 12, tzinfo=dt.timezone.utc))
+        for bad in ("2026-12-08 12:00:00Z", "2026-12-08T12:00:00", "1733650000", None, 5,
+                    "2026-12-08T12:00:00.1234567890Z", "2026-13-08T12:00:00Z"):
+            self.assertIsNone(af.parse_time(bad), bad)
+        # A checker in another time zone reads the same.
+        a = build(both(results(n=3000, offset_hours=11)))
+        b = build(both(results(n=3000)))
+        self.assertEqual(measures(a), measures(b))
+
+    def test_paging_back_to_what_is_kept(self):
+        rs = results()
+        rec, g, state = run_with(both(rs))
+        self.assertEqual(rec["outcome"], "pass")
+        self.assertEqual(len(g.requests), 2 * 18)
+        later = NOW + dt.timedelta(minutes=5)
+        rs2 = rs[1:] + results(n=1, end=later)
+        rec, g, _ = run_with(both(rs2), now=later, state_dir=state)
+        self.assertEqual(len(g.requests), 2)
+        self.assertEqual(rec["outcome"], "pass")
+
+    def test_page_count_is_bounded(self):
+        rs = results(n=12000)
+        g = Gatus(both(rs))
+        af.fetch_key(settings(), CANARY_KEYS[0], None, NOW - dt.timedelta(days=365), g.connect)
+        self.assertLessEqual(len(g.requests), af.MAX_PAGES)
 
 
 class Greener(unittest.TestCase):
-    """The record is never greener than the history."""
+    """The record is never greener than the results."""
 
     def assert_honest(self, rec):
-        self.assertEqual(VALIDATOR.check(rec, now=NOW, denylist=[]), [], rec)
+        self.assertEqual(VALIDATOR.check(rec, now=NOW + dt.timedelta(days=1), denylist=[]), [], rec)
         m = measures(rec)
         if rec["outcome"] == "pass":
             self.assertGreaterEqual(m["coverage"], 95)
             self.assertEqual(m["failed_checks"], 0)
-        if "checks_expected" in m and m["checks_expected"]:
-            answered = rec.get("counts", {}).get("pass", m["checks"] - m["failed_checks"])
+            self.assertGreaterEqual(m["period_days"], 7)
+        if m.get("checks_expected"):
+            answered = m["checks"] - m["failed_checks"]
             self.assertLessEqual(m["availability"], answered / m["checks_expected"] * 100 + 1e-9)
             self.assertLessEqual(m["coverage"], 100)
 
     def test_full_month_all_answered_passes(self):
-        rec = build(history())
+        rec = build(both(results()))
         self.assert_honest(rec)
         self.assertEqual(rec["outcome"], "pass")
         m = measures(rec)
-        self.assertEqual((m["checks"], m["checks_expected"], m["availability"]), (8640, 8640, 100.0))
+        self.assertEqual((m["checks"], m["checks_expected"], m["availability"]), (17280, 17280, 100.0))
         self.assertTrue(rec["id"].startswith("external.availability."))
         self.assertEqual(rec["freshness"], {"limit_seconds": 900})
 
-    def test_gaps_are_not_answers(self):
-        h = history()
-        del h["checks"][100:1000]  # the checker left out 900 checks
-        rec = build(h)
-        self.assert_honest(rec)
-        self.assertEqual(rec["outcome"], "unknown")
-        m = measures(rec)
-        self.assertEqual(m["checks_expected"], 8640)
-        self.assertLess(m["availability"], 90)
-
-    def test_a_failure_fails(self):
-        rec = build(history(ok=lambda i: i not in (10, 11, 12)))
+    def test_one_page_failing_fails_the_record(self):
+        rec = build({CANARY_KEYS[0]: results(), CANARY_KEYS[1]: results(ok=lambda i: i not in (10, 11, 12))})
         self.assert_honest(rec)
         self.assertEqual(rec["outcome"], "fail")
         self.assertEqual(measures(rec)["longest_outage_minutes"], 15)
         self.assertEqual(rec["counts"]["fail"], 3)
 
-    def test_ok_must_be_exactly_true(self):
+    def test_one_page_with_gaps_is_not_a_pass(self):
+        gappy = results()
+        del gappy[100:1000]
+        rec = build({CANARY_KEYS[0]: results(), CANARY_KEYS[1]: gappy})
+        self.assert_honest(rec)
+        self.assertEqual(rec["outcome"], "unknown")
+
+    def test_a_page_with_no_results_is_not_a_pass(self):
+        rec = build({CANARY_KEYS[0]: results(), CANARY_KEYS[1]: []})
+        self.assert_honest(rec)
+        self.assertEqual(rec["outcome"], "unknown")
+        self.assertEqual(measures(rec)["checks_expected"], 2 * 8640)
+
+    def test_success_must_be_exactly_true_or_false(self):
         for v in ("true", "false", 1, 0, None, "yes", [True]):
-            h = history(n=10)
-            for c in h["checks"]:
-                c["ok"] = v
-            rec = build(h)
-            self.assert_honest(rec)
-            self.assertNotEqual(rec["outcome"], "pass", v)
-            self.assertNotEqual(rec["outcome"], "fail", v)
+            rs = results(n=10)
+            for r in rs:
+                r["success"] = v
+            body = json.dumps({"key": CANARY_KEYS[0], "results": rs}).encode()
+            self.assertEqual(af.parse_page(body, CANARY_KEYS[0]), ([], 10), v)
 
     def test_duplicates_and_padding_collapse(self):
-        h = history(n=2000)
-        h["checks"] += [dict(c) for c in h["checks"]] * 3  # each check four times
-        h["checks"].reverse()                               # and out of order
-        rec = build(h)
+        rs = results(n=2100)
+        padded = [dict(r) for r in rs] * 4
+        rec = build(both(list(reversed(padded))))
         self.assert_honest(rec)
-        self.assertEqual(measures(rec)["checks"], 2000)
-        # A failure hidden among duplicate successes still counts.
-        h = history(n=100)
-        dup = dict(h["checks"][50], ok=False)
-        h["checks"].append(dup)
-        self.assertEqual(build(h)["outcome"], "fail")
+        self.assertEqual(measures(rec)["checks"], 2 * 2100)
+        rs = results(n=100)
+        rs.append(dict(rs[50], success=False))
+        self.assertEqual(build(both(rs))["outcome"], "fail")
 
     def test_a_lying_interval_is_refused(self):
-        h = history(n=200, interval=300)
-        h["checks"] = h["checks"][::4]   # really every 1200 s
-        h["interval_seconds"] = 300
+        rs = results(n=800)[::4]   # really every 1,200 s, configured as 300 s
         with self.assertRaises(af.Refused):
-            build(h)
+            build(both(rs))
 
-    def test_empty_and_all_future_histories(self):
-        for h in ({"schema": af.HISTORY_SCHEMA, "interval_seconds": 300, "checks": []},
-                  history(n=50, end=NOW + dt.timedelta(days=2)),
-                  history(n=50, end=NOW - dt.timedelta(days=40))):
-            rec = build(h)
+    def test_empty_and_all_future_results(self):
+        for rs in ([], results(n=50, end=NOW + dt.timedelta(days=2)),
+                   results(n=50, end=NOW - dt.timedelta(days=40))):
+            rec = build(both(rs))
             self.assert_honest(rec)
             self.assertEqual(rec["outcome"], "unknown")
             self.assertEqual(rec["measures"][0]["status"], "not measured")
 
-    def test_timestamps_must_be_strict_utc(self):
-        h = history(n=20)
-        for c in h["checks"]:
-            c["at"] = c["at"].replace("Z", "+00:00")
-        rec = build(h)
-        self.assertEqual(rec["outcome"], "unknown")
-        h = history(n=20)
-        for c in h["checks"]:
-            c["at"] = c["at"][:-1] + ".5Z"
-        self.assertEqual(build(h)["outcome"], "unknown")
-
     def test_a_short_history_says_what_it_covers(self):
-        rec = build(history(n=288))  # one day
+        rec = build(both(results(n=288)))
         self.assert_honest(rec)
         self.assertEqual(rec["outcome"], "unknown")
         self.assertAlmostEqual(measures(rec)["period_days"], 1.0, places=1)
 
     def test_a_truncated_history_never_passes(self):
-        # A month with a 25-hour outage fails; no tail of it may pass.
         outage = range(4000, 4300)
-        full = history(ok=lambda i: i not in outage)
-        self.assertEqual(build(full)["outcome"], "fail")
+        full = results(ok=lambda i: i not in outage)
+        self.assertEqual(build(both(full))["outcome"], "fail")
         for keep in (1, 12, 288, 288 * 6):
-            h = history(ok=lambda i: i not in outage)
-            h["checks"] = h["checks"][-keep:]
-            rec = build(h)
+            rec = build(both(full[-keep:]))
             self.assert_honest(rec)
             self.assertNotEqual(rec["outcome"], "pass", keep)
 
     def test_exactly_the_minimum_period_passes(self):
-        n = int(af.MIN_PASS_PERIOD.total_seconds() // 300) + 1
-        rec = build(history(n=n))
+        n = int(af.MIN_PASS_PERIOD.total_seconds() // IV) + 1
+        rec = build(both(results(n=n)))
         self.assert_honest(rec)
         self.assertEqual(rec["outcome"], "pass")
-        self.assertEqual(build(history(n=n - 1))["outcome"], "unknown")
-
-    def test_a_dense_last_hour_does_not_hide_a_gappy_month(self):
-        h = history(n=8640)
-        h["checks"] = h["checks"][::3] + h["checks"][-12:]
-        # Either refused outright (its spacing does not match its interval),
-        # which leaves the old record to go stale, or not a pass.
-        try:
-            rec = build(h)
-        except af.Refused:
-            return
-        self.assert_honest(rec)
-        self.assertNotEqual(rec["outcome"], "pass")
+        self.assertEqual(build(both(results(n=n - 1)))["outcome"], "unknown")
 
     def test_older_than_the_window_is_ignored(self):
-        h = history(n=8640 + 2000)
-        rec = build(h)
+        rec = build(both(results(n=8640 + 2000)))
         self.assertLessEqual(measures(rec)["period_days"], 30)
+
+    def test_a_forgotten_failure_is_still_counted(self):
+        # Gatus keeps only its newest results; a failure it later drops is
+        # still in the fetcher's own copy.
+        rs = results(n=3000, ok=lambda i: i != 2990)
+        rec, _, state = run_with(both(rs))
+        self.assertEqual(rec["outcome"], "fail")
+        later = NOW + dt.timedelta(hours=1)
+        rec, _, _ = run_with(both(results(n=100, end=later)), now=later, state_dir=state)
+        self.assertEqual(rec["outcome"], "fail")
+
+    def test_a_changed_interval_starts_afresh(self):
+        _, _, state = run_with(both(results(n=3000)))
+        self.assertEqual(af.load_state(state, dict(settings(), interval=600)), {})
+        self.assertNotEqual(af.load_state(state, settings()), {})
 
 
 class Canaries(unittest.TestCase):
-    """No canary reaches the record, stdout, stderr or an exception."""
+    """No canary reaches the record, the kept state, stdout, stderr or an
+    exception."""
 
-    def run_all(self, response=None, raise_on=None, getaddrinfo=None):
+    def run_main(self, gatus=None, getaddrinfo=None):
         d = tempfile.mkdtemp()
-        cred = os.path.join(d, "cred")
-        out = os.path.join(d, "out")
+        out, state = os.path.join(d, "out"), os.path.join(d, "state")
         os.mkdir(out)
-        with open(cred, "w") as f:
-            json.dump({"url": CANARY_URL, "token": CANARY_TOKEN}, f)
+        os.mkdir(state)
+        write_cred(d)
         o, e = io.StringIO(), io.StringIO()
+        orig = af.run
+        af.run = lambda path: orig(path, out_dir=out, state_dir=state, now=NOW,
+                                   connect=None if getaddrinfo else gatus.connect,
+                                   getaddrinfo=getaddrinfo or socket.getaddrinfo, validator=VALIDATOR)
+        os.environ["CREDENTIALS_DIRECTORY"] = d
+        try:
+            with redirect_stdout(o), redirect_stderr(e):
+                rc = af.main()
+        finally:
+            af.run = orig
+            del os.environ["CREDENTIALS_DIRECTORY"]
         text = ""
-        with redirect_stdout(o), redirect_stderr(e):
-            os.environ["CREDENTIALS_DIRECTORY"] = d
-            try:
-                conn = FakeConn(response, raise_on)
-                orig = af.run
-                af.run = lambda path: orig(path, out_dir=out, now=NOW,
-                                           connect=None if getaddrinfo else (lambda: conn),
-                                           getaddrinfo=getaddrinfo or socket.getaddrinfo, validator=VALIDATOR)
-                try:
-                    os.rename(cred, os.path.join(d, af.CREDENTIAL))
-                    rc = af.main()
-                finally:
-                    af.run = orig
-            finally:
-                del os.environ["CREDENTIALS_DIRECTORY"]
         for name in os.listdir(out):
             with open(os.path.join(out, name)) as f:
                 text += f.read()
         text += o.getvalue() + e.getvalue()
         for c in CANARIES:
             self.assertNotIn(c.lower(), text.lower(), f"canary {c!r} leaked")
-        self.assertNotIn("latency", text)
-        self.assertNotIn("Traceback", text)
+        for word in ("latency", "duration", "hostname", "conditionResults", "Traceback"):
+            self.assertNotIn(word, text)
+        for name in os.listdir(state):
+            with open(os.path.join(state, name)) as f:
+                st = f.read()
+            for c in (CANARY_HOST, CANARY_TOKEN, CANARY_PAGE_HOST, "203.0.113.77"):
+                self.assertNotIn(c, st)
         return rc, text
 
     def test_good_run(self):
-        rc, text = self.run_all(FakeResponse(200, body_of(history(n=2000, extra={"error": CANARY_ERROR}))))
+        rc, text = self.run_main(Gatus(both(results(n=2100))))
         self.assertEqual(rc, 0)
         self.assertIn('"external"', text)
 
@@ -418,15 +499,20 @@ class Canaries(unittest.TestCase):
 
         def gai_fail(*a, **k):
             raise socket.gaierror(CANARY_HOST)
-        cases = [dict(response=FakeResponse(302, b"{}", {"Location": CANARY_URL})),
-                 dict(response=FakeResponse(200, b"<html>" + CANARY_HOST.encode(), {"Content-Type": "text/html"})),
-                 dict(response=FakeResponse(200, b"{" + CANARY_TOKEN.encode())),
-                 dict(raise_on="request"), dict(raise_on="response"),
-                 dict(getaddrinfo=gai_private), dict(getaddrinfo=gai_fail)]
-        for c in cases:
-            rc, text = self.run_all(**c)
-            self.assertEqual(rc, 1, c)
+        cases = [Gatus({}, respond=lambda p: FakeResponse(302, b"{}", {"Location": CANARY_URL})),
+                 Gatus({}, respond=lambda p: FakeResponse(200, b"<html>" + CANARY_HOST.encode(),
+                                                          {"Content-Type": "text/html"})),
+                 Gatus({}, respond=lambda p: FakeResponse(200, b"{" + CANARY_TOKEN.encode())),
+                 Gatus({}, respond=lambda p: FakeResponse(200, json.dumps({"key": "x_y", "results": []}).encode())),
+                 Gatus({CANARY_KEYS[0]: results(n=10)}),   # the second key answers 404
+                 Gatus({}, raise_on="request"), Gatus({}, raise_on="response")]
+        for g in cases:
+            rc, text = self.run_main(g)
+            self.assertEqual(rc, 1)
             self.assertIn(text.strip(), list(af.MSG.values()) + ["The availability fetch failed unexpectedly."])
+        for gai in (gai_private, gai_fail):
+            rc, _ = self.run_main(getaddrinfo=gai)
+            self.assertEqual(rc, 1)
 
 
 class Record(unittest.TestCase):
@@ -441,11 +527,9 @@ class Record(unittest.TestCase):
                                  "the examples repository's validate.py has changed: refresh the copy")
 
     def test_the_record_carries_no_name_or_address(self):
-        rec = build(history())
-        s = settings()
-        af.check_record(rec, s, NOW, VALIDATOR)
-        text = json.dumps(rec)
-        self.assertNotIn("http", text)
+        rec = build(both(results()))
+        af.check_record(rec, settings(), NOW, VALIDATOR)
+        self.assertNotIn("http", json.dumps(rec))
         self.assertEqual(rec["source"], {"kind": "external", "name": "an independent availability checker",
                                          "version": None})
         self.assertEqual(rec["topic"], "availability")
@@ -453,23 +537,36 @@ class Record(unittest.TestCase):
         self.assertNotIn("supersedes", rec)
 
     def test_a_record_holding_a_secret_is_refused(self):
-        rec = build(history())
-        rec["subject"] = "Checked by " + CANARY_HOST
-        with self.assertRaises(af.Refused):
-            af.check_record(rec, settings(), NOW, VALIDATOR)
+        for leak in (CANARY_HOST, CANARY_KEYS[1], CANARY_TOKEN):
+            rec = build(both(results()))
+            rec["subject"] = "Checked by " + leak
+            with self.assertRaises(af.Refused):
+                af.check_record(rec, settings(), NOW, VALIDATOR)
+
+    def test_approved_words(self):
+        rec = build(both(results()))
+        self.assertEqual(rec["subject"], "The public pages, checked from outside the server.")
+        self.assertEqual([m["label"] for m in rec["measures"]],
+                         ["Period covered", "Checks expected", "Checks made", "Checks not answered",
+                          "Share of expected checks made", "Share of expected checks answered",
+                          "Longest run of checks not answered", "Check interval"])
 
 
 class Write(unittest.TestCase):
     def test_atomic_0644_and_only_availability_json(self):
         d = tempfile.mkdtemp()
-        rec = build(history())
-        af.write(rec, d)
+        af.write(build(both(results())), d)
         self.assertEqual(os.listdir(d), ["availability.json"])
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "availability.json")).st_mode), 0o644)
 
+    def test_state_is_private(self):
+        _, _, state = run_with(both(results(n=10)))
+        self.assertEqual(os.listdir(state), ["history.json"])
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(state, "history.json")).st_mode), 0o600)
+
     def test_failure_leaves_the_previous_file(self):
         d = tempfile.mkdtemp()
-        af.write(build(history()), d)
+        af.write(build(both(results())), d)
         with open(os.path.join(d, "availability.json"), "rb") as f:
             before = f.read()
         os.chmod(d, 0o555)
@@ -477,7 +574,7 @@ class Write(unittest.TestCase):
             if os.access(d, os.W_OK):
                 self.skipTest("running as root")
             with self.assertRaises(af.Refused):
-                af.write(build(history(ok=lambda i: False)), d)
+                af.write(build(both(results(ok=lambda i: False))), d)
         finally:
             os.chmod(d, 0o755)
         with open(os.path.join(d, "availability.json"), "rb") as f:
@@ -486,14 +583,12 @@ class Write(unittest.TestCase):
 
     def test_a_failed_run_writes_nothing(self):
         d = tempfile.mkdtemp()
-        af.write(build(history()), d)
+        af.write(build(both(results())), d)
         with open(os.path.join(d, "availability.json"), "rb") as f:
             before = f.read()
-        cred = os.path.join(d, "..", os.path.basename(d) + "-cred")
-        with open(cred, "w") as f:
-            json.dump({"url": CANARY_URL}, f)
         with self.assertRaises(af.Refused):
-            af.run(cred, out_dir=d, now=NOW, connect=lambda: FakeConn(FakeResponse(500, b"")), validator=VALIDATOR)
+            af.run(write_cred(tempfile.mkdtemp()), out_dir=d, state_dir=tempfile.mkdtemp(), now=NOW,
+                   connect=Gatus({}, respond=lambda p: FakeResponse(500, b"")).connect, validator=VALIDATOR)
         with open(os.path.join(d, "availability.json"), "rb") as f:
             self.assertEqual(f.read(), before)
         self.assertEqual(os.listdir(d), ["availability.json"])

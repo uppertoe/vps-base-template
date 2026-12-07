@@ -22,8 +22,13 @@
 # "Address already in use". The service is therefore enabled first, while
 # the socket still runs it; `systemctl disable` reloads before it stops the
 # socket, so no reload follows the stop. If ssh.service is still not active,
-# the task fails and leaves that sshd answering on port 22; nothing here ever
-# stops an sshd. A reboot then brings sshd up from ssh.service.
+# nothing here stops that sshd: it keeps answering on port 22. On a fresh box
+# reached over SSH, the play then reboots the box itself (ssh.service is
+# enabled and the socket disabled, so sshd comes back from ssh.service),
+# checks that ssh.service is active, and carries on. A fresh Hetzner build on
+# 2026-12-07 stopped here for a person, who did exactly that. A play run on
+# the box itself (-c local) cannot reboot under itself, and still stops with
+# the instruction.
 #
 # A server whose ssh.socket is already masked skips this entirely, so the
 # nightly host apply on a running server changes nothing.
@@ -42,12 +47,42 @@
     systemctl enable ssh.service
     systemctl disable --now ssh.socket
     if ! systemctl is-active --quiet ssh.service; then
-      echo "ssh.service is not active after the switch. The sshd that the socket started still answers on port 22; reboot the server (ssh.service is enabled and the socket disabled), then run the play again." >&2
-      exit 1
+      echo "ssh.service is not active after the switch. The sshd that the socket started still answers on port 22; ssh.service is enabled and the socket disabled, so a reboot brings sshd up from ssh.service." >&2
+      exit 3
     fi
   register: ssh_socket_switch
   changed_when: true
+  failed_when: ssh_socket_switch.rc not in [0, 3]
   when:
     - ssh_socket_state.rc == 0
     - "'LoadState=loaded' in ssh_socket_state.stdout_lines"
     - "'UnitFileState=masked' not in ssh_socket_state.stdout_lines"
+
+- name: Refuse to reboot under a play that does not reach the box over SSH
+  ansible.builtin.fail:
+    msg: >-
+      ssh.service is not active after the switch, and this play does not
+      reach the box over SSH, so it cannot reboot it and reconnect. The sshd the socket
+      started still answers on port 22. Reboot the server (ssh.service is
+      enabled and the socket disabled), then run the play again.
+  when:
+    - ssh_socket_switch.rc | default(0) == 3
+    - ansible_connection | default('ssh') not in ['ssh', 'smart', 'paramiko']
+
+- name: Reboot so that sshd comes up from ssh.service
+  ansible.builtin.reboot:
+    msg: "Rebooting so that sshd starts from ssh.service (the socket-activation move)"
+    reboot_timeout: 900
+    post_reboot_delay: 10
+  when:
+    - ssh_socket_switch.rc | default(0) == 3
+    - ansible_connection | default('ssh') in ['ssh', 'smart', 'paramiko']
+
+- name: Check that ssh.service is active after the reboot
+  ansible.builtin.command: systemctl is-active ssh.service
+  register: ssh_after_reboot
+  changed_when: false
+  failed_when: ssh_after_reboot.stdout != 'active'
+  when:
+    - ssh_socket_switch.rc | default(0) == 3
+    - ansible_connection | default('ssh') in ['ssh', 'smart', 'paramiko']

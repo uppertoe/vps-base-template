@@ -288,6 +288,28 @@ fi
 # the owner's call, so this never sets drift and never fails the check.
 python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
 
+# The handover check (docs/handover.md): vault.yaml names the vault item
+# for each of the estate's fixed items, and apps/<app>/accounts.yaml declares
+# each app's outside accounts and the secrets it makes for itself. A fault in
+# those files, or a credential's value in them, is drift. Everything else the
+# check reports (a missing vault item, an app secret no declaration accounts
+# for, an account a person owns or pays for, an expiry) is a warning, because
+# the remedy lies with the organisation rather than the repository.
+own_status=0
+own_out="$(python3 -I "$ROOT_DIR/scaffold/scripts/server/check-ownership.py" "$ROOT_DIR" 2>&1)" || own_status=$?
+while IFS= read -r line; do
+  [[ -n "$line" ]] || continue
+  case "$line" in
+    "check-ownership: error: "*) note "handover: ${line#check-ownership: error: }" ;;
+    *) note "warning: ${line#check-ownership: }" ;;
+  esac
+done <<<"$own_out"
+if [[ $own_status -eq 1 ]]; then
+  drift=1
+elif [[ $own_status -ne 0 ]]; then
+  note "warning: the handover files could not be checked here (see the line above)"
+fi
+
 # Backup alerts are ntfy only (2026-12-06): backup.sh ignores ALERT_EMAIL and
 # SMTP_*, so a backup set that still carries them holds a mail password for
 # nothing. This is a warning, never drift. SOPS keeps a dotenv file's key

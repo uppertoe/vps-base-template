@@ -16,7 +16,7 @@ review and commit:
   <name>.caddy         the bundle's, unchanged (it is generated in the app)
   .env.example         the bundle's, unchanged
   backup.env.example   the bundle's, when it has one
-  accounts.yaml        the declared accounts (docs/25-handover.md), with the
+  accounts.yaml        the declared accounts (docs/handover.md), with the
                        owner, payer and vault item left for the organisation
 
 It never commits, never writes outside apps/<name>/, never sets a secret, and
@@ -270,7 +270,7 @@ def q(text):
 
 def accounts_yaml(app, accounts, settings):
     out = [
-        f"# apps/{app}/accounts.yaml (docs/25-handover.md): the outside accounts this",
+        f"# apps/{app}/accounts.yaml (docs/handover.md): the outside accounts this",
         "# app uses, and the secrets the server makes for it. register-app wrote the",
         "# provider, purpose and settings from the author's handover. Record who owns",
         "# and pays for each account, and the title of its vault item.",

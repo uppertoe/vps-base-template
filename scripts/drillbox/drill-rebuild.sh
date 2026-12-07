@@ -6,6 +6,7 @@
 #
 #   scripts/drillbox/drill-rebuild.sh [--stages LIST] [--type T] [--location L]
 #       [--ttl 3h] [--out DIR] [--keep] [--drill-marker] [--trim-apply]
+#       [--gateway-image IMAGE | --gateway-src DIR]
 #   scripts/drillbox/drill-rebuild.sh --soak-days N [--stages ...]
 #   scripts/drillbox/drill-rebuild.sh --box BOX_JSON [--stages LIST]
 #   scripts/drillbox/drill-rebuild.sh --list-stages
@@ -33,7 +34,12 @@
 #   8  restore           destroy and restore the whole install from backup
 #                        (stub: needs a throwaway backup target)
 #   9  revoked-credentials  the restored gateway does not revive revoked
-#                        credentials (stub: the gateway's fix)
+#                        credentials: the real gateway image with its restore
+#                        guard, backed up, restored on the same host and after
+#                        a rebuild with the exported ledger, through the
+#                        scaffold's own scripts; -check-revocations must pass
+#                        (revoked-credentials.sh; needs --gateway-image or
+#                        --gateway-src)
 #   10 soak              left alone for N days, then measured (--soak-days N);
 #                        the first run records the start and keeps the box, a
 #                        later run with --box --stages soak measures it
@@ -45,6 +51,10 @@
 # lima-box.sh, for a dry run without a cloud account (provision then builds
 # on the VM). Every credential in the run is made for the run and thrown away,
 # and the only data is the suites' synthetic fixtures.
+#
+# --gateway-image names the gateway image stage 9 drills (a digest-pinned
+# reference the box pulls); --gateway-src builds it on the box instead from
+# the committed HEAD of a vps-scaffold-auth checkout.
 #
 # Results in DIR (default reports/drill-rebuild-<time>): report.json,
 # report.md and each stage's log. Exit status: 0 when no stage failed, 1
@@ -70,6 +80,7 @@ want() { WANTED="$WANTED$1 "; }
 wanted() { [[ $WANTED == *" $1 "* ]]; }
 
 TYPE="" LOCATION="" TTL=3h OUT="" KEEP=0 BOX_FILE="" BUILD_OPTS=() STAGES=all SOAK_DAYS=""
+GATEWAY_IMAGE="" GATEWAY_SRC=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --stages) STAGES=$2; shift ;;
@@ -81,9 +92,11 @@ while [[ $# -gt 0 ]]; do
     --soak-days) SOAK_DAYS=$2; shift ;;
     --drill-marker) BUILD_OPTS+=(--drill-marker) ;;
     --trim-apply) BUILD_OPTS+=(--trim-apply) ;;
+    --gateway-image) GATEWAY_IMAGE=$2; shift ;;
+    --gateway-src) GATEWAY_SRC=$(cd "$2" && pwd); shift ;;
     --box) BOX_FILE=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
     --list-stages) for s in "${ALL_STAGES[@]}"; do printf '%-3s %s\n' "$(step "$s")" "$s"; done; exit 0 ;;
-    -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "drill-rebuild: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -295,7 +308,33 @@ stage interrupted-deploy skip "waits for #295 and #296 (vps-deployd) to merge"
 stage blue-green skip "waits for #295 (blue/green relays) to merge"
 stage userns-remap skip "waits for #315 (the userns-remap trial) to merge"
 stage restore skip "needs a throwaway backup target and a restore of the fixture server repo; not built yet"
-stage revoked-credentials skip "waits for the gateway's fix, so that a restored gateway cannot revive revoked credentials"
+
+# --- 9 revoked-credentials ------------------------------------------------------
+# The gateway's restore guard end to end, on the box (revoked-credentials.sh
+# says what it proves). The image is pulled by its reference, or built on the
+# box from a gateway checkout's committed HEAD.
+revoked_credentials() {
+  local image=$GATEWAY_IMAGE
+  if [[ -z $image && -z $GATEWAY_SRC ]]; then
+    skip "no gateway image: pass --gateway-image IMAGE or --gateway-src DIR"
+    return
+  fi
+  if [[ -n $image ]]; then
+    [[ $image =~ ^[A-Za-z0-9./:_-]+(@sha256:[0-9a-f]{64})?$ ]] || { echo "--gateway-image $image is not an image reference"; return 1; }
+    box_job gateway-pull "$OUT/revoked-credentials.log" "docker pull -q $image" || { echo "the box could not pull $image"; return 1; }
+  else
+    echo "building the gateway image on the box from $GATEWAY_SRC at $(git -C "$GATEWAY_SRC" rev-parse --short HEAD)"
+    git -C "$GATEWAY_SRC" archive --format=tar HEAD \
+      | box_root 'rm -rf /root/drill/gateway-src && install -d -m 0700 /root/drill/gateway-src && tar -x -C /root/drill/gateway-src' \
+      || { echo "could not copy the gateway source to the box"; return 1; }
+    image=drill/vps-scaffold-auth:$(git -C "$GATEWAY_SRC" rev-parse --short HEAD)
+    box_job gateway-build "$OUT/revoked-credentials.log" "docker build -q -t $image /root/drill/gateway-src" \
+      || { echo "the gateway image did not build on the box"; return 1; }
+  fi
+  box_job revoked-credentials "$OUT/revoked-credentials.log" \
+    "bash /root/vps-base-template/scripts/drillbox/revoked-credentials.sh $(printf '%q' "$image")"
+}
+stage revoked-credentials revoked_credentials
 
 # --- 10 soak -------------------------------------------------------------------
 # The first soak run records where the box starts and leaves it running; a

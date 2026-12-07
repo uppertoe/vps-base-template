@@ -40,6 +40,7 @@
 # Usage:
 #   scripts/restore.sh (--drill | --real) [--dry-run] [--force-data] [--root-key FILE]
 #                      [--scaffold COMMIT] [--stop-before-deploy]
+#                      [--gateway-ledger FILE | --no-gateway-ledger]
 #                      [--image-findings-reviewed] <new-ip>
 #     --dry-run        print what would run; mutate nothing. Works on a fresh
 #                      clone: the preview reads ansible/inventory.yml without
@@ -58,6 +59,18 @@
 #                      origin, because the box fetches it from there. The
 #                      submodule pointer goes into the drill commit; main is
 #                      not touched
+#     --gateway-ledger FILE  the newest log archive holding the sign-in
+#                      gateway's record of removals (fetch-gateway-ledger.py
+#                      fetches it), or a revocations.jsonl taken from one
+#                      ([VOLUME=]FILE, VOLUME defaulting to deploy_auth_guard).
+#                      The data restore puts it back before the gateway starts
+#                      on the restored database, so the removals made since
+#                      the backup are made again (docs/09, "The gateway after
+#                      a restore"). A real rebuild of a server whose gateway
+#                      has a restore guard stops before the data restore
+#                      without this or --no-gateway-ledger
+#     --no-gateway-ledger  restore without the record: the gateway asks the
+#                      administrators to repeat every removal since the backup
 #     --stop-before-deploy  stop after the site play and the backup units,
 #                      before the first deploy starts any app, and report the
 #                      drill box's isolation (re-run without it to carry on)
@@ -75,7 +88,7 @@ usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//; $d'
 
 ORIG_ARGS=("$@")
 DRY_RUN=0 FORCE_DATA=0 STOP_BEFORE_DEPLOY=0 IMAGE_REVIEWED=false
-NEW_IP="" ROOT_KEY="" MODE="" SCAFFOLD_COMMIT=""
+NEW_IP="" ROOT_KEY="" MODE="" SCAFFOLD_COMMIT="" GATEWAY_LEDGER="" NO_GATEWAY_LEDGER=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -87,6 +100,8 @@ while [[ $# -gt 0 ]]; do
     --image-findings-reviewed) IMAGE_REVIEWED=true ;;
     --stop-before-deploy) STOP_BEFORE_DEPLOY=1 ;;
     --scaffold) [[ $# -ge 2 ]] || die "--scaffold needs a scaffold commit"; SCAFFOLD_COMMIT="$2"; shift ;;
+    --gateway-ledger) [[ $# -ge 2 ]] || die "--gateway-ledger needs a log archive or a revocations.jsonl"; GATEWAY_LEDGER="$2"; shift ;;
+    --no-gateway-ledger) NO_GATEWAY_LEDGER=1 ;;
     --from-sops) ;;
     --root-key) [[ $# -ge 2 ]] || die "--root-key needs the path of the root private key"; ROOT_KEY="$2"; shift ;;
     --list) die "--list read a recovery bundle, which is retired; the recovery set is in secrets/ (scaffold/docs/09-recovery.md)" ;;
@@ -102,6 +117,7 @@ export DRY_RUN
 [[ -n "$MODE" ]] || die "restore.sh needs --drill or --real. Pass --drill to rebuild on a spare box while production still serves (main is not touched), or --real when the production server is gone and this box replaces it (scaffold/docs/09-recovery.md)."
 [[ -z "$SCAFFOLD_COMMIT" || "$MODE" == drill ]] || die "--scaffold is for a drill only. A real rebuild deploys main, with the scaffold main pins; merge the scaffold change and bump the pointer first."
 [[ -z "$SCAFFOLD_COMMIT" || "$SCAFFOLD_COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || die "--scaffold takes a commit id (hex), got '$SCAFFOLD_COMMIT'"
+[[ -z "$GATEWAY_LEDGER" || "$NO_GATEWAY_LEDGER" == 0 ]] || die "pass only one of --gateway-ledger and --no-gateway-ledger"
 [[ "$NEW_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the argument must be the new box IP (got: '${NEW_IP:-}'); a recovery bundle is no longer read (scaffold/docs/09-recovery.md)"
 [[ -f secrets/recovery.sops || -f ansible/inventory.yml ]] || die "restore.sh needs ansible/inventory.yml (with secrets/host/) or secrets/recovery.sops in this repo"
 
@@ -169,10 +185,11 @@ DRILL_SETTINGS=(
   log_export_accept_none=true
 )
 
-PREVIEW_INVENTORY=""
+PREVIEW_INVENTORY="" LEDGER_STAGE=""
 on_exit() {
   local rc=$?
   [[ -z "$PREVIEW_INVENTORY" ]] || rm -f "$PREVIEW_INVENTORY"
+  [[ -z "$LEDGER_STAGE" ]] || rm -rf "$LEDGER_STAGE"
   if [[ $rc -eq 2 ]]; then
     printf '\n%sStopped at a checkpoint:%s %s. Do the step above, then re-run the same command; completed stages skip.\n' \
       "$_C_YELLOW" "$_C_RESET" "${CURRENT_STAGE:-preflight}" >&2
@@ -222,6 +239,52 @@ if [[ "$DRY_RUN" == "1" ]]; then check_registry_access --no-decrypt; else check_
 check_signing
 check_signer_allowed ansible/inventory.yml
 gates_report
+
+# The sign-in gateway's record of removals (docs/09, "The gateway after a
+# restore"). The copy is checked and unpacked here, on the laptop, into
+# <guard volume>/revocations.jsonl, so a wrong file stops the run before the
+# box is touched. Only the ledger members are read from a log archive.
+GATEWAY_GUARDED=0
+if grep -lsqE '^[[:space:]]*-?[[:space:]]*"?RESTORE_GUARD_DIR[=:]' apps/*/docker-compose.yml; then GATEWAY_GUARDED=1; fi
+if [[ -n "$GATEWAY_LEDGER" ]]; then
+  LEDGER_STAGE="$(umask 077 && mktemp -d)"
+  ledger_vol="deploy_auth_guard" ledger_file="$GATEWAY_LEDGER"
+  if [[ "$GATEWAY_LEDGER" =~ ^([A-Za-z0-9][A-Za-z0-9_.-]*_guard)=(.+)$ ]]; then
+    ledger_vol="${BASH_REMATCH[1]}" ledger_file="${BASH_REMATCH[2]}"
+  fi
+  [[ -f "$ledger_file" ]] || die "--gateway-ledger: no file at $ledger_file"
+  case "$ledger_file" in
+    *.tar.zst|*.tar)
+      members="$(tar -tf "$ledger_file" 2>/dev/null | grep -E '^(\./)?files/var/lib/docker/volumes/[^/]+_guard/_data/ledger/revocations\.jsonl$' || true)"
+      [[ -n "$members" ]] || die "--gateway-ledger: $ledger_file holds no gateway ledger (files/var/lib/docker/volumes/*_guard/_data/ledger/revocations.jsonl). fetch-gateway-ledger.py finds the newest archive that does."
+      while IFS= read -r m; do
+        v="$(sed -E 's#.*/volumes/([^/]+)/_data/.*#\1#' <<<"$m")"
+        [[ "$v" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*_guard$ ]] || die "--gateway-ledger: $ledger_file names an unexpected volume, $v"
+        mkdir -p "$LEDGER_STAGE/x" "$LEDGER_STAGE/$v"
+        tar -xf "$ledger_file" -C "$LEDGER_STAGE/x" "$m" || die "--gateway-ledger: could not extract $m from $ledger_file"
+        mv "$LEDGER_STAGE/x/${m#./}" "$LEDGER_STAGE/$v/revocations.jsonl"
+        rm -rf "$LEDGER_STAGE/x"
+      done <<<"$members" ;;
+    *) mkdir -p "$LEDGER_STAGE/$ledger_vol"; cp "$ledger_file" "$LEDGER_STAGE/$ledger_vol/revocations.jsonl" ;;
+  esac
+  for f in "$LEDGER_STAGE"/*/revocations.jsonl; do
+    python3 -I -c '
+import json, sys
+n = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.strip():
+        json.loads(line); n += 1
+if n == 0:
+    sys.exit("empty")
+' "$f" 2>/dev/null || die "--gateway-ledger: $f is not a gateway ledger (one JSON object per line expected)"
+    ok "gateway ledger for $(basename "$(dirname "$f")"): $(grep -c . "$f") lines, put back before the gateway starts (stage 9)"
+  done
+elif ((NO_GATEWAY_LEDGER)); then
+  ((GATEWAY_GUARDED == 0)) || warn "--no-gateway-ledger: the gateway will ask its administrators to repeat every removal made since the backup"
+elif ((GATEWAY_GUARDED)) && [[ "$MODE" == drill ]]; then
+  info "no --gateway-ledger: the drill restores the gateway without its record of removals, as a rebuild without one would"
+fi
+
 if [[ "$MODE" == drill ]]; then
   ok "drill: recovery set from SOPS (secrets/)  ->  drill box $NEW_IP, deploying $DRILL_BRANCH"
 else
@@ -485,11 +548,36 @@ fi
 stage "9/11 Restore data from backups"
 if [[ "$FORCE_DATA" != "1" ]] && ((BOOTSTRAPPED)) && remote_test 'sudo -n test -f /var/lib/vps-deploy/restore-data-done'; then
   skip "data already restored this rebuild (--force-data to repeat)"
+elif [[ "$MODE" == real && "$GATEWAY_GUARDED" == 1 && -z "$GATEWAY_LEDGER" && "$NO_GATEWAY_LEDGER" == 0 && "$DRY_RUN" != "1" ]]; then
+  printf '\n%sCHECKPOINT (a person):%s fetch the sign-in gateway'\''s record of removals.\n' "$_C_YELLOW" "$_C_RESET"
+  info "The gateway repeats the removals made since the backup only from the newest copy of its ledger in the log bucket."
+  info "With credentials that can read the log bucket (the box's own can only write):"
+  info "  python3 scaffold/scripts/server/fetch-gateway-ledger.py --s3-uri $(inv_value log_export_s3_uri) --host $(inv_value vps_hostname || true)${HOST_ALIAS:+ (or $HOST_ALIAS)} --out ledger.tar.zst"
+  info "Then re-run the same command with --gateway-ledger ledger.tar.zst, or with --no-gateway-ledger to go on without it."
+  exit 2
 elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"
+  if [[ -n "$GATEWAY_LEDGER" ]]; then
+    info "[dry-run] would copy the gateway ledger ($GATEWAY_LEDGER) to /root/restore-ledger/ on the box"
+    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh --gateway-ledger-dir /root/restore-ledger (restore ALL; the gateway's ledger is put back before it starts)"
+  else
+    ((GATEWAY_GUARDED == 0)) || info "[dry-run] the gateway is restored without its ledger (--no-gateway-ledger, or none given)"
+    info "[dry-run] would run: sudo RESTORE_NO_CONFIRM=true /opt/backup/restore.sh (restore ALL)"
+  fi
 else
+  ledger_arg=""
+  if [[ -n "$GATEWAY_LEDGER" ]]; then
+    run_box 'sudo -n rm -rf /root/restore-ledger && sudo -n install -d -m 0700 /root/restore-ledger'
+    for f in "$LEDGER_STAGE"/*/revocations.jsonl; do
+      v="$(basename "$(dirname "$f")")"
+      # shellcheck disable=SC2029  # v is a checked volume name, expanded here on purpose
+      ssh "${_SSH_OPTS[@]}" "$SSH_TARGET" "sudo -n install -d -m 0700 /root/restore-ledger/$v && sudo -n install -m 0600 /dev/stdin /root/restore-ledger/$v/revocations.jsonl" < "$f" \
+        || die "could not copy the gateway ledger for $v to the box"
+    done
+    ledger_arg=" --gateway-ledger-dir /root/restore-ledger"
+  fi
   info "restoring all services from the latest snapshots..."
-  run_box 'sudo -n env RESTORE_NO_CONFIRM=true /opt/backup/restore.sh && sudo -n touch /var/lib/vps-deploy/restore-data-done'
+  run_box "sudo -n env RESTORE_NO_CONFIRM=true /opt/backup/restore.sh$ledger_arg && sudo -n touch /var/lib/vps-deploy/restore-data-done"
+  [[ -z "$ledger_arg" ]] || run_box 'sudo -n rm -rf /root/restore-ledger'
   ok "data restored"
 fi
 

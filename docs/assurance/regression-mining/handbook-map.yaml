@@ -226,8 +226,9 @@ cases:
     priority: P1
     wave: D
     crm: []
-    outcome: pending
-    observed: 2026-12-07
+    outcome: pass
+    observed: 2026-12-08
+    note: "Interlock bfffc0e with #210 merged: under 1,000 new keys a second for 30 minutes a limiter holds at most its 50,000 buckets (179,821 before #210); a forgotten victim keeps its deficit under a spray and across forward and backward wall-clock steps, which cleared or extended it on the commit before the monotonic-clock change"
   - hb: HB-030
     title: "Multipart decoding amplification"
     priority: P1

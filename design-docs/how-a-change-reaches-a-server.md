@@ -15,12 +15,13 @@ the host lane stops for a person when the change asks for one.
 | Compose and Caddy | App images, routes, encrypted settings, the Caddy base, the route renderer and the scaffold pointer itself | A push to the server repository's main branch deploys within a minute or two, through the release tree described below. |
 | The host | Hardening roles, timers, host scripts and the deploy wrapper | The server runs the site play itself in a nightly window, from the release it is running, unless an upgrade note says a person must act first. |
 
-Every entry in the scaffold's `UPGRADING.md` carries one line that says
+Every upgrade note in the scaffold's `upgrading.d/`, one file per change,
+carries one line that says
 whether a server may apply it unattended: `Auto-apply: yes`, or
 `Auto-apply: no` followed by the action a person must take, such as a new
 setting the inventory must supply or a one-way migration. The scaffold's CI
-refuses an entry without that line, and refuses a change to the roles that
-adds no entry.
+refuses a note without that line, and refuses a change to the roles that
+adds no note.
 
 Each night at 13:10 UTC, which is late evening in eastern Australia and
 clear of the backups, the security updates and the reboot window, the

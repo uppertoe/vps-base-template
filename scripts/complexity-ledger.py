@@ -27,16 +27,19 @@ What each count reads:
   "unless-stopped" or "on-failure" is persistent; one with no restart policy
   or restart "no" runs once; one under profiles: is not started by default.
   Services a renderer generates (.generated/) are not in the shapes.
-- Host daemons and timers: the systemd units under ansible/ whose Type is
-  not oneshot, and the timers in ansible/host-expectations.tsv.
+- Host daemons and timers: the systemd units under ansible/, as unit files
+  or written inline by a task (a dest ending .service with content:), whose
+  Type is not oneshot; and the timers in ansible/host-expectations.tsv.
 - Dependencies: require lines in every go.mod (direct, and those marked
   "// indirect"); distinct module paths in each go.sum, which is the module
   graph Go verifies; lines in every requirements*.txt; the Ansible
   collections in ansible/requirements.yml; and distinct image@sha256 pins,
-  with image: lines that carry no digest, outside tests and fixtures.
+  with image: lines that carry no digest, outside tests and fixtures. An
+  image: line set from a variable is listed as not counted, with the number.
 - Privileged executables: setuid modes and u+s/g+s under ansible/, sudoers
   rule lines (a user, ALL=, and a run-as), the distinct commands those rules
-  grant other than ALL, and the systemd units that run as root.
+  grant, the rules that grant ALL, and the systemd units (files and inline)
+  that run as root.
 - Configuration options: top-level keys of each role's defaults/main.yml and
   of ansible/group_vars/; per shape, the keys of each included app's
   .env.example and of .scaffold-server.yml.
@@ -51,7 +54,7 @@ What each count reads:
 - Operator interventions: the upgrade notes in upgrading.d/ that say
   "Auto-apply: no".
 
-Reads files only; never runs anything from the tree it measures, so CI can
+Reads regular files only, skipping links, and never runs anything from the tree it measures, so CI can
 measure a pull request's tree with main's copy of this script. Needs PyYAML.
 """
 import argparse
@@ -91,6 +94,10 @@ NOT_COUNTED = [
 
 
 def read(path):
+    # A link, a device or a directory reads as empty: a pull request's tree
+    # may hold a link to /dev/zero, which would otherwise never end.
+    if os.path.islink(path) or not os.path.isfile(path):
+        return ""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
@@ -104,6 +111,8 @@ def walk(root):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
+            if os.path.islink(os.path.join(dirpath, name)):
+                continue
             out.append(os.path.relpath(os.path.join(dirpath, name), root))
     return out
 
@@ -252,18 +261,41 @@ def section(text, heading):
     return out
 
 
+def unit_entry(name, text):
+    unit_type = re.search(r"^\s*Type=(\S+)", text, re.M)
+    user = re.search(r"^\s*User=(\S+)", text, re.M)
+    return {"unit": name, "type": unit_type.group(1) if unit_type else "simple",
+            "user": user.group(1) if user else "root"}
+
+
+def inline_units(node, out):
+    """Units a task writes from content: (a copy whose dest is a .service file)."""
+    if isinstance(node, dict):
+        dest, content = node.get("dest"), node.get("content")
+        if isinstance(dest, str) and isinstance(content, str) and re.search(r"/[^/]+\.service$", dest):
+            out.append(unit_entry(os.path.basename(dest), content))
+        for value in node.values():
+            inline_units(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            inline_units(value, out)
+
+
 def units(root, files):
-    found = []
+    found = {}
     for rel in files:
-        if not rel.startswith("ansible" + os.sep) or not re.search(r"\.service(\.j2)?$", rel):
+        r = rel.replace(os.sep, "/")
+        if not r.startswith("ansible/") or is_test(rel):
             continue
-        text = read(os.path.join(root, rel))
-        unit_type = re.search(r"^Type=(\S+)", text, re.M)
-        user = re.search(r"^User=(\S+)", text, re.M)
-        found.append({"unit": os.path.basename(rel),
-                      "type": unit_type.group(1) if unit_type else "simple",
-                      "user": user.group(1) if user else "root"})
-    return found
+        if re.search(r"\.service(\.j2)?$", r):
+            entry = unit_entry(re.sub(r"\.j2$", "", os.path.basename(r)), read(os.path.join(root, rel)))
+            found.setdefault(entry["unit"], entry)
+        elif r.endswith((".yml", ".yaml")):
+            inline = []
+            inline_units(load_yaml(os.path.join(root, rel)), inline)
+            for entry in inline:
+                found.setdefault(entry["unit"], entry)
+    return [found[name] for name in sorted(found)]
 
 
 def measure(root):
@@ -296,7 +328,7 @@ def measure(root):
     collections = (load_yaml(os.path.join(root, "ansible", "requirements.yml")) or {})
     collections = collections.get("collections") or [] if isinstance(collections, dict) else []
 
-    pins, unpinned = set(), set()
+    pins, unpinned, from_vars = set(), set(), 0
     for rel in code:
         if rel.endswith(".md"):
             continue
@@ -306,10 +338,14 @@ def measure(root):
         if rel.endswith((".yml", ".yaml", ".j2")):
             for line in text.splitlines():
                 m = IMAGE_LINE.match(line)
-                if m and "@sha256:" not in line and "${" not in line and "{{" not in line:
+                if not m or "@sha256:" in line:
+                    continue
+                if "${" in line or "{{" in line:
+                    from_vars += 1
+                else:
                     unpinned.add(m.group(1))
 
-    setuid = sudo_rules = 0
+    setuid = sudo_rules = unrestricted = 0
     sudo_cmds = set()
     for rel in files:
         if not rel.startswith("ansible" + os.sep) or is_test(rel):
@@ -321,7 +357,9 @@ def measure(root):
                 sudo_rules += 1
                 for cmd in SUDO_CMD.findall(line):
                     cmd = re.sub(r'(\\n)?["\']*$', "", cmd)
-                    if cmd != "ALL":
+                    if cmd == "ALL":
+                        unrestricted += 1
+                    else:
                         sudo_cmds.add(cmd)
 
     inventory = sum(len(top_keys(os.path.join(root, rel))) for rel in files
@@ -376,6 +414,7 @@ def measure(root):
         ["privileged.setuid", "Setuid grants", setuid],
         ["privileged.sudoers_rules", "Sudoers rules", sudo_rules],
         ["privileged.sudo_commands", "Commands granted through sudo", len(sudo_cmds)],
+        ["privileged.sudo_unrestricted", "Unrestricted sudo grants (NOPASSWD:ALL)", unrestricted],
         ["privileged.root_units", "Systemd units run as root", len(root_units)],
         ["config.inventory_variables", "Inventory variables (role defaults)", inventory],
         ["config.group_vars", "Settings in group_vars", group_vars],
@@ -392,14 +431,20 @@ def measure(root):
         ["upgrades.auto_apply_no", "Upgrade notes needing a person", no],
         ["upgrades.notes", "Upgrade notes", notes],
     ]
+    not_counted = [list(item) for item in NOT_COUNTED]
+    not_counted.append(["Images set from a variable",
+                        (f"1 image line takes" if from_vars == 1 else f"{from_vars} image lines take") + " the image from a variable, "
+                        "whose value a static read cannot see, so those images are neither pinned nor unpinned in the counts."])
     return {
         "schema": 1,
         "counts": counts,
-        "not_counted": [list(item) for item in NOT_COUNTED],
+        "not_counted": not_counted,
         "details": {
             "shapes": shapes,
             "go_modules": mods,
             "host_daemons": [u["unit"] for u in daemons],
+            "root_units": [u["unit"] for u in root_units],
+            "images_from_variables": from_vars,
             "sudo_commands": sorted(sudo_cmds),
             "caddy_markers": sorted(markers),
             "identity_headers": sorted(headers),

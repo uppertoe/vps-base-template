@@ -39,6 +39,9 @@ services:
   egress:
     image: nginx:1
     restart: unless-stopped
+  egress-two:
+    image: ${EGRESS_IMAGE}
+    restart: unless-stopped
 """,
     # Markers and headers the renderer reads: two markers, two headers.
     "docker/render-caddy-routes.sh": """
@@ -135,6 +138,19 @@ collections:
   ansible.builtin.copy:
     dest: /usr/local/bin/other
     mode: "0755"
+- name: A unit written inline, run as root
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/fw.service
+    content: |
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/fw
+- name: A drop-in is not a unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/fw.service.d/x.conf
+    content: |
+      [Service]
+      Nice=19
 - name: Admin sudo
   ansible.builtin.copy:
     dest: /etc/sudoers.d/admin
@@ -144,6 +160,8 @@ collections:
 {% if restricted %}
 {{ deploy_user }} ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy ""
 {{ deploy_user }} ALL=(root) NOPASSWD:/usr/local/sbin/vps-app-logs *
+{% else %}
+{{ deploy_user }} ALL=(ALL) NOPASSWD:ALL
 {% endif %}
 Defaults logfile=/var/log/sudo.log
 """,
@@ -202,6 +220,9 @@ def tree(files):
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w", encoding="utf-8") as f:
             f.write(text)
+    # A link to a device in a pull request's tree must not hang the ledger.
+    os.symlink("/dev/zero", os.path.join(root, "docker", "zero.yml"))
+    os.symlink("/dev/zero", os.path.join(root, "docs", "09-recovery-link.md"))
     return root
 
 
@@ -231,15 +252,18 @@ class Counts(unittest.TestCase):
         self.assertEqual(self.counts["deps.ansible.collections"], 2)
         self.assertEqual(self.counts["deps.images.pinned"], 2)
         self.assertEqual(self.counts["deps.images.unpinned"], 1)
+        self.assertEqual(self.result["details"]["images_from_variables"], 1)
         mods = {m["path"]: m for m in self.result["details"]["go_modules"]}
         self.assertEqual(mods["deployd"], {"path": "deployd", "direct": 2, "indirect": 1, "go_sum_modules": 4})
         self.assertEqual(mods["scripts/tool"]["go_sum_modules"], 0)
 
     def test_privileged(self):
         self.assertEqual(self.counts["privileged.setuid"], 1)
-        self.assertEqual(self.counts["privileged.sudoers_rules"], 3)
+        self.assertEqual(self.counts["privileged.sudoers_rules"], 4)
         self.assertEqual(self.counts["privileged.sudo_commands"], 2)
-        self.assertEqual(self.counts["privileged.root_units"], 2)
+        self.assertEqual(self.counts["privileged.sudo_unrestricted"], 2)
+        self.assertEqual(self.counts["privileged.root_units"], 3)  # a, c and the inline fw
+        self.assertIn("fw.service", self.result["details"]["root_units"])
 
     def test_configuration(self):
         self.assertEqual(self.counts["config.inventory_variables"], 3)
@@ -262,8 +286,9 @@ class Counts(unittest.TestCase):
 
     def test_uncounted_measures_carry_a_reason(self):
         names = {label: reason for label, reason in self.result["not_counted"]}
+        self.assertIn("1 image line", names["Images set from a variable"])
         for label in ("Backwards-compatibility modes", "Python transitive dependencies",
-                      "Packaged host daemons", "Identity claims"):
+                      "Packaged host daemons", "Identity claims", "Images set from a variable"):
             self.assertIn(label, names)
             self.assertTrue(names[label])
 

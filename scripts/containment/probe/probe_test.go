@@ -160,9 +160,12 @@ func TestRunOnlyAndAlone(t *testing.T) {
 	if len(rep.Results) != 1 || rep.Results[0].ID != "network.host-ports" {
 		t.Errorf("only one probe should run: %+v", rep.Results)
 	}
+	// The pids probe disturbs its neighbours; the other runs elsewhere
+	// (the witness), so the probe's own run must leave it out.
+	alone := map[string]bool{"resources.pids": true, "network.egress-undeclared-app": true}
 	for _, p := range allProbes() {
-		if p.alone && p.id != "resources.pids" {
-			t.Errorf("%s is run alone; only the pids probe should be", p.id)
+		if p.alone != alone[p.id] {
+			t.Errorf("%s: alone is %v", p.id, p.alone)
 		}
 	}
 }

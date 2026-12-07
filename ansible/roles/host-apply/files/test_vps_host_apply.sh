@@ -28,6 +28,9 @@ bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
 install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
 install -m 0755 "$HERE/vps-host-apply" /usr/local/sbin/vps-host-apply
+install -m 0755 "$ROOT/ansible/roles/notify/files/vps-intervention" /usr/local/sbin/vps-intervention
+LEDGER=/var/lib/vps-notify/interventions.jsonl
+rm -f "$LEDGER"
 NOTES=/tmp/test-host-apply-notify.log
 PLAYLOG=/tmp/test-host-apply-play.log
 : > "$NOTES"
@@ -289,6 +292,21 @@ grep -q "Host play needs you" "$NOTES" && bad "a hold did not stop the 'needs yo
 # Once the hold is lifted, the person is asked once.
 rm -f /etc/vps/host-auto-apply.hold; run
 [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && ok || bad "after the hold, the 'needs you' alert was not sent once"
+
+# 13. The interventions ledger: --notes-done and --retry run by a person are
+#     recorded; the timer's runs are not; a hold is recorded once.
+grep -q '"kind": "host-apply-notes-done"' "$LEDGER" && ok || bad "--notes-done was not recorded in the ledger"
+grep -q '"kind": "host-apply-retry"' "$LEDGER" && ok || bad "--retry was not recorded in the ledger"
+n="$(wc -l < "$LEDGER")"
+reset; release_for "$c2" "$r2"; applied "$c1" "$r2"
+systemctl start vps-host-apply.service || true
+[[ "$(wc -l < "$LEDGER")" -eq "$n" ]] && ok || bad "the timer's own run was recorded as a person's"
+holds="$(grep -c '"kind": "host-apply-hold"' "$LEDGER" || true)"
+reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/host-auto-apply.hold
+run; run; run
+[[ "$(grep -c '"kind": "host-apply-hold"' "$LEDGER")" -eq $((holds + 1)) ]] && ok || bad "a hold was not recorded exactly once"
+[[ "$(stat -c %a "$LEDGER")" == 640 ]] && ok || bad "the ledger is not 0640"
+rm -f /etc/vps/host-auto-apply.hold
 
 echo "vps-host-apply tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

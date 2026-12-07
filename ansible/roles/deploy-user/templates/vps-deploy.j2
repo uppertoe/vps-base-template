@@ -45,6 +45,17 @@ if [[ "$action" == rollback ]]; then
 fi
 {% endif %}
 
+# A deploy or rollback started by a person goes into the interventions
+# ledger, once: the re-run under the heavy-operation lock below is the same
+# deploy. auto-deploy (--auto, or VPS_DEPLOY_BY=auto-deploy in checkout mode)
+# is not a person.
+if [[ "$action" != auto && "${VPS_DEPLOY_BY:-}" != auto-deploy && -z "${VPS_INTERVENTION_RECORDED:-}" \
+      && -x /usr/local/sbin/vps-intervention ]]; then
+  /usr/local/sbin/vps-intervention record "$([[ "$action" == rollback ]] && echo rollback-by-hand || echo deploy-by-hand)" \
+    "vps-deploy $*" >/dev/null 2>&1 || true
+  export VPS_INTERVENTION_RECORDED=1
+fi
+
 # One heavy operation at a time (vps-heavy-lock, docs/12): a deploy waits
 # for a site play, a backup, the restore drill or AIDE to finish, and none of
 # them starts while a deploy runs. The wait is bounded; when it runs out the

@@ -131,7 +131,7 @@ docker rm -f proof-caddy proof-bad >/dev/null 2>&1 || true
 docker volume rm proof_data proof_config 2>/dev/null >/dev/null || true
 docker volume create proof_data >/dev/null; docker volume create proof_config >/dev/null
 printf 'http://:80 {\n  respond "ok"\n}\n' > /tmp/proof.Caddyfile
-CADDY_REF="$(grep -oE 'caddy:2-alpine@sha256:[a-f0-9]+' "$REPO_ROOT/docker/caddy.base.yml" | head -1)"
+CADDY_REF="$(grep -oE 'caddy:[^ @]+@sha256:[a-f0-9]+' "$REPO_ROOT/docker/caddy.base.yml" | head -1)"
 docker run -d --name proof-caddy \
   --user 1000:1000 --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
   --security-opt no-new-privileges:true --tmpfs /tmp \

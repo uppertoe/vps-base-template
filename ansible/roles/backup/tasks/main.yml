@@ -126,6 +126,19 @@
 # Install restic
 # ---------------------------------------------------------------------------
 
+# A restic older than the floor restores a crafted snapshot outside its target
+# (restic #22180, fixed in 0.20.0), and the monthly drill restores as root, so
+# an inventory may not pin restic below it.
+- name: Refuse a restic pin below the floor
+  ansible.builtin.assert:
+    that:
+      - backup_restic_version is version(backup_restic_minimum_version, '>=')
+    fail_msg: >-
+      backup_restic_version {{ backup_restic_version }} is older than
+      {{ backup_restic_minimum_version }}, the oldest restic whose restore
+      refuses a crafted snapshot (restic #22180).
+    quiet: true
+
 - name: Check installed restic version
   ansible.builtin.command: restic version
   register: backup_restic_installed

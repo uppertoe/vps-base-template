@@ -574,7 +574,28 @@ echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the volume-owner gate refuses before the switch with one alert"
 
-# 19. The deploy engine (docs/deploy-engine.md). With deploy_engine: deployd on the release
+# 19. The interventions ledger: a deploy or rollback a person runs is recorded
+#     once (the heavy-lock re-run is the same deploy); auto-deploy is not.
+cat >/usr/local/sbin/vps-intervention <<'STUB'
+#!/bin/bash
+echo "$*" >>/tmp/interventions.log
+STUB
+chmod 0755 /usr/local/sbin/vps-intervention
+: >/tmp/interventions.log
+echo ledger1 >>/srv/work/docker-compose.yml && commit "rt-ledger1"
+run >/tmp/out.log 2>&1 || fail "a hand deploy failed: $(cat /tmp/out.log)"
+[[ "$(grep -c '^record deploy-by-hand' /tmp/interventions.log)" == 1 ]] || fail "a hand deploy was not recorded once: $(cat /tmp/interventions.log)"
+: >/tmp/interventions.log
+echo ledger2 >>/srv/work/docker-compose.yml && commit "rt-ledger2"
+run --auto >/tmp/out.log 2>&1 || fail "an --auto deploy failed: $(cat /tmp/out.log)"
+VPS_DEPLOY_BY=auto-deploy run >/tmp/out.log 2>&1 || fail "a checkout-style auto deploy failed: $(cat /tmp/out.log)"
+[[ ! -s /tmp/interventions.log ]] || fail "auto-deploy was recorded as a person's: $(cat /tmp/interventions.log)"
+run --rollback >/tmp/out.log 2>&1 || true
+grep -q '^record rollback-by-hand vps-deploy --rollback' /tmp/interventions.log || fail "a hand rollback was not recorded: $(cat /tmp/interventions.log)"
+rm -f /usr/local/sbin/vps-intervention
+ok "the ledger records a deploy or rollback a person runs, once, and never auto-deploy"
+
+# 20. The deploy engine (docs/deploy-engine.md). With deploy_engine: deployd on the release
 #     tree, the wrapper keeps its own preamble (here, the apt wait) and then
 #     hands the run, with its arguments, to vps-deployd, whose exit status
 #     becomes the wrapper's. Without it, or in checkout mode, the shell path
@@ -615,7 +636,7 @@ awk '/^apt_wait_deadline=/ { a = NR } /^  exec \/usr\/local\/sbin\/vps-deployd d
   || fail "the hand-over comes before the apt wait"
 ok "deploy_engine: deployd hands the run to vps-deployd after the wrapper's preamble"
 
-# 20. A broken engine never blocks a deploy: one that does not run, or the
+# 21. A broken engine never blocks a deploy: one that does not run, or the
 #     administrator's switch-off file, sends the deploy down the shell path.
 : >/tmp/notify.log; : >/tmp/engine.log
 echo 1 >/tmp/engine-version-rc
@@ -631,7 +652,7 @@ grep -q 'deploy-engine-off exists' /tmp/out.log || fail "the switch-off was not 
 rm -f /etc/vps-scaffold/deploy-engine-off
 ok "an engine that does not run, or is switched off, leaves the deploy to the shell path"
 
-# 21. The shell path reconciles a deploy the engine left unfinished, stops
+# 22. The shell path reconciles a deploy the engine left unfinished, stops
 #     when that fails, and goes on with a warning when the engine is off.
 render_wrapper true shell
 mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
@@ -657,7 +678,7 @@ if grep -q 'vps-deployd deploy' /usr/local/sbin/vps-deploy; then fail "the relea
 rm -f /usr/local/sbin/vps-deployd
 ok "without deploy_engine: deployd on the release tree, the wrapper never hands a deploy to the engine"
 
-# 22. auto-deploy (release tree): it runs a deploy when the branch moved, and
+# 23. auto-deploy (release tree): it runs a deploy when the branch moved, and
 #     also when the engine left a deploy unfinished although the branch did
 #     not move; exit 4 (live, an app held back) is not a failure. The
 #     engine's files count only while the engine deploys and is switched on,

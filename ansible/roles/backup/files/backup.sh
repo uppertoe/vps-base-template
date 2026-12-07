@@ -801,19 +801,30 @@ backup_service() {
     # (a production server: the Authelia user list moved directories in July and was
     # silently absent from its repository until 2026-10-31). Fail the service
     # so the run's failure path (the journal summary and the ntfy push)
-    # carries it. OPTIONAL services keep restic's lenient behaviour, having
-    # already passed the any-exist check.
-    if [[ "$OPTIONAL" != "true" ]]; then
-      local _p _missing=""
-      for _p in "${_paths[@]}"; do
-        [[ -e "$_p" ]] || _missing="${_missing:+$_missing, }$_p"
-      done
-      if [[ -n "$_missing" ]]; then
+    # carries it. OPTIONAL services back up the paths that exist, having
+    # already passed the any-exist check. The missing ones are left off the
+    # command line here, because restic 0.19 and later exit 3 when a path it
+    # is given does not exist (restic #4467), which would fail the service.
+    local _p _missing=""
+    local -a _present=()
+    for _p in "${_paths[@]}"; do
+      if [[ -e "$_p" ]]; then
+        _present+=("$_p")
+      else
+        _missing="${_missing:+$_missing, }$_p"
+      fi
+    done
+    if [[ -n "$_missing" ]]; then
+      if [[ "$OPTIONAL" != "true" ]]; then
         warn "[$SERVICE_NAME] BACKUP_PATHS entry does not exist on disk: $_missing"
         record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
           "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
           "configured backup path missing on disk: $_missing"
         return 1
+      fi
+      if [[ ${#_present[@]} -gt 0 ]]; then
+        warn "[$SERVICE_NAME] BACKUP_PATHS entry does not exist on disk, left out (OPTIONAL=true): $_missing"
+        _paths=("${_present[@]}")
       fi
     fi
     if [[ -n "${BACKUP_EXCLUDE:-}" ]]; then
@@ -857,6 +868,17 @@ backup_service() {
         while IFS= read -r _db; do
           _excludes+=(--exclude "$_db" --exclude "$_db-wal" --exclude "$_db-shm" --exclude "$_db-journal")
         done <<< "$_dbs"
+        # restic 0.19 and later never apply an exclude to a path named on the
+        # command line (restic #5767), so a database named in BACKUP_PATHS
+        # itself is taken off the line; its staged copy stands in for it.
+        local -a _kept=()
+        for _p in "${_paths[@]}"; do
+          if [[ -f "$_p" ]] && grep -qxF -- "$_p" <<< "$_dbs"; then
+            continue
+          fi
+          _kept+=("$_p")
+        done
+        _paths=(${_kept[@]+"${_kept[@]}"})
         _paths+=("$_stage")
         info "[$SERVICE_NAME] Consistent copies of $(wc -l <<< "$_dbs" | tr -d ' ') SQLite database(s) staged."
       fi

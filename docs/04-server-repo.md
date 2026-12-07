@@ -102,6 +102,26 @@ route render, each setting with `set-app-secret.sh`, the backup settings,
 DNS, and the roles to give on the sign-in service's admin pages. Review the
 folder with `git diff` before committing it.
 
+### An existing image
+
+Any other container image, such as an open-source app or an image built
+elsewhere, is added with a short `handover.yaml` written by the server owner
+or an assistant. `register-app.py` reads it as it reads a Gas handover, with
+the same refusals, and writes `apps/<name>/` with the whole CIS §5 block
+filled in:
+
+```bash
+python3 scaffold/scripts/server/register-app.py --check handover.yaml
+python3 scaffold/scripts/server/register-app.py handover.yaml
+```
+
+[adding-an-existing-image.md](adding-an-existing-image.md) describes the
+format, and gives the recipe for making an image meet the rules: running as a
+uid of its own, finding the paths it writes with `docker diff`, a read-only
+root with tmpfs and named volumes, an entrypoint that chowns, a health check
+for an image without curl, and a small wrapper image when nothing else
+works. Uptime Kuma is the worked example.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5
@@ -576,6 +596,16 @@ enforced:
   IPC namespace (`service:<x>`), any container's (`container:<x>`) or the
   host's.
 - Each egress proxy must equal the one the renderer wrote, exactly.
+- An app's files reach no file outside `apps/<app>/`: every `env_file`,
+  bind-mount source, `configs` or `secrets` file and `extends` file of its
+  services lies under its own folder (a bind mount may also read the
+  rendered `.generated/caddy`, read-only). No such path may carry a
+  `${VARIABLE}`, and neither may an `include:` path; the filled-in stack is
+  checked as well. No service takes another app's volumes with
+  `volumes_from`, or any container's. What an app adds to Caddy is
+  read-only mounts of its own named volumes or of paths under its own
+  folder, and environment; Caddy faces the internet, and an app's snippet
+  could otherwise serve anything Caddy can read.
 
 For an enforced app, each of its services must also join internal networks
 alone: not the project's default network, not a network given a `name:`, and

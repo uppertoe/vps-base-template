@@ -76,6 +76,7 @@ NOTIFY=/usr/local/bin/vps-notify
 LOCK=/usr/local/sbin/vps-site-lock
 RENDER=/usr/local/sbin/vps-secrets-render
 CONFORMANCE=/usr/local/sbin/vps-conformance
+INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actions (notify role)
 SERVICE=vps-host-apply.service
 MAX_FAILURES=3      # the night it failed, and two more
 MAX_TRANSIENT=7
@@ -96,6 +97,10 @@ install -d -m 0700 "$STATE" "$LOGS"
 # From a shell: hand the run to the service, so the play is bound to it.
 if [[ "$mode" == run && "${VPS_HOST_APPLY_SERVICE:-}" != 1 ]]; then
   printf 'retry=%s notes_done=%s\n' "$retry" "$notes_done" > "$FLAGS"
+  if [[ -x "$INTERVENTION" ]]; then
+    (( notes_done )) && { "$INTERVENTION" record host-apply-notes-done "vps-host-apply --notes-done" || true; }
+    (( retry )) && { "$INTERVENTION" record host-apply-retry "vps-host-apply --retry" || true; }
+  fi
   started="$(date +%s)"
   echo "vps-host-apply: starting $SERVICE; this waits for the play"
   rc=0; systemctl start "$SERVICE" || rc=$?
@@ -197,6 +202,12 @@ if [[ -z "$plan" ]]; then
     plan=disabled; reason="automatic host apply is off for this server (host_auto_apply)"
   elif [[ -e "$HOLD" ]]; then
     plan=held; reason="automatic host apply is on hold ($HOLD)"
+    # A hold is a person's action: recorded once, the first time a run sees it.
+    hold_seen="$(stat -c %Y "$HOLD" 2>/dev/null || echo 0)"
+    if [[ "$mode" == run && -x "$INTERVENTION" && "$(cat "$STATE/hold-recorded" 2>/dev/null || true)" != "$hold_seen" ]]; then
+      "$INTERVENTION" record host-apply-hold "hold placed $(date -u -d "@$hold_seen" +%FT%TZ 2>/dev/null || echo unknown)" || true
+      printf '%s\n' "$hold_seen" > "$STATE/hold-recorded"
+    fi
   elif (( checkout )); then
     plan=person
     reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"

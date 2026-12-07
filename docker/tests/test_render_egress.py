@@ -492,6 +492,20 @@ class CaddyExtension(unittest.TestCase):
             rc, err = self.run_with(caddy, enforced)
             self.assertEqual(rc, 0, err)
 
+    def test_caddy_mounts_must_be_the_apps_own_and_read_only(self):
+        """Review 2026-12-07, N2."""
+        for name, caddy, ok in [
+            ("its own volume, read-only", "  caddy:\n    volumes:\n      - sites_www:/srv/www:ro\n", True),
+            ("its own path, read-only", "  caddy:\n    volumes:\n      - ./www:/srv/www:ro\n", True),
+            ("the host's root", "  caddy:\n    volumes:\n      - /:/host:ro\n", False),
+            ("another app's folder", "  caddy:\n    volumes:\n      - ../other:/srv/x:ro\n", False),
+            ("its own volume, writable", "  caddy:\n    volumes:\n      - sites_www:/srv/www\n", False),
+            ("its own path, writable", "  caddy:\n    volumes:\n      - ./www:/srv/www\n", False),
+        ]:
+            with self.subTest(name):
+                rc, err = self.run_with(caddy)
+                self.assertEqual(rc == 0, ok, f"{name}: {err}")
+
     def test_other_keys_are_refused(self):
         for key in ("entrypoint: [\"/bin/sh\"]", "user: \"0:0\"", "cap_add: [NET_ADMIN]", "pid: host",
                     "privileged: true", "networks: [sites_backend]"):
@@ -500,6 +514,88 @@ class CaddyExtension(unittest.TestCase):
                                                                    if "sites_backend" in key else ""))
                 self.assertEqual(rc, 1, key)
                 self.assertIn("to caddy", err)
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class PathsStayInTheApp(unittest.TestCase):
+    """Review 2026-12-07, N2: an app's files reach no file outside
+    apps/<app>/, by env_file, a bind mount, configs or secrets, or extends."""
+
+    def run_with(self, extra_service, extra_top=""):
+        r = Repo()
+        r.app("witness", compose="services:\n  witness:\n    image: x\n    env_file:\n      - path: ./.env\n"
+                                 "        required: false\n")
+        r.app("probe", compose="services:\n  probe:\n    image: x\n" + extra_service + extra_top)
+        with open(os.path.join(r.dir, "docker-compose.yml"), "w") as f:
+            f.write("include:\n  - apps/witness/docker-compose.yml\n  - apps/probe/docker-compose.yml\n")
+        with open(os.path.join(r.dir, "apps", "witness", ".env"), "w") as f:
+            f.write("WITNESS_SECRET=x\n")
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", r.dir, "29.0"], input=c.stdout,
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_its_own_files_pass(self):
+        rc, err = self.run_with("    env_file:\n      - path: ./.env\n        required: false\n"
+                                "    volumes:\n      - ./conf:/conf:ro\n")
+        self.assertEqual(rc, 0, err)
+
+    def test_paths_outside_are_refused(self):
+        for name, svc, top in [
+            ("another app's .env", "    env_file:\n      - ../witness/.env\n", ""),
+            ("a bind mount of another app's folder", "    volumes:\n      - ../witness:/w:ro\n", ""),
+            ("a bind mount of the host", "    volumes:\n      - /etc:/hostetc:ro\n", ""),
+            ("extends from another app's file", "    extends:\n      file: ../witness/docker-compose.yml\n"
+                                                "      service: witness\n", ""),
+            ("a config file outside", "    configs:\n      - c\n", "configs:\n  c:\n    file: ../witness/.env\n"),
+            ("a secret file outside", "    secrets:\n      - s\n", "secrets:\n  s:\n    file: ../witness/.env\n"),
+        ]:
+            with self.subTest(name):
+                rc, err = self.run_with(svc, top)
+                self.assertEqual(rc, 1, f"{name}: {err}")
+                self.assertIn("outside apps/probe/", err)
+
+    def test_variables_in_paths_are_refused(self):
+        """Review 2026-12-07, P1: the app's files are read unfilled, so a
+        ${VARIABLE} in a path is refused, and the filled-in stack is checked
+        as well."""
+        up = "/".join(["${X:-..}"] * 12)
+        for name, svc in [
+            ("a bind source", f"    volumes:\n      - ./{up}/etc:/hostetc:ro\n"),
+            ("an env_file", "    env_file:\n      - path: ./${X:-..}/witness/.env\n"),
+        ]:
+            with self.subTest(name):
+                rc, err = self.run_with(svc)
+                self.assertEqual(rc, 1, f"{name}: {err}")
+                self.assertIn("carries a variable", err)
+
+    def test_a_variable_in_an_include_path_is_refused(self):
+        r = Repo()
+        r.app("probe", compose="include:\n  - ${X:-.}/more.yml\nservices:\n  probe:\n    image: x\n")
+        with open(os.path.join(r.dir, "apps", "probe", "more.yml"), "w") as f:
+            f.write("services:\n  probe-more:\n    image: x\n")
+        with open(os.path.join(r.dir, "docker-compose.yml"), "w") as f:
+            f.write("include:\n  - apps/probe/docker-compose.yml\n")
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", r.dir, "29.0"], input=c.stdout,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("include path carries a variable", p.stderr)
+
+    def test_volumes_from_another_app_is_refused_in_every_state(self):
+        """Review 2026-12-07, P2."""
+        for name, svc in [
+            ("another app's service", "    volumes_from:\n      - witness\n"),
+            ("a container", "    volumes_from:\n      - container:deploy-witness-1\n"),
+        ]:
+            with self.subTest(name):
+                rc, err = self.run_with(svc)
+                self.assertEqual(rc, 1, f"{name}: {err}")
+                self.assertIn("volumes_from", err)
 
 
 if __name__ == "__main__":

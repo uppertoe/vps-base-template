@@ -125,11 +125,14 @@ maintenance window. In order, it:
 1. exits quietly when the scaffold the last site play applied
    (`/var/lib/vps-site-applied`) is the one deployed (`scaffold=` in
    `/opt/deploy/.release`);
-2. stops with a reason unless the server is on the release tree (docs/15),
+2. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
+   exists. This is checked before anything below, so a server that is on
+   hold or switched off never sends a "Host play needs you" alert;
+3. stops with a reason unless the server is on the release tree (docs/15),
    the repo carries `ansible/inventory.yml`, a site play has run once since
    the host-apply role was installed, and the deployed scaffold descends from
    the applied one;
-3. sends one **"Host play needs you"** alert naming the reasons, and stops,
+4. sends one **"Host play needs you"** alert naming the reasons, and stops,
    when any of these holds:
    - an upgrade note in `upgrading.d/` that the applied scaffold lacks says
      `Auto-apply: no — <action>`;
@@ -142,8 +145,6 @@ maintenance window. In order, it:
    - `ansible/inventory.yml` or `secrets/host/` changed in the server repo
      since the commit the last play applied (`/var/lib/vps-site-applied-repo`);
    - the inventory fails `scripts/check-inventory.sh`;
-4. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
-   exists;
 5. takes the site-play lock, decrypts the play's secret variables into its
    runtime directory (each value tagged `!unsafe`, so no Jinja in a secret is
    ever evaluated), checks that `sshd -t` passes, SSH and Docker are up,
@@ -220,16 +221,20 @@ deploy in `VPS_HEAVY_LOCK_TOKEN` (the site play's token is in
 deploy then runs at once instead of waiting for its own play. A token that
 matches no current holder is ignored.
 
-Two alerts still say when the host layer is behind:
+Three alerts still say when the host layer is behind:
 
 - **"Host play due"**, sent by `vps-deploy` when a deploy moved the scaffold
   pointer, and repeated weekly by `scaffold-drift-check` while the deployed
   scaffold differs from the applied one, but only when a person is needed:
   `vps-host-apply --plan` is anything but `auto` (a note says
-  `Auto-apply: no`, a person-gated file changed, the apply is held, off or
-  has given up, or the server deploys from a checkout). When the server will
+  `Auto-apply: no`, a person-gated file changed, the apply is off or has
+  given up, or the server deploys from a checkout). When the server will
   apply the scaffold itself in the window, both write the status sentence to
   their journal instead of alerting. The alert says why a person must act.
+- **"Host apply on hold for N days"**, sent weekly by `scaffold-drift-check`
+  once `/etc/vps/host-auto-apply.hold` is two weeks old and the deployed
+  scaffold differs from the applied one. A younger hold is the decision of
+  the person who placed it, so neither check alerts about it.
 - **"Scaffold N commit(s) behind upstream"**, from the same timer, when the
   pointer itself is behind the scaffold's `main`. On a Renovate-managed server
   this clears by itself once the bump merges.

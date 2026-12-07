@@ -447,23 +447,35 @@ grep -q 'scaffold moved .* status sentence for auto' /tmp/out.log || fail "the s
 scaffold_deploy person 3333333333333333333333333333333333333333
 grep -q '^notify: Host play due: scaffold moved to 3333333$' /tmp/notify.log || fail "a scaffold move that needs a person was not alerted: $(cat /tmp/notify.log)"
 grep -q 'status sentence for person' /tmp/notify.log || fail "the alert does not carry the status sentence: $(cat /tmp/notify.log)"
-for plan in disabled held failed missing; do
+for plan in disabled failed missing; do
   scaffold_deploy "$plan" "$(printf '%s' "$plan" | sha1sum | cut -c1-40)"
   grep -q '^notify: Host play due' /tmp/notify.log || fail "plan $plan did not alert: $(cat /tmp/notify.log)"
 done
+# A hold is a person's own decision: the deploy logs the move and does not alert.
+scaffold_deploy held 4444444444444444444444444444444444444444
+if grep -q '^notify:' /tmp/notify.log; then fail "a scaffold move while held sent an alert: $(cat /tmp/notify.log)"; fi
+grep -q 'scaffold moved .* status sentence for held' /tmp/out.log || fail "the scaffold move while held was not logged: $(cat /tmp/out.log)"
 # The weekly scaffold-drift check makes the same decision.
 mkdir -p /opt/deploy/scaffold
+mkdir -p /etc/vps; touch /etc/vps/host-auto-apply.hold
 for plan in auto current person held; do
   : >/tmp/notify.log; echo "$plan" >/tmp/host-plan
   bash /t/files/scaffold-drift-check >/tmp/out.log 2>&1 || fail "scaffold-drift-check failed: $(cat /tmp/out.log)"
   case "$plan" in
-    auto|current)
-      if grep -q '^notify: Host play due' /tmp/notify.log; then fail "the drift check alerted with plan $plan: $(cat /tmp/notify.log)"; fi
+    auto|current|held)
+      if grep -Eq '^notify: Host (play|apply)' /tmp/notify.log; then fail "the drift check alerted with plan $plan: $(cat /tmp/notify.log)"; fi
       grep -q '^scaffold-drift-check: scaffold .* applied' /tmp/out.log || fail "the drift check did not log the gap: $(cat /tmp/out.log)" ;;
     *) grep -q '^notify: Host play due' /tmp/notify.log || fail "the drift check did not alert with plan $plan: $(cat /tmp/notify.log)" ;;
   esac
 done
+# A hold older than two weeks is reminded, naming its age and how to lift it.
+touch -d '20 days ago' /etc/vps/host-auto-apply.hold
+: >/tmp/notify.log; echo held >/tmp/host-plan
+bash /t/files/scaffold-drift-check >/tmp/out.log 2>&1 || fail "scaffold-drift-check failed: $(cat /tmp/out.log)"
+grep -q '^notify: Host apply on hold for 20 days' /tmp/notify.log || fail "a 20-day hold was not reminded: $(cat /tmp/notify.log)"
+grep -q 'sudo rm /etc/vps/host-auto-apply.hold' /tmp/notify.log || fail "the hold reminder does not say how to lift it: $(cat /tmp/notify.log)"
+rm -f /etc/vps/host-auto-apply.hold
 rm -f /usr/local/sbin/vps-host-apply /tmp/host-plan /tmp/next-scaffold
-ok "a scaffold move alerts only when a person is needed, and is logged otherwise (deploy and weekly check)"
+ok "a scaffold move alerts only when a person is needed, and is logged otherwise, a fresh hold included (deploy and weekly check)"
 
 echo "all vps-deploy checks passed"

@@ -270,7 +270,23 @@ reset; release_for "$c1" "$r2"; applied "$c2" "$r2"
 rm -f /opt/deploy; mkdir -p /opt/deploy
 [[ "$($HA --status)" == *"checkout"* ]] && ok || bad "a checkout server should need a person"
 [[ "$($HA --plan)" == person ]] && ok || bad "plan on a checkout server: $($HA --plan)"
+# 12. A hold is checked before anything that needs a person: a held checkout
+#     server, and a held server whose notes ask for a person, say "held" and
+#     send no "needs you" alert, night after night.
+touch /etc/vps/host-auto-apply.hold
+[[ "$($HA --plan)" == held ]] && ok || bad "plan on a held checkout server: $($HA --plan)"
+run; run
+grep -q "Host play needs you" "$NOTES" && bad "a held checkout server asked for a person" || ok
 rmdir /opt/deploy
+reset; release_for "$c3" "$r2"; applied "$c1" "$r2"; touch /etc/vps/host-auto-apply.hold
+[[ "$($HA --plan)" == held ]] && ok || bad "plan while held with a 'no' note: $($HA --plan)"
+[[ "$($HA --status)" == *"on hold"* ]] && ok || bad "status while held with a 'no' note: $($HA --status)"
+run; run; run
+grep -q "Host play needs you" "$NOTES" && bad "a hold did not stop the 'needs you' alert" || ok
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran while held"
+# Once the hold is lifted, the person is asked once.
+rm -f /etc/vps/host-auto-apply.hold; run
+[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && ok || bad "after the hold, the 'needs you' alert was not sent once"
 
 echo "vps-host-apply tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -28,6 +28,8 @@
 #   - A snapshot family that has stopped (no new snapshot for STOPPED_FAMILY_DAYS)
 #     is forgotten once older than KEEP_MONTHLY calendar months, the newest
 #     included; a live family is left to the keep-* rules
+#   - A family no configured service names (a renamed service's old tag) gets
+#     the same retention and stopped-family expiry
 #   - Each dump's size is compared with the database container's mem_limit,
 #     and one at or past DUMP_MEMORY_WARN_PERCENT is logged and notified
 #
@@ -1277,6 +1279,73 @@ EOF
   fi
 }
 
+test_other_family_ages_out() {
+  header "test_other_family_ages_out"
+  # A family no configured service names (here a service renamed from
+  # "oldname" to "newname" in the same repository) gets the same keep-* rules
+  # and stopped-family expiry, so it ages out with no hand deletion. A live
+  # family of another name is left to the keep-* rules.
+  local files_dir repo="${RESTIC_REPO_DIR}/renamedsvc" pw="renamed-password"
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    files_dir="$(mktemp -d /private/tmp/renamed-XXXXXX)"
+  else
+    files_dir="$(mktemp -d)"
+  fi
+  echo "renamed-marker" > "$files_dir/data.txt"
+
+  ago() { python3 -c 'import sys,datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%d %H:%M:%S"))' "$1"; }
+  stamp() { python3 -c 'import sys,datetime as d; print((d.datetime.now(d.timezone.utc)-d.timedelta(days=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"; }
+  snap() { RESTIC_PASSWORD="$pw" restic -r "$repo" backup --quiet --time "$(ago "$1")" --tag "$2" --tag "$(stamp "$1")" "$files_dir" > /dev/null; }
+  count() {
+    RESTIC_PASSWORD="$pw" restic -r "$repo" snapshots --json --tag "$1" 2>/dev/null \
+      | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'
+  }
+
+  RESTIC_PASSWORD="$pw" restic -r "$repo" init > /dev/null 2>&1
+  # The old name's database family: two snapshots beyond six months, one within.
+  snap 400 oldname; snap 250 oldname; snap 60 oldname
+  # The old name's files family, stopped long ago: every snapshot goes.
+  snap 300 oldname-files; snap 280 oldname-files
+  # A live family of another name: twelve daily snapshots, so keep-daily 7
+  # leaves seven of them plus what keep-weekly and keep-monthly keep.
+  local d
+  for d in 1 2 3 4 5 6 7 8 9 10 11 12; do snap "$d" othersvc-files; done
+
+  cat > "$CONFIG_DIR/services/newname.env" <<EOF
+SERVICE_NAME=newname
+RESTIC_REPOSITORY=${repo}
+RESTIC_PASSWORD=${pw}
+BACKUP_PATHS=${files_dir}
+EOF
+
+  local output exit_code=0
+  output="$(KEEP_MONTHLY=6 run_backup --service newname 2>&1)" || exit_code=$?
+
+  local old_db old_files other new_files
+  old_db="$(count oldname)"; old_files="$(count oldname-files)"
+  other="$(count othersvc-files)"; new_files="$(count newname-files)"
+
+  rm -f "$CONFIG_DIR/services/newname.env"
+  rm -rf "$files_dir"
+
+  if [[ "$exit_code" -ne 0 ]]; then
+    fail "other_family: backup exited $exit_code"
+    printf '%s\n' "$output" | tail -20 >&2
+  elif [[ "$old_db" -ne 1 ]]; then
+    fail "other_family: expected only the 60-day oldname snapshot to remain, $old_db left"
+  elif [[ "$old_files" -ne 0 ]]; then
+    fail "other_family: expected the stopped oldname-files family gone, $old_files left"
+  elif [[ "$other" -lt 7 || "$other" -ge 12 ]]; then
+    fail "other_family: the live othersvc-files family should be trimmed by keep-* only (7 to 11 left), $other left"
+  elif [[ "$new_files" -ne 1 ]]; then
+    fail "other_family: the configured service's own snapshot is missing ($new_files)"
+  elif ! grep -q "Tag oldname belongs to no configured service" <<< "$output"; then
+    fail "other_family: the log does not name the other family"
+  else
+    pass "other_family: a renamed service's families age out under the same retention; a live family keeps keep-*"
+  fi
+}
+
 test_dump_size_warning() {
   header "test_dump_size_warning"
   # Give the database container a memory limit, then back up with a
@@ -1337,6 +1406,7 @@ test_multi_service_restore
 test_stopped_family_ages_out
 test_stopped_family_newest_goes
 test_stopped_family_retired_optional
+test_other_family_ages_out
 test_dump_size_warning
 
 header "Results"

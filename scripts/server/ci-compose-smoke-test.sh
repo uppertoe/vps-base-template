@@ -175,6 +175,13 @@ done
 echo "Validating standard compose config"
 "${BASE_COMPOSE[@]}" config >/dev/null
 
+# Outbound access (docs/04): the renderer reads compose files line by line,
+# so the resolved stack is checked as well; a service of an enforced app on a
+# network that is not internal, on the default network, with network_mode or
+# with a named network fails here, as vps-deploy refuses it on the server.
+echo "Checking outbound access against the resolved stack"
+"${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/docker/render-egress.py --verify .
+
 echo "Starting caddy with production config"
 "${BASE_COMPOSE[@]}" up -d caddy >/dev/null
 wait_for_caddy

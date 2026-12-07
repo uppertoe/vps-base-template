@@ -335,6 +335,53 @@ def is_members_gateway(c, net):
     return bool(GATEWAY_SERVICE.match(compose_service(c) or "")) and net.endswith("_members")
 
 
+# Outbound access (render-egress.py): a container of an app whose outbound
+# access is enforced carries the label below, and must be on internal networks
+# alone, with no network_mode that would lend it another container's or the
+# host's network. The deploy refuses such a stack before it starts
+# (render-egress.py --verify); this checks what is actually running.
+EGRESS_LABEL = "vps-scaffold.egress"
+EGRESS_CONTROLS = [
+    ("scaffold app: enforced outbound access, internal networks only", "egress_internal"),
+]
+
+
+def egress_enforced(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get(EGRESS_LABEL) == "enforced"
+
+
+def egress_internal(c, internal):
+    """True when an enforced container joins only internal networks.
+    internal maps each network name, as the container lists it, to its
+    Internal flag."""
+    mode = str((c.get("HostConfig") or {}).get("NetworkMode") or "")
+    if mode == "none":
+        return True
+    if mode in ("host",) or mode.startswith(("container:", "service:")):
+        return False
+    nets = container_networks(c)
+    return bool(nets) and all(internal.get(n) is True for n in nets)
+
+
+def is_egress_proxy(c, net):
+    """True for an app's own egress proxy, egress-<app>, on that app's
+    <app>_egress network (render-egress.py)."""
+    svc = compose_service(c) or ""
+    if not svc.startswith("egress-"):
+        return False
+    # The scaffold's proxies run the nginx official image (docker/egress-
+    # proxy.yml); a service an app names egress-<x> with another image is
+    # not exempt (review 2026-12-07, R2).
+    image = str((c.get("Config") or {}).get("Image") or "")
+    if not re.match(r"^(docker\.io/)?(library/)?nginx:", image):
+        return False
+    own = svc[len("egress-"):] + "_egress"
+    project = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.project", "")
+    # egress_out is shared by the proxies alone, with inter-container traffic
+    # switched off on its bridge (enable_icc false).
+    return net in (own, f"{project}_{own}", "egress_out", f"{project}_egress_out")
+
+
 def network_controls(inspected):
     """Cross-container network-topology controls (pure — no docker calls).
 
@@ -370,6 +417,11 @@ def network_controls(inspected):
             # each app's token limits it to its own groups. It does not count
             # as the app's peer there; a second app on the network still does.
             if is_members_gateway(c, net):
+                continue
+            # The egress proxy shares each <app>_egress network with that app
+            # alone, as Caddy shares each proxy network; it forwards only to
+            # the hosts the app is granted, and is not the app's peer.
+            if is_egress_proxy(c, net):
                 continue
             if not is_db_container(c):
                 nondb_apps_per_net[net] = nondb_apps_per_net.get(net, 0) + 1
@@ -561,11 +613,14 @@ def main():
         with open(args.exceptions) as fh:
             exceptions = json.load(fh)
 
+    internal = {}
     if args.compose_config:
         if not args.compose_project:
             ap.error("--compose-config needs --compose-project to name the containers")
         with open(args.compose_config) as fh:
-            inspected = inspected_from_compose(json.load(fh), args.compose_project)
+            cfg = json.load(fh)
+        inspected = inspected_from_compose(cfg, args.compose_project)
+        internal = {k: bool((v or {}).get("internal")) for k, v in (cfg.get("networks") or {}).items()}
         names = list(inspected)
         if not names:
             print(f"[FAIL] {args.compose_config} declares no services; nothing was audited")
@@ -581,6 +636,15 @@ def main():
             print(f"[FAIL] no containers {where}; nothing was audited")
             return 1
         inspected = {name: json.loads(docker(["inspect", name]))[0] for name in names}
+        seen = set()
+        for c in inspected.values():
+            if egress_enforced(c):
+                seen |= container_networks(c)
+        for net in sorted(seen):
+            try:
+                internal[net] = bool(json.loads(docker(["network", "inspect", net]))[0].get("Internal"))
+            except Exception:  # noqa: BLE001 - an unreadable network counts as not internal
+                internal[net] = False
     report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
     failed = False
     proxy_networks = set()
@@ -616,6 +680,9 @@ def main():
         if is_db_container(c):
             results.update(evaluate_db(c, proxy_networks))
             controls += DB_CONTROLS
+        if egress_enforced(c):
+            results["egress_internal"] = egress_internal(c, internal)
+            controls += EGRESS_CONTROLS
         excepted = set(exceptions.get(name, []))
         report["containers"][name] = {}
         for label, key in controls:
@@ -646,7 +713,7 @@ def main():
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS
-                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS
+                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS
             ):
                 if k not in cols:
                     cols.append(k)

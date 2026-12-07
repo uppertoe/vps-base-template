@@ -35,6 +35,9 @@ all:
             - "you@example.org ssh-ed25519 AAAA..."
           deploy_auto_update: true
           notify_ntfy_url: "http://127.0.0.1:8080/alerts"
+          # The recommended dead-man's switch is the CloudWatch heartbeat
+          # (docs/03, Step 10): run heartbeat-setup.py setup, then set
+          # notify_heartbeat_cloudwatch: true in place of the line below.
           notify_deadman_url: "https://status.example.org/api/v1/endpoints/vps_heartbeat/external?success=true"
           log_export_s3_uri: "s3://example-vps-logs/logs"
           log_export_aws_region: ap-southeast-2
@@ -44,5 +47,7 @@ all:
 # secrets/host/vars.env.sops, before encryption, holds lines such as:
 #   notify_ntfy_token=tk_...
 #   notify_deadman_token=...
+#   notify_heartbeat_aws_access_key_id=AKIA...      (heartbeat-setup.py writes both)
+#   notify_heartbeat_aws_secret_access_key=...
 #   log_export_aws_access_key_id=AKIA...
 #   log_export_aws_secret_access_key=...

@@ -82,6 +82,31 @@
     proto: udp
   loop: "{{ firewall_allowed_udp_ports }}"
 
+# A server whose provider gives its address by DHCP (Hetzner Cloud, for one)
+# has systemd-networkd listening on UDP 68. ufw's before.rules already accept
+# the replies (67 to 68) ahead of every user rule, so this rule opens nothing
+# new; it is there so that `ufw status` names the port, which the CIS check
+# ufw_rules_for_open_ports looks for. A server with a static address holds no
+# lease and gets no rule.
+- name: Find DHCPv4 leases held by systemd-networkd
+  ansible.builtin.find:
+    paths: /run/systemd/netif/leases
+    file_type: file
+  register: firewall_dhcp4_leases
+
+- name: Name the DHCPv4 client port for a server that takes its address by DHCP
+  tags:
+    - cis:ufw_rules_for_open_ports
+  community.general.ufw:
+    rule: allow
+    direction: in
+    proto: udp
+    from_ip: 0.0.0.0/0
+    from_port: "67"
+    to_port: "68"
+    comment: DHCPv4 replies to this server's lease
+  when: firewall_dhcp4_leases.matched | default(0) > 0
+
 - name: Allow outbound TCP ports
   community.general.ufw:
     rule: allow

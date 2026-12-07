@@ -263,8 +263,8 @@ generic templates in the scaffold (`docs/templates/`).
   unrelated app containers sharing a proxy network unnecessarily. Turns an ISM control into a CI
   gate. Evidence: audit-compose report.
 - **B7 · External dead-man's switch** *(VPDSS Std 7; roadmap P1-5)* — `notify`-role
-  timer curling a Gatus or Healthchecks endpoint (`notify_deadman_url`; required by the play unless `notify_deadman_accept_none` is set). Evidence:
-  monitor history screenshot/export in the bundle.
+  timer that sends a heartbeat to a CloudWatch alarm, which pages through ntfy.sh (`notify_heartbeat_cloudwatch`; docs/03, Step 10), or to a self-hosted Gatus or Uptime Kuma (`notify_deadman_url`). One of the two is required by the play unless `notify_deadman_accept_none` is set. Evidence:
+  `commissioning/evidence/heartbeat.json` (the test alarm reached the topic), or the monitor's history.
 - **B8 · One-command evidence bundle** *(roadmap P2-2, upgraded)* — `audit-all.yml`:
   OpenSCAP (L2 profile for this deployment profile), docker-bench, audit-compose,
   audit-vuln, Lynis + **captures**: crypttab/lsblk, ufw status, auth config, backup +

@@ -5,15 +5,43 @@
 - name: Require an external dead-man's switch (or an explicit opt-out)
   ansible.builtin.fail:
     msg: >-
-      notify_deadman_url is empty. The on-box ntfy cannot report the host
-      itself being down; an external heartbeat monitor (Gatus, Healthchecks,
-      Uptime Kuma — see roles/notify/defaults/main.yml) is the only alarm for
-      total host loss. Set notify_deadman_url in the inventory, or explicitly
-      accept the gap with notify_deadman_accept_none: true.
+      Neither notify_heartbeat_cloudwatch nor notify_deadman_url is set. The
+      on-box ntfy cannot report the host itself being down; an external
+      heartbeat is the only alarm for total host loss. Run
+      scripts/server/heartbeat-setup.py setup and set
+      notify_heartbeat_cloudwatch: true (docs/03, step 10), or set
+      notify_deadman_url for a monitor of your own (Gatus or Uptime Kuma; see
+      roles/notify/defaults/main.yml), or explicitly accept the gap with
+      notify_deadman_accept_none: true.
   when:
     - notify_deadman_url | length == 0
+    - not (notify_heartbeat_cloudwatch | default(false) | bool)
     - not (notify_deadman_accept_none | default(false) | bool)
     - not (molecule_test | default(false) | bool)
+
+# The CloudWatch heartbeat needs its IAM key; without it every heartbeat is
+# refused and the alarm pages a false outage.
+- name: Require the heartbeat's key and names when the CloudWatch heartbeat is on
+  ansible.builtin.assert:
+    that:
+      - notify_heartbeat_aws_access_key_id | default('') | length > 0
+      - notify_heartbeat_aws_secret_access_key | default('') | length > 0
+      - notify_heartbeat_aws_access_key_id is match('^[A-Z0-9]{16,128}$')
+      - notify_heartbeat_aws_secret_access_key is match('^[A-Za-z0-9/+=]{16,128}$')
+      - notify_heartbeat_region is match('^[a-z]{2}(-[a-z]+)+-[0-9]{1,2}$')
+      - notify_heartbeat_server is match('^[a-z0-9][a-z0-9-]{0,62}$')
+    fail_msg: >-
+      notify_heartbeat_cloudwatch is true, but the heartbeat's settings are
+      missing or malformed. scripts/server/heartbeat-setup.py setup writes
+      notify_heartbeat_aws_access_key_id and
+      notify_heartbeat_aws_secret_access_key into secrets/host/vars.env.sops;
+      notify_heartbeat_region must be an AWS region name, and
+      notify_heartbeat_server must equal the --server name the stack was made
+      with (lower case letters, digits and hyphens).
+    quiet: true
+  # An assert reports the failing expression, never a variable's value, so
+  # the key stays out of the output without no_log, and the message shows.
+  when: notify_heartbeat_cloudwatch | default(false) | bool
 
 # Every on-box watcher (disk, container health, boot report, weekly digest,
 # self-test) and every OnFailure hook alerts through ntfy. With no URL they all
@@ -72,7 +100,8 @@
 
 # External dead-man's switch: the one alerting hole the on-box ntfy model has
 # is "the whole host is down". A tiny heartbeat timer pings an external monitor;
-# the monitor alarms when the pings stop. Opt-in via notify_deadman_url.
+# the monitor alarms when the pings stop. Opt-in via notify_deadman_url, for
+# an estate that runs its own monitor; the CloudWatch heartbeat is below.
 - name: Install dead-man's-switch heartbeat script
   ansible.builtin.copy:
     src: vps-deadman
@@ -131,6 +160,81 @@
     state: stopped
   when:
     - not (notify_deadman_run | bool)
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  failed_when: false
+  tags:
+    - molecule-notest
+
+# The CloudWatch heartbeat (docs/03, step 10): the recommended dead-man's
+# switch. vps-heartbeat puts one metric every five minutes, and the alarm made
+# by cloudformation/heartbeat.yaml pages through ntfy.sh when the metric stops.
+- name: Install the CloudWatch heartbeat script
+  ansible.builtin.copy:
+    src: vps-heartbeat
+    dest: /usr/local/bin/vps-heartbeat
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install vps-heartbeat.service
+  ansible.builtin.copy:
+    src: vps-heartbeat.service
+    dest: /etc/systemd/system/vps-heartbeat.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install vps-heartbeat.timer
+  ansible.builtin.template:
+    src: vps-heartbeat.timer.j2
+    dest: /etc/systemd/system/vps-heartbeat.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd
+
+- name: Install the heartbeat credential
+  ansible.builtin.template:
+    src: heartbeat.env.j2
+    dest: /etc/vps-scaffold/heartbeat.env
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true  # renders the heartbeat's AWS secret access key
+  when: notify_heartbeat_cloudwatch | default(false) | bool
+
+- name: Remove the heartbeat credential when the CloudWatch heartbeat is off
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/heartbeat.env
+    state: absent
+  when: not (notify_heartbeat_cloudwatch | default(false) | bool)
+
+- name: Decide whether the CloudWatch heartbeat runs
+  ansible.builtin.set_fact:
+    notify_heartbeat_run: >-
+      {{ (notify_heartbeat_cloudwatch | default(false) | bool)
+         and not ((vps_drill_box | default(false) | bool) or notify_drill_marker.stat.exists) }}
+
+- name: Enable and start the CloudWatch heartbeat
+  ansible.builtin.systemd:
+    name: vps-heartbeat.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  when:
+    - notify_heartbeat_run | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+
+- name: Disable the CloudWatch heartbeat when it is off or on a drill box
+  ansible.builtin.systemd:
+    name: vps-heartbeat.timer
+    enabled: false
+    state: stopped
+  when:
+    - not (notify_heartbeat_run | bool)
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   failed_when: false
   tags:

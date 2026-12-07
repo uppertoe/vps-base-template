@@ -335,17 +335,37 @@ needs only the repo and the recovery key, and the recovery bundle is retired.
 The price is the backup password living in git as ciphertext, under the key-retirement
 rule above.
 
+## Hybrid post-quantum keys
+
+New keys are hybrid post-quantum age keys: ML-KEM-768 combined with X25519,
+written `age1pq1…` (about 1,960 characters) with secret keys that start
+`AGE-SECRET-KEY-PQ-1`. An attacker would have to break both algorithms, so a
+copy of the repository taken today stays unreadable to a future quantum
+computer, which is not true of the classical X25519 keys that servers built
+earlier use. Making them needs age 1.3.0 or later, and sops reads them from
+3.12.0. The server's key is made by the pinned age release that the
+deploy-user role installs, because Ubuntu 24.04's archive has age 1.1.1.
+
+The gain is real only when every recipient of a file is hybrid. A file
+encrypted to a hybrid server key and a classical owner key can still be read
+by breaking the classical one. An existing key is never replaced by a play or
+a script: moving a server to hybrid keys is a re-key of every file and a
+rotation of every secret, because the old ciphertexts remain in git history
+([24-post-quantum-plan.md](24-post-quantum-plan.md)).
+
 ## A new server
 
 A new server has nothing to adopt: its secrets are encrypted as they are
 written, before the server exists.
 
-1. **Keys.** On the laptop, create the owner key with
-   `age-keygen -o ~/.config/sops/age/keys.txt` and set `SOPS_AGE_KEY_FILE` to
-   that path in the shell profile. Create the recovery key outside the repo,
-   `age-keygen -o "$(mktemp -d)/recovery-key.txt"`, store the whole file in
-   the password manager, note its public key, and delete the file. The owner
-   and recovery keys are the same for every server.
+1. **Keys.** On the laptop, run `bash scripts/setup.sh age-keys --recovery`.
+   It creates the owner key at `~/.config/sops/age/keys.txt` (or
+   `SOPS_AGE_KEY_FILE`) unless one is already there, and a recovery key in a
+   new temporary folder. Set `SOPS_AGE_KEY_FILE` to the owner key's path in
+   the shell profile. Store the whole recovery key file in the password
+   manager, note its public key, and delete the folder. The owner and recovery
+   keys are the same for every server, so `--recovery` is needed only for the
+   first one. Both keys are hybrid post-quantum keys (below).
 2. **Recipients.** Put the two public keys in `.sops.yaml` in place of the
    placeholders. The server's key does not exist yet; `provision.sh` adds it
    after bootstrap.
@@ -373,9 +393,9 @@ ciphertext travels to the laptop to be committed.
 1. **Keys.** Bump the scaffold and run `site-quick`; it prints the server's
    public key, which is also kept in `/etc/vps-scaffold/age/key.pub`. On the
    laptop, `brew install sops age`, then create the owner key with
-   `age-keygen -o ~/.config/sops/age/keys.txt` and set
+   `age-keygen -pq -o ~/.config/sops/age/keys.txt` and set
    `SOPS_AGE_KEY_FILE` to that path in the shell profile. Create the recovery
-   key outside the repo with `age-keygen -o "$(mktemp -d)/recovery-key.txt"`,
+   key outside the repo with `age-keygen -pq -o "$(mktemp -d)/recovery-key.txt"`,
    store the whole file in the
    password manager, note its public key, and delete the file. The owner and
    recovery keys are the same for every server.

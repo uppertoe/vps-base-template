@@ -138,7 +138,7 @@ SECRET_VALUE = [
     (re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), "an AWS access key id"),
     (re.compile(r"\btk_[a-z0-9]{29}\b"), "an ntfy access token"),
     (re.compile(r"\b(ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}"), "a GitHub token"),
-    (re.compile(r"\bAGE-SECRET-KEY-1[0-9A-Z]+"), "an age secret key"),
+    (re.compile(r"\bAGE-SECRET-KEY-(PQ-)?1[0-9A-Z]+"), "an age secret key"),
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "a URL with a password in it"),
 ]
 TEMPLATE = re.compile(r"\{\{|\{%|lookup\s*\(|query\s*\(")

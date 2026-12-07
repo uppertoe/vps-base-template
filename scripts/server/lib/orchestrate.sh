@@ -355,10 +355,14 @@ check_sops_ready() {
   holders="$(grep -v '^[[:space:]]*#' .sops.yaml | grep -Eo '<(owner|recovery) public key>' | sort -u | tr '\n' ' ' || true)"
   [[ -z "$holders" ]] || gate_fail ".sops.yaml still holds ${holders% }. Put the owner and recovery public keys in place of the placeholders (secrets/README.md, 'Putting the keys in')."
   if ! kf="$(owner_age_key_file)"; then
-    gate_fail "no age key on this laptop (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key: age-keygen -o ~/.config/sops/age/keys.txt"
+    gate_fail "no age key on this laptop (SOPS_AGE_KEY_FILE or ~/.config/sops/age/keys.txt). Create the owner key, a hybrid post-quantum key: bash scripts/setup.sh age-keys"
     return
   fi
   mine="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
+  # A classical owner key still works; the plan for moving to a hybrid key
+  # is docs/24 (re-key and rotate). A note only, never a gate.
+  [[ -z "$mine" || "$mine" == age1pq1* ]] \
+    || warn "this laptop's owner key is a classical X25519 age key; secrets encrypted to it could be read by a future quantum computer (scaffold/docs/24-post-quantum-plan.md)"
   if [[ -z "$holders" && -n "$mine" ]] && ! grep -q "$mine" .sops.yaml; then
     gate_fail "this laptop's age key ($mine) is not a recipient in .sops.yaml, so nothing here can be re-encrypted. Use the owner key that .sops.yaml names."
   fi

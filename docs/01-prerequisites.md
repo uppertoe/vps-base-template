@@ -132,6 +132,9 @@ brew install sops age
 pip3 install --user boto3
 ```
 
+New owner and recovery keys are hybrid post-quantum age keys, which need age
+1.3.0 or later and sops 3.12.0 or later; `setup.sh` checks both versions.
+
 The GitHub CLI (`brew install gh`) is optional; `provision.sh` suggests a
 `gh` command that registers the server's deploy key.
 

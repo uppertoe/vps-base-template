@@ -436,11 +436,6 @@
     - vps-git
 
 # --- Secrets: sops, the server's age key, and the render step (docs/13-secrets.md) ---
-- name: Install age (for age-keygen)
-  ansible.builtin.apt:
-    name: age
-    state: present
-
 - name: Resolve the sops architecture and checksum
   ansible.builtin.set_fact:
     deploy_sops_arch: "{{ ansible_facts['architecture'] | replace('x86_64', 'amd64') | replace('aarch64', 'arm64') }}"
@@ -480,6 +475,78 @@
         checksum: "{{ deploy_sops_checksum }}"
         force: true
 
+# age-keygen, from the pinned release (defaults: Ubuntu's age 1.1.1 cannot
+# make hybrid post-quantum keys). The tarball is checked against its pinned
+# checksum and unpacked into a directory named for its version, which the
+# links in /usr/local/bin point at. The Ubuntu package, where an older run
+# installed it, is left alone; the tasks below call the pinned binary by path.
+- name: Resolve the age checksum
+  ansible.builtin.set_fact:
+    deploy_age_checksum: "{{ deploy_secrets_age_checksums.get(deploy_secrets_age_version, {}).get(deploy_sops_arch, '') }}"
+    deploy_age_dir: "/usr/local/lib/vps-age/{{ deploy_secrets_age_version }}"
+
+- name: Fail when no age checksum is pinned for this platform
+  ansible.builtin.fail:
+    msg: "No pinned age checksum for version {{ deploy_secrets_age_version }} arch {{ deploy_sops_arch }}"
+  when: deploy_age_checksum | length == 0
+
+- name: Check the installed age release
+  ansible.builtin.stat:
+    path: "{{ deploy_age_dir }}/age/age-keygen"
+  register: deploy_age_installed
+
+- name: Install age {{ deploy_secrets_age_version }}
+  when: not deploy_age_installed.stat.exists
+  block:
+    - name: Create the age release directory
+      ansible.builtin.file:
+        path: "{{ deploy_age_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Download age
+      vars:
+        v: "{{ deploy_secrets_age_version }}"
+      ansible.builtin.get_url:
+        url: "https://github.com/FiloSottile/age/releases/download/v{{ v }}/age-v{{ v }}-linux-{{ deploy_sops_arch }}.tar.gz"
+        dest: "{{ deploy_age_dir }}.tar.gz"
+        owner: root
+        group: root
+        mode: "0644"
+        checksum: "{{ deploy_age_checksum }}"
+        force: true
+
+    - name: Unpack age
+      ansible.builtin.unarchive:
+        src: "{{ deploy_age_dir }}.tar.gz"
+        dest: "{{ deploy_age_dir }}"
+        remote_src: true
+        owner: root
+        group: root
+        include:
+          - age/age
+          - age/age-keygen
+          - age/LICENSE
+
+    - name: Remove the age tarball
+      ansible.builtin.file:
+        path: "{{ deploy_age_dir }}.tar.gz"
+        state: absent
+
+- name: Link age and age-keygen into /usr/local/bin
+  ansible.builtin.file:
+    src: "{{ deploy_age_dir }}/age/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: true
+    owner: root
+    group: root
+  loop:
+    - age
+    - age-keygen
+
 - name: Create the age key directory
   ansible.builtin.file:
     path: /etc/vps-scaffold/age
@@ -491,9 +558,12 @@
 # The server's own key, made once on the box and never copied off it. Its
 # public half goes in the server repo's .sops.yaml (printed below and kept in
 # key.pub). Losing it is recoverable: the owner and recovery keys can
-# re-encrypt every file to a new server key.
+# re-encrypt every file to a new server key. A new key is a hybrid
+# post-quantum key (age1pq1...) unless deploy_secrets_age_pq is false; an
+# existing key, hybrid or classical, is never touched.
 - name: Create the server's age key if it does not exist
-  ansible.builtin.command: age-keygen -o /etc/vps-scaffold/age/key.txt
+  ansible.builtin.command: >-
+    /usr/local/bin/age-keygen {{ '-pq ' if deploy_secrets_age_pq | bool else '' }}-o /etc/vps-scaffold/age/key.txt
   args:
     creates: /etc/vps-scaffold/age/key.txt
 
@@ -505,7 +575,7 @@
     mode: "0400"
 
 - name: Read the server's age public key
-  ansible.builtin.command: age-keygen -y /etc/vps-scaffold/age/key.txt
+  ansible.builtin.command: /usr/local/bin/age-keygen -y /etc/vps-scaffold/age/key.txt
   register: deploy_age_public_key
   changed_when: false
   # Read-only, so a dry run (--check) reads the real key. On a first dry run

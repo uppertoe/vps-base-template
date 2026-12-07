@@ -141,6 +141,24 @@ class Checker(unittest.TestCase):
         self.assertIn("1 stale reads", out)
         self.assertIn("returned up to 60, but 100 had been acknowledged before it began", out)
 
+    def clock_case(self, end_wall_shift):
+        with tempfile.TemporaryDirectory() as d:
+            clock = os.path.join(d, "clock.jsonl")
+            with open(clock, "w") as f:
+                f.write(json.dumps({"mark": "start", "wall": 1000.0, "mono": 50.0, "offset": "+120us"}) + "\n")
+                f.write(json.dumps({"mark": "end", "wall": 1600.0 + end_wall_shift, "mono": 650.0, "offset": "+90us"}) + "\n")
+            return self.run_case(base_log(), None, None, "--clock", clock)
+
+    def test_a_steady_clock_passes(self):
+        rc, out = self.clock_case(0.02)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PASS 0. clock", out)
+
+    def test_a_clock_step_fails_the_run(self):
+        rc, out = self.clock_case(3.0)
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL 0. clock: wall clock moved +3.000 s", out)
+
     def test_a_forbidden_release_fails(self):
         log = base_log() + [dict(start=at(95), end=at(95.1), kind="get", target="r/healthz", status=200, release="e2e-rbad")]
         rc, out = self.run_case(log, None, None, "--forbid-release", "e2e-rbad")

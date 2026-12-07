@@ -14,6 +14,9 @@ Inputs:
              bound a window in which compose may stop the app
 
 The invariants, each reported PASS or FAIL with the evidence:
+  0. clock (with --clock): the wall clock did not step during the run, by
+     more than --clock-tolerance seconds against the monotonic clock; the
+     timesync offset at the start and the end is shown.
   1. availability: no request failed (no answer, 5xx, a cut stream, or a
      502/503/504 from Caddy) outside a declared window. A window is a
      recreate-start .. recreate-end span naming the app (or the whole stack)
@@ -170,6 +173,8 @@ def main() -> int:
     ap.add_argument("--rollback-window", action="store_true")
     ap.add_argument("--forbid-release", action="append", default=[])
     ap.add_argument("--allow-lost", action="store_true", help="report lost writes but do not fail on them")
+    ap.add_argument("--clock", help="the run's clock marks (continuity.sh clock_mark); the run fails if the wall clock stepped")
+    ap.add_argument("--clock-tolerance", type=float, default=0.5, help="seconds the wall clock may drift from the monotonic clock")
     a = ap.parse_args()
     try:
         with open(a.dump, encoding="utf-8") as f:
@@ -225,6 +230,21 @@ def main() -> int:
     except (OSError, KeyError, ValueError) as err:
         print(f"check-continuity: cannot read the request log: {err}", file=sys.stderr)
         return 2
+
+    # 0. the clock: the checks compare times from the log and the journal,
+    # which are safe only if the wall clock did not step during the run.
+    if a.clock:
+        try:
+            with open(a.clock, encoding="utf-8") as f:
+                marks = [json.loads(line) for line in f if line.strip()]
+            first, last = marks[0], marks[-1]
+            drift = (last["wall"] - last["mono"]) - (first["wall"] - first["mono"])
+            detail = (f"wall clock moved {drift:+.3f} s against the monotonic clock over "
+                      f"{last['mono'] - first['mono']:.0f} s; timesync offset {first.get('offset')} at the start, "
+                      f"{last.get('offset')} at the end")
+            report(0, "clock", abs(drift) <= a.clock_tolerance, detail)
+        except (OSError, ValueError, KeyError, IndexError) as err:
+            report(0, "clock", False, f"the clock marks could not be read ({err})")
 
     # 1. availability
     nbad = len(bad)

@@ -401,6 +401,17 @@ func TestCaddyRefusesSwitch(t *testing.T) {
 	if _, ok := r.h.S.Containers["web-candidate"]; ok {
 		t.Fatal("candidate left behind")
 	}
+	// The refused switch loaded no configuration, so it is not noted as a
+	// reload (the end-to-end check's known-limit window).
+	var steps []string
+	for _, st := range r.last().History {
+		if strings.HasPrefix(st.Name, "caddy-reload") {
+			steps = append(steps, st.Name)
+		}
+	}
+	if len(steps) != 1 || steps[0] != "caddy-reload-failed" {
+		t.Fatalf("caddy steps %v", steps)
+	}
 }
 
 func TestRecreateFailureLeavesCandidateServing(t *testing.T) {

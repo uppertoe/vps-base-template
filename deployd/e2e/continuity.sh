@@ -39,14 +39,26 @@ deploy() {  # deploy NAME: one deploy; prints its exit and the engine's state
 }
 other() { for f in "$E"/records-r1 "$E"/records-r2; do [[ "$(cat "$f")" != "$(sed -n 's/^    image: //p' "$C")" ]] && basename "$f" | sed 's/records-//' && return; done; }
 
+# clock_mark NAME appends the wall clock, the monotonic clock and the
+# timesync offset to $run/clock.jsonl. check-continuity.py compares the
+# first and last marks: a wall clock that stepped mid-run makes every time
+# comparison unsafe, so the run fails.
+clock_mark() {
+  local off
+  off="$(timedatectl timesync-status 2>/dev/null | sed -n 's/^ *Offset: *//p' | head -n1)"
+  python3 -I -c 'import json, sys, time; print(json.dumps({"mark": sys.argv[1], "wall": time.time(), "mono": time.monotonic(), "offset": sys.argv[2]}))' \
+    "$1" "${off:-unknown}" >>"$run/clock.jsonl"
+}
 start_load() {
   "$loadgen" -t records.e2e.test/healthz -t web.e2e.test/ -w 1 -o "$run/load" -log "$run/requests.jsonl" \
     -records records.e2e.test -writers 3 -h2writers 3 -readers 2 -stream records.e2e.test -run "$scenario-$$" &
+  clock_mark start
   load_pid=$!
   sleep 25   # a stream is in flight before the first deploy
 }
 stop_load() {
   kill -TERM "$load_pid"; wait "$load_pid" 2>/dev/null
+  clock_mark end
   sleep 30   # the job queue finishes the last fiftieth records
   curl -s -k --resolve records.e2e.test:443:127.0.0.1 -o "$run/dump.json" -w '%{http_code}' https://records.e2e.test/records/all >"$run/dump.status"
   if [[ "$(cat "$run/dump.status")" != 200 ]]; then
@@ -56,7 +68,7 @@ stop_load() {
 }
 check() {  # check [check-continuity options]
   python3 "$here/check-continuity.py" --log "$run/requests.jsonl" --dump "$run/dump.json" \
-    --journal /var/lib/vps-deploy/journal "$@" | tee "$run/check.txt"
+    --journal /var/lib/vps-deploy/journal --clock "$run/clock.jsonl" "$@" | tee "$run/check.txt"
   return "${PIPESTATUS[0]}"
 }
 

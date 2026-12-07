@@ -258,14 +258,16 @@ func (e *Engine) abandonRelays(svcs []string) {
 // new Caddy configuration, and notes the moment in the journal's history as
 // "caddy-reload" (docs/deploy-engine.md, "Known limits": an HTTP/1.1 POST in
 // flight at that moment can meet EOF), so a traffic check can tell that from
-// any other failure.
+// any other failure. A switch Caddy refused is noted as
+// "caddy-reload-failed" instead: no configuration was loaded, so it opens no
+// such window.
 func (e *Engine) retarget(from, to string) error {
 	err := e.W.Router.Retarget(from, to)
-	note := from + " -> " + to
+	step := "caddy-reload"
 	if err != nil {
-		note += " (failed)"
+		step = "caddy-reload-failed"
 	}
-	_ = e.J.Note(e.rec, "caddy-reload", note)
+	_ = e.J.Note(e.rec, step, from+" -> "+to)
 	return err
 }
 

@@ -549,8 +549,11 @@ vps-deploy holds an image back in these cases:
 When an image is held back, the services that run it keep the containers
 they had, the app's `deploy.sh` is skipped, and the rest of the deploy goes
 ahead. If the deploy then fails its probes and is rolled back automatically,
-the image stays held back, because the release restored pins the same
-images. One alert names each app held back and the reason. If the new
+the image stays held back, and the release being restored is checked as
+well, so an image it pins that asks for more than the server allows is held
+back too. If that check cannot run, the deploy is not rolled back: it stays
+live, and automatic deploys skip its commit until a new one arrives. An image
+held back is never started for its app's pre-deploy check. One alert names each app held back and the reason. If the new
 declaration is intended, change the inventory or the app's markers and push,
 and the deploy that follows brings the new image up. If it is not intended,
 correct the app and publish a new image.

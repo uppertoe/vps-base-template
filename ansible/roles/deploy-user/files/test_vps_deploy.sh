@@ -308,7 +308,7 @@ BOARD_REF="ghcr.io/example-org/board:main@sha256:$(printf 'b%.0s' $(seq 64))"
 decl() {
   python3 -c '
 import json, sys
-d = {"card_pages": [], "card_roles": [], "data_class": "personal", "members": [], "name": sys.argv[1],
+d = {"card_pages": [], "card_roles": [], "data_class": "personal", "hard_unconfirmed": [], "members": [], "name": sys.argv[1],
      "network": [], "outbound": [], "public": [], "roles": [], "schema": 1, "smtp": "", "webhooks": []}
 for kv in sys.argv[2:]:
     k, v = kv.split("=", 1)

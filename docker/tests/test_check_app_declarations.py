@@ -27,7 +27,7 @@ KIT_HARD_DECLARATION = '{"card_pages":[],"card_roles":[],"data_class":"personal"
 
 
 def declaration(**over):
-    d = {"card_pages": [], "card_roles": [], "data_class": "personal", "members": [], "name": "notes",
+    d = {"card_pages": [], "card_roles": [], "data_class": "personal", "hard_unconfirmed": [], "members": [], "name": "notes",
          "network": [], "outbound": ["api.example.org"], "public": [{"path": "/healthz", "reason": "health"}],
          "roles": ["admin"], "schema": 1, "smtp": "", "webhooks": []}
     d.update(over)
@@ -244,11 +244,40 @@ class Tests(unittest.TestCase):
         self.assertHeld(r, "board", "board", "app.yaml: decision 0; app.yaml: decision 1; app.yaml: decision 2; and 2 more.")
 
     def test_no_hard_decisions_waiting_deploys(self):
-        # The kit leaves the field out when nothing waits; an empty list reads the same.
+        # The kit writes [] when nothing waits.
         self.srv.labels[NOTES] = declaration(hard_unconfirmed=[])
         r = self.srv.run()
         self.assertEqual(r.returncode, 0, r.out)
         self.assertEqual(r.holds, [])
+
+    def test_a_declaration_without_the_field_is_refused(self):
+        # A kit older than the field (0.11 to 0.14) could not list hard
+        # decisions, so its declaration is not read as "nothing waiting".
+        d = json.loads(declaration())
+        del d["hard_unconfirmed"]
+        self.srv.labels[NOTES] = json.dumps(d)
+        self.assertHeld(self.srv.run(), "notes", "notes notes-worker", "missing hard_unconfirmed")
+
+    def test_another_schema_with_hard_decisions_is_refused(self):
+        d = json.loads(declaration(hard_unconfirmed=["app.yaml: personal"]))
+        d["schema"] = 2
+        self.srv.labels[NOTES] = json.dumps(d)
+        self.assertHeld(self.srv.run(), "notes", "notes notes-worker",
+                        "it uses schema 2, which this check does not read, and lists hard-to-undo decisions")
+        # Another schema with nothing waiting still only warns, as before.
+        d["hard_unconfirmed"] = []
+        self.srv.labels[NOTES] = json.dumps(d)
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("uses a schema this check does not read", r.out)
+
+    def test_prose_punctuation_stays_readable_and_controls_do_not(self):
+        self.srv.labels[NOTES] = declaration(hard_unconfirmed=[
+            "design-docs/_index.md: personal \u2014 the caf\u00e9\u2019s members\u2026 \u202eevil \u2028x"])
+        r = self.srv.run()
+        self.assertHeld(r, "notes", "notes notes-worker",
+                        "design-docs/_index.md: personal - the cafe's members... ?evil ?x")
+        self.assertTrue(all(ord(c) < 127 for c in r.out + "".join(r.holds)))
 
     def test_a_declaration_the_kit_wrote_with_a_hard_decision(self):
         # Written by the kit's declaration.Build (vps-app-kit hard/declaration)

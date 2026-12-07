@@ -13,7 +13,8 @@ lacks card roles or card pages the app's snippet grants, or whose
 declaration cannot be read, is held back. So is an image built while one of
 its app's hard-to-undo decisions was still marked `provisional: HARD:`,
 which the kit lists in the declaration as `hard_unconfirmed`; no setting
-turns that off. When an image is held back, the services that run it keep the
+turns that off. The field is required, so a declaration from a kit release
+without it is held back as unreadable until the app moves to a newer kit. When an image is held back, the services that run it keep the
 containers they had, the app's `deploy.sh` is skipped, the rest of the
 deploy goes ahead, and one alert names each app and the reason. If the check
 cannot run at all, the deploy is refused with one alert and the running

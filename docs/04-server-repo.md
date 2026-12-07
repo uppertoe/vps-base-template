@@ -560,6 +560,10 @@ vps-deploy holds an image back in these cases:
   decision in the declaration, under `hard_unconfirmed`. No setting turns
   this off, because nobody with the authority has made the decision yet; the
   app's author confirms it, removes the marker and publishes a new image.
+  The kit writes `hard_unconfirmed` on every declaration, as an empty list
+  when nothing waits. A declaration without it comes from a kit release that
+  could not list these decisions, so it counts as one that cannot be read,
+  and the app's author moves the app to a newer kit.
 - The image declares a data class above the server's, or above the app's
   `scaffold-data` marker.
 - The app's snippet grants card roles or card pages that the image does not

@@ -45,6 +45,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 LABEL = "org.vps-app-kit.declaration"
@@ -261,8 +262,19 @@ def by_digest(ref):
     return name + "@" + digest
 
 
+# Punctuation that prose decisions often carry, shown as its nearest ASCII
+# rather than as "?".
+ASCII_PUNCT = str.maketrans({"\u2013": "-", "\u2014": "-", "\u2018": "'", "\u2019": "'", "\u201c": '"',
+                             "\u201d": '"', "\u2026": "...", "\u00a0": " "})
+
+
 def clean(text):
     """Printable ASCII only, so nothing from a label can forge a log line or a hold."""
+    # Accents are dropped (é becomes e) and common punctuation mapped first,
+    # so a decision written in prose stays readable; anything else outside
+    # printable ASCII, controls and direction marks included, is still "?".
+    text = unicodedata.normalize("NFKD", text.translate(ASCII_PUNCT))
+    text = "".join(c for c in text if not unicodedata.combining(c))
     return re.sub(r"[^\x20-\x7e]", "?", text)
 
 
@@ -282,11 +294,10 @@ def unique_object(pairs):
 LIST_FIELDS = {"card_pages": PATH_RE, "card_roles": NAME_RE, "members": NAME_RE, "network": PATH_RE,
                "outbound": HOST_RE, "roles": NAME_RE}
 ROUTE_FIELDS = ("public", "webhooks")
-FIELDS = set(LIST_FIELDS) | set(ROUTE_FIELDS) | {"data_class", "name", "schema", "smtp"}
-# Fields a schema 1 declaration may leave out. The kit writes hard_unconfirmed
-# only when the app still has a hard-to-undo decision marked provisional, so
-# the declaration of every other app is unchanged.
-OPTIONAL_FIELDS = {"hard_unconfirmed"}
+# hard_unconfirmed is required: the kit always writes it, as [] when nothing
+# waits, so a declaration from a kit that could not list these decisions is
+# refused rather than read as one with nothing waiting.
+FIELDS = set(LIST_FIELDS) | set(ROUTE_FIELDS) | {"data_class", "hard_unconfirmed", "name", "schema", "smtp"}
 
 
 def parse_declaration(text):
@@ -302,9 +313,14 @@ def parse_declaration(text):
     if type(d.get("schema")) is not int:
         raise Unreadable("it carries no schema number")
     if d["schema"] != SCHEMA:
+        # Whatever the schema, a declaration that lists hard-to-undo
+        # decisions nobody has confirmed is never deployed.
+        if d.get("hard_unconfirmed", []) != []:
+            raise Unreadable(f"it uses schema {d['schema']}, which this check does not read, and lists "
+                             "hard-to-undo decisions that nobody has confirmed")
         return None
-    if set(d) - OPTIONAL_FIELDS != FIELDS:
-        missing, extra = sorted(FIELDS - set(d)), sorted(set(d) - FIELDS - OPTIONAL_FIELDS)
+    if set(d) != FIELDS:
+        missing, extra = sorted(FIELDS - set(d)), sorted(set(d) - FIELDS)
         raise Unreadable("its fields differ from schema 1" + (f"; missing {', '.join(missing)}" if missing else "")
                          + (f"; unknown {', '.join(e[:40] for e in extra[:5])}" if extra else ""))
     if d["data_class"] not in ("none", "personal", "health"):
@@ -324,7 +340,7 @@ def parse_declaration(text):
                 and PATH_RE.match(r["path"]) and isinstance(r["reason"], str) and TEXT_RE.match(r["reason"])
                 for r in v)):
             raise Unreadable(f"{key} is not a list of paths with reasons")
-    hard = d.setdefault("hard_unconfirmed", [])
+    hard = d["hard_unconfirmed"]
     if not (isinstance(hard, list) and len(hard) <= MAX_ITEMS and all(
             isinstance(x, str) and x.strip() and TEXT_RE.match(x) for x in hard)):
         raise Unreadable("hard_unconfirmed is not a list of decisions")

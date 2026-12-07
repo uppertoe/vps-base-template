@@ -175,3 +175,29 @@ func TestCrashWhileTheCandidateServesTheWrongRelease(t *testing.T) {
 		},
 	})
 }
+
+// A run killed after vps-release switched the link but before the journal
+// said so: the next run must still plan against the release it started from.
+func TestKilledBetweenSwitchAndItsRecordResumes(t *testing.T) {
+	r := newRig(t)
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "relay:web:verified" {
+			// What the switch would have done, without the record.
+			_ = r.h.World().Releases.Switch(fake.Dir(B))
+			panic("killed")
+		}
+	}
+	func() {
+		defer func() { _ = recover() }()
+		e.Run(engine.Options{Action: "deploy"})
+	}()
+	r.out.Reset()
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if !strings.Contains(r.out.String(), "finishes the interrupted deploy") {
+		t.Fatalf("the run did not resume:\n%s", r.out)
+	}
+	r.assertLiveB()
+}

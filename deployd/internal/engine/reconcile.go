@@ -140,7 +140,9 @@ func (e *Engine) Reconcile() int {
 	if rec.Release != "" && live == rec.Release {
 		// The run that follows finishes this one, so it plans against the
 		// release this one started from (and applies the same rollback rule).
-		if rec.Switched && rec.State != journal.Commit {
+		// The link is the truth: a run killed between the switch and saving
+		// it has switched too.
+		if rec.State != journal.Commit {
 			e.resume = rec
 		}
 		if rec.Action == "rollback" && shaRe.MatchString(rec.OldHead) {

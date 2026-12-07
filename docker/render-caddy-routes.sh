@@ -320,8 +320,10 @@ if [[ -d "$repo_root/apps" ]]; then
         # path that handle does not match, so it needs a guard or a marker at
         # the top level just as a handle would (2026-11-03 review, B-M4).
         # An import counts as serving too, because a snippet can wrap a
-        # reverse_proxy: only the role guards, the strip snippets and
-        # error_pages (a handle_errors block) are known to serve nothing.
+        # reverse_proxy: only the role guards, the strip snippets,
+        # error_pages (a handle_errors block) and the header snippets of the static
+        # sites (static_site_headers, static_page_csp: header lines only)
+        # are known to serve nothing.
         #
         # A gate written out by hand, import auth_gate_role, must sit in a
         # route block after import strip_client_identity in that same block,
@@ -349,7 +351,7 @@ if [[ -d "$repo_root/apps" ]]; then
               if (nframes > 0) { frame_marker[nframes] = 1 } else { top_marker = 1 }
               pending_open = 0
             }
-            serves = (trimmed ~ /^(reverse_proxy|file_server|respond)([[:space:]]|\{|$)/) || (trimmed ~ /^import[[:space:]]/ && trimmed !~ /^import[[:space:]]+(role|role_gate|role_gate_person|role_redir|auth_gate_role|strip_client_identity|strip_public|strip_auth_cookie|error_pages)([[:space:]]|$)/)
+            serves = (trimmed ~ /^(reverse_proxy|file_server|respond)([[:space:]]|\{|$)/) || (trimmed ~ /^import[[:space:]]/ && trimmed !~ /^import[[:space:]]+(role|role_gate|role_gate_person|role_redir|auth_gate_role|strip_client_identity|strip_public|strip_auth_cookie|error_pages|static_site_headers|static_page_csp)([[:space:]]|$)/)
             if (trimmed ~ /^import[[:space:]]+strip_client_identity([[:space:]]|$)/ && nframes > 0) { frame_sci[nframes] = 1 }
             if (trimmed ~ /^import[[:space:]]+auth_gate_role([[:space:]]|$)/ && (nframes == 0 || !frame_route[nframes] || !frame_sci[nframes])) {
               printf "ERROR: %s:%d: import auth_gate_role must sit in a route block after import strip_client_identity in that same block, so the Remote-* headers a client sends are deleted before the gate runs\n", FILENAME, FNR > "/dev/stderr"

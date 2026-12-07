@@ -144,8 +144,9 @@ first. A digest bump has no such wait, because Renovate cannot date a
 digest. GitHub Actions updates are staged, because an action runs with the
 workflow's token and secrets. A new Actions release waits 14 days and then
 merges by itself once every check has passed, each in a pull request of its
-own. A person merges a digest update of an action, which means a tag has
-been moved.
+own. A moved Actions tag is an exceptional supply-chain signal, so we
+escalate it (level 4), don't automate it: a person reads and merges that
+pull request.
 
 A first-party app reaches the servers faster. When the app's CI publishes a
 new image, it asks the runner to run Renovate across the server

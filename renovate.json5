@@ -92,9 +92,14 @@
       // The images a workflow runs (the Trivy scanner in the docker-run
       // lines) run with that workflow's token and secrets on every server,
       // so they are workflow tooling and are staged like an action update
-      // (the rules at the end). Renovate cannot date a digest, so a digest
-      // update cannot be staged; it is held in its own group for a person,
-      // which also keeps it from holding back the image digests above.
+      // (the rules at the end). A digest update, a rebuild of the same tag,
+      // cannot be staged by age: Renovate gives a Docker digest no release
+      // timestamp ("digest update of <image> has no releaseTimestamp to age
+      // against"), so a minimumReleaseAge on it either waits for ever, as
+      // the third-party digest group did from July to September 2026, or,
+      // with timestamp-optional, does not wait at all. It is held in its own
+      // group for a person, which also keeps it from holding back the image
+      // digests above.
       "description": "Digest updates of images that workflows run: own group, read by a person",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
@@ -135,9 +140,10 @@
     {
       // A digest update on an unchanged version is a tag that has been moved
       // to another commit, the pattern of the tj-actions compromise (March
-      // 2025). Renovate cannot date it, so it cannot wait 14 days; it opens
-      // at once and a person reads and merges it.
-      "description": "GitHub Actions digest updates (a moved tag) are read by a person",
+      // 2025). A moved tag is an exceptional supply-chain signal, so we
+      // escalate it (level 4), don't automate it: the pull request opens at
+      // once, is never automerged, and a person reads the upstream change.
+      "description": "A moved GitHub Actions tag is escalated (level 4), never automated",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "automerge": false,

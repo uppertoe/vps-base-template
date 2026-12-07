@@ -123,14 +123,14 @@ EOF
 }
 
 add_second_gateway() {  # add_second_gateway [compose on stdin replaces the template's]
-  mkdir -p "$root/apps/auth-markbot"
-  printf '  - apps/auth-markbot/docker-compose.yml\n' >> "$root/docker-compose.yml"
-  gateway_compose auth-markbot auth_markbot_data auth_markbot_guard > "$root/apps/auth-markbot/docker-compose.yml"
-  cat > "$root/apps/auth-markbot/auth-markbot.caddy" <<'EOF'
-# scaffold-gateway-domains: mark-bot.org
-# scaffold-lint: public -- the sign-in pages for mark-bot.org
-auth.mark-bot.org {
-	reverse_proxy auth-markbot:8080 {
+  mkdir -p "$root/apps/auth-quizbot"
+  printf '  - apps/auth-quizbot/docker-compose.yml\n' >> "$root/docker-compose.yml"
+  gateway_compose auth-quizbot auth_quizbot_data auth_quizbot_guard > "$root/apps/auth-quizbot/docker-compose.yml"
+  cat > "$root/apps/auth-quizbot/auth-quizbot.caddy" <<'EOF'
+# scaffold-gateway-domains: quiz-bot.example.com
+# scaffold-lint: public -- the sign-in pages for quiz-bot.example.com
+auth.quiz-bot.example.com {
+	reverse_proxy auth-quizbot:8080 {
 		header_up X-Forwarded-Proto https
 	}
 }
@@ -168,7 +168,7 @@ fresh_root
 expect_guard pass "the template's guard shape passes"
 
 fresh_root; add_second_gateway
-expect_guard pass "a second gateway with auth_markbot_guard passes"
+expect_guard pass "a second gateway with auth_quizbot_guard passes"
 
 fresh_root
 set_auth_compose <<EOF
@@ -552,18 +552,18 @@ rcc=0; python3 "$checker" "$root" >/dev/null 2>&1 || rcc=$?
 [[ $rcc -eq 0 ]] && ok "an app left out of the include list is not checked" || bad "an app left out of the include list is not checked (checker exit $rcc)"
 
 fresh_root; add_second_gateway
-cat > "$root/apps/auth-markbot/docker-compose.yml" <<EOF
+cat > "$root/apps/auth-quizbot/docker-compose.yml" <<EOF
 services:
-  auth-markbot:
+  auth-quizbot:
     image: $IMAGE
     read_only: true
     environment:
       - RESTORE_GUARD_DIR=/guard
     volumes:
-      - auth_markbot_data:/data
-      - auth_markbot_data:/guard
+      - auth_quizbot_data:/data
+      - auth_quizbot_data:/guard
 volumes:
-  auth_markbot_data:
+  auth_quizbot_data:
 EOF
 expect_guard refuse "a second gateway whose guard is its data volume is refused"
 
@@ -724,7 +724,7 @@ if git -C "$here" archive HEAD docker 2>/dev/null | tar -x -C "$head_tree" 2>/de
   else
     bad "without the marker the rendered files match the committed renderer (rc now $rc_now, then $rc_then): $(diff -r "$work/now" "$work/then" 2>&1 | head -n5)"
   fi
-  [[ "$(contract_line_count "$work/now/app-roles.tsv")" == 0 && "$(contract_line_count "$work/now/auth-markbot/app-roles.tsv")" == 0 ]] \
+  [[ "$(contract_line_count "$work/now/app-roles.tsv")" == 0 && "$(contract_line_count "$work/now/auth-quizbot/app-roles.tsv")" == 0 ]] \
     && ok "without the marker no gateway's app-roles.tsv has an @contract line" || bad "without the marker no @contract line"
 else
   echo "skip: could not extract the committed renderer from git HEAD"
@@ -737,7 +737,7 @@ for n in 1 12; do
   rc=0; bash "$renderer" "$root" "$work/c-out" > "$work/c.log" 2>&1 || rc=$?
   want="$(printf '@contract\t%s' "$n")"
   main_lines="$(grep '^@contract' "$work/c-out/app-roles.tsv" 2>/dev/null || true)"
-  mb_lines="$(grep '^@contract' "$work/c-out/auth-markbot/app-roles.tsv" 2>/dev/null || true)"
+  mb_lines="$(grep '^@contract' "$work/c-out/auth-quizbot/app-roles.tsv" 2>/dev/null || true)"
   [[ $rc -eq 0 && "$main_lines" == "$want" ]] \
     && ok "with guard-contract: $n, app-roles.tsv carries @contract<TAB>$n once" || bad "with guard-contract: $n, app-roles.tsv carries @contract<TAB>$n once (rc $rc, got '$main_lines'): $(tail -n3 "$work/c.log")"
   [[ $rc -eq 0 && "$mb_lines" == "$want" ]] \
@@ -866,11 +866,11 @@ EOF
     && ok "the orchestrator accepts --no-gateway-ledger on a real dry run" || bad "the orchestrator accepts --no-gateway-ledger (rc $rc): $(tail -n5 <<<"$out")"
 
   # --- review L3 and M3: the ledger copies on the laptop ----------------------
-  # A server with two guards, as markbot would have.
+  # A server with two guards, as quizbot would have.
   two_guards() {  # two_guards <repo>
-    mkdir -p "$1/apps/auth" "$1/apps/auth-markbot"
+    mkdir -p "$1/apps/auth" "$1/apps/auth-quizbot"
     gateway_compose auth auth_data auth_guard > "$1/apps/auth/docker-compose.yml"
-    gateway_compose auth-markbot auth_markbot_data auth_markbot_guard > "$1/apps/auth-markbot/docker-compose.yml"
+    gateway_compose auth-quizbot auth_quizbot_data auth_quizbot_guard > "$1/apps/auth-quizbot/docker-compose.yml"
   }
   member() { printf 'files/var/lib/docker/volumes/%s/_data/ledger/revocations.jsonl' "$1"; }
   mk_archive() {  # mk_archive <out.tar> <volume>...: a log archive holding those ledgers
@@ -887,13 +887,13 @@ EOF
   repo="$work/two-one"; new_repo "$repo" "$here"; two_guards "$repo"
   mk_archive "$work/one.tar" deploy_auth_guard
   rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$work/one.tar" 192.0.2.20)" || rc=$?
-  [[ $rc -ne 0 && "$out" == *"no copy for the guard deploy_auth_markbot_guard"* ]] \
+  [[ $rc -ne 0 && "$out" == *"no copy for the guard deploy_auth_quizbot_guard"* ]] \
     && ok "M3: an archive missing one guard's ledger is refused" || bad "M3: one of two ledgers (rc $rc): $(tail -n3 <<<"$out")"
 
   repo="$work/two-both"; new_repo "$repo" "$here"; two_guards "$repo"
-  mk_archive "$work/both.tar" deploy_auth_guard deploy_auth_markbot_guard
+  mk_archive "$work/both.tar" deploy_auth_guard deploy_auth_quizbot_guard
   rc=0; out="$(orchestrate "$repo" --real --dry-run --gateway-ledger "$work/both.tar" 192.0.2.20)" || rc=$?
-  [[ $rc -eq 0 && "$out" == *"deploy_auth_markbot_guard: 1 lines, the newest from 2025-12-07"* ]] \
+  [[ $rc -eq 0 && "$out" == *"deploy_auth_quizbot_guard: 1 lines, the newest from 2025-12-07"* ]] \
     && ok "M3: an archive with both guards' ledgers is taken, with each copy's newest time" || bad "M3: both ledgers (rc $rc): $(grep -i ledger <<<"$out" | head -3)"
 
   # L3: a ledger member stored as a link is never followed on the laptop.
@@ -927,14 +927,14 @@ class _S3:
 def client(name): return _S3()
 EOF
   y="$(date -u +%Y)"
-  mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T000000Z.tar.zst" deploy_auth_guard deploy_auth_markbot_guard
+  mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T000000Z.tar.zst" deploy_auth_guard deploy_auth_quizbot_guard
   mk_archive "$bucket/srv/web1/$y/logs-web1-${y}0101T010000Z.tar.zst" deploy_auth_guard
   rc=0; out="$(FAKE_BUCKET="$bucket" PYTHONPATH="$fake" python3 "$here/scripts/server/fetch-gateway-ledger.py" \
-    --s3-uri s3://b/srv --host web1 --out "$work/fetched.tar" --volume deploy_auth_guard --volume deploy_auth_markbot_guard 2>&1)" || rc=$?
+    --s3-uri s3://b/srv --host web1 --out "$work/fetched.tar" --volume deploy_auth_guard --volume deploy_auth_quizbot_guard 2>&1)" || rc=$?
   got="$(tar -tf "$work/fetched.tar" 2>/dev/null | sort | tr '\n' ' ')"
-  [[ $rc -eq 0 && "$got" == *deploy_auth_guard* && "$got" == *deploy_auth_markbot_guard* \
+  [[ $rc -eq 0 && "$got" == *deploy_auth_guard* && "$got" == *deploy_auth_quizbot_guard* \
      && "$out" == *"deploy_auth_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T010000Z"* \
-     && "$out" == *"deploy_auth_markbot_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T000000Z"* ]] \
+     && "$out" == *"deploy_auth_quizbot_guard: from s3://b/srv/web1/$y/logs-web1-${y}0101T000000Z"* ]] \
     && ok "M3: fetch-gateway-ledger.py keeps the newest copy of each guard's ledger" || bad "M3: fetch per guard (rc $rc): $out / $got"
 
   export PATH="$orig_path" HOME="$orig_home"

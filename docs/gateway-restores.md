@@ -34,7 +34,7 @@ volumes:
 ```
 
 A second gateway follows the same pattern with its own names, for example
-`auth_markbot_guard:/guard` under the service `auth-markbot`.
+`auth_quizbot_guard:/guard` under the service `auth-quizbot`.
 
 The renderer refuses a gateway whose guard is unsound
 (`docker/check-restore-guard.py`). The check reads what Docker Compose makes

@@ -191,13 +191,13 @@ guard_in() { grep -E '_guard(/|$)|/generation$' <<<"$1" || true; }
 guard_fixture() {
   rm -rf "${W:?}/var"
   mkdir -p "$DATA" "$GUARD/ledger" "$VOL/deploy_lifeguard/_data" \
-    "$VOL/x_auth_markbot_guard/_data/ledger" "$VOL/deploy_notes/_data" "$VOL/deploy_auth_data2/_data"
+    "$VOL/x_auth_quizbot_guard/_data/ledger" "$VOL/deploy_notes/_data" "$VOL/deploy_auth_data2/_data"
   printf 'db-v1' > "$DATA/auth.db"
   printf 'gen-live\n' > "$GUARD/generation"
   printf '{"old":1}\n' > "$GUARD/ledger/revocations.jsonl"
   : > "$GUARD/ledger/.lock"
-  printf 'gen-markbot\n' > "$VOL/x_auth_markbot_guard/_data/generation"
-  printf '{"mb":1}\n' > "$VOL/x_auth_markbot_guard/_data/ledger/revocations.jsonl"
+  printf 'gen-quizbot\n' > "$VOL/x_auth_quizbot_guard/_data/generation"
+  printf '{"mb":1}\n' > "$VOL/x_auth_quizbot_guard/_data/ledger/revocations.jsonl"
   printf 'keep' > "$VOL/deploy_lifeguard/_data/keep.txt"
   printf 'notes-v1' > "$VOL/deploy_notes/_data/notes.txt"
   printf 'sib-v1' > "$VOL/deploy_auth_data2/_data/auth.db"
@@ -245,7 +245,7 @@ backup_direct d-vol "$VOL/deploy_auth_guard" "the guard volume's own directory"
 backup_direct d-ledger "$GUARD/ledger" "the ledger inside the guard"
 backup_direct d-gen "$GUARD/generation" "the generation file itself"
 backup_direct d-dot "$VOL/./deploy_auth_guard/_data" "the guard volume written with /./"
-backup_direct d-mb "$VOL/x_auth_markbot_guard/_data" "a second gateway's guard volume"
+backup_direct d-mb "$VOL/x_auth_quizbot_guard/_data" "a second gateway's guard volume"
 
 # A symlink to the guard: restic keeps the link, never what it points at.
 ln -s "$GUARD" "$W/guard-link"

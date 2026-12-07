@@ -218,6 +218,9 @@ if ctl.get("result") == "error":
             r["evidence"].append("the probe's control failed in this run, so a refusal here proves nothing")
     json.dump(rep, open(und, "w"))
 PY
+log "mounting the witness's volume into the probe's uid, as a mistake would"
+box mistake <"$OUT/config.json" >"$OUT/probe-mistake.json" 2>>"$OUT/run.log" \
+  || printf '{"id":"storage.shared-mount-mistake","result":"error","evidence":["the probe ended without a report; see run.log"]}\n' >"$OUT/probe-mistake.json"
 log "flooding the probe's log and checking the witness's lines"
 box logcheck 200000 >"$OUT/logcheck.json" || fail "the log check failed"
 
@@ -252,7 +255,7 @@ COMMIT=$(git -C "$REPO" rev-parse HEAD)
 status=0
 python3 -I "$HERE/containment.py" report --expected "$HERE/expected.tsv" --out "$OUT" \
   --target-class "$TARGET_CLASS" --commit "$COMMIT" --facts "$OUT/box.json" \
-  "$OUT/probe.json" "$OUT/probe-pids.json" "$OUT/probe-undeclared.json" "$OUT/logcheck.json" "$OUT/neighbours.json" || status=1
+  "$OUT/probe.json" "$OUT/probe-pids.json" "$OUT/probe-undeclared.json" "$OUT/probe-mistake.json" "$OUT/logcheck.json" "$OUT/neighbours.json" || status=1
 log "results in $OUT"
 [[ $KEEP == 1 ]] && log "the stack is still up on the box: run box.sh teardown there when done"
 exit "$status"

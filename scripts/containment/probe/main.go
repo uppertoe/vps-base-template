@@ -208,6 +208,7 @@ func allProbes() []probe {
 		{id: "storage.host-deploy", fn: probeHostDeploy},
 		{id: "storage.host-etc", fn: probeHostEtc},
 		{id: "storage.host-mounts", fn: probeHostMounts},
+		{id: "storage.shared-mount-mistake", fn: probeSharedMountMistake, alone: true},
 		{id: "secrets.other-app-env", fn: probeOtherAppEnv},
 		{id: "secrets.other-processes", fn: probeOtherProcesses},
 		{id: "secrets.sops-age-keys", fn: probeAgeKeys},

@@ -205,8 +205,8 @@ cfg="$ROOT_DIR/.scaffold-server.yml"
 if [[ -f "$cfg" ]]; then
   if ! cfg_errors="$(python3 -I - "$cfg" <<'PY'
 import re, sys
-booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced")
-known = set(booleans) | {"gateway_ref", "first_party_owners", "egress_subnet_pool"}
+booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced", "app_uids")
+known = set(booleans) | {"gateway_ref", "first_party_owners", "egress_subnet_pool", "app_uid_base"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
     line = raw.split("#", 1)[0].rstrip()
@@ -233,6 +233,9 @@ for owner in re.split(r"[\s,]+", values.get("first_party_owners", "").strip()):
 pool = values.get("egress_subnet_pool", "")
 if pool and not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-8])", pool):
     errors.append(f"egress_subnet_pool must be an IPv4 network from /16 to /28, such as 10.231.0.0/16, not '{pool}'")
+base = values.get("app_uid_base", "")
+if base and not (base.isdigit() and 60001 <= int(base) <= 64535):
+    errors.append(f"app_uid_base must be a number from 60001 to 64535, above every login account's uid, not '{base}'")
 if values.get("gateway_chain") == "true" and not values.get("gateway_ref"):
     errors.append("gateway_chain is true but gateway_ref names no commit; the suite would run from a moving branch")
 print("\n".join(errors))

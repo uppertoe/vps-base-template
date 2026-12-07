@@ -422,8 +422,10 @@ before 8 December 2026 keeps its networks in `172.16.0.0/12` and
 `192.168.0.0/16`, and only the networks it creates afterwards come from the
 new pool. The firewall rules name Docker's bridges by interface (`docker0`
 and `br+`), not by address, so they cover both. The default bridge,
-`docker0`, keeps `172.17.0.1/16`, because Docker installs and starts before
-the play writes its settings.
+`docker0`, keeps `172.17.0.1/16` on a server whose Docker first started
+before the pool was set, which includes every server running today. On a
+server built or rebuilt with the pool already in `daemon.json`, `docker0`
+takes a /24 from the new pool as well, such as `10.200.1.1/24`.
 
 Changing the pool restarts Docker. With `live-restore` the containers keep
 running, but requests to a published port can fail for a second or two

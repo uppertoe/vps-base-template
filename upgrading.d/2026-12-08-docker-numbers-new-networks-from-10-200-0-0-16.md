@@ -16,10 +16,13 @@ requests out of 113 sent to a published port during the restart.
 
 **Operator actions.**
 
-1. Check that nothing on the server or its private network already uses
+1. Check that nothing on the server or its networks already uses
    `10.200.0.0/16`: `ip -4 route` and `ip -4 addr` on the server should name
-   no `10.200.` address. If one does, set `docker_default_address_pools` in
-   the inventory to a free range before the play.
+   no `10.200.` address. Then check the ranges the server may need to reach
+   but does not yet route: the provider's private network (in the
+   provider's console), and any VPN or site-to-site link. If any of them
+   overlaps, set `docker_default_address_pools` in the inventory to a free
+   range before the play.
 2. At a quiet time, once the scaffold bump has deployed, sign in as the
    administrator (on a restricted-mode server, the `-admin` SSH alias) and
    run `sudo vps-host-apply --notes-done`. The server then applies the host

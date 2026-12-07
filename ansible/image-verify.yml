@@ -165,7 +165,11 @@
       when:
         - image_verify_mode == 'full'
         - image_verify_identity is changed
-        - ansible_connection | default('ssh') not in ['local']
+        # Read from the host's own variables: with delegate_to localhost,
+        # ansible_connection is the delegated host's, which is local whenever
+        # the inventory does not set it, and every key was skipped
+        # (backbar.run, 2026-12-07).
+        - hostvars[inventory_hostname]['ansible_connection'] | default('ssh') not in ['local']
 
     # Drop the old session so the next task proves the new key is the one
     # the server now presents.

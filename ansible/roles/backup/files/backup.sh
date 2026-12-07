@@ -413,6 +413,37 @@ for s in snaps:
   fi
 }
 
+# The snapshot families in a repository that no configured service names: a
+# service renamed (its old SERVICE_NAME), or one that shared this repository
+# and has since left the configuration. Every snapshot carries its family tag
+# and a timestamp tag; the families are the tags that are not timestamps.
+# Prints one tag per line, skipping those in the comma-separated list $5.
+# Args: service label, repo, password, B2 id, B2 key, handled tags.
+other_families() {
+  local service_name="$1" repo="$2" password="$3" b2_id="${4:-}" b2_key="${5:-}" handled="${6:-}"
+  local listing=""
+  if ! listing="$(RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+      B2_ACCOUNT_ID="$b2_id" B2_ACCOUNT_KEY="$b2_key" \
+      restic snapshots --no-lock --json 2>"$RUN_STATE_DIR/snapshots.err")"; then
+    RESTIC_LAST_OUTPUT="$(cat "$RUN_STATE_DIR/snapshots.err" 2>/dev/null)"
+    warn "[$service_name] Could not list the repository's snapshots to find other families."
+    return 1
+  fi
+  printf '%s' "$listing" | python3 -c '
+import json, re, sys
+handled = {t for t in sys.argv[1].split(",") if t}
+stamp = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+# A tag restic accepts on a command line without quoting surprises.
+safe = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+tags = set()
+for s in json.load(sys.stdin) or []:
+    for t in s.get("tags") or []:
+        if not stamp.match(t) and t not in handled and safe.match(t):
+            tags.add(t)
+print("\n".join(sorted(tags)))
+' "$handled"
+}
+
 apply_retention() {
   local service_name="$1"
   local prune_mode="${2:-false}"
@@ -462,6 +493,39 @@ apply_retention() {
         return 1
       fi
     done
+  done
+
+  # A family no configured service names (a renamed service's old tag, or a
+  # service that has left a shared repository) gets the same keep-* rules and
+  # the same stopped-family expiry, so it ages out instead of staying until
+  # someone deletes it by hand. Each family is selected by its own tag, so the
+  # rules never reach across families.
+  local _handled="" _others=""
+  for _label in ${service_name//,/ }; do
+    _handled="${_handled},${_label},${_label}-files"
+  done
+  if ! _others="$(other_families "$service_name" "$repo" "$password" \
+      "$_b2_id_env" "$_b2_key_env" "$_handled")"; then
+    return 1
+  fi
+  for _tag in $_others; do
+    info "[$service_name] Tag $_tag belongs to no configured service; applying the same retention to it."
+    if [[ "${DRY_RUN:-false}" == "true" ]]; then
+      echo "DRY-RUN: restic forget --group-by host --tag $_tag ${forget_args[*]}"
+      continue
+    fi
+    if ! RESTIC_REPOSITORY="$repo" RESTIC_PASSWORD="$password" \
+        B2_ACCOUNT_ID="$_b2_id_env" B2_ACCOUNT_KEY="$_b2_key_env" \
+        run_restic_with_lock_retry "$service_name" "retention" \
+        restic forget --retry-lock "$RESTIC_RETRY_LOCK_DURATION" \
+          --group-by host --tag "$_tag" "${forget_args[@]}"; then
+      warn "[$service_name] Retention application failed (tag $_tag)."
+      return 1
+    fi
+    if ! expire_stopped_family "$service_name" "$_tag" "$repo" "$password" \
+        "$_b2_id_env" "$_b2_key_env" "$keep_monthly"; then
+      return 1
+    fi
   done
 
   if [[ "$prune_mode" != "true" ]]; then

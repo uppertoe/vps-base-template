@@ -52,7 +52,8 @@ The wrapper's 75 (the heavy lock timed out) is unchanged.
 
 `sudo vps-deployd status` prints the current or last journal record, and
 `sudo vps-deployd plan` prepares the tip and prints its plan without
-changing anything else.
+changing anything else; with a deploy unfinished, it only says so. A panic
+exits 1 and leaves the record current for the next run.
 
 ## 3. The journal and reconcile
 
@@ -83,11 +84,17 @@ that is not shared, whose label is set on the container and not baked into
 its image, and whose deploy ID names a run in the journal. Anything else
 that carries the label is left alone.
 
-`auto-deploy` and a oneshot after `docker.service` at boot run
-`vps-deploy --auto` whenever a record is unfinished, even when the branch
-has not moved, so an interrupted deploy is reconciled without waiting for
-the next push. When the tip is held after a rollback, that run brings the
-live release up again in its place and leaves the hold as it is.
+When the interrupted run had begun to activate, reconcile also writes a
+durable marker, `journal/converge`, naming it. Only a later run that brings
+the stack up clears the marker, so a run that fails early (the fetch at
+boot, the disk check, the pull, a gate) cannot make the interruption
+forgotten. `auto-deploy` and a oneshot after `docker.service` at boot run
+`vps-deploy --auto` whenever a record is unfinished, the marker is set, or
+the live release differs from the last deployed commit, even when the
+branch has not moved. When the tip is held after a rollback, that run
+brings the live release up again in its place and leaves the hold as it
+is; a failing candidate in such a run, or in a `--rollback`, holds nothing
+new.
 
 Reconcile never moves the link and never touches data. The run that
 follows brings the containers to the release the link points at. When the
@@ -213,7 +220,11 @@ and, for memory, in an alert, in these cases only:
   limit) plus a reserve of 128 MiB (`DEPLOY_MEMORY_RESERVE_MB`), less what
   the candidates admitted before it take, because they run together.
 
-The engine never falls back silently.
+A service switched only by default that turns out not to be relayable (Caddy
+does not route to it, it sends no `X-Release`, or its release path is not
+reachable through Caddy) is recreated instead, with a line in the log; only
+a service that opted in is refused for it, as is any candidate that started
+and then failed. The engine never falls back silently.
 
 ### Caddy's admin API
 
@@ -273,10 +284,16 @@ free space.
 The shell's per-app gates run in validate, before any candidate starts,
 through the same helpers: `check-app-declarations.py` from the release's
 own scaffold (an image that declares more than the server allows), and
-`vps-deploy-precheck` (an app's own settings check). A held app keeps the
+`vps-deploy-precheck` (an app's own settings check, told to `--skip` every
+service a declaration held, so it never runs a held image). A held app keeps the
 containers it has, gets no candidate, and its hook is not run; the rest of
 the deploy goes ahead, and the run exits 4. A gate that cannot run refuses
-the deploy before anything changes. A release or host without a helper
+the deploy before anything changes. An automatic rollback checks the
+release it restores with the new release's checker (`--root` set to the
+previous release, as the shell does): a held image there keeps the
+container it has, and a restore that cannot be checked, when the deploy
+was, is not made. When the files the commits differ in cannot be read, no
+changed hook can be ruled out, and a failed deploy stays live and held. A release or host without a helper
 deploys without that gate, as the shell does. Before the stack comes up,
 `vps-container-logs save` keeps the containers' log lines, as the shell
 does.
@@ -350,11 +367,13 @@ stays where it is.
 - `deployd/` unit tests cover each state, every refusal, each relay
   failure and each verification layer against an in-memory host.
 - The crash tests kill a real process with SIGKILL at every durable step
-  (88 points over five scenarios: a full blue/green deploy, a failing
-  candidate, a candidate serving the wrong release, an automatic rollback
-  and an app held back by a gate), then run a fresh process and check that
-  Caddy never routed to a stopped container, that no candidate is left and
-  that the host ends in the expected state.
+  (128 points over seven scenarios: a full blue/green deploy, a failing
+  candidate, a candidate serving the wrong release, an automatic rollback,
+  an app held back by a gate, and the automatic rollback and the blue/green
+  deploy again with an `--auto` second run, which honours the hold), then
+  run a fresh process and check that Caddy never routed to a stopped
+  container, that no candidate is left and that the host ends in the
+  expected state.
 - The independent review's adversarial tests are kept in the suite, with a
   regression test for each finding.
 - `test_vps_deploy.sh` checks that the wrapper hands over only when the

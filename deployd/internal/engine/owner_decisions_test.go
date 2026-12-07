@@ -242,3 +242,114 @@ func TestRecreateWindowsAreJournalled(t *testing.T) {
 		t.Fatalf("expected the relay's recreate of web and the stack's up: %v", starts)
 	}
 }
+
+// Final review F1: once the early failure clears, the next --auto run
+// finishes the interrupted deploy and clears the bring-up marker.
+func TestF1NextRunFinishesAndClearsTheMarker(t *testing.T) {
+	r := newRig(t)
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "relay:web:old-drained" {
+			panic("killed")
+		}
+	}
+	func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+	r.h.S.Fail["prepare"] = true
+	r.h.Save()
+	if code := r.run("auto"); code != engine.ExitFailed {
+		t.Fatalf("the early failure should fail: %d", code)
+	}
+	if _, ok := r.j.ConvergeNeeded(); !ok {
+		t.Fatal("the bring-up marker was lost when the run after the interruption failed early")
+	}
+	delete(r.h.S.Fail, "prepare")
+	r.h.Save()
+	r.out.Reset()
+	if code := r.run("auto"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if _, ok := r.j.ConvergeNeeded(); ok {
+		t.Fatal("the marker should be cleared once the stack is up")
+	}
+	r.assertLiveB()
+}
+
+// Final review N1 parity: the restore is checked with the new release's
+// checker; when that check is missing although the forward deploy ran it,
+// nothing is rolled back.
+func TestN1ParityRestoreWithoutACheckerIsNotMade(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "web", "none")
+	setMigration(r, "api", "none")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	e := r.engine()
+	// The forward check runs; by the time of the restore, the checker is gone.
+	e.CrashPoint = func(p string) {
+		if p == "verified" {
+			r.h.S.Fail["no-checker:"+fake.Dir(B)] = true
+			r.h.Save()
+		}
+	}
+	e.Run(engine.Options{Action: "deploy"})
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(r.last().Outcome, "declaration check could not run") {
+		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
+	}
+}
+
+// Final review F2: a service switched only by default whose candidate sends
+// no X-Release is recreated instead, and the deploy commits.
+func TestF2DefaultWithoutReleaseIDFallsBack(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.KitImages = map[string]bool{"api@sha256:02": true}
+	r.h.S.ImageRelease["api@sha256:02"] = ""
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitOK || r.h.S.Hold != "" {
+		t.Fatalf("exit %d hold %q\n%s", code, r.h.S.Hold, r.out)
+	}
+	if r.h.S.Containers["deploy-api-1"].Image != "api@sha256:02" || !strings.Contains(r.out.String(), "recreated instead") {
+		t.Fatalf("api %s\n%s", r.h.S.Containers["deploy-api-1"].Image, r.out)
+	}
+	r.noViolations()
+}
+
+// Final review Low: when the commits' changed files cannot be read, a hook
+// change cannot be ruled out, so the deploy stays live and held.
+func TestChangedFilesUnknownFailsClosed(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "web", "none")
+	setMigration(r, "api", "none")
+	r.h.S.Fail["diff"] = true
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(r.last().Outcome, "could not be read") {
+		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
+	}
+}
+
+// Final review L4: a plan only reports. With a deploy unfinished, it changes
+// nothing (no reconcile, no new record) and says so.
+func TestPlanOnlyNeverReconciles(t *testing.T) {
+	r := newRig(t)
+	e := r.engine()
+	e.CrashPoint = func(p string) {
+		if p == "relay:web:to-candidate" {
+			panic("killed")
+		}
+	}
+	func() { defer func() { _ = recover() }(); e.Run(engine.Options{Action: "deploy"}) }()
+	before := strings.Join(r.h.S.Dials, ",")
+	cur, _ := r.j.Current()
+	if code := r.engine().Run(engine.Options{Action: "deploy", PlanOnly: true}); code != engine.ExitAttention {
+		t.Fatalf("exit %d", code)
+	}
+	after, _ := r.j.Current()
+	if strings.Join(r.h.S.Dials, ",") != before || after == nil || after.ID != cur.ID {
+		t.Fatalf("a plan moved Caddy or the journal: dials %v", r.h.S.Dials)
+	}
+	if _, ok := r.h.S.Containers["web-candidate"]; !ok {
+		t.Fatal("a plan removed the candidate")
+	}
+}

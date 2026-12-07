@@ -45,7 +45,17 @@ func usage() int {
 	return engine.ExitUsage
 }
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() {
+	// A panic exits 1, not Go's 2 (which is the usage code). The journal's
+	// record is left as it was, current, so the next run reconciles it.
+	defer func() {
+		if p := recover(); p != nil {
+			fmt.Fprintf(os.Stderr, "vps-deployd: internal error: %v. The deploy record is kept; the next run reconciles it.\n", p)
+			os.Exit(1)
+		}
+	}()
+	os.Exit(run(os.Args[1:]))
+}
 
 func run(args []string) int {
 	cmd := "deploy"

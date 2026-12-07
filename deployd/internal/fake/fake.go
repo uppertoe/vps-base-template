@@ -255,10 +255,13 @@ func (r *rel) IsAncestor(a, b string) bool {
 	}
 	return false
 }
-func (r *rel) ChangedPaths(a, b string) []string {
+func (r *rel) ChangedPaths(a, b string) ([]string, error) {
+	if r.S.Fail["diff"] {
+		return nil, fmt.Errorf("git diff failed")
+	}
 	ra, rb := r.S.Releases[Dir(a)], r.S.Releases[Dir(b)]
 	if ra == nil || rb == nil {
-		return nil
+		return nil, nil
 	}
 	var out []string
 	for k, v := range rb.Files {
@@ -272,7 +275,7 @@ func (r *rel) ChangedPaths(a, b string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 func (r *rel) LastDeployed() string { return r.S.LastDeployed }
 func (r *rel) ExecutableHooks(dir string) []string {
@@ -614,7 +617,10 @@ func (h *host) Now() time.Time { return time.Unix(h.S.ClockSec, 0) }
 
 type gates Host
 
-func (g *gates) Declarations(dir string) ([]engine.Hold, bool, error) {
+func (g *gates) Declarations(checkerRoot, dir string) ([]engine.Hold, bool, error) {
+	if g.S.Fail["no-checker:"+checkerRoot] {
+		return nil, false, nil
+	}
 	if g.S.Fail["declarations"] || g.S.Fail["declarations:"+dir] {
 		return nil, true, fmt.Errorf("check-app-declarations.py: exit 2")
 	}

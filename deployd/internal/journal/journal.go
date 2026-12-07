@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -157,7 +158,9 @@ type Record struct {
 	// more than the server allows, or a failed pre-deploy check): they keep
 	// the containers they had.
 	HeldServices []string `json:"held_services,omitempty"`
-	HeldApps     []string `json:"held_apps,omitempty"`
+	// DeclChecked: the forward deploy ran the declaration check.
+	DeclChecked bool     `json:"declarations_checked,omitempty"`
+	HeldApps    []string `json:"held_apps,omitempty"`
 	// Converge marks a run that brings up the live release after an
 	// interrupted one, although the branch tip is held.
 	Converge bool `json:"converge,omitempty"`
@@ -199,6 +202,12 @@ type Store struct {
 var idRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$`)
 
 const pointer = "current"
+
+// convergeFile names an interrupted run whose host may be part-way between
+// two releases. Reconcile writes it; it is cleared only when a later run has
+// brought the stack up (or ended with nothing to bring up), so a run that
+// fails early, before activation, cannot make the interruption forgotten.
+const convergeFile = "converge"
 
 // Open prepares the journal directory (root-only).
 func Open(dir string) (*Store, error) {
@@ -386,6 +395,38 @@ func (s *Store) maxSeq() (int64, error) {
 		return 0, err
 	}
 	return recs[len(recs)-1].Seq, nil
+}
+
+// MarkConverge records that the host must be brought up again, naming the
+// interrupted run.
+func (s *Store) MarkConverge(id string) error {
+	if !idRe.MatchString(id) {
+		return fmt.Errorf("journal: bad id %q", id)
+	}
+	return writeAtomic(filepath.Join(s.Dir, convergeFile), []byte(id+"\n"))
+}
+
+// ConvergeNeeded returns the interrupted run's ID when the marker is set.
+func (s *Store) ConvergeNeeded() (string, bool) {
+	b, err := os.ReadFile(filepath.Join(s.Dir, convergeFile))
+	if err != nil {
+		return "", false
+	}
+	id := strings.TrimSpace(string(b))
+	if !idRe.MatchString(id) {
+		// A damaged marker still means "bring the stack up".
+		return "", true
+	}
+	return id, true
+}
+
+// ClearConverge removes the marker, durably.
+func (s *Store) ClearConverge() error {
+	err := os.Remove(filepath.Join(s.Dir, convergeFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncDir(s.Dir)
 }
 
 // Prune keeps the newest Keep records by sequence, and never the current one.

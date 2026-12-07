@@ -33,6 +33,13 @@ import (
 // old version is gone, so a failure leaves Caddy on the candidate (the new,
 // verified version) and asks for attention. No data is ever restored.
 
+// unrelayable says a service cannot be switched without downtime at all
+// (Caddy does not route to it, it sends no release ID, or its release path
+// is not reachable through Caddy), as opposed to a candidate that started
+// and then failed. A service switched only by default falls back to a
+// recreate on it; one that opted in is refused.
+type unrelayable struct{ error }
+
 func (e *Engine) relayPort(svc string) (string, error) {
 	dials, err := e.W.Router.Dials()
 	if err != nil {
@@ -55,7 +62,7 @@ func (e *Engine) relayPort(svc string) (string, error) {
 		port = s.Labels[plan.LabelPort]
 	}
 	if !regexp.MustCompile(`^[0-9]{1,5}$`).MatchString(port) {
-		return "", fmt.Errorf("Caddy does not route to %s, so there is no traffic to move", svc)
+		return "", unrelayable{fmt.Errorf("Caddy does not route to %s, so there is no traffic to move", svc)}
 	}
 	return port, nil
 }
@@ -184,7 +191,7 @@ func (e *Engine) relayStart(svc string) error {
 	if id == "" {
 		// Without a release ID, the checks through Caddy cannot tell the new
 		// version from the old one, and would prove nothing.
-		return fmt.Errorf("the candidate answers %s without an X-Release header, which blue/green needs (vps-app-kit v0.11.1 or later)", e.readiness(svc))
+		return unrelayable{fmt.Errorf("the candidate answers %s without an X-Release header, which blue/green needs (vps-app-kit v0.11.1 or later)", e.readiness(svc))}
 	}
 	x.NewRelease = id
 	// Caddy is sent to the candidate's own address on the network it shares
@@ -207,6 +214,11 @@ func (e *Engine) relayStart(svc string) error {
 		return err
 	}
 	if err := e.checkThroughCaddy(svc, x.NewRelease); err != nil {
+		// The release path's answer through Caddy was not the candidate's:
+		// a gated or missing path answers without X-Release.
+		if pr := e.W.Prober.ThroughCaddy(firstHost(e.hostsFor(svc)), e.releasePath(svc), nil); pr.Release == "" {
+			return unrelayable{err}
+		}
 		return err
 	}
 	x.Verified = true
@@ -310,6 +322,13 @@ func dialsHost(dials []string, host string) bool {
 		}
 	}
 	return false
+}
+
+func firstHost(h []string) string {
+	if len(h) == 0 {
+		return ""
+	}
+	return h[0]
 }
 
 func orNone(s string) string {

@@ -48,7 +48,10 @@ func TestCrashHelper(t *testing.T) {
 }
 
 type scenario struct {
-	name  string
+	name string
+	// then is the second run's action: "deploy" (by hand) or "auto"
+	// (auto-deploy and the boot unit), which honours the hold.
+	then  string
 	setup func(h *fake.Host)
 	// check runs after the crash and a complete second run.
 	check func(t *testing.T, h *fake.Host, code int, out string)
@@ -90,7 +93,11 @@ func runCrashScenario(t *testing.T, s scenario) {
 			}
 			r.h = h
 			r.out.Reset()
-			code := r.engine().Run(engine.Options{Action: "deploy"})
+			then := s.then
+			if then == "" {
+				then = "deploy"
+			}
+			code := r.engine().Run(engine.Options{Action: then})
 			if cur, _ := r.j.Current(); cur != nil && code != engine.ExitAttention {
 				t.Fatalf("a record is still current after the second run: %+v", cur)
 			}
@@ -212,6 +219,53 @@ func TestCrashWithAnAppHeldBack(t *testing.T) {
 			s := h.S
 			if code != engine.ExitAppHeld || s.Link != fake.Dir(B) || s.Containers["deploy-api-1"].Image != "api@sha256:01" || s.Containers["deploy-web-1"].Image != "web@sha256:02" {
 				t.Fatalf("exit %d link %s containers %+v\n%s", code, s.Link, s.Containers, out)
+			}
+		},
+	})
+}
+
+// Final review F3: the second run is --auto, as auto-deploy and the boot unit
+// run it, so the hold is honoured. Whatever step the automatic rollback was
+// killed at, the host ends on A with B held, and nothing moves the hold.
+func TestCrashDuringAutomaticRollbackThenAuto(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name: "automatic rollback, then --auto",
+		then: "auto",
+		setup: func(h *fake.Host) {
+			b, a := h.S.Releases[fake.Dir(B)], h.S.Releases[fake.Dir(A)]
+			for n, s := range a.Services {
+				x := b.Services[n]
+				x.Image, x.Env = s.Image, s.Env
+				b.Services[n] = x
+			}
+			h.S.Fail["probes:"+fake.Dir(B)] = true
+		},
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			s := h.S
+			// 3: killed after the run had finished, the tip is held and
+			// skipped, which is right.
+			if code != engine.ExitOK && code != engine.ExitFailed && code != engine.ExitHeld {
+				t.Fatalf("exit %d\n%s", code, out)
+			}
+			if s.Link != fake.Dir(A) || s.Hold != B {
+				t.Fatalf("link %s hold %s exit %d\n%s", s.Link, s.Hold, code, out)
+			}
+		},
+	})
+}
+
+// The same with blue/green: a forward deploy that relays web and fails its
+// probes is not rolled back (web's migration is declared none, api's is not),
+// so it stays live and held; an --auto run after any crash leaves it so.
+func TestCrashBlueGreenThenAuto(t *testing.T) {
+	runCrashScenario(t, scenario{
+		name:  "blue-green deploy, then --auto",
+		then:  "auto",
+		setup: func(*fake.Host) {},
+		check: func(t *testing.T, h *fake.Host, code int, out string) {
+			s := h.S
+			if code != engine.ExitOK || s.Link != fake.Dir(B) || s.LastDeployed != B {
+				t.Fatalf("exit %d link %s last %s\n%s", code, s.Link, s.LastDeployed, out)
 			}
 		},
 	})

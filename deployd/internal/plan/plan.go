@@ -77,7 +77,10 @@ type Plan struct {
 	RoutesRemove []string        `json:"routes_removed,omitempty"`
 	HooksChanged []string        `json:"hooks_changed,omitempty"`
 	ImagesMoved  bool            `json:"images_changed,omitempty"`
-	Refusals     []string        `json:"refusals,omitempty"`
+	// ChangedUnknown: which files the commit changed is not known, so no
+	// hook can be ruled out and the rollback rule fails closed.
+	ChangedUnknown bool     `json:"changed_unknown,omitempty"`
+	Refusals       []string `json:"refusals,omitempty"`
 }
 
 // Inputs is everything Build compares besides the two projects.
@@ -89,6 +92,8 @@ type Inputs struct {
 	ChangedNetworks                    map[string]bool // network keys whose definition differs from the live one
 	// HookApps are the apps with an executable deploy hook in the release.
 	HookApps map[string]bool
+	// ChangedUnknown: the paths the commits differ in could not be read.
+	ChangedUnknown bool
 }
 
 // DefaultDrain is the time a replaced container is kept running, in seconds.
@@ -96,7 +101,7 @@ const DefaultDrain = 45
 
 // Build compares two projects. old may be nil (nothing deployed yet).
 func Build(old, cur *Project, in Inputs) *Plan {
-	p := &Plan{From: in.From, To: in.To, FromScaffold: in.FromScaffold, ToScaffold: in.ToScaffold, FirstSwitch: in.FirstSwitch}
+	p := &Plan{From: in.From, To: in.To, FromScaffold: in.FromScaffold, ToScaffold: in.ToScaffold, FirstSwitch: in.FirstSwitch, ChangedUnknown: in.ChangedUnknown}
 	changed := append([]string(nil), in.ChangedPaths...)
 	if in.FromScaffold != in.ToScaffold {
 		changed = append(changed, "scaffold")
@@ -434,6 +439,9 @@ func setDiff(a, b []string) (removed, added []string) {
 // to go back from only when the server repo declares its migration "none" or
 // "compatible". "incompatible", or no declaration, could damage data.
 func (p *Plan) RollbackBlock() string {
+	if p.ChangedUnknown {
+		return "the files the commit changed could not be read, so a changed deploy hook cannot be ruled out"
+	}
 	if len(p.HooksChanged) > 0 {
 		return fmt.Sprintf("it changed an app deploy hook (%s), which may have migrated data into a form the previous release cannot read", strings.Join(p.HooksChanged, " "))
 	}

@@ -26,8 +26,8 @@ var holdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 // Declarations runs check-app-declarations.py from the release's own
 // scaffold, as the shell does (#259): exit 0 is clean, exit 1 lists the apps
 // held back in a file read strictly, anything else refuses the deploy.
-func (g *Gates) Declarations(dir string) ([]engine.Hold, bool, error) {
-	checker := filepath.Join(dir, "scaffold", "scripts", "server", "check-app-declarations.py")
+func (g *Gates) Declarations(checkerRoot, dir string) ([]engine.Hold, bool, error) {
+	checker := filepath.Join(checkerRoot, "scaffold", "scripts", "server", "check-app-declarations.py")
 	if _, err := os.Stat(checker); errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
 	}

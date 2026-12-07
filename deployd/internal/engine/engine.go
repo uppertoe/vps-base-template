@@ -138,11 +138,29 @@ func (e *Engine) Run(o Options) int {
 		e.logf("the heavy-operation lock is not held. Run sudo vps-deploy, which takes it, rather than vps-deployd directly.")
 		return ExitFailed
 	}
-	if code := e.Reconcile(); code != ExitOK {
+	if o.PlanOnly {
+		// A plan only reports: it must not move Caddy or remove containers.
+		if rec, err := e.J.Current(); err != nil || rec != nil {
+			e.logf("a deploy is unfinished (sudo vps-deployd status); a plan only reports, so nothing is reconciled or planned. The next deploy reconciles it.")
+			return ExitAttention
+		}
+	} else if code := e.Reconcile(); code != ExitOK {
 		return code
 	}
 	if o.Action == "" {
 		o.Action = "deploy"
+	}
+	// A deploy interrupted earlier, whose stack was never brought up again,
+	// is still to be finished: the marker names it.
+	if id, ok := e.J.ConvergeNeeded(); ok {
+		e.interrupted = true
+		if e.resume == nil && id != "" {
+			if prev, err := e.J.Load(id); err == nil {
+				if live, _ := e.W.Releases.LiveDir(); live != "" && live == prev.Release {
+					e.resume = prev
+				}
+			}
+		}
 	}
 	rec, err := e.J.Begin(o.Action, o.AllowRewind)
 	if err != nil {
@@ -311,8 +329,13 @@ func (e *Engine) doPlan(o Options) error {
 		return err
 	}
 	var changed []string
+	changedUnknown := false
 	if shaRe.MatchString(r.BaseHead) {
-		changed = w.Releases.ChangedPaths(r.BaseHead, r.NewHead)
+		var err error
+		if changed, err = w.Releases.ChangedPaths(r.BaseHead, r.NewHead); err != nil {
+			e.logf("the paths %s and %s differ in could not be read (%v); a failed deploy will not roll back by itself.", short(r.BaseHead), short(r.NewHead), err)
+			changedUnknown = true
+		}
 	}
 	nets, err := w.Stack.ChangedNetworks(dir)
 	if err != nil {
@@ -321,7 +344,7 @@ func (e *Engine) doPlan(o Options) error {
 	in := plan.Inputs{
 		From: r.BaseHead, To: r.NewHead, FromScaffold: r.BaseScaffold, ToScaffold: r.NewScaffold,
 		FirstSwitch: r.BaseHead == "none" || r.BaseDir == "", ChangedPaths: changed, ChangedNetworks: nets,
-		NewRoutes: e.routeRows(dir), HookApps: map[string]bool{},
+		NewRoutes: e.routeRows(dir), HookApps: map[string]bool{}, ChangedUnknown: changedUnknown,
 	}
 	for _, a := range w.Releases.ExecutableHooks(dir) {
 		in.HookApps[a] = true
@@ -609,7 +632,8 @@ func (e *Engine) gates(p *plan.Plan) error {
 	}
 	held := map[string]bool{}
 	apps := map[string]bool{}
-	holds, present, err := e.W.Gates.Declarations(r.Release)
+	holds, present, err := e.W.Gates.Declarations(r.Release, r.Release)
+	r.DeclChecked = present && err == nil
 	if err != nil {
 		e.W.Host.Notify("Deploy refused: the app declaration check could not run",
 			fmt.Sprintf("vps-deployd has not deployed %s, because the check that compares each image's declaration with what this server allows could not run. The running release has not changed. The deploy log has the check's own message.", short(r.NewHead)),
@@ -723,16 +747,38 @@ func (e *Engine) doActivate() error {
 	// release, readiness, the switch and a check through Caddy, before
 	// anything else changes. A failure here leaves the host as it was.
 	for _, svc := range bg {
-		if err := e.relayStart(svc); err != nil {
-			e.abandonRelays(bg)
-			if hErr := w.Releases.Hold(r.NewHead); hErr == nil {
-				r.HoldDone = true
+		err := e.relayStart(svc)
+		var u unrelayable
+		if err != nil && errors.As(err, &u) && p.Service(svc).DefaultBlueGreen {
+			// Switched only by default, and it cannot be: the plain recreate
+			// it would have had deploys it instead.
+			e.abandonRelays([]string{svc})
+			c := p.Service(svc)
+			c.Strategy, c.Reason = plan.Recreate, "the default switch without downtime cannot apply: "+err.Error()
+			e.logf("%s: %s; it is recreated instead.", svc, c.Reason)
+			if serr := e.storePlan(); serr != nil {
+				return serr
 			}
-			msg := fmt.Sprintf("The new version of %s did not pass its checks before taking traffic: %v. The running version keeps serving, and nothing else has changed. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them try it again.", svc, err, short(r.NewHead))
+			continue
+		}
+		if err != nil {
+			e.abandonRelays(bg)
+			// Only a forward deploy holds its commit. A run bringing the live
+			// release up again (after a rollback) keeps the hold it found, and
+			// a --rollback holds nothing new.
+			holdNote := " Nothing is held, so the next deploy tries again."
+			if (r.Action == "deploy" || r.Action == "auto") && !r.Converge {
+				if hErr := w.Releases.Hold(r.NewHead); hErr == nil {
+					r.HoldDone = true
+					holdNote = fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them try it again.", short(r.NewHead))
+				}
+			}
+			msg := fmt.Sprintf("The new version of %s did not pass its checks before taking traffic: %v. The running version keeps serving, and nothing else has changed.%s", svc, err, holdNote)
 			w.Host.Notify("Deploy stopped: "+svc+" candidate failed", msg, "high", "warning")
 			return stop(ExitFailed, journal.Failed, "%s", msg)
 		}
 	}
+	bg = p.ByStrategy(plan.BlueGreen)
 	if err := w.Releases.Switch(r.Release); err != nil {
 		e.abandonRelays(bg)
 		return stop(ExitFailed, journal.Failed, "vps-release could not switch %s: %v. The running release is unchanged.", e.C.Link, err)
@@ -772,6 +818,9 @@ func (e *Engine) doActivate() error {
 	r.StackUp = true
 	if err := e.save("stack-up"); err != nil {
 		return err
+	}
+	if err := e.J.ClearConverge(); err != nil {
+		e.logf("cannot clear the bring-up marker: %v", err)
 	}
 	if err := w.Releases.RecordDeployed(r.NewHead); err != nil {
 		return stop(ExitFailed, journal.Failed, "cannot record the deployed commit: %v", err)
@@ -1071,7 +1120,14 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		// be: an image it would bring back that declares more than this
 		// server now allows is held, and keeps the container it has. When
 		// the check cannot run, nothing is rolled back.
-		holds, _, err := w.Gates.Declarations(prev)
+		// The new release's checker, run against the release being restored
+		// (as the shell does): the previous release's scaffold may predate
+		// the check. A restore that cannot be checked, when the forward
+		// deploy was, is not made.
+		holds, present, err := w.Gates.Declarations(r.Release, prev)
+		if err == nil && !present && r.DeclChecked {
+			err = fmt.Errorf("this release's declaration check is missing")
+		}
 		if err != nil {
 			if herr := w.Releases.Hold(r.NewHead); herr != nil {
 				e.logf("the hold could not be recorded: %v", herr)
@@ -1133,6 +1189,9 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		_ = w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true, NoDeps: len(r.HeldServices) > 0})
 	}
 	_ = w.Releases.RecordDeployed(prevHead)
+	if err := e.J.ClearConverge(); err != nil {
+		e.logf("cannot clear the bring-up marker: %v", err)
+	}
 	result := fmt.Sprintf("The previous release %s is live again and its probes passed.", short(prevHead))
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
@@ -1153,7 +1212,8 @@ func (e *Engine) mountedChanged(from, to, fromScaffold, toScaffold string) []str
 	if err != nil {
 		return nil
 	}
-	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: e.W.Releases.ChangedPaths(from, to)})
+	paths, _ := e.W.Releases.ChangedPaths(from, to)
+	p := plan.Build(proj, proj, plan.Inputs{From: from, To: to, FromScaffold: fromScaffold, ToScaffold: toScaffold, ChangedPaths: paths})
 	var out []string
 	for _, c := range p.Services {
 		if len(c.MountedFiles) > 0 {

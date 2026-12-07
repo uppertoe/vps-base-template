@@ -184,7 +184,15 @@ func (e *Engine) Reconcile() int {
 		e.logf("cannot close the unfinished record: %v", err)
 		return ExitAttention
 	}
-	e.interrupted = true
+	// Anything past the start of activation may have left the host between
+	// two releases. The marker outlives this run, so a run that fails before
+	// it brings the stack up cannot make the interruption forgotten.
+	if rec.State.Index() >= journal.Activate.Index() || rec.State == journal.NeedsAttention || rec.Switched || rolledBack(rec) {
+		if err := e.J.MarkConverge(rec.ID); err != nil {
+			e.logf("cannot record that the stack must be brought up again: %v", err)
+			return ExitAttention
+		}
+	}
 	e.logf("reconciled %s: %s. The deploy that follows brings the containers to the release %s points at.", rec.ID, summary, e.C.Link)
 	e.W.Host.Notify("Deploy interrupted and reconciled",
 		fmt.Sprintf("Deploy %s stopped at %s without finishing. The next run found that %s. It then deploys as usual.", rec.ID, rec.State, summary),

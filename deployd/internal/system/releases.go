@@ -157,13 +157,13 @@ func (x *Releases) IsAncestor(a, b string) bool {
 	return err == nil
 }
 
-func (x *Releases) ChangedPaths(a, b string) []string {
+func (x *Releases) ChangedPaths(a, b string) ([]string, error) {
 	if !sha.MatchString(a) || !sha.MatchString(b) {
-		return nil
+		return nil, fmt.Errorf("not commits")
 	}
 	out, err := x.git("diff", "--name-only", a, b, "--")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var paths []string
 	for _, l := range strings.Split(string(out), "\n") {
@@ -171,7 +171,7 @@ func (x *Releases) ChangedPaths(a, b string) []string {
 			paths = append(paths, l)
 		}
 	}
-	return paths
+	return paths, nil
 }
 
 func (x *Releases) LastDeployed() string {

@@ -24,7 +24,9 @@ type Releases interface {
 	Fingerprint(dir string) (string, error) // hash of <dir>/.release and <dir>/.manifest
 	ReadFile(dir, rel string) ([]byte, error)
 	IsAncestor(a, b string) bool
-	ChangedPaths(a, b string) []string
+	// ChangedPaths lists the paths two commits differ in; an error means
+	// they could not be compared.
+	ChangedPaths(a, b string) ([]string, error)
 	LastDeployed() string
 	RecordDeployed(commit string) error
 	// ExecutableHooks names the apps with an executable apps/<app>/deploy.sh
@@ -146,7 +148,9 @@ type PrecheckArgs struct {
 // vps-deploy-precheck. A helper the release or host does not have is
 // skipped, as the shell does; present reports whether it ran.
 type Gates interface {
-	Declarations(dir string) (holds []Hold, present bool, err error)
+	// Declarations runs the checker from checkerRoot's scaffold against the
+	// release at target (--root), as the shell does.
+	Declarations(checkerRoot, target string) (holds []Hold, present bool, err error)
 	Precheck(dir string, a PrecheckArgs) (held []string, present bool, err error)
 }
 

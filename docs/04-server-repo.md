@@ -638,8 +638,9 @@ vps-deploy holds an image back in these cases:
   `provision_demo_server: true`. The same applies the other way round: the
   standard build (`standard`) is held back on a server that is marked. The
   demonstration build is also held back on a server whose
-  `provision_data_class` is `personal` or `health`, because a demonstration
-  server holds no personal information. Any other value of the label is held
+  `provision_data_class` lines name anything but `public`, including lines
+  that disagree, because a demonstration server holds no personal
+  information. Any other value of the label is held
   back as unreadable. An image without the label is not checked. The check
   reads the inventory's YAML form, `provision_demo_server: true`; the
   host-line form, `provision_demo_server=true`, is not read, and the server

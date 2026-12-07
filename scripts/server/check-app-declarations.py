@@ -90,6 +90,10 @@ class Unreadable(Exception):
     """The declaration is present but not one this check can trust."""
 
 
+class BuildUnreadable(Exception):
+    """The gateway's build label is present but not one this check can trust."""
+
+
 # --- the server repo ---------------------------------------------------------
 
 def settings(root):
@@ -111,12 +115,28 @@ def enforced(values, key):
 
 def server_class(root):
     """provision_data_class from ansible/inventory.yml, or None when absent or ambiguous."""
+    found = {v for v in class_lines(root) if v}
+    return found.pop() if len(found) == 1 else None
+
+
+def class_lines(root):
+    """The value of each provision_data_class line in ansible/inventory.yml:
+    public, personal or health, or None for a value that is none of them."""
     path = root / "ansible" / "inventory.yml"
     if not path.is_file():
-        return None
-    found = set(re.findall(r"(?m)^\s*provision_data_class:\s*[\"']?(public|personal|health)[\"']?\s*(?:#.*)?$",
-                           path.read_text(errors="replace")))
-    return found.pop() if len(found) == 1 else None
+        return []
+    out = []
+    for v in re.findall(r"(?m)^\s*provision_data_class:\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace")):
+        v = v.strip("'\"")
+        out.append(v if v in ("public", "personal", "health") else None)
+    return out
+
+
+def demo_class_ok(root):
+    """True when the inventory allows a demonstration build by its data
+    class: it names no class at all, or names exactly public on every line."""
+    lines = class_lines(root)
+    return all(v == "public" for v in lines)
 
 
 def demo_server(root):
@@ -187,9 +207,14 @@ def compose_services(root, use_compose, config_file=None):
     """{service: image} for the stack, {service: app folder}, and {service:
     environment} (None when the settings were not resolved: no compose)."""
     owner = {}
-    for f in sorted((root / "apps").glob("*/docker-compose.yml")):
+    # Each app's compose file first, then any other file in its folder (a
+    # file the root includes beside it), which never takes a service from it.
+    files = sorted((root / "apps").glob("*/docker-compose.yml"))
+    files += sorted(f for ext in ("yml", "yaml") for f in (root / "apps").glob(f"*/*.{ext}") if f not in files)
+    for f in files:
         for svc, _ in parse_services(f.read_text(errors="replace")):
-            owner[svc] = f.parent.name
+            if svc != "caddy":
+                owner.setdefault(svc, f.parent.name)
     if config_file or use_compose:
         if config_file:
             text = Path(config_file).read_text()
@@ -233,16 +258,16 @@ def tenant_refusal(service, env):
             f"remove {TENANT_SETTING}.")
 
 
-def build_refusal(build, demo, cls=None):
+def build_refusal(build, demo, class_ok=True):
     """The refusal for an image's gateway build label against this server, or None."""
     if build is None:
         return None
     if build not in BUILDS:
         return f"The image's {BUILD_LABEL} label is not demo or standard."
-    if build == "demo" and demo and cls in ("personal", "health"):
-        return (f"The image is the sign-in gateway's demonstration build, and this server is set up for "
-                f"{HOLDS[RANK[cls]]} (provision_data_class in ansible/inventory.yml). A demonstration server "
-                "holds no personal information; use the standard build.")
+    if build == "demo" and demo and not class_ok:
+        return ("The image is the sign-in gateway's demonstration build, and this server's provision_data_class "
+                "in ansible/inventory.yml is not public. A demonstration server holds no personal information; "
+                "use the standard build, or record the server's class as public.")
     if build == "demo" and not demo:
         return (f"The image is the sign-in gateway's demonstration build, and this server is not marked as a "
                 f"demonstration server ({DEMO_MARKER}: true in ansible/inventory.yml). Use the standard build.")
@@ -338,12 +363,13 @@ def agreed(found, key):
             raise Unreadable("the image's labels are not a map")
         value = (labels or {}).get(key)
         if value is not None and not isinstance(value, str):
-            raise Unreadable(f"the label {key} is not text")
+            raise (Unreadable("the label is not text") if key == LABEL
+                   else BuildUnreadable(f"the label {key} is not text"))
         if value not in values:
             values.append(value)
     if len(values) != 1:
-        raise Unreadable("the image's platforms carry different declarations" if key == LABEL
-                         else f"the image's platforms carry different {key} labels")
+        raise (Unreadable("the image's platforms carry different declarations") if key == LABEL
+               else BuildUnreadable(f"the image's platforms carry different {key} labels"))
     return values[0]
 
 
@@ -530,7 +556,7 @@ def main():
     egress_on, signing_on = enforced(cfg, "declarations_enforced"), enforced(cfg, "image_signing_enforced")
     owners = {o.lower() for o in re.split(r"[\s,]+", cfg.get("first_party_owners", "").strip()) + args.owner} - {""}
     cls = server_class(root)
-    demo = demo_server(root)
+    demo, class_ok = demo_server(root), demo_class_ok(root)
     fixture = None
     if args.labels not in ("local", "registry"):
         fixture = json.loads(Path(args.labels).read_text())
@@ -575,7 +601,7 @@ def main():
             continue
         try:
             found = image_labels(ref, args.labels, fixture)
-            why = build_refusal(found[BUILD_LABEL], demo, cls)
+            why = build_refusal(found[BUILD_LABEL], demo, class_ok)
             if why:
                 refuse.append(why)
             text = found[LABEL]
@@ -597,6 +623,8 @@ def main():
                 refuse += more
         except Unreadable as e:
             refuse.append(f"The image's declaration could not be read: {e}.")
+        except BuildUnreadable as e:
+            refuse.append(f"The image's {BUILD_LABEL} label could not be read: {e}.")
         except Exception as e:  # any other failure holds this image back, never the rest
             detail = clean(str(e))[:120]
             if args.labels == "registry":

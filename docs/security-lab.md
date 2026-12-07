@@ -124,7 +124,12 @@ nor a detection.
 | `lab.sh handbook hb011` | HB-011 | Signing out ends the session on the gateway, and signing out on every device ends other browsers' sessions. |
 | `lab.sh handbook hb012` | HB-012 | Answers that carry an identity forbid a shared cache. |
 | `lab.sh handbook hb026` | HB-026 | The static site's signed-in section leaks into nothing that a reader admitted by its network can fetch. |
-| `browser-history.py` | HB-014 | In a throwaway headless Chrome profile, history and saved copies after signing out or switching accounts. |
+| `lab.sh handbook hb014` | HB-014 | In a throwaway headless Chrome profile (`browser-history.py`), history and saved copies after signing out or switching accounts. The control is a member who never signs out. It needs Chrome, named by `CHROME`, and a python3 with `requirements-browser.txt` installed, named by `HB014_PYTHON`. |
+| `handbook-fixtures.sh hugo` | HB-024, HB-025 | Without the lab, a static build reads nothing outside its sources and fetches from no undeclared destination. The controls are a site that opens every policy, and Hugo 0.168.0, which must fail on the `javascript:` link alone (CRM-013). |
+| `handbook-fixtures.sh sqlite` | HB-021, HB-022 | Without the lab, the backup's live SQLite snapshots are consistent and complete under concurrent writes and checkpoints. The control copies the database file with `cp`. |
+
+CI runs every check in this table, with its control, after the smoke test,
+and runs `handbook-fixtures.sh` in a job of its own.
 
 
 ## The trust boundaries to probe

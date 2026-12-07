@@ -21,6 +21,10 @@ session-cookie), then checks:
 --no-sign-out is the negative control: the member never signs out, and the
 checks must then fail. Needs Chrome and python3's websocket-client.
 
+Exit 0 when every check holds, 1 when one fails, and 2 when the harness
+could not run or a positive control failed, which is neither a pass nor a
+detection.
+
   python3 -I browser-history.py PORT SPKI MEMBER_COOKIE ADMIN_COOKIE [--no-sign-out]
 """
 import json
@@ -39,6 +43,10 @@ CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacO
 DOMAIN = "lab.example.invalid"
 MEMBER_MARK = "lab-member-draft"
 STAFF_MARK = "manager on call"
+
+
+class HarnessError(Exception):
+    pass
 
 
 class Tab:
@@ -120,6 +128,13 @@ def main():
         print(("  ok    " if ok else "  FAIL  ") + what)
         failed += not ok
 
+    def control(ok, what):
+        # A positive control that fails means the harness cannot see what
+        # it checks, so the run is an error, not a detection.
+        print(("  ok    " if ok else "  ERROR ") + what)
+        if not ok:
+            raise HarnessError(what)
+
     try:
         for _ in range(50):
             try:
@@ -137,14 +152,14 @@ def main():
 
         # 1. Drafts and history.
         tab.go(url("drafts", "/drafts", port))
-        check(MEMBER_MARK in tab.text(), "the member's drafts page shows the member's draft (positive control)")
+        control(MEMBER_MARK in tab.text(), "the member's drafts page shows the member's draft (positive control)")
         tab.go(url("drafts", "/notes", port))
         # 2. The static site's saved copies: open a signed-in page twice, so
         # the service worker controls the page and saves it.
         tab.go(url("handbook", "/staff/after-hours-contacts/", port), settle=2.5)
         tab.go(url("handbook", "/staff/after-hours-contacts/", port), settle=2.5)
         saved = staff_copies(tab, port)
-        check(saved > 0, f"the site saved the signed-in page for offline use (positive control: {saved} copies)")
+        control(saved > 0, f"the site saved the signed-in page for offline use (positive control: {saved} copies)")
 
         if sign_out:
             tab.go(url("auth", "/logout", port))
@@ -207,7 +222,7 @@ def main():
         set_cookies(tab, admin_cookie)
         tab.go(url("drafts", "/drafts", port))
         body = tab.text()
-        check("lab-admin-draft" in body, "the administrator's session shows the administrator's draft (positive control)")
+        control("lab-admin-draft" in body, "the administrator's session shows the administrator's draft (positive control)")
         check(MEMBER_MARK not in body, "the administrator's session in the same profile shows none of the member's drafts")
     finally:
         chrome.terminate()
@@ -221,4 +236,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # SystemExit is not an Exception, so 0 and 1 pass through
+        print(f"browser-history: error: {e}", file=sys.stderr)
+        sys.exit(2)

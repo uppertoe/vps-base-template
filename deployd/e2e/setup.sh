@@ -90,6 +90,9 @@ install -m 0755 "$files/vps-release" /usr/local/sbin/vps-release
 install -m 0755 "$files/vps-release-bind-check" /usr/local/sbin/vps-release-bind-check
 install -m 0755 "$files/vps-deploy-probes" /usr/local/sbin/vps-deploy-probes
 install -m 0755 "$files/vps-secrets-render" /usr/local/sbin/vps-secrets-render
+# The stack gate both deploy paths run; the engine refuses to deploy without
+# it. It runs the release's own render checks with python3 and docker.
+install -m 0750 "$files/vps-deploy-stack-gate" /usr/local/sbin/vps-deploy-stack-gate
 install -m 0750 "$engine" /usr/local/sbin/vps-deployd
 printf '#!/bin/sh\nexit 0\n' >/usr/local/sbin/vps-git-heal && chmod 0755 /usr/local/sbin/vps-git-heal
 # The notifier writes to a log the run reads.
@@ -124,7 +127,17 @@ git config user.email e2e@example.test && git config user.name e2e
 git config gpg.format ssh && git config user.signingkey "$E/signing" && git config commit.gpgsign true
 git submodule add -q https://github.com/uppertoe/vps-base-template scaffold
 git -C scaffold fetch -q origin "$scaffold_commit" && git -C scaffold checkout -q "$scaffold_commit"
-printf '{\n\tlocal_certs\n}\n' >Caddyfile
+# The rig has no gateway, so it defines the one snippet its routes import,
+# the gateway catalogue's strip_auth_cookie, itself.
+cat >Caddyfile <<'EOF'
+{
+	local_certs
+}
+
+(strip_auth_cookie) {
+	header_up Cookie "(^|;\s*)(__Secure-)?vps_auth_session=[^;]*" ""
+}
+EOF
 printf 'DOMAIN=e2e.test\n' >.env
 cat >docker-compose.yml <<'EOF'
 include:
@@ -179,29 +192,14 @@ app_compose records "$(cat "$E/records-r1")" '    labels:
       vps-scaffold.deploy.drain: "30"
       vps-scaffold.deploy.migration: compatible'
 sed -i 's#^      EMAIL_BACKEND: "off"$#      EMAIL_BACKEND: "off"\n      FAIL_ROOT: "0"\n      NEVER_READY: "0"#' apps/records/docker-compose.yml
-mkdir -p .generated/caddy
-cat >.generated/caddy/networks.yml <<'EOF'
-services:
-  caddy:
-    networks: [web_proxy, plain_proxy, records_proxy]
-  web:
-    networks: [web_proxy]
-  plain:
-    networks: [plain_proxy]
-  records:
-    networks: [records_proxy]
-networks:
-  web_proxy: {}
-  plain_proxy: {}
-  records_proxy: {}
-EOF
+# Each app's route, public (the rig has no gateway), rendered by the
+# scaffold's own renderer: the stack gate checks .generated/caddy against a
+# fresh render, so the rig must not write it by hand.
 # shellcheck disable=SC2016  # {$DOMAIN} is Caddy's placeholder, not the shell's
 for a in web plain records; do
-  printf '%s.{$DOMAIN} {\n\treverse_proxy %s:8080\n}\n' "$a" "$a" >"apps/$a/$a.caddy"
+  printf '# scaffold-lint: public -- the end-to-end rig has no gateway\n%s.{$DOMAIN} {\n\treverse_proxy %s:8080 {\n\t\timport strip_auth_cookie\n\t}\n}\n' "$a" "$a" >"apps/$a/$a.caddy"
 done
-cat apps/web/web.caddy apps/plain/plain.caddy apps/records/records.caddy >.generated/caddy/apps.caddy
-# shellcheck disable=SC2016  # as above
-printf 'web.{$DOMAIN}\tpublic\t/\nplain.{$DOMAIN}\tpublic\t/\nrecords.{$DOMAIN}\tpublic\t/\n' >.generated/caddy/route-access.tsv
+bash scaffold/docker/render-caddy-routes.sh
 git add -A && git commit -qm "e2e: web (blue/green), plain and records on r1"
 git remote add origin ssh://git@127.0.0.1/home/git/server.git
 GIT_SSH_COMMAND="ssh -i /etc/vps-scaffold/deploy-key -o UserKnownHostsFile=/etc/vps-scaffold/known_hosts" git push -q origin main

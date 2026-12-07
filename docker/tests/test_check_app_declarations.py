@@ -137,6 +137,16 @@ class Tests(unittest.TestCase):
         self.srv.write(".scaffold-server.yml", "first_party_owners: example-org\ndeclarations_enforced: true\n")
         self.assertHeld(self.srv.run(), "notes", "notes notes-worker", "new.example.net")
 
+    def test_a_relay_with_its_port_covers_the_declared_smtp_host(self):
+        self.srv.labels[NOTES] = declaration(outbound=["api.example.org"], smtp="smtp.example.org")
+        self.srv.write("apps/notes/notes.caddy",
+                       "# scaffold-egress: api.example.org smtp.example.org:587 -- lookups and mail\n"
+                       "notes.example.org {\n\trespond 200\n}\n")
+        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org\negress_enforced: true\n")
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertNotIn("smtp.example.org", r.out)
+
     def test_unreadable_setting_enforces(self):
         self.srv.labels[BOARD] = declaration(name="board", outbound=["x.example.org"])
         self.srv.write(".scaffold-server.yml", "declarations_enforced: yes\n")
@@ -207,7 +217,7 @@ class Tests(unittest.TestCase):
     def test_markers_only(self):
         self.assertEqual(self.srv.run("--markers-only").returncode, 0)
         for marker in ("# scaffold-data: secret -- no", "# scaffold-data: personal", "# scaffold-egress: -- why",
-                       "# scaffold-egress: bad_host! -- why"):
+                       "# scaffold-egress: bad_host! -- why", "# scaffold-egress: api.example.org:22 -- why"):
             with self.subTest(marker):
                 self.srv.write("apps/board/board.caddy", marker + "\n" + NOTES_CADDY.replace("notes", "board"))
                 r = self.srv.run("--markers-only")

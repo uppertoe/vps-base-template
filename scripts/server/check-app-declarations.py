@@ -119,7 +119,10 @@ def app_markers(root, app):
                     mk["data"] = RANK[d.group(1)]
             elif kind == "scaffold-egress":
                 e = re.fullmatch(r"(\S+(?:\s+\S+)*?)\s+--\s+\S.*", body)
-                hosts = e.group(1).lower().split() if e else []
+                # A mail relay carries its port (host:587 or host:465), as the
+                # renderer's egress proxy reads it (render-egress.py); the
+                # declaration names hosts alone, so the port is dropped here.
+                hosts = [re.sub(r":(443|465|587)$", "", h) for h in e.group(1).lower().split()] if e else []
                 bad = [h for h in hosts if not HOST_RE.match(h)]
                 if not e or bad:
                     errors.append(f"{where}: the marker must read \"# scaffold-egress: <host names> -- <why>\"")

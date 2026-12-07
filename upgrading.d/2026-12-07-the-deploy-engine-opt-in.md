@@ -11,7 +11,12 @@ request, and verifies each deploy in five layers. `vps-deploy` stays the
 entry point; on an opted-in server it takes the heavy-operation lock and
 waits for apt as before, then hands the run to the engine.
 
-Nothing changes until a server sets `deploy_engine: deployd`. The play then
+Nothing changes until a server sets `deploy_engine: deployd`. Such a
+server also gains `vps-deploy-resume.service`, which finishes an
+interrupted deploy at boot; `auto-deploy` does the same at its next run.
+An administrator can send every deploy back through the shell wrapper by
+creating `/etc/vps-scaffold/deploy-engine-off`, and the engine a play
+replaces is kept as `/usr/local/sbin/vps-deployd.prev`. The play then
 downloads the engine and installs it only if it matches
 `deployd/SHA256SUMS` in this scaffold commit. The release-tree settings
 gain four `DEPLOY_*` lines in `/etc/vps-scaffold/release.env`, which the

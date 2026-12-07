@@ -1,23 +1,23 @@
 // Command labctl seeds the security lab and runs its smoke test
-// (docs/security-lab.md). scripts/security-lab/lab.sh runs it; it uses
-// Go's standard library only.
+// (docs/security-lab.md). scripts/security-lab/lab.sh runs it. Beyond Go's
+// standard library it uses only the gateway's software passkey
+// authenticator, passkey/softauthn, which cmd/softpasskey wraps.
 //
-//	labctl seed  -state FILE   sign the gateway's administrator in, set up
-//	                           the administrator's authenticator, give the
-//	                           seeded identities their roles, add the
-//	                           synthetic records, and write FILE
-//	labctl smoke -state FILE   sign a member in through a captured code,
-//	                           reach the owned-records app, and check the
-//	                           refusals listed in smoke.go
+//	labctl seed  -state FILE   sign the member and the administrator in by
+//	                           code, add the synthetic records and the
+//	                           member's passkey, and write FILE; the roles and
+//	                           the administrator's authenticator come from the
+//	                           gateway's own -seed, which lab.sh runs first
+//	labctl smoke -state FILE   sign a member in through a captured code and
+//	                           with the passkey, reach the owned-records app,
+//	                           pass the admin door with the seeded
+//	                           authenticator, and check the refusals listed
+//	                           in smoke.go
 //	labctl totp SECRET         print the current authenticator code
 //	labctl mail-certs DIR      write the lab's mail certificate authority,
 //	                           and Mailpit's certificate and key
 //	labctl spki CERT           print a certificate's public-key hash, for
 //	                           Chrome's --ignore-certificate-errors-spki-list
-//
-// The administrator's sign-in follows the kit's cmd/kitgate, which signs a
-// gateway's administrator in the same way; once the gateway offers a
-// non-interactive way to seed people and roles, seed should use it instead.
 package main
 
 import (
@@ -47,9 +47,12 @@ type state struct {
 	Domain     string     `json:"domain"`
 	Port       int        `json:"port"`
 	Identities []identity `json:"identities"`
-	// TOTPSecret is the administrator's authenticator key, which seed set
-	// up. It is a key for this disposable lab only.
+	// TOTPSecret is the administrator's authenticator key, which lab.sh
+	// made and the gateway's -seed stored. It is for this lab only.
 	TOTPSecret string `json:"totp_secret"`
+	// Passkey is the member's passkey credential file, which holds its
+	// private key in the clear and belongs to this lab only.
+	Passkey string `json:"passkey"`
 	// AdminDraft is the id of a draft the administrator owns, which the
 	// member must not be able to delete.
 	AdminDraft string    `json:"admin_draft"`
@@ -89,7 +92,8 @@ func main() {
 	domain := fs.String("domain", "", "the lab's domain")
 	port := fs.Int("port", 0, "the port the lab's Caddy listens on, on 127.0.0.1")
 	ca := fs.String("ca", "", "Caddy's root certificate")
-	setup := fs.String("setup-code", "", "the gateway's TOTP_SETUP_CODE (seed)")
+	secret := fs.String("totp-secret", "", "the administrator's authenticator key, as seeded (seed)")
+	passkey := fs.String("passkey", "", "where the member's passkey credential is written (seed)")
 	_ = fs.Parse(args)
 	if *stateFile == "" || *domain == "" || *port == 0 || *ca == "" {
 		usage()
@@ -100,10 +104,10 @@ func main() {
 	}
 	switch cmd {
 	case "seed":
-		if *setup == "" {
+		if *secret == "" || *passkey == "" {
 			usage()
 		}
-		st, err := seed(l, *setup)
+		st, err := seed(l, *secret, *passkey)
 		if err != nil {
 			fail(err)
 		}
@@ -131,7 +135,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: labctl seed|smoke -state FILE -domain D -port P -ca FILE [-setup-code C] | labctl totp SECRET | labctl mail-certs DIR | labctl spki CERT")
+	fmt.Fprintln(os.Stderr, "usage: labctl seed|smoke -state FILE -domain D -port P -ca FILE [-totp-secret K -passkey FILE] | labctl totp SECRET | labctl mail-certs DIR | labctl spki CERT")
 	os.Exit(2)
 }
 

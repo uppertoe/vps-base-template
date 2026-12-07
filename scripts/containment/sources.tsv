@@ -2,6 +2,6 @@
 # The gateway's Caddy snippets come from its catalogue at the commit whose
 # image apps/auth pins; ntfy comes from server-instance-template.
 # Columns: destination, URL, sha256 (tab-separated).
-apps/auth/auth.caddy	https://raw.githubusercontent.com/uppertoe/vps-scaffold-auth/1471b0d2a9cac9ba70f6793e9a02e8cc958582ab/deploy/auth.caddy	9d99e765aafd9a018dabb6c2c98717d87eab8c7d50b908a4f1ff0f91ee88644f
+apps/auth/auth.caddy	https://raw.githubusercontent.com/uppertoe/vps-scaffold-auth/47d47e515533a4b1b1c53e2224cedc30be49950f/deploy/auth.caddy	9d99e765aafd9a018dabb6c2c98717d87eab8c7d50b908a4f1ff0f91ee88644f
 apps/ntfy/docker-compose.yml	https://raw.githubusercontent.com/uppertoe/server-instance-template/05bd642906f731ccaa873a262dad330ecafdd89d/apps/ntfy/docker-compose.yml	83c6e1ff60a6841dc2a0b3981af204b1b57121126ebff10d8f48f5437fb19460
 apps/ntfy/.env.example	https://raw.githubusercontent.com/uppertoe/server-instance-template/05bd642906f731ccaa873a262dad330ecafdd89d/apps/ntfy/.env.example	b0d255e60af9385b1083e1002c10b711adba256ffbfc3651ebe657782c367ec5

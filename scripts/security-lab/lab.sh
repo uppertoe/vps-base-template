@@ -41,6 +41,9 @@ KIT_VERSION=v0.14.0
 SITE_TEMPLATE=https://github.com/uppertoe/vps-static-site-template.git
 SITE_TEMPLATE_COMMIT=ade032352e09ce54ffdbd8fdb7f8cbf89af2e114
 GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+# The gateway commit whose cmd/softpasskey status names; it matches the
+# containment suite's pinned image and catalogue.
+GATEWAY_COMMIT=47d47e515533a4b1b1c53e2224cedc30be49950f
 HUGO_IMAGE=ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f417abd5802d86747d297728aa48078d763159e7dff6559fe3f8bb8e7
 
 log() { printf '%s security-lab: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
@@ -167,7 +170,26 @@ PY
   printf '# The security lab gateway'"'"'s signing key, made by lab.sh\n%s\n' "$(sed -n 2p <<<"$keys")" \
     >"$SRV/apps/auth/signing-keys.pub"
   labctl mail-certs "$SRV/lab" || die "could not make the lab's mail certificates"
-  rand >"$SRV/lab/setup-code"
+  # The roles and the administrator's authenticator, which the gateway's own
+  # -seed writes before the gateway first starts (see up). The secret is 160
+  # bits, the shortest the seed takes, and is for this lab only.
+  python3 -I -c 'import base64,secrets;print(base64.b32encode(secrets.token_bytes(20)).decode())' >"$SRV/lab/admin-totp"
+  python3 -I - "$SRV/lab/seed.json" "$(cat "$SRV/lab/admin-totp")" <<'PY'
+import json, sys
+path, secret = sys.argv[1:]
+person = lambda email, *roles: {"email": email, "roles": [{"app": a, "role": r} for a, r in roles]}
+seed = {
+    "people": [
+        person("member@example.invalid", ("drafts", "user"), ("handbook", "user")),
+        person("admin@example.invalid", ("drafts", "admin"), ("handbook", "user")),
+    ],
+    # The public app: every guest who signs in holds its User role.
+    "grants": [{"app": "noticeboard", "role": "user", "kind": "guests"}],
+    "admin_totp": [{"email": "admin@example.invalid", "secret": secret}],
+}
+with open(path, "w") as f:
+    json.dump(seed, f, indent=2)
+PY
   printf 'DOMAIN=%s\n' "$DOMAIN" >"$SRV/.env"
   cat >"$SRV/apps/auth/.env" <<EOF
 AUTH_PUBLIC_URL=$(url auth "")
@@ -184,7 +206,6 @@ SMTP_HOST=mailpit
 SMTP_PORT=1025
 TOTP_ISSUER=Security lab
 TOTP_ENABLED=true
-TOTP_SETUP_CODE=$(cat "$SRV/lab/setup-code")
 PASSKEYS_ENABLED=true
 LOG_DECISIONS=all
 EOF
@@ -199,7 +220,9 @@ EOF
   done
   # Readable by the non-root containers, as the deploy wrapper leaves a
   # release, with the .env files, which only Compose reads, kept private.
-  chmod -R go+rX "$SRV/apps" "$SRV/scaffold" "$SRV/Caddyfile"
+  # The gateway's -seed reads seed.json as its own uid.
+  chmod -R go+rX "$SRV/apps" "$SRV/scaffold" "$SRV/Caddyfile" "$SRV/lab/seed.json"
+  chmod 0600 "$SRV/lab/admin-totp"
   find "$SRV" -name .env -exec chmod 0600 {} +
   (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the lab's apps"
 }
@@ -217,6 +240,10 @@ up() {
   build_app noticeboard "Noticeboard" none
   assemble
   build_site
+  log "seeding the gateway's roles and the administrator's authenticator with its own -seed"
+  # Before the gateway first starts, so that the seed holds the database lock.
+  compose run --rm --no-deps -e SEED_ALLOW=lab -v "$SRV/lab/seed.json:/seed.json:ro" auth -seed /seed.json \
+    || die "the gateway's -seed refused the lab's seed file"
   log "starting Caddy, the gateway, Mailpit and the two apps"
   compose up -d --wait --wait-timeout 300 || { compose ps; compose logs --tail 40; die "the lab did not start"; }
   log "waiting for Caddy's local certificate authority and the sign-in page"
@@ -230,9 +257,10 @@ up() {
     sleep 2
   done
   [[ -n $ok ]] || { compose logs --tail 40 caddy auth; die "the sign-in page did not answer over TLS"; }
-  log "seeding the identities, their roles and the synthetic records"
+  log "adding the synthetic records and the member's passkey"
   labctl seed -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt" \
-    -setup-code "$(cat "$SRV/lab/setup-code")" || { compose logs --tail 40 auth; die "seeding failed"; }
+    -totp-secret "$(cat "$SRV/lab/admin-totp")" -passkey "$SRV/lab/member-passkey.json" \
+    || { compose logs --tail 40 auth; die "seeding failed"; }
   status
 }
 
@@ -277,6 +305,14 @@ The captured mail also answers over its API:
 The administrator's authenticator key is $secret,
 and its current code is $(labctl totp "$secret"). Print a fresh code with:
   $LAB/bin/labctl totp $secret
+
+The member's passkey is held by a software authenticator, in
+$SRV/lab/member-passkey.json, whose private key is in the clear and belongs
+to this lab only. The gateway's own command signs in with it, once a hosts
+file maps auth.$DOMAIN to 127.0.0.1:
+  go run github.com/uppertoe/vps-scaffold-auth/cmd/softpasskey@$GATEWAY_COMMIT login \\
+    -origin $(url auth "") -ca $SRV/lab/root.crt \\
+    -credential $SRV/lab/member-passkey.json -rd $(url drafts /drafts)
 
 Caddy's root certificate for this lab is $SRV/lab/root.crt.
 A throwaway Chrome profile that resolves the lab's names and accepts its

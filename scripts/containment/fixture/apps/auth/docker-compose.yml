@@ -3,7 +3,7 @@
 # throwaway secrets; no mail is ever sent, because nobody signs in.
 services:
   auth:
-    image: ghcr.io/uppertoe/vps-scaffold-auth:sha-1471b0d@sha256:73222bb818604f0ea7dc5577afa46a25fab39c65c2c6129a30227386685be406
+    image: ghcr.io/uppertoe/vps-scaffold-auth:sha-47d47e5@sha256:c093340ae173b13f818d27199f4bc128aeaa23b8a5fbcf8dda25b77c9b1d3fb0
     restart: unless-stopped
     user: "65532:65532"
     cap_drop:

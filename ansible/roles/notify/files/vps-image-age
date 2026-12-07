@@ -24,7 +24,7 @@ DRY=0
 if [[ "${1:-}" == --dry-run ]]; then DRY=1; fi
 TREE="${IMAGE_AGE_TREE:-/opt/deploy}"
 NAMESPACES="${IMAGE_AGE_NAMESPACES:-}"
-EXCLUDE="${IMAGE_AGE_EXCLUDE:-ghcr.io/uppertoe/vps-scaffold-auth}"
+EXCLUDE="${IMAGE_AGE_EXCLUDE:-ghcr.io/uppertoe/vps-scaffold-auth ghcr.io/backbar-dev/vps-scaffold-auth}"
 HOURS="${IMAGE_AGE_HOURS:-6}"
 STATE_DIR="${IMAGE_AGE_STATE_DIR:-/var/lib/vps-notify}"
 STATE="$STATE_DIR/image-age.last"

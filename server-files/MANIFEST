@@ -1,7 +1,8 @@
 # What a server repo must carry, and how closely. One entry per line:
 #   exact <path>        byte-for-byte the canonical copy
-#   ref   <path>        canonical copy, except that "@<40 hex>" after
-#                       "uppertoe/vps-base-template" must be the commit the
+#   ref   <path>        canonical copy, except that SCAFFOLD_REPO becomes the
+#                       owner/name of the scaffold URL in the server's
+#                       .gitmodules, and SCAFFOLD_COMMIT the commit the
 #                       scaffold submodule is checked out at
 #   block <path>        the canonical text must appear verbatim as a contiguous
 #                       block; the server may add lines around it

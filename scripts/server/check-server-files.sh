@@ -53,9 +53,23 @@ through_link() {
   return 1
 }
 
-# The canonical workflow callers reference the scaffold at a placeholder; the
-# server copy must reference the commit its submodule is at.
-render_ref() { sed "s#uppertoe/vps-base-template/\(.*\)@SCAFFOLD_COMMIT#uppertoe/vps-base-template/\1@${scaffold_commit}#" "$1"; }
+# The canonical workflow callers name the scaffold as SCAFFOLD_REPO at
+# SCAFFOLD_COMMIT. The server copy names the repository its .gitmodules
+# fetches the scaffold from, at the commit its submodule is at, so moving the
+# scaffold to another owner is one change to .gitmodules followed by --fix.
+# GitHub Actions does not follow a moved repository's redirect for a reusable
+# workflow, which is why the caller cannot keep naming the old owner. The
+# URL is read in the forms the release tree accepts (vps-release,
+# normalise_scaffold_url). Anything else, such as a local path in a test, is
+# given the scaffold's home.
+DEFAULT_SCAFFOLD_REPO="uppertoe/vps-base-template"
+scaffold_url="$(git config --file "$ROOT_DIR/.gitmodules" --get submodule.scaffold.url 2>/dev/null || true)"
+if [[ "$scaffold_url" =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$ ]]; then
+  scaffold_repo="${BASH_REMATCH[2]%.git}"
+else
+  scaffold_repo="$DEFAULT_SCAFFOLD_REPO"
+fi
+render_ref() { sed "s#SCAFFOLD_REPO/\(.*\)@SCAFFOLD_COMMIT#${scaffold_repo}/\1@${scaffold_commit}#" "$1"; }
 
 while read -r kind path; do
   [[ -z "$kind" || "$kind" == \#* ]] && continue
@@ -88,9 +102,11 @@ while read -r kind path; do
     ref)
       want="$(render_ref "$src")"
       if [[ ! -f "$dst" ]] || [[ "$(cat "$dst")" != "$want" ]]; then
-        if [[ -f "$dst" ]] && grep -q 'uppertoe/vps-base-template/.*@[0-9a-f]\{40\}' "$dst" \
+        if [[ -f "$dst" ]] && grep -q '/\.github/workflows/.*@[0-9a-f]\{40\}' "$dst" \
            && ! grep -q "@${scaffold_commit}" "$dst"; then
           note "differs: $path (its scaffold ref is not the submodule commit ${scaffold_commit:0:7})"
+        elif [[ -f "$dst" ]] && ! grep -qF "uses: ${scaffold_repo}/" "$dst"; then
+          note "differs: $path (it does not name ${scaffold_repo}, the scaffold repository in .gitmodules)"
         else
           note "differs: $path"
         fi

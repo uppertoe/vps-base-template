@@ -20,7 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     # The template's pins are examples that no server runs; Renovate PRs keep
     # them current, and the check only means something in a stamped instance.
-    if: github.repository != 'uppertoe/server-instance-template'
+    # The template is named under both owners while it moves to backbar-dev.
+    if: ${{ !contains(fromJSON('["uppertoe/server-instance-template", "backbar-dev/server-instance-template"]'), github.repository) }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

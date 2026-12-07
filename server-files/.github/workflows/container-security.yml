@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   container-security:
-    uses: uppertoe/vps-base-template/.github/workflows/server-container-security.yml@SCAFFOLD_COMMIT
+    uses: SCAFFOLD_REPO/.github/workflows/server-container-security.yml@SCAFFOLD_COMMIT
     # Only the secret the shared workflow declares is passed; the repository's
     # other secrets stay out of jobs that run images from the pull request.
     secrets:

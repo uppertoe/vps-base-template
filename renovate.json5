@@ -155,5 +155,17 @@
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "automerge": false,
     },
+    {
+      // The "moved-tag" label starts the Moved Tag Review workflow, which
+      // comments the comparison a person needs (old and new commit, the
+      // action's default-branch history, its releases) and sends an ntfy
+      // alert once the pull request has waited 7 days. Renovate opens the
+      // pull request at once; it is not held on the Dependency Dashboard.
+      "description": "A moved GitHub Actions tag opens a labelled pull request for review",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest"],
+      "addLabels": ["moved-tag"],
+      "dependencyDashboardApproval": false,
+    },
   ],
 }

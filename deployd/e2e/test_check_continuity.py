@@ -110,24 +110,36 @@ class Checker(unittest.TestCase):
         return dict(start=at(start), end=at(start + 0.1), kind="write", target="r/records", client=client,
                     seq=999, status=0, error='Post "https://r/records": EOF')
 
-    def test_the_http1_post_race_is_a_known_limit_during_a_deploy(self):
-        journal = [{"id": "d1", "history": [{"at": at(40), "name": "plan"}, {"at": at(60), "name": "committed"}]}]
-        rc, out = self.run_case(base_log() + [self.eof("w0", 50)], None, journal)
+    RELOAD = [{"id": "d1", "history": [{"at": at(40), "name": "plan"},
+                                       {"at": at(51), "name": "caddy-reload", "note": "records -> 172.19.0.4"},
+                                       {"at": at(60), "name": "committed"}]}]
+
+    def test_the_http1_post_race_is_a_known_limit_at_a_caddy_reload(self):
+        rc, out = self.run_case(base_log() + [self.eof("w0", 50)], None, self.RELOAD)
         self.assertEqual(rc, 0, out)
         self.assertIn("FAIL 1a. known limit, not blocking: 1 HTTP/1.1 POSTs met EOF", out)
         self.assertIn("RESULT PASS", out)
 
     def test_an_http2_eof_is_never_excused(self):
-        journal = [{"id": "d1", "history": [{"at": at(40), "name": "plan"}, {"at": at(60), "name": "committed"}]}]
-        rc, out = self.run_case(base_log() + [self.eof("h2w0", 50)], None, journal)
+        rc, out = self.run_case(base_log() + [self.eof("h2w0", 50)], None, self.RELOAD)
         self.assertEqual(rc, 1)
         self.assertNotIn("known limit", out)
 
-    def test_an_http1_eof_outside_a_deploy_is_not_excused(self):
-        journal = [{"id": "d1", "history": [{"at": at(40), "name": "plan"}, {"at": at(60), "name": "committed"}]}]
-        rc, out = self.run_case(base_log() + [self.eof("w0", 90)], None, journal)
+    def test_an_http1_eof_away_from_a_reload_is_not_excused(self):
+        # Inside the deploy's span, but eight seconds after its only reload.
+        rc, out = self.run_case(base_log() + [self.eof("w0", 59)], None, self.RELOAD)
         self.assertEqual(rc, 1)
         self.assertNotIn("known limit", out)
+
+    def test_a_stale_read_fails(self):
+        # Write 100 was acknowledged at 100.1 s; a read that began at 102 s
+        # returned only up to 60, with no gaps: an older copy of the data.
+        log = base_log() + [dict(start=at(102), end=at(102.1), kind="read", target="r/records", client="w0",
+                                 status=200, seq_max=60, seq_count=60, seq_gaps=0)]
+        rc, out = self.run_case(log)
+        self.assertEqual(rc, 1)
+        self.assertIn("1 stale reads", out)
+        self.assertIn("returned up to 60, but 100 had been acknowledged before it began", out)
 
     def test_a_forbidden_release_fails(self):
         log = base_log() + [dict(start=at(95), end=at(95.1), kind="get", target="r/healthz", status=200, release="e2e-rbad")]

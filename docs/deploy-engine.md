@@ -496,8 +496,10 @@ stays where it is.
     retry safely: with an idempotency key, or with a request the app can
     recognise as already done, as the records app's UNIQUE(client, seq)
     does.
-  - The end-to-end check reports these as "FAIL 1a. known limit, not
-    blocking" on every run. Switching through a dynamic upstream without a
+  - The engine notes each Caddy reload in the journal's history as a
+    `caddy-reload` step. The end-to-end check excuses only an HTTP/1.1 POST
+    that met EOF within seconds of one, and reports it as "FAIL 1a. known
+    limit, not blocking" on every run. Switching through a dynamic upstream without a
     reload would remove the race; it is recorded in CRM-008 as a later
     project, to be built only if an app comes to depend on non-browser
     POSTs during deploys.

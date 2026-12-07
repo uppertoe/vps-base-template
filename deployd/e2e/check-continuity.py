@@ -27,16 +27,18 @@ The invariants, each reported PASS or FAIL with the evidence:
   4. jobs: no one-shot job ran twice, and every acknowledged fiftieth record
      has run its job.
   5. reconciliation: no record is in the dump twice; no read returned a
-     number whose write had not yet started, or skipped one below it; with
-     --forbid-release, no 2xx came from that release.
+     number whose write had not yet started, or skipped one below it, or
+     stopped short of a number acknowledged before the read began (a stale
+     read); with --forbid-release, no 2xx came from that release.
 
 The request log is read one line at a time, and reads are kept only as
 loadgen's summary of them, so a long run's log is not held in memory.
 
 A known limit is reported as "FAIL 1a. known limit, not blocking" and does
-not change the result: an HTTP/1.1 writer's POST that met EOF during a
-deploy, when a Caddy reload closed its keep-alive connection
-(docs/deploy-engine.md, "Known limits"). HTTP/2 writers are never excused.
+not change the result: an HTTP/1.1 writer's POST that met EOF at one of the
+engine's Caddy reloads (its caddy-reload steps), when the reload closed the
+keep-alive connection it was sent on (docs/deploy-engine.md, "Known
+limits"). HTTP/2 writers, and an EOF away from a reload, are never excused.
 
 Exit 0 when every invariant holds, 1 when one does not, 2 on bad input.
 """
@@ -44,6 +46,7 @@ Exit 0 when every invariant holds, 1 when one does not, 2 on bad input.
 from __future__ import annotations
 
 import argparse
+import bisect
 import collections
 import datetime as dt
 import glob
@@ -80,29 +83,34 @@ def read_log(path: str):
             yield e
 
 
-def deploy_spans(journal: str) -> list[tuple[dt.datetime, dt.datetime]]:
-    """Each deploy's span, from its first step to its last."""
-    spans = []
+def reload_times(journal: str) -> list[dt.datetime]:
+    """When the engine loaded a new Caddy configuration: its caddy-reload
+    steps, which it notes as each Retarget returns."""
+    times = []
     for path in sorted(glob.glob(os.path.join(journal, "*.json"))):
         try:
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
         except (OSError, json.JSONDecodeError):
             continue
-        hist = rec.get("history") or [] if isinstance(rec, dict) else []
-        if hist:
-            spans.append((ts(hist[0]["at"]), ts(hist[-1]["at"]) + dt.timedelta(seconds=2)))
-    return spans
+        for step in (rec.get("history") or []) if isinstance(rec, dict) else []:
+            if step.get("name") == "caddy-reload":
+                times.append(ts(step["at"]))
+    return times
 
 
-def known_limit(e: dict, spans) -> bool:
+def known_limit(e: dict, reloads) -> bool:
     """The accepted HTTP/1.1 limit (docs/deploy-engine.md, "Known limits"):
-    a POST from an HTTP/1.1 writer that met EOF during a deploy, when a Caddy
-    reload closed the keep-alive connection it was sent on. HTTP/2 writers
-    (h2w...) are never excused."""
-    return (e["kind"] == "write" and e.get("client", "").startswith("w")
-            and "EOF" in (e.get("error") or "")
-            and any(s0 <= e["_start"] <= t1 for s0, t1 in spans))
+    a POST from an HTTP/1.1 writer that met EOF at the moment Caddy loaded a
+    new configuration, which closes the keep-alive connection it was sent
+    on. The reload happens inside the Retarget call that precedes its
+    caddy-reload step, so the window is from five seconds before the step to
+    one second after it. HTTP/2 writers (h2w...) are never excused."""
+    if not (e["kind"] == "write" and e.get("client", "").startswith("w")
+            and "EOF" in (e.get("error") or "")):
+        return False
+    return any(t - dt.timedelta(seconds=5) <= e["_end"] and e["_start"] <= t + dt.timedelta(seconds=1)
+               for t in reloads)
 
 
 def windows(journal: str, app: str, rollback: bool) -> list[tuple[dt.datetime, dt.datetime, str]]:
@@ -170,7 +178,7 @@ def main() -> int:
         print(f"check-continuity: cannot read the dump: {err}", file=sys.stderr)
         return 2
     wins = windows(a.journal, a.app, a.rollback_window)
-    spans = deploy_spans(a.journal)
+    reloads = reload_times(a.journal)
     known = []
     ok = True
 
@@ -183,6 +191,7 @@ def main() -> int:
     bad, excused, total, streams = [], 0, 0, 0
     kinds = collections.Counter()
     acked: set[tuple[str, int]] = set()
+    acked_at: dict[str, list[tuple[dt.datetime, int]]] = collections.defaultdict(list)
     first_write: dict[tuple[str, int], dt.datetime] = {}
     reads = []  # (start, end, client, seq_max, seq_count, seq_gaps)
     forbidden = []
@@ -196,7 +205,7 @@ def main() -> int:
             if why:
                 if any(s0 <= e["_end"] and e["_start"] <= t1 for s0, t1, _ in wins):
                     excused += 1
-                elif known_limit(e, spans):
+                elif known_limit(e, reloads):
                     known.append((e["start"], e.get("client", ""), e.get("seq", ""), why))
                 elif len(bad) < 200:
                     bad.append((e["start"], e["kind"], e["target"], e.get("client", ""), e.get("seq", ""), why))
@@ -208,8 +217,9 @@ def main() -> int:
                     first_write[k] = e["_start"]
                 if e.get("status") in (201, 409):
                     acked.add(k)
+                    acked_at[e["client"]].append((e["_end"], e["seq"]))
             if e["kind"] == "read" and e.get("status") == 200:
-                reads.append((e["start"], e["_end"], e["client"], e.get("seq_max", 0), e.get("seq_count", 0), e.get("seq_gaps", 0)))
+                reads.append((e["start"], e["_start"], e["_end"], e["client"], e.get("seq_max", 0), e.get("seq_count", 0), e.get("seq_gaps", 0)))
             if e.get("release") in a.forbid_release and 200 <= e.get("status", 0) < 300 and len(forbidden) < 20:
                 forbidden.append((e["start"], e["kind"], e["release"]))
     except (OSError, KeyError, ValueError) as err:
@@ -223,7 +233,7 @@ def main() -> int:
         detail += "\n    " + " ".join(str(x) for x in b_)
     report(1, "availability", nbad == 0, detail)
     if known:
-        detail = (f"{len(known)} HTTP/1.1 POSTs met EOF at a Caddy reload during a deploy; "
+        detail = (f"{len(known)} HTTP/1.1 POSTs met EOF at one of the engine's {len(reloads)} Caddy reloads; "
                   "an accepted limit (docs/deploy-engine.md, \"Known limits\"), shown but not counted")
         for x in known[:5]:
             detail += "\n    " + " ".join(str(y) for y in x)
@@ -262,8 +272,24 @@ def main() -> int:
     # 5. reconciliation: writers post 1, 2, 3 ... in turn, so a read is right
     # when it returns 1..max with no gaps, and max's write had started.
     dups = sorted(k for k, n in stored.items() if n > 1)
-    early, gappy = [], []
-    for start, end, client, mx, count, gaps in reads:
+    # The highest number each client had had acknowledged by each moment:
+    # a read that started later must return at least that one, or it read
+    # an older copy of the data (a rollback onto old data, another store).
+    acked_index = {}
+    for client, pairs in acked_at.items():
+        pairs.sort()
+        best, ends, highs = 0, [], []
+        for end_t, seq in pairs:
+            best = max(best, seq)
+            ends.append(end_t)
+            highs.append(best)
+        acked_index[client] = (ends, highs)
+    early, gappy, stale = [], [], []
+    for start, start_t, end, client, mx, count, gaps in reads:
+        ends, highs = acked_index.get(client, ([], []))
+        i = bisect.bisect_left(ends, start_t)
+        if i > 0 and mx < highs[i - 1]:
+            stale.append((start, client, mx, highs[i - 1]))
         if mx:
             w = first_write.get((client, mx))
             if w is None or w > end:
@@ -271,14 +297,17 @@ def main() -> int:
         if gaps or count != mx:
             gappy.append((start, client, mx, count, gaps))
     detail = (f"{len(reads)} reads, {len(dups)} duplicated, {len(early)} read before written, "
-              f"{len(gappy)} reads with numbers missing, {len(forbidden)} answers from a forbidden release")
+              f"{len(gappy)} reads with numbers missing, {len(stale)} stale reads, "
+              f"{len(forbidden)} answers from a forbidden release")
     for x in early[:5]:
         detail += f"\n    {x[0]} read {x[1]} returned {x[2]} before its write started"
+    for x in stale[:5]:
+        detail += f"\n    {x[0]} read {x[1]} returned up to {x[2]}, but {x[3]} had been acknowledged before it began"
     for x in gappy[:5]:
         detail += f"\n    {x[0]} read {x[1]}: max {x[2]}, {x[3]} returned, {x[4]} missing"
     for x in forbidden[:5]:
         detail += f"\n    {x[0]} {x[1]} answered by {x[2]}"
-    report(5, "reconciliation", not dups and not early and not gappy and not forbidden, detail)
+    report(5, "reconciliation", not dups and not early and not gappy and not stale and not forbidden, detail)
 
     print("RESULT", "PASS" if ok else "FAIL")
     return 0 if ok else 1

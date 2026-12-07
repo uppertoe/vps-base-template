@@ -35,6 +35,19 @@
           - "'Container egress is BLOCKED' not in firewall_script_open"
         msg: "the Docker-aware firewall script lost its normal outbound allow-list"
 
+    - name: Assert no container can reach the cloud metadata address, ahead of the port allowlist
+      ansible.builtin.assert:
+        that:
+          - "'iptables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -d 169.254.0.0/16 -j DROP' in firewall_script_open"
+          - "'iptables -A VPS-SCAFFOLD-DOCKER-USER -i docker0 -d 169.254.0.0/16 -j DROP' in firewall_script_open"
+          - "'ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -d fd00:ec2::254/128 -j DROP' in firewall_script_open"
+          - "'ip6tables -A VPS-SCAFFOLD-DOCKER-USER -i br+ -d fe80::/10 -j DROP' in firewall_script_open"
+          - >-
+            firewall_script_open.index('-i br+ -d 169.254.0.0/16 -j DROP')
+            < firewall_script_open.index('-i br+ -p tcp --dport 80 -j RETURN')
+          - "'-i br+ -d 169.254.0.0/16 -j DROP' in firewall_script_blocked"
+        msg: "a container could reach the cloud metadata address on an allowlisted port"
+
     - name: Assert a blocked script lets containers reach nothing outside their bridge
       ansible.builtin.assert:
         that:

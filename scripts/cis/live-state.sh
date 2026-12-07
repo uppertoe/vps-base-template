@@ -24,7 +24,8 @@
 #   firewall  UFW is active with deny in, out and routed, and the loaded rules
 #             accept no mDNS or UPnP multicast and none of the ICMPv6 types
 #             the firewall role removes, and on a Docker host refuse
-#             containers' connections to the host itself
+#             containers' connections to the host itself and to the cloud
+#             metadata address
 #
 # --pam-probe also signs in as a throwaway user (created and removed here,
 # with pamtester installed if missing): a correct password succeeds, enough
@@ -390,6 +391,10 @@ firewall_check() {
         $chain 2>/dev/null | grep -qE -- '^-A ufw6?-before-input -i br\+ -p tcp .*-j REJECT' \
           || probs+=("${chain%% *}: containers on compose networks can open connections to the host (no REJECT from br+)")
       done
+      # And none may reach the cloud metadata address (docs/08, "Host
+      # firewall"), ahead of the outbound port allowlist.
+      iptables -S VPS-SCAFFOLD-DOCKER-USER 2>/dev/null | grep -qE -- '^-A VPS-SCAFFOLD-DOCKER-USER -i br\+ -d 169\.254\.0\.0/16 -j DROP' \
+        || probs+=("containers can reach the cloud metadata address (no DROP for 169.254.0.0/16 from br+)")
     fi
     grep -qE -- '-A ufw6-before-input .*--icmpv6-type (133|router-solicitation|131|132|141|142|143|144|145|146|147|148|149|151|152|153) ' \
       <<<"$rules" && probs+=("an ICMPv6 type the firewall role removes is accepted inbound")

@@ -163,12 +163,12 @@ expected result is never changed to make a run pass.
 | Finding | Probe | What a compromised app can do | Fix or status |
 |---|---|---|---|
 | F1 | `network.egress-any-https`, `network.egress-dns-direct` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | An owner decision; the options are below |
-| F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Fixed by #PRNUM, which drops `169.254.0.0/16`, `fe80::/10` and `fd00:ec2::254` from the bridges ahead of the port rules; the probe is denied once it merges |
+| F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Fixed by #306, which drops `169.254.0.0/16`, `fe80::/10` and `fd00:ec2::254` from the bridges ahead of the port rules; the probe is denied once it merges |
 | F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | An owner decision; the options are below |
 | F4 | `privilege.shared-uid` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | An owner decision; the options are below |
 | F5 | `resources.disk` | An app's volume shares the host's root file system with no quota, so one app can fill the disk and stop every app, the journal and the backups | An owner decision; the options are below |
 | F6 | `integrity.log-suppression` | Every container's output reaches journald through dockerd, which journald rate-limits as one unit for each priority; one app's flood dropped the witness's next lines, and they never reached the journal or the log export | An owner decision; the options are below. Caddy's access log, a file of its own, was unaffected |
-| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | With the gateway session, which owns the catalogue: three strips in `strip_public` and a case in its catalogue test |
+| F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | Fixed in the gateway's catalogue by vps-scaffold-auth #178, which strips the three headers in `strip_public` and `strip_client_identity`; the suite, run with `--sources` pinned to its head (55741fc), found the probe denied |
 
 ## Options for the owner's decisions
 

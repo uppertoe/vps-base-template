@@ -72,6 +72,17 @@ jobs:
       - name: Scaffold invariants
         run: python3 scripts/check-scaffold-invariants.py
 
+      # vps-host-apply runs the site play with --check before every real run.
+      # An assert or fail that reads a command or shell result --check skips
+      # fails that dry run (markbot, 2026-12-07), so each such result is read
+      # with check_mode: false or the check is guarded with ansible_check_mode.
+      - name: Dry-run traps
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_check_dry_run_traps.py
+          python3 scripts/check-dry-run-traps.py
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and

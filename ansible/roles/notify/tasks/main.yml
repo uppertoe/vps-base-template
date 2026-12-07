@@ -315,6 +315,8 @@
   register: notify_unit_checks
   changed_when: false
   failed_when: false
+  # Read-only: a dry run (--check) sees which units really exist.
+  check_mode: false
 
 - name: Build list of existing target units
   ansible.builtin.set_fact:

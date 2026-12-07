@@ -362,6 +362,8 @@
       register: release_checkout_url
       changed_when: false
       failed_when: false
+      # Read-only: a dry run (--check) reads the real URL too.
+      check_mode: false
       when:
         - deploy_repo_url | length == 0
         - not deploy_restricted_mode | bool
@@ -506,6 +508,10 @@
   ansible.builtin.command: age-keygen -y /etc/vps-scaffold/age/key.txt
   register: deploy_age_public_key
   changed_when: false
+  # Read-only, so a dry run (--check) reads the real key. On a first dry run
+  # the key has not been made yet (the task above writes nothing in --check).
+  check_mode: false
+  failed_when: deploy_age_public_key.rc != 0 and not ansible_check_mode
 
 - name: Keep the server's age public key beside it, for operators
   ansible.builtin.copy:
@@ -701,6 +707,12 @@
     executable: /bin/bash
   register: webflow_fprs
   changed_when: false
+  # Read-only, so a dry run (--check) checks the key file already on the box:
+  # skipped, the read would leave the assertion below nothing to look at. On a
+  # first dry run the file has not been downloaded (get_url writes nothing in
+  # --check), and the assertion is left to the real run.
+  check_mode: false
+  failed_when: webflow_fprs.rc != 0 and not ansible_check_mode
   when:
     - deploy_verify_signature | bool
     - deploy_trust_github_merges | bool
@@ -719,6 +731,7 @@
   when:
     - deploy_verify_signature | bool
     - deploy_trust_github_merges | bool
+    - not ansible_check_mode or webflow_fprs.rc == 0
 
 - name: Create the root-owned keyring for merge-commit verification
   ansible.builtin.file:

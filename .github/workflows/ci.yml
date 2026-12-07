@@ -152,7 +152,9 @@ jobs:
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
 
       - name: Compose-audit control unit checks
-        run: python3 ansible/files/compose-audit/test_check_compose_hardening.py
+        run: |
+          python3 ansible/files/compose-audit/test_check_compose_hardening.py
+          python3 ansible/files/compose-audit/test_evidence_mount_bypasses.py
 
       # Declared links between two apps: the audit's link control.
       - name: Compose-audit link checks

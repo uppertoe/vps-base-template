@@ -362,6 +362,48 @@ def main():
             else:
                 print(f"[OK] static {name}: {k}={got}")
 
+    # Monitor's evidence: only the public folder, read-only, into the
+    # monitor service; any other bind of the collector's tree is refused.
+    pub = "/var/lib/backbar-monitor/public"
+    evidence_cases = [
+        ("monitor, public read-only (short form)", "monitor", [f"{pub}:/evidence:ro"], True),
+        ("monitor, public read-only (long form)", "monitor",
+         [{"type": "bind", "source": pub, "target": "/evidence", "read_only": True}], True),
+        ("monitor, public read-only with a trailing slash", "monitor", [f"{pub}/:/evidence:ro"], True),
+        ("monitor, public writable", "monitor", [f"{pub}:/evidence"], False),
+        ("monitor, public with rw", "monitor", [f"{pub}:/evidence:rw"], False),
+        ("monitor, the state folder", "monitor", ["/var/lib/backbar-monitor/state:/s:ro"], False),
+        ("monitor, the whole tree", "monitor", ["/var/lib/backbar-monitor:/e:ro"], False),
+        ("monitor, a path that climbs out of public", "monitor", [f"{pub}/../state:/e:ro"], False),
+        ("monitor, the configuration", "monitor", ["/etc/backbar-monitor:/c:ro"], False),
+        ("another app, public read-only", "app", [f"{pub}:/evidence:ro"], False),
+        ("another app, unrelated subpath", "app", ["/srv/app-data:/data"], True),
+    ]
+    for name, svc_name, vols, want in evidence_cases:
+        svc = without("volumes", volumes=vols)
+        inspected = cch.inspected_from_compose(compose_cfg(**{svc_name: svc}), "ci")
+        got = cch.evaluate(inspected[f"ci-{svc_name}-1"])["no_sensitive_mounts"]
+        if got is not want:
+            fails += 1
+            print(f"[FAIL] evidence {name}: no_sensitive_mounts={got} (want {want})")
+        else:
+            print(f"[OK] evidence {name}: no_sensitive_mounts={got}")
+    # The same rule on a running container's inspect record.
+    for name, c, want in [
+        ("running monitor, public read-only", dict(mk(mounts=[{"Type": "bind", "Source": pub, "RW": False}]),
+                                                   Config={"Labels": {"com.docker.compose.service": "monitor"}}), True),
+        ("running monitor, public writable", dict(mk(mounts=[{"Type": "bind", "Source": pub, "RW": True}]),
+                                                  Config={"Labels": {"com.docker.compose.service": "monitor"}}), False),
+        ("running caddy, public read-only bind", dict(mk(binds=[f"{pub}:/e:ro"]),
+                                                      Config={"Labels": {"com.docker.compose.service": "caddy"}}), False),
+    ]:
+        got = cch.evaluate(c)["no_sensitive_mounts"]
+        if got is not want:
+            fails += 1
+            print(f"[FAIL] evidence {name}: no_sensitive_mounts={got} (want {want})")
+        else:
+            print(f"[OK] evidence {name}: no_sensitive_mounts={got}")
+
     # The exceptions register names containers as Compose does.
     named = cch.inspected_from_compose(compose_cfg(app=dict(HARDENED, container_name="my-app")), "ci")
     if set(named) != {"ci-caddy-1", "my-app"}:

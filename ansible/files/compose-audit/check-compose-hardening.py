@@ -83,28 +83,66 @@ ALLOWED_CAP_ADD = {
 }
 
 
+def _clean_path(src):
+    """A host path as Docker resolves it: dots and repeated slashes removed,
+    including a leading //, which os.path.normpath keeps."""
+    return "/" + os.path.normpath(src).lstrip("/") if src.startswith("/") else src
+
+
 def _is_sensitive_source(src):
     if not src.startswith("/"):
         return False  # named volume, not a host path
-    norm = src.rstrip("/") or "/"
+    norm = _clean_path(src).rstrip("/") or "/"
     if norm.rsplit("/", 1)[-1] == "docker.sock":
         return True
     return norm in SENSITIVE_BIND_ROOTS
 
 
+# Monitor's evidence (the monitor-collector role): the collector writes its
+# public snapshot to EVIDENCE_PUBLIC and keeps private state and its
+# configuration beside it. Exactly one bind of that tree is allowed: the
+# public folder, read-only, into the service named EVIDENCE_SERVICE. Any
+# other bind of it, into any container, would expose the collector's state
+# or configuration, or let a container write what Monitor publishes.
+EVIDENCE_ROOTS = ("/var/lib/backbar-monitor", "/etc/backbar-monitor")
+EVIDENCE_PUBLIC = "/var/lib/backbar-monitor/public"
+EVIDENCE_SERVICE = "monitor"
+
+
+def _evidence_bind_refused(src, read_only, service):
+    """True when src is inside the collector's tree and is not exactly the
+    public folder, read-only, into Monitor's service."""
+    if not src.startswith("/"):
+        return False
+    norm = _clean_path(src)
+    # A parent of the tree (/var/lib, /var, /) exposes all of it.
+    if any(r.startswith(norm.rstrip("/") + "/") for r in EVIDENCE_ROOTS):
+        return True
+    if not any(norm == r or norm.startswith(r + "/") for r in EVIDENCE_ROOTS):
+        return False
+    return not (norm == EVIDENCE_PUBLIC and read_only and service == EVIDENCE_SERVICE)
+
+
 def sensitive_mounts(c):
     """Host-path bind sources that must never be mounted. Named volumes and
-    benign subpath binds are ignored; only docker.sock and top-level system
-    directories are flagged."""
+    benign subpath binds are ignored; docker.sock, top-level system
+    directories and any bind of the Monitor collector's tree other than its
+    public folder, read-only, into the monitor service are flagged."""
     host = c.get("HostConfig") or {}
+    service = ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service", "")
     bad = []
     for b in host.get("Binds") or []:
         # "src:dst[:mode]" — src is everything before the first colon.
-        if _is_sensitive_source(b.split(":", 1)[0]):
+        parts = b.split(":")
+        opts = parts[2].split(",") if len(parts) > 2 else []
+        if _is_sensitive_source(parts[0]) or _evidence_bind_refused(parts[0], "ro" in opts, service):
             bad.append(b)
     for m in c.get("Mounts") or []:
-        if m.get("Type") == "bind" and _is_sensitive_source(m.get("Source", "")):
-            bad.append(m.get("Source", ""))
+        if m.get("Type") != "bind":
+            continue
+        src = m.get("Source", "")
+        if _is_sensitive_source(src) or _evidence_bind_refused(src, m.get("RW") is False, service):
+            bad.append(src)
     return bad
 
 
@@ -676,6 +714,18 @@ def inspected_from_compose(cfg, project):
     `docker image inspect`, which answers only for an image already present,
     so a compose file that relies on the image USER passes the static check
     only where CI has pulled that image."""
+    # A top-level volume declared with a device (the local driver's bind or
+    # rbind options) mounts that device, though the service sees a volume;
+    # the mount controls then check the device as the bind's source. An
+    # external volume made with `docker volume create --opt device=...` is
+    # not visible here and needs `docker volume inspect` to check.
+    bind_devices = {}
+    for vname, vol in (cfg.get("volumes") or {}).items():
+        opts = (vol or {}).get("driver_opts") or {}
+        # Any absolute device: o may say bind, rbind or anything the local
+        # driver accepts; a block device is in neither rule's roots.
+        if str(opts.get("device") or "").startswith("/"):
+            bind_devices[vname] = str(opts["device"])
     out = {}
     for svc_name, svc in sorted((cfg.get("services") or {}).items()):
         svc = svc or {}
@@ -696,10 +746,18 @@ def inspected_from_compose(cfg, project):
         mounts = []
         for v in svc.get("volumes") or []:
             if isinstance(v, str):
-                src = v.split(":", 1)[0] if ":" in v else ""
-                mounts.append({"Type": "bind" if src.startswith(("/", ".", "~")) else "volume", "Source": src})
+                parts = v.split(":")
+                src = parts[0] if len(parts) > 1 else ""
+                opts = parts[2].split(",") if len(parts) > 2 else []
+                kind = "bind" if src.startswith(("/", ".", "~")) else "volume"
+                if kind == "volume" and src in bind_devices:
+                    kind, src = "bind", bind_devices[src]
+                mounts.append({"Type": kind, "Source": src, "RW": "ro" not in opts})
             elif isinstance(v, dict):
-                mounts.append({"Type": v.get("type") or "volume", "Source": v.get("source") or ""})
+                kind, src = v.get("type") or "volume", v.get("source") or ""
+                if kind == "volume" and src in bind_devices:
+                    kind, src = "bind", bind_devices[src]
+                mounts.append({"Type": kind, "Source": src, "RW": not v.get("read_only", False)})
         ports = {}
         for p in svc.get("ports") or []:
             if isinstance(p, dict):

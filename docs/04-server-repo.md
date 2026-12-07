@@ -555,6 +555,11 @@ and check-server-files fails on a marker it cannot read.
 
 vps-deploy holds an image back in these cases:
 
+- The image was built while one of the app's hard-to-undo decisions was
+  still marked `provisional: HARD:` in its source. The kit lists each such
+  decision in the declaration, under `hard_unconfirmed`. No setting turns
+  this off, because nobody with the authority has made the decision yet; the
+  app's author confirms it, removes the marker and publishes a new image.
 - The image declares a data class above the server's, or above the app's
   `scaffold-data` marker.
 - The app's snippet grants card roles or card pages that the image does not

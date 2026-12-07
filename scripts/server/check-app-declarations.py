@@ -14,7 +14,14 @@ image and compares it with the server repo:
   - the hosts the app may reach, from "# scaffold-egress: <hosts> -- <why>";
   - the card roles and card pages the app's snippet grants.
 
-It refuses an image that widens what the server holds or sends: a data class
+It refuses an image built while one of the app's hard-to-undo decisions (the
+organisation's network, the data class, what leaves the server) was still
+marked "provisional: HARD:", which the declaration lists under
+hard_unconfirmed. That refusal has no switch: it is the one design choice the
+platform holds back rather than warns about, because nobody with the
+authority has made the decision yet.
+
+It also refuses an image that widens what the server holds or sends: a data class
 above the allowance, card roles or card pages the snippet grants and the image
 does not declare, a host the egress marker does not list once
 declarations_enforced is true in .scaffold-server.yml (egress_enforced, which
@@ -276,6 +283,10 @@ LIST_FIELDS = {"card_pages": PATH_RE, "card_roles": NAME_RE, "members": NAME_RE,
                "outbound": HOST_RE, "roles": NAME_RE}
 ROUTE_FIELDS = ("public", "webhooks")
 FIELDS = set(LIST_FIELDS) | set(ROUTE_FIELDS) | {"data_class", "name", "schema", "smtp"}
+# Fields a schema 1 declaration may leave out. The kit writes hard_unconfirmed
+# only when the app still has a hard-to-undo decision marked provisional, so
+# the declaration of every other app is unchanged.
+OPTIONAL_FIELDS = {"hard_unconfirmed"}
 
 
 def parse_declaration(text):
@@ -292,8 +303,8 @@ def parse_declaration(text):
         raise Unreadable("it carries no schema number")
     if d["schema"] != SCHEMA:
         return None
-    if set(d) != FIELDS:
-        missing, extra = sorted(FIELDS - set(d)), sorted(set(d) - FIELDS)
+    if set(d) - OPTIONAL_FIELDS != FIELDS:
+        missing, extra = sorted(FIELDS - set(d)), sorted(set(d) - FIELDS - OPTIONAL_FIELDS)
         raise Unreadable("its fields differ from schema 1" + (f"; missing {', '.join(missing)}" if missing else "")
                          + (f"; unknown {', '.join(e[:40] for e in extra[:5])}" if extra else ""))
     if d["data_class"] not in ("none", "personal", "health"):
@@ -313,6 +324,10 @@ def parse_declaration(text):
                 and PATH_RE.match(r["path"]) and isinstance(r["reason"], str) and TEXT_RE.match(r["reason"])
                 for r in v)):
             raise Unreadable(f"{key} is not a list of paths with reasons")
+    hard = d.setdefault("hard_unconfirmed", [])
+    if not (isinstance(hard, list) and len(hard) <= MAX_ITEMS and all(
+            isinstance(x, str) and x.strip() and TEXT_RE.match(x) for x in hard)):
+        raise Unreadable("hard_unconfirmed is not a list of decisions")
     return d
 
 
@@ -321,6 +336,12 @@ def parse_declaration(text):
 def compare(d, app, mk, cls, egress_on):
     """(refusals, warnings) for one declaration against one app's allowance."""
     refuse, warn = [], []
+    hard = d.get("hard_unconfirmed") or []
+    if hard:
+        shown = "; ".join(hard[:3]) + (f"; and {len(hard) - 3} more" if len(hard) > 3 else "")
+        refuse.append(f"The new image was built before a person confirmed the app's hard-to-undo decisions: "
+                      f"{shown}. The app's author must confirm each decision and remove its "
+                      "provisional: HARD: marker, then publish a new image.")
     want = RANK[d["data_class"]]
     if mk["data"] is not None and (cls is None or mk["data"] < RANK[cls]) and want > mk["data"]:
         refuse.append(f"The new image declares {HOLDS[want]}, and the server repo limits apps/{app} to "

@@ -20,6 +20,11 @@ NOTES = f"ghcr.io/example-org/notes:main@{DIGEST}"
 BOARD = f"ghcr.io/example-org/board:main@sha256:{'b' * 64}"
 PG = f"postgres:17@sha256:{'c' * 64}"
 
+# What the kit's declaration.Build wrote for the app template with
+# "# provisional: HARD: personal, because the app keeps each member's name"
+# above data_class in app.yaml.
+KIT_HARD_DECLARATION = '{"card_pages":[],"card_roles":[],"data_class":"personal","hard_unconfirmed":["app.yaml: personal, because the app keeps each member\'s name"],"members":[],"name":"starterapp","network":[],"outbound":[],"public":[{"path":"/","reason":"the landing page"},{"path":"/brand","reason":"logo and icons"},{"path":"/brand/*","reason":"logo and icons"},{"path":"/healthz","reason":"container health check"},{"path":"/privacy","reason":"the privacy policy"},{"path":"/static","reason":"stylesheets, scripts and fonts"},{"path":"/static/*","reason":"stylesheets, scripts and fonts"}],"roles":["admin"],"schema":1,"smtp":"","webhooks":[]}'
+
 
 def declaration(**over):
     d = {"card_pages": [], "card_roles": [], "data_class": "personal", "members": [], "name": "notes",
@@ -218,6 +223,49 @@ class Tests(unittest.TestCase):
                 self.assertHeld(r, "board", "board", "The image's declaration could not be read")
                 self.assertNotIn("\x07", r.out)
                 self.assertTrue(all("\t" not in h.split("\t", 2)[2] for h in r.holds))
+
+    def test_an_unconfirmed_hard_decision_is_refused_without_any_switch(self):
+        # The image is otherwise within policy, and no enforcement switch is
+        # on: a hard-to-undo decision nobody has confirmed holds it back.
+        self.srv.labels[NOTES] = declaration(hard_unconfirmed=[
+            "design-docs/_index.md: personal, because the app keeps each member's name"])
+        r = self.srv.run()
+        self.assertHeld(r, "notes", "notes notes-worker",
+                        "The new image was built before a person confirmed the app's hard-to-undo decisions: "
+                        "design-docs/_index.md: personal, because the app keeps each member's name. "
+                        "The app's author must confirm each decision and remove its provisional: HARD: marker, "
+                        "then publish a new image.")
+        self.assertIn("refused: notes: The new image was built before a person confirmed", r.out)
+
+    def test_many_hard_decisions_are_summarised(self):
+        self.srv.labels[BOARD] = declaration(name="board", outbound=[],
+                                             hard_unconfirmed=[f"app.yaml: decision {i}" for i in range(5)])
+        r = self.srv.run()
+        self.assertHeld(r, "board", "board", "app.yaml: decision 0; app.yaml: decision 1; app.yaml: decision 2; and 2 more.")
+
+    def test_no_hard_decisions_waiting_deploys(self):
+        # The kit leaves the field out when nothing waits; an empty list reads the same.
+        self.srv.labels[NOTES] = declaration(hard_unconfirmed=[])
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertEqual(r.holds, [])
+
+    def test_a_declaration_the_kit_wrote_with_a_hard_decision(self):
+        # Written by the kit's declaration.Build (vps-app-kit hard/declaration)
+        # for the app template with one hard marker in app.yaml.
+        self.srv.labels[NOTES] = KIT_HARD_DECLARATION
+        self.srv.write("apps/notes/notes.caddy", NOTES_CADDY.replace("notes", "starterapp"))
+        self.srv.write("apps/notes/docker-compose.yml", f"services:\n  notes:\n    image: {NOTES}\n")
+        r = self.srv.run()
+        self.assertHeld(r, "notes", "notes", "app.yaml: personal, because the app keeps each member's name.")
+
+    def test_a_malformed_hard_list_is_unreadable(self):
+        for what, value in {"not a list": "x", "a number": [1], "an empty item": [" "],
+                            "a control character": ["a\x07b"], "too long": ["x" * 600],
+                            "too many": ["x"] * 300}.items():
+            with self.subTest(what):
+                self.srv.labels[BOARD] = declaration(name="board", outbound=[], hard_unconfirmed=value)
+                self.assertHeld(self.srv.run(), "board", "board", "hard_unconfirmed is not a list of decisions")
 
     def test_markers_only(self):
         self.assertEqual(self.srv.run("--markers-only").returncode, 0)

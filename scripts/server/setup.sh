@@ -121,7 +121,7 @@ do_gateway_keys() {
 # (docs/13-secrets.md). New keys are hybrid post-quantum keys: ML-KEM-768
 # with X25519, written age1pq1... (age 1.3.0 or later, read by sops 3.12.0 or
 # later). An owner key that already exists, hybrid or classical, is never
-# replaced: replacing it is a re-key of every server repo (docs/24). The
+# replaced: replacing it is a re-key of every server repo (docs/post-quantum-plan.md). The
 # recovery key is made only on request, in a fresh temporary folder, because
 # it belongs in the password manager and nowhere on this laptop.
 age_keygen_has_pq() {
@@ -149,7 +149,7 @@ do_age_keys() {
       ok "the owner key in $kf is a hybrid post-quantum key and has been left unchanged"
     else
       ok "the owner key in $kf has been left unchanged"
-      warn "it is a classical X25519 key; moving to a hybrid key means re-keying every server repo that names it (scaffold/docs/24-post-quantum-plan.md)"
+      warn "it is a classical X25519 key; moving to a hybrid key means re-keying every server repo that names it (scaffold/docs/post-quantum-plan.md)"
     fi
   else
     mkdir -p "$(dirname "$kf")"

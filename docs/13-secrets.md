@@ -352,7 +352,7 @@ encrypted to a hybrid server key and a classical owner key can still be read
 by breaking the classical one. An existing key is never replaced by a play or
 a script: moving a server to hybrid keys is a re-key of every file and a
 rotation of every secret, because the old ciphertexts remain in git history
-([24-post-quantum-plan.md](24-post-quantum-plan.md)).
+([post-quantum-plan.md](post-quantum-plan.md)).
 
 ## A new server
 

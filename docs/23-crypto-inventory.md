@@ -70,7 +70,7 @@ server, the owner and the recovery key (`setup.sh age-keys`, and the
 deploy-user role for the server), which protect secrets encrypted to them from
 now on; secrets already in git history stay exposed until every
 secret is re-keyed and rotated, which
-[24-post-quantum-plan.md](24-post-quantum-plan.md) describes.
+[post-quantum-plan.md](post-quantum-plan.md) describes.
 
 The browser-facing connection to Caddy and SSH to the servers already use
 hybrid key exchange, and three checks keep it that way. CI starts the pinned
@@ -263,7 +263,7 @@ the entry names.
 | Key or output size | X25519 |
 | Library and version | age 1.1.1 (Ubuntu archive) made the server keys; sops embeds filippo.io/age 1.3.1. |
 | Lifetime and rotation | Keys live until replaced; ciphertexts stay in git history for ever. |
-| Replacement | Hybrid age recipients (mlkem768x25519), then re-encryption and rotation of every secret (docs/24). |
+| Replacement | Hybrid age recipients (mlkem768x25519), then re-encryption and rotation of every secret (docs/post-quantum-plan.md). |
 | Blocker | Existing installs must re-key and rotate, because a copy of the repository taken today could be decrypted once a large quantum computer exists. This is the platform's main harvest-now, decrypt-later exposure. |
 | Verified | dpkg-query on a production server reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1. |
 | Where | `ansible/roles/deploy-user/tasks/main.yml`<br>`scripts/server/sops-server-key.py`<br>`docs/13-secrets.md` |
@@ -398,7 +398,7 @@ the entry names.
 | Key or output size | Ed25519 |
 | Library and version | git and OpenSSH ssh-keygen -Y on the box. |
 | Lifetime and rotation | Each signer's key lives until removed from deploy_allowed_signers. |
-| Replacement | A dual signature, classical and post-quantum, both required (docs/24). |
+| Replacement | A dual signature, classical and post-quantum, both required (docs/post-quantum-plan.md). |
 | Blocker | OpenSSH 10.6 can make ssh-mldsa44-ed25519 keys, but the box verifies with 9.6, and whether git's SSH signing works with that key type was not tested. ML-DSA-44 is below ASD's target. A forgery needs a quantum computer at the time of the attack. |
 | Verified | vps-release reads gpg.ssh.allowedSignersFile and runs verify-commit. |
 | Where | `ansible/roles/deploy-user/files/vps-release`<br>`docs/15-release-tree.md` |
@@ -414,7 +414,7 @@ the entry names.
 | Key or output size | Ed25519; assertions capped at 8 KiB |
 | Library and version | Go crypto/ed25519 with filippo.io/edwards25519 1.2.0 (kit gateway package) |
 | Lifetime and rotation | Each assertion lives 60 seconds; the signing key is rotated over three deployments (the gateway's key-management policy). |
-| Replacement | An ML-DSA-87 note in its own header (the gateway's identity contract version 2), with a per-app policy that names one algorithm and never falls back (docs/24). |
+| Replacement | An ML-DSA-87 note in its own header (the gateway's identity contract version 2), with a per-app policy that names one algorithm and never falls back (docs/post-quantum-plan.md). |
 | Blocker | The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4. The gateway's half is in review (vps-scaffold-auth PR 190); the kit must read the second header and key file, accept up to 16 KiB for that note, and take an app's policy. Short lifetimes mean only a live forgery matters. |
 | Verified | Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10. src/crypto/mldsa exists at go1.27.0 and go1.27.4 but not at go1.26.0 (read from golang/go on GitHub, 2026-12-07). |
 | Where | uppertoe/vps-app-kit `gateway/assertion.go`<br>uppertoe/vps-scaffold-auth `security/policies/crypto-inventory.md` |

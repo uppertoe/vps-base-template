@@ -62,7 +62,7 @@ class Namer:
 
     def host(self, m):
         h = m.group(0)
-        if h.endswith("example.org"):
+        if h == "example.org" or h.endswith(".example.org"):
             return h
         self.hosts.setdefault(h, f"host{len(self.hosts) + 1}.example.org")
         return self.hosts[h]

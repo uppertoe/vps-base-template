@@ -244,6 +244,33 @@ for wf in workflow_files:
         problem(wf, f"line {n}: '{ref}' is not pinned by a full commit SHA; pin it as "
                     "owner/repo@<40-hex commit> # <version>")
 
+# --- sandbox paths in units -----------------------------------------------
+# A path named in ReadWritePaths= (or the other *Paths= settings) that does
+# not exist stops the unit from starting, with 226/NAMESPACE. vps-image-age
+# and vps-job-freshness both named /var/spool/vps-notify, which exists only
+# once vps-notify has spooled an alert (Lima VM, 2026-12-07). Each path must
+# carry the "-" prefix, which tolerates a missing path, or be a directory
+# that a role's tasks create.
+created = set()
+for t in ROLES.rglob("tasks/*.yml"):
+    body = t.read_text()
+    for m in re.finditer(r"^\s*path:\s*['\"]?(/[^\s'\"]+)['\"]?\s*$((?:\n\s{4,}\S.*){0,6})", body, re.M):
+        if re.search(r"^\s*state:\s*directory\s*$", m.group(2), re.M):
+            created.add(m.group(1).rstrip("/"))
+PATHS = re.compile(r"^(?:ReadWrite|ReadOnly|Inaccessible|Exec|NoExec)Paths=(.*)$")
+for unit in sorted(p for p in ROLES.rglob("*") if p.is_file() and re.search(r"\.(service|socket|mount)(\.j2)?$", p.name)):
+    for n, line in uncommented(unit.read_text()):
+        m = PATHS.match(line.strip())
+        if not m:
+            continue
+        for entry in m.group(1).split():
+            path = entry.lstrip("+")
+            if path.startswith("-") or path.startswith("{{") or path.rstrip("/") in created:
+                continue
+            problem(unit, f"line {n}: {path} may not exist when the unit starts, which stops it "
+                          "with 226/NAMESPACE; write it as -" + path + ", or create the directory "
+                          "in the role's tasks")
+
 for p in problems:
     print(f"check-scaffold-invariants: {p}")
 if problems:

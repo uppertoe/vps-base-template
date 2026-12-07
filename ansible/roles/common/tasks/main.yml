@@ -391,16 +391,73 @@
     mode: "0644"
   when: host_monitoring_enabled | bool
 
+# atop starts a new log each day (/var/log/atop/atop_YYYYMMDD) under systemd's
+# default umask, so the file is 0644, after the /var/log normalisation in
+# baseline-hardening has run. A new server's CIS scan failed
+# permissions_local_var_log and v2 6.1.3.1 on that file alone (Lima VM,
+# 2026-12-07). The drop-in makes atop write its logs at 0640.
+- name: Create atop's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/atop.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: host_monitoring_enabled | bool
+
+- name: Make atop write its daily logs at 0640
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/atop.service.d/umask.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (common role): atop's daily logs at 0640, not 0644.
+      [Service]
+      UMask=0027
+  register: common_atop_umask
+  when: host_monitoring_enabled | bool
+
+# sysstat's daily summary (/var/log/sysstat/sarDD, written by sa2) has the
+# same fault: sa1 and sa2 apply UMASK from /etc/sysstat/sysstat, which ships
+# as 0022, so the summary was 0644 (the second Lima scan, 2026-12-07).
+- name: Make sysstat write its logs at 0640
+  ansible.builtin.lineinfile:
+    path: /etc/sysstat/sysstat
+    regexp: '^UMASK='
+    line: 'UMASK=0027'
+    mode: "0644"
+  when: host_monitoring_enabled | bool
+
+- name: Keep atop's and sysstat's existing logs at 0640 or stricter
+  ansible.builtin.command:
+    argv: [find, /var/log/atop, /var/log/sysstat, -type, f, -perm, /0137, -exec, chmod, "g-wx,o-rwx", "{}", +, -print]
+  register: common_monitor_log_modes
+  changed_when: common_monitor_log_modes.stdout | length > 0
+  failed_when: false
+  when: host_monitoring_enabled | bool
+
 - name: Enable and start monitoring services on real hosts
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
     state: started
+    daemon_reload: "{{ common_atop_umask is changed }}"
   loop:
     - atop
     - sysstat
   when:
     - host_monitoring_enabled | bool
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+
+# A running atop keeps the umask it started with.
+- name: Restart atop when its umask changes
+  ansible.builtin.systemd:
+    name: atop
+    state: restarted
+  when:
+    - host_monitoring_enabled | bool
+    - common_atop_umask is changed
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Configure earlyoom thresholds

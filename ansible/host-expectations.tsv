@@ -48,6 +48,7 @@ vps-notify-retry.timer           always                                         
 vps-notify-selftest.timer        var:notify_selftest_enabled:true                       32d
 vps-log-digest.timer             var:notify_log_digest_enabled:true                     8d
 vps-trim-report.timer            var:trim_enabled:true                                  8d
+backbar-monitor-collector.timer  var:monitor_collector_enabled:false                  5min
 
 exempt aide-rebaseline-after-apt.timer     a debounce timer started by apt, idle between package changes
 exempt aide-rebaseline-after-deploy.timer  a debounce timer started by deploys and plays, idle between them

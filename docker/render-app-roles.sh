@@ -40,6 +40,8 @@
 #   @open  app  patterns  reason      paths open by design, and why
 #   @card-page  app  path  label      a page a break-glass card may open
 #   @card-role  app  role             a role only break-glass cards hold
+#   @contract  N                      the guard contract of apps/auth/auth.caddy
+#                                     (only when its first line declares one)
 #
 # The snippet declares what the app is with markers on comment lines just
 # above the site address or inside the site block:
@@ -116,6 +118,28 @@ export LC_ALL=C
 
 repo_root="${1:?usage: render-app-roles.sh <repo_root> <out_file>}"
 out_file="${2:?usage: render-app-roles.sh <repo_root> <out_file>}"
+
+# The guard contract (the gateway's README, "The guard contract"): the
+# catalogue apps/auth/auth.caddy declares on its first line the version of the
+# guard snippets it carries, "# guard-contract: N", and the manifest repeats
+# it as "@contract<TAB>N", which the gateway's -check-config compares with the
+# versions it accepts. A catalogue without the marker gives no @contract line,
+# so a server pinned to a gateway that predates the contract renders as
+# before. Only the first line counts, as in the gateway.
+contract=""
+catalogue="$repo_root/apps/auth/auth.caddy"
+if [[ -f "$catalogue" ]]; then
+  IFS= read -r first_line < "$catalogue" || true
+  first_line="${first_line%$'\r'}"
+  if [[ "$first_line" =~ ^#[[:space:]]*guard-contract ]]; then
+    if [[ "$first_line" =~ ^#\ guard-contract:\ ([1-9][0-9]{0,5})[[:space:]]*$ ]]; then
+      contract="${BASH_REMATCH[1]}"
+    else
+      echo "ERROR: apps/auth/auth.caddy:1: the guard-contract marker must read \"# guard-contract: N\", N a whole number from 1, as the gateway's deploy/auth.caddy writes it; got: $first_line" >&2
+      exit 1
+    fi
+  fi
+fi
 
 snippets=()
 if [[ -d "$repo_root/apps" ]]; then
@@ -594,6 +618,7 @@ fi
   printf '# need each role, the paths open by design and the pages a break-glass card\n'
   printf '# may open. Fields are separated by one TAB; the gateway'\''s\n'
   printf '# internal/roles/manifest.go describes the format.\n'
+  if [[ -n "$contract" ]]; then printf '@contract\t%s\n' "$contract"; fi
   if [[ -s "$body" ]]; then printf '\n'; cat "$body"; fi
 } > "$out_file.tmp"
 mv "$out_file.tmp" "$out_file"

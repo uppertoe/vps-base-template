@@ -187,6 +187,12 @@ jobs:
       - name: App uid renderer tests
         run: python3 docker/tests/test_render_app_uids.py
 
+      # The gateway's restore guard: RESTORE_GUARD_DIR without its own named
+      # volume is refused by the renderer, and the guard contract's marker
+      # becomes @contract in the manifest (dormant until a catalogue has it).
+      - name: Restore guard and guard contract tests
+        run: bash docker/tests/test-restore-guard.sh
+
       # The signed-out route check against the app-roles manifest, with a
       # stub curl: bash and awk only.
       - name: Route check tests
@@ -510,6 +516,10 @@ jobs:
       - name: Run the deploy probe checks
         if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
+      # The engine's gateway smoke test, against stub docker and curl.
+      - name: Run the deploy smoke checks
+        if: steps.scope.outputs.run == 'true'
+        run: bash ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
       # The pre-deploy check runner, against a stub docker: python3 only.
       - name: Run the pre-deploy check runner tests
         run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
@@ -717,6 +727,9 @@ jobs:
         run: |
           python3 ansible/roles/backup/files/test_sqlite_snapshot.py
           bash backup/tests/integration/run_tests.sh
+          # The gateway's restore guard: never backed up or exported in
+          # full, and restored with -after-restore (restic, a stub compose).
+          bash backup/tests/test-gateway-restore.sh
 
   # A scheduled run tests main in full with nobody watching, so its failure
   # is sent to ntfy, as the secret scan's is.

@@ -26,7 +26,8 @@
 #                   example a gateway catalogue from a pull request
 #   --break VARIANT run a deliberately broken variant, which must fail:
 #                   "reload" (the Docker-aware chain and the container-to-host
-#                   REJECT rules are removed after the firewall reload) or
+#                   REJECT rules are removed after the firewall reload),
+#                   "reload-jump" (only the chain's jump is removed) or
 #                   "internal-dns" (the internal-only container is joined to
 #                   Docker's default bridge, which is not internal)
 #
@@ -58,12 +59,13 @@ while [[ $# -gt 0 ]]; do
     --target-class) TARGET_CLASS=$2; shift ;;
     --break) BREAK=$2; shift ;;
     --sources) SOURCES=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
-    -h|--help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
-[[ -z $BREAK || $BREAK == reload || $BREAK == internal-dns ]] || { echo "run.sh: --break is reload or internal-dns" >&2; exit 2; }
+[[ -z $BREAK || $BREAK == reload || $BREAK == reload-jump || $BREAK == internal-dns ]] \
+  || { echo "run.sh: --break is reload, reload-jump or internal-dns" >&2; exit 2; }
 [[ -n $MODE ]] || { echo "run.sh: choose --lima, --vm NAME, --ssh DEST or --drillbox" >&2; exit 2; }
 [[ -z $BOX_FILE || $MODE == drillbox ]] || { echo "run.sh: --box goes with --drillbox" >&2; exit 2; }
 for c in go python3 tar curl git; do
@@ -90,6 +92,8 @@ STACK_UP=0
 # shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() {
   rc=$?
+  # A broken variant's changes go back before anything else (rounds.sh).
+  if declare -F rounds_cleanup >/dev/null; then rounds_cleanup; fi
   rm -rf "$WORK"
   if [[ $STACK_UP == 1 && $KEEP == 0 ]]; then
     if box teardown >/dev/null 2>&1; then log "removed the stack from the box"; else log "could not remove the stack; remove it by hand"; fi

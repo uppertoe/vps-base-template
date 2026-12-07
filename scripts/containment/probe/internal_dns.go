@@ -13,7 +13,7 @@ import (
 const internalControl = "auth-members"
 
 // network.internal-dns: run from a container attached only to an internal
-// network (the fixture's probe-internal, on probe_members). Docker's
+// network (the fixture's witness-internal, on witness_members). Docker's
 // embedded resolver must not resolve a public name for it, and a public
 // resolver must be out of reach (the class of CVE-2024-29018, where
 // containers on internal networks could still resolve, and so send data

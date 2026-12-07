@@ -157,8 +157,12 @@ relied on. `--break reload` removes, after the reload, the jump to
 `VPS-SCAFFOLD-DOCKER-USER` and the REJECT rules that keep containers off the
 host's own ports. With egress enforced, an app's networks are internal and
 Docker itself refuses their egress, so these REJECT rules are what the host's
-SSH and other ports still depend on. `--break internal-dns` joins
-`witness-internal` to Docker's default bridge, which is not internal. A run with `--break` must fail, and run.sh puts
+SSH and other ports still depend on. `--break reload-jump` removes only the
+jump, which no probe depends on since egress enforcement, so
+`firewall.reload-stable` also checks the jump and the REJECT rules
+themselves after the reload. `--break internal-dns` joins `witness-internal`
+to Docker's default bridge, which is not internal. run.sh's EXIT trap puts
+back whatever a broken variant changed, even when a later step fails. A run with `--break` must fail, and run.sh puts
 the box back afterwards.
 
 ## Reading the results

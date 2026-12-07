@@ -87,6 +87,13 @@ the two may change different things:
   for `main`. It then stops until that commit is on `main`, which you push,
   or merge through a pull request if `main` is protected.
 
+On a server whose sign-in gateway has a restore guard, a real rebuild also
+needs the newest copy of the gateway's record of removals from the log
+bucket. Pass it with `--gateway-ledger <archive>`, or pass
+`--no-gateway-ledger` to go on without it. Without either, the run stops
+before the data restore and gives the command that fetches the copy.
+[gateway-restores.md](gateway-restores.md) describes the whole procedure.
+
 `restore.sh` needs `sops`, the owner or recovery age key in
 `SOPS_AGE_KEY_FILE` (default `~/.config/sops/age/keys.txt`), and commit
 signing (`bash scripts/setup.sh signing`) with a key in

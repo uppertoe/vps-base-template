@@ -181,6 +181,10 @@ record_deployed() {  # record_deployed HEAD
   # shell deploy, with the engine switched off or broken, would leave it and
   # auto-deploy would run the deploy again on every tick.
   rm -f /var/lib/vps-deploy/journal/converge
+  # The live release is now the commit last brought up, so auto-deploy's
+  # record of a retry already made (one per pair of commits) is spent too;
+  # a later failure with the same pair is retried again.
+  rm -f /var/lib/vps-deploy/auto-retry
 }
 
 # stack_gate DIR checks the release in DIR before anything changes, with the

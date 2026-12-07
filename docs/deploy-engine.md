@@ -106,7 +106,13 @@ moved. `auto-deploy` acts on these two files only while `deploy_engine` is
 `deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
 live release differs from the last deployed commit, once for each such
 pair of commits, so a fault that recurs sends one alert rather than one an
-hour. When the tip is held after a rollback, that run
+hour; a deploy that records its commit clears that record. The engine's
+record and marker have no such limit, by design: while either remains,
+every run of `auto-deploy` retries the deploy, and each failed retry sends
+an alert. If the deploy that would finish the interruption keeps failing
+(for example, because GitHub cannot be reached), the alerts continue on
+every tick until it succeeds or a person runs `sudo vps-deployd status` and
+deals with the cause. When the tip is held after a rollback, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.
@@ -277,14 +283,32 @@ automatic rollback.
 | local | `vps-deploy-probes`, as before: each site through the local Caddy, gated sites send 302 to sign-in with and without a forged identity | never |
 | release | each relayed app's sites answer through the local Caddy with the new `X-Release` | no blue/green service changed |
 | external | each site in `route-access.tsv` through public DNS, with the certificate verified, answers below 500 | a host not in public DNS; a host this deploy adds; `DEPLOY_VERIFY_EXTERNAL=0`; `deploy-probes.skip` |
-| smoke | `/etc/vps-scaffold/deploy-smoke`, run with the deploy as JSON on stdin, exits 0 | the hook is absent (the default) |
+| smoke | `/etc/vps-scaffold/deploy-smoke`, run with the deploy as JSON on stdin, exits 0; by default the gateway smoke test below | the hook is absent (`deploy_engine_smoke: none` and no hook of the administrator's own); no gateway runs; the gateway predates the smoke session |
 | negative | a gated site refuses a deep path sent with forged `Remote-User`, `Remote-Email` and `Remote-Groups`; no candidate name is routable through Caddy | never |
 
-The smoke hook is where a synthetic test identity belongs. It is not
-configured by default. It must be a root-owned executable that no one else
-can write, in a directory no one else can write, and the engine refuses
-anything else rather than run it as root. Its credentials are the hook's
-own business and live in SOPS like any other secret.
+By default (`deploy_engine_smoke: gateway`) the play installs the
+gateway smoke test as the hook. The hook asks the running gateway for a
+smoke session (`/app -smoke-session` inside the `auth` container, which
+issues one over loopback only). A smoke session lasts two minutes, belongs
+to no person and is refused by every guard. The hook then sends two
+requests through the local Caddy. The gateway's `/login` page must answer
+200 without a cookie, and the root of the first site gated by the gateway
+alone must answer 302 to the gateway's `/denied?` page with the session's
+cookie. The second request shows that the guard recognised a real session
+and refused it. The session's value is handed to curl through a file
+descriptor and never appears on a command line or in the log. A server
+with no `auth` service, or a gateway built before the smoke session, is
+skipped with a line in the log.
+
+An administrator who wants a hook of their own sets
+`deploy_engine_smoke: none`, and the play then leaves the path alone. With
+the setting at `gateway`, the play refuses to replace a hook it did not
+install and says how to keep it. The play's own hook carries a marker line,
+and the play removes that hook, whatever its version, when the engine is
+switched off or the setting is `none`. A hook must be a
+root-owned executable that no one else can write, in a directory no one
+else can write, and the engine refuses anything else rather than run it as
+root.
 
 ## 7. Admission and the per-app gates
 
@@ -438,5 +462,3 @@ stays where it is.
 - Whether a failed candidate should hold its commit (it does now, as after
   a rollback), or let the next push try again without `vps-release
   unhold`.
-- Who provisions the synthetic identity for the smoke hook, once the
-  gateway can issue a service session.

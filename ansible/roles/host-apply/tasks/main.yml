@@ -201,6 +201,7 @@
   loop:
     - vps-host-apply
     - vps-conformance
+    - vps-version-manifest
 
 # The copy a checkout server runs (vps-conformance runs the deployed
 # release's own copy on the release tree).
@@ -263,6 +264,8 @@
     - vps-host-apply.timer
     - vps-conformance.service
     - vps-conformance.timer
+    - vps-version-manifest.service
+    - vps-version-manifest.path
   register: host_apply_units
 
 - name: Enable the host-apply and conformance timers
@@ -274,3 +277,23 @@
   loop:
     - vps-host-apply.timer
     - vps-conformance.timer
+
+# The version manifest (docs/12): rewritten after every deploy and site play,
+# for Monitor's collector and the person reading the server. The site play's
+# own record of the scaffold it applied, in post_tasks, starts it again.
+- name: Enable the version manifest's path unit
+  ansible.builtin.systemd:
+    name: vps-version-manifest.path
+    enabled: true
+    state: started
+    daemon_reload: "{{ host_apply_units is changed }}"
+
+# Every play writes the manifest once as well: a play that applies the
+# scaffold already recorded leaves the record unchanged, so the path unit does
+# not start, and the first play has no manifest yet.
+- name: Write the version manifest
+  ansible.builtin.systemd:
+    name: vps-version-manifest.service
+    state: started
+    no_block: true
+  changed_when: false

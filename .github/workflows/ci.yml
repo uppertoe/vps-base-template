@@ -150,6 +150,7 @@ jobs:
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
+          python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
 
       - name: Compose-audit control unit checks
         run: |

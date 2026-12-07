@@ -1,0 +1,72 @@
+id: CRM-010
+title: Restoring a backup never writes outside its target, and never makes a file setuid-root that was not
+status: defect-confirmed
+severity: medium
+confirmed_by: the pinned restic version against the release notes' affected versions, read on 2026-12-07
+severity_note: >-
+  The monthly restore drill runs restic restore as root on the live server
+  into a scratch folder. With restic before 0.20.0, a snapshot whose tree
+  holds a symlink and a directory of the same name can make restore write
+  through the symlink outside the target. Planting such a snapshot needs the
+  repository password and write access to the bucket, which the server
+  holds, so the gain is from someone who holds the backup credentials alone
+  to root on the server that runs the drill. Medium, because that
+  credential is a narrower thing to hold than the server.
+upstream:
+  - project: restic
+    advisory: "Security #22180 (restic CHANGELOG, 0.20.0)"
+    cve: null
+    affected: restic before 0.20.0
+    fixed_in: 0.20.0 (2026-11-19)
+    fixing_commits: ["PR #22190"]
+    url: https://github.com/restic/restic/issues/22180
+    licence: BSD-2-Clause
+    read_on: 2026-12-07
+    summary: A tree with a symlink and a directory of the same name let restore write through the symlink outside the restore target; trees whose names are not strictly increasing are now refused.
+  - project: restic
+    advisory: "Security #22178 (restic CHANGELOG, 0.20.0)"
+    cve: null
+    affected: restic before 0.20.0, with restore --ownership-by-name
+    fixed_in: 0.20.0
+    fixing_commits: ["PR #22185"]
+    url: https://github.com/restic/restic/issues/22178
+    licence: BSD-2-Clause
+    read_on: 2026-12-07
+    summary: An unresolved owner name made restore chown to 0:0, which with restored setuid bits could produce setuid-root files.
+invariant: >-
+  A restore, whether the drill's into a scratch folder or a rebuild's,
+  writes only inside its target and never gives a file an owner or mode
+  bits the snapshot did not record, whatever the snapshot's tree holds.
+components:
+  - component: Machine
+    part: ansible/roles/backup (backup_restic_version 0.17.3; restore-drill.sh restores into a scratch folder as root; restore.sh restores with --target /)
+    applicability: applies
+    reason: >-
+      The drill runs the affected version as root against snapshots the
+      backup credentials can write. restore.sh's --target / is a separate
+      question: a restore to / of a snapshot taken after a compromise
+      restores whatever that snapshot holds, which is why docs/11 restores
+      from a snapshot before the compromise.
+control: null
+control_pending: Would evidence BB-BAK-01 (backups and the restore drill) once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: uppertoe/vps-base-template, path: ansible/roles/backup/defaults/main.yml, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, says: "backup_restic_version 0.17.3"}
+    - {repo: uppertoe/vps-base-template, path: ansible/roles/backup/files/restore-drill.sh, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, says: "restic restore latest --tag ... --target scratch"}
+  test_present: []
+  test_executed_against: []
+verification_level: documented_in_source
+findings:
+  - id: CRM-010-F1
+    severity: medium
+    summary: >-
+      restic is pinned at 0.17.3, before the 0.20.0 fixes, and the monthly
+      drill restores as root on the live server. Moving the pin to 0.20.0
+      (with its checksums) closes the upstream fault. Running the drill's
+      restore as an unprivileged user into its scratch folder would also
+      bound the class, as a design choice for the backup owner.
+    routed_to: the coordinator, for the backup role's owner, 2026-12-07
+    state: open
+owner: Machine (backup role)
+next:
+  - "Acceptance test for the fix, black box: a version floor (backup_restic_version >= 0.20.0, with checksums pinned), and a drill run on a drill box whose scratch target sits beside a canary folder, against a synthetic repository built by restic itself, asserting that nothing outside the target changes and that no restored file is setuid unless the snapshot recorded it. The crafted-tree case is checked by reading restic's own regression test for #22180 rather than by building one here."

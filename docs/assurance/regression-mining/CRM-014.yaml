@@ -1,0 +1,51 @@
+id: CRM-014
+title: Container network isolation holds after the host firewall reloads, and an internal network reaches nothing outside
+status: candidate
+severity: null
+upstream:
+  - project: moby
+    advisory: GHSA-mq39-4gv4-mvpx
+    cve: CVE-2024-29018
+    affected: Docker Engine before 26.0.0-rc3, 25.0.5, 23.0.11
+    fixed_in: 26.0.0-rc3, 25.0.5, 23.0.11
+    fixing_commits: ["PR #46609"]
+    url: https://github.com/moby/moby/security/advisories/GHSA-mq39-4gv4-mvpx
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Containers on internal networks could still make external DNS requests through the embedded resolver.
+  - project: moby
+    advisory: GHSA-x4rx-4gw3-53p4, GHSA-4vq8-7jfc-9cvp
+    cve: CVE-2025-54388, CVE-2025-54410
+    affected: see the advisories
+    fixed_in: 28.3.3; 25.0.13
+    fixing_commits: []
+    url: https://github.com/moby/moby/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: A firewalld reload made published ports reachable from remote hosts, or removed bridge network isolation.
+invariant: >-
+  After any reload of the host firewall, and after a Docker restart, only
+  Caddy's published ports are reachable from outside, each app's networks
+  stay separate, and a container on an internal network resolves and
+  reaches nothing outside the host.
+components:
+  - component: Machine
+    part: the firewall role (nftables, no firewalld) and the docker role (docker-ce from Docker's repository, updated unattended)
+    applicability: partly
+    reason: >-
+      Backbar does not use firewalld, so the firewalld reload faults do not
+      apply as written; the same class (rules lost on a reload of the host's
+      own nftables rules) does. The DNS fault applies to every internal
+      network.
+control: null
+control_pending: Would evidence BB-CTR-02 (containment probes) once the catalogue exists.
+verification:
+  documented_in_source: []
+  test_present:
+    - {repo: uppertoe/vps-base-template, path: scripts/containment/expected.tsv, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, rows: [network.egress-dns-direct, network.other-app-by-name]}
+  test_executed_against: []
+verification_level: test_present
+findings: []
+owner: Machine (containment suite)
+next:
+  - "Propose to the containment owner: run make containment once more after reloading the nftables rules and after restarting Docker, on the same box, and assert the same expected results; add a probe that an app on an internal network cannot resolve a public name through Docker's embedded resolver."

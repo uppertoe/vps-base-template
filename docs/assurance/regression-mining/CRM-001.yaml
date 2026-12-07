@@ -17,6 +17,30 @@ upstream:
       forwarded-authorisation setups with overlapping wildcard rules, and a
       proxy that does not normalise the Host header, an access rule that
       should have matched was skipped (CWE-178, CWE-863). Rated low.
+  - project: Caddy
+    advisory: GHSA-x76f-jf84-rqj8
+    cve: CVE-2026-27588
+    affected: Caddy 2.10.2
+    fixed_in: 2.11.1
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-x76f-jf84-rqj8
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: The host matcher became case-sensitive for lists of more than 100 hosts, so a host-based rule could be skipped.
+  - project: Caddy
+    advisory: GHSA-r766-rf9f-588h
+    cve: null
+    affected: Caddy <= 2.11.7
+    fixed_in: 2.11.8
+    fixing_commits: []
+    url: https://github.com/caddyserver/caddy/security/advisories/GHSA-r766-rf9f-588h
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: >-
+      A Host or :authority value with dot segments or slashes could escape a
+      site root built from the host placeholder. No Backbar snippet builds a
+      root from the host (checked in Machine, Interlock's catalogue and the
+      server repos, 2026-12-07); see CRM-009 for the pending upgrade.
 invariant: >-
   For any request, the site whose rules Caddy applies, the host the gateway
   checks the guard against, and the app that receives the request agree.

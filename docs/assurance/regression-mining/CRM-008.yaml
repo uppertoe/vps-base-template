@@ -50,4 +50,5 @@ findings: []
 owner: deploy-engine agent
 next:
   - "deploy-engine agreed (2026-12-07) to extend its own rig, deployd/e2e (#296), rather than a parallel one; the spec was handed over for it to land, so that the verifier stays independent: per-request log lines with identity and sequence, writer and reader clients, a records route with UNIQUE(client, seq), a one-shot job per fiftieth record, check-continuity.py over the log, the journal and the tables, and an e2e_broken build (drain skipped) that must fail."
+  - "deploy-engine has added recreate-start and recreate-end steps, with times and the services named, to the journal's history in #295 (2026-12-07), so invariant (1) can exclude the declared window exactly. The rest is to come as a PR against deployd/e2e after the engine's final review; identity checks start with anonymous clients only, because the rig has no gateway yet."
   - Once it lands, the regression-mining lead runs it on a drill box (50 blue/green and 10 stop-first deploys, then the broken build) and records the result here.

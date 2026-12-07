@@ -1,0 +1,52 @@
+id: CRM-013
+title: A static site's build cannot be steered by content to read outside its sources or to emit unsanitised markup
+status: candidate
+severity: null
+upstream:
+  - project: Hugo
+    advisory: GHSA-3gh5-7438-xc5j
+    cve: null
+    affected: Hugo >= 0.60.0, before 0.171.1
+    fixed_in: 0.171.1 (2026-12-05)
+    fixing_commits: []
+    url: https://github.com/gohugoio/hugo/security/advisories/GHSA-3gh5-7438-xc5j
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Shortcode output bypassed Markdown's HTML sanitising in attributes and link destinations.
+  - project: Hugo
+    advisory: GHSA-xh5j-xxg7-fjqm, GHSA-3pjw-44j4-52g6, GHSA-c54g-xjwj-8g82 (CVE-2026-50133)
+    cve: CVE-2026-50133
+    affected: see the advisories; all include 0.168.0 except CVE-2026-50133 (fixed 0.162.0)
+    fixed_in: 0.171.1
+    fixing_commits: []
+    url: https://github.com/gohugoio/hugo/security/advisories
+    licence: Apache-2.0
+    read_on: 2026-12-07
+    summary: Themes reading or writing outside themselves through symlinks and absolute paths; include-only mount filters bypassed by direct lookups; script through text/html content files.
+invariant: >-
+  Content an editor commits through the content editor cannot make a site's
+  build read files outside the site's sources, write outside its output, or
+  emit markup that Markdown's sanitising would have removed.
+components:
+  - component: Theatre
+    part: the static site orchestrator's Hugo (manifest 0.168.0) and the static site template
+    applicability: partly
+    reason: >-
+      Themes and brand packs are Backbar's own, so the theme advisories
+      need a theme author to be hostile. Editors are staff who commit
+      Markdown through the content editor, so the shortcode sanitising
+      bypass is the one that applies, and only to an editor writing
+      shortcodes on a gated site.
+control: null
+control_pending: Would evidence a static-site content control once the catalogue exists.
+verification:
+  documented_in_source:
+    - {repo: uppertoe/hugo-orchestrate, path: deploy/hugo-manifest.txt, at: a24c6cb, says: "0.168.0"}
+  test_present: []
+  test_executed_against: []
+verification_level: documented_in_source
+findings: []
+owner: the static site orchestrator's owner
+next:
+  - Move the manifest to 0.171.1 or later; the orchestrator's manifest does not update itself.
+  - "A regression test for the template: a page whose shortcode output carries a javascript: link and an event attribute, built in CI; the built HTML must not contain either."

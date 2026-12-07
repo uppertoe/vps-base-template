@@ -40,10 +40,19 @@ log_export_state_dir: /var/lib/log-export
 # /var/lib/systemd/pstore holds the kernel crash records systemd-pstore
 # archives at boot (ramoops, notify role): the one record a panic leaves, so
 # it ships within the hour rather than waiting for someone to read the box.
+# The ledger/ of the sign-in gateway's restore guard is its record of the
+# removals it has made (passkeys, cards, authenticators, roles, list
+# memberships), each line sealed with the gateway's DATA_ENCRYPTION_KEY. After
+# a host rebuild, restore.sh puts the newest copy back before the gateway
+# starts, so the removals made since the backup are made again (docs/09, "The
+# gateway after a restore"). Only ledger/ is named, and log-export.sh never
+# ships the guard's generation file whatever is named here. A second gateway
+# (apps/auth-<name>) adds its own: /var/lib/docker/volumes/deploy_auth_<name>_guard/_data/ledger.
 log_export_extra_paths:
   - /var/log/audit
   - /var/lib/docker/volumes/caddy_logs/_data
   - /var/lib/systemd/pstore
+  - /var/lib/docker/volumes/deploy_auth_guard/_data/ledger
 
 # Credentials for the dedicated write-only IAM user. Set in the (gitignored)
 # inventory; written to /etc/vps-scaffold/log-export.env mode 0600.

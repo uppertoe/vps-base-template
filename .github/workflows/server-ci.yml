@@ -159,6 +159,14 @@ jobs:
       - name: Verify Caddy accepts the assembled routes
         run: bash scaffold/scripts/server/check-caddy-adapt.sh
 
+      # The guard contract: the catalogue's snippets compared with the exact
+      # text the pinned gateway embeds for the version its first line
+      # declares. Dormant (passes, without Docker) until the catalogue
+      # carries the "# guard-contract: N" marker. The gateway image is public.
+      - name: Verify the guard catalogue keeps its guard contract
+        if: hashFiles('apps/auth/auth.caddy') != ''
+        run: bash scaffold/scripts/server/check-guard-contract.sh
+
       - name: Log in to GHCR
         if: steps.cfg.outputs.image_provenance == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4

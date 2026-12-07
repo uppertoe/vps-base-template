@@ -10,7 +10,8 @@
 #      last export (auditd, auth, sshd, sudo, app units — the lot).
 #   2. Files under EXTRA_PATHS modified since the last run (raw audit.log
 #      rotations, Caddy JSON access logs, kernel crash records archived by
-#      systemd-pstore).
+#      systemd-pstore, and the sign-in gateway's record of removals, the
+#      ledger/ of its restore guard, never the guard's generation).
 #   2b. Each container's own log lines since the last save, one folder per
 #      app (vps-container-logs; containers log with Docker's local driver,
 #      so one app's flood can only fill its own files).
@@ -32,7 +33,7 @@ ENV_FILE="${LOG_EXPORT_ENV:-/etc/vps-scaffold/log-export.env}"
 
 S3_URI="${LOG_EXPORT_S3_URI:-}"
 STATE_DIR="${STATE_DIR:-/var/lib/log-export}"
-EXTRA_PATHS="${EXTRA_PATHS:-/var/log/audit:/var/lib/docker/volumes/caddy_logs/_data:/var/lib/systemd/pstore}"
+EXTRA_PATHS="${EXTRA_PATHS:-/var/log/audit:/var/lib/docker/volumes/caddy_logs/_data:/var/lib/systemd/pstore:/var/lib/docker/volumes/deploy_auth_guard/_data/ledger}"
 
 log() { echo "[$(date -u +%H:%M:%SZ)] $*"; }
 
@@ -106,16 +107,17 @@ journalctl --cursor-file="$CURSOR" -o export --no-pager > "$WORK/journal.export"
 # without any sign, so every entry's outcome is logged and recorded in the
 # archive (files/EXTRA_PATHS.txt).
 resolve_extra_path() {
-  local p="$1" vol match
+  local p="$1" vol sub match mp
   if [[ -e "$p" ]]; then
     printf '%s\n' "$p"
     return 0
   fi
-  if [[ "$p" =~ ^/var/lib/docker/volumes/([^/]+)/_data$ ]] && command -v docker >/dev/null 2>&1; then
-    vol="${BASH_REMATCH[1]}"
+  if [[ "$p" =~ ^/var/lib/docker/volumes/([^/]+)/_data(/.*)?$ ]] && command -v docker >/dev/null 2>&1; then
+    vol="${BASH_REMATCH[1]}" sub="${BASH_REMATCH[2]}"
     match="$(docker volume ls -q 2>/dev/null | grep -E "(^|_)${vol}$" | head -n1 || true)"
-    if [[ -n "$match" ]]; then
-      docker volume inspect -f '{{ .Mountpoint }}' "$match" 2>/dev/null && return 0
+    if [[ -n "$match" ]] && mp="$(docker volume inspect -f '{{ .Mountpoint }}' "$match" 2>/dev/null)" && [[ -e "$mp$sub" ]]; then
+      printf '%s\n' "$mp$sub"
+      return 0
     fi
   fi
   return 1
@@ -133,11 +135,27 @@ for p in "${extra[@]}"; do
   fi
   [[ "$resolved" == "$p" ]] || log "EXTRA_PATHS entry $p resolved to $resolved"
   printf 'OK %s -> %s\n' "$p" "$resolved" >> "$MANIFEST"
-  if [[ -f "$NEWER_STAMP" ]]; then
-    find "$resolved" -type f -newer "$NEWER_STAMP" -exec cp -a --parents {} "$WORK/files/" \; 2>/dev/null || true
-  else
-    find "$resolved" -type f -exec cp -a --parents {} "$WORK/files/" \; 2>/dev/null || true
-  fi
+  # A sign-in gateway's restore guard (a Docker volume named *_guard) leaves
+  # the box with its ledger/ only. Its generation file must never leave: a
+  # copy put back after a rebuild would make the restored database look
+  # current, and the restore would go unseen (docs/09, "The gateway after a
+  # restore"). The filter holds whatever EXTRA_PATHS names, the whole
+  # volume or the volumes directory included.
+  # Each file is judged by its path as found and by its real path, so a guard
+  # reached through a link is still a guard (review L4); the check-restore-
+  # guard rule that every guard volume's name ends in _guard makes the name
+  # the test.
+  newer=(); [[ -f "$NEWER_STAMP" ]] && newer=(-newer "$NEWER_STAMP")
+  while IFS= read -r -d '' f; do
+    real="$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")"
+    for cand in "$f" "$real"; do
+      case "$cand" in
+        *_guard/_data/ledger/*) ;;
+        *_guard/_data/*|*_guard/_data) continue 2 ;;
+      esac
+    done
+    cp -a --parents "$f" "$WORK/files/" 2>/dev/null || true
+  done < <(find "$resolved" -type f ${newer[@]+"${newer[@]}"} -print0 2>/dev/null)
 done
 
 # --- 2b. each container's own lines, one folder per app ---

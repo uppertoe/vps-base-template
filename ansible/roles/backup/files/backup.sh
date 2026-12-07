@@ -65,6 +65,10 @@
 #                     than N hours old, give or take 15 minutes, and
 #                     backup-freshness allows N + 2 hours before alerting.
 #                     For services whose data changes rarely but is large.
+#                     A Docker volume named *_guard (a sign-in gateway's
+#                     restore guard, under BACKUP_DOCKER_VOLUMES_DIR, default
+#                     /var/lib/docker/volumes) is never backed up, whatever
+#                     BACKUP_PATHS names (docs/gateway-restores.md).
 #   SQLITE_SNAPSHOT   "true" (default): every SQLite database under BACKUP_PATHS is
 #                     copied with SQLite's online backup API into
 #                     SQLITE_STAGING_DIR/<service>/<original path> first, and the
@@ -636,6 +640,35 @@ trap 'on_error $LINENO' ERR
 # Per-service backup
 # ---------------------------------------------------------------------------
 
+# The gateway's restore guard volumes: Docker volumes named *_guard under
+# BACKUP_DOCKER_VOLUMES_DIR (default /var/lib/docker/volumes). The scaffold's
+# check-restore-guard.py refuses a guard volume named otherwise.
+guard_volumes_dirs() {  # the volumes directory as written, and its real path when different
+  local d="${BACKUP_DOCKER_VOLUMES_DIR:-/var/lib/docker/volumes}" real
+  d="${d%/}"
+  [[ -n "$d" && "$d" == /* ]] || return 1
+  printf '%s\n' "$d"
+  real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$d")" || return 1
+  [[ "$real" == "$d" ]] || printf '%s\n' "$real"
+}
+guard_volume_globs() {  # one restic --exclude pattern per volumes directory
+  local d
+  guard_volumes_dirs > /dev/null || return 1
+  while IFS= read -r d; do printf '%s/*_guard\n' "$d"; done < <(guard_volumes_dirs)
+}
+in_guard_volume() {  # in_guard_volume PATH: is PATH a guard volume or inside one?
+  local p="$1" d rest cand
+  for cand in "$p" "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p")"; do
+    cand="$(python3 -c 'import os, sys; print(os.path.normpath(sys.argv[1]))' "$cand")"
+    while IFS= read -r d; do
+      [[ "$cand" == "$d"/* ]] || continue
+      rest="${cand#"$d"/}"
+      [[ "${rest%%/*}" == *_guard ]] && return 0
+    done < <(guard_volumes_dirs)
+  done
+  return 1
+}
+
 backup_service() {
   local env_file="$1"
   local failure_id="$2"
@@ -827,6 +860,39 @@ backup_service() {
         _paths=("${_present[@]}")
       fi
     fi
+    # The sign-in gateway's restore guard (docs/09, "The gateway after a
+    # restore") is never backed up: a guard restored with its database could
+    # not tell the restore from the live pair, and every removal made since
+    # the backup would come back. Any Docker volume named *_guard is left
+    # out, whether BACKUP_PATHS names it, a path inside it, or a directory
+    # above it. Its ledger/ leaves the box with the logs instead.
+    local _guard_globs
+    if ! _guard_globs="$(guard_volume_globs)"; then
+      record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+        "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+        "could not resolve the Docker volumes directory"
+      return 1
+    fi
+    local -a _kept=()
+    local _gp
+    for _gp in "${_paths[@]}"; do
+      if in_guard_volume "$_gp"; then
+        warn "[$SERVICE_NAME] BACKUP_PATHS names $_gp, inside a gateway's restore guard, which is never backed up; leaving it out."
+      else
+        _kept+=("$_gp")
+      fi
+    done
+    if [[ ${#_kept[@]} -eq 0 ]]; then
+      warn "[$SERVICE_NAME] Every BACKUP_PATHS entry is inside a restore guard, so there is nothing to back up."
+      record_failure "$failure_id" "$SERVICE_NAME" "file-backup" \
+        "$("$FILES_ONLY" && echo "snapshot not saved" || echo "database snapshot saved")" \
+        "every backup path is inside a restore guard, which is never backed up"
+      return 1
+    fi
+    _paths=("${_kept[@]}")
+    while IFS= read -r _gp; do
+      [[ -n "$_gp" ]] && _excludes+=(--exclude "$_gp")
+    done <<< "$_guard_globs"
     if [[ -n "${BACKUP_EXCLUDE:-}" ]]; then
       local _exc
       while IFS= read -r -d: _exc || [[ -n "$_exc" ]]; do
@@ -857,7 +923,7 @@ backup_service() {
         return 1
       fi
       local _dbs
-      if ! _dbs="$(SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
+      if ! _dbs="$(SQLITE_SNAPSHOT_EXCLUDE="${BACKUP_EXCLUDE:-}${BACKUP_EXCLUDE:+:}$(tr '\n' ':' <<< "$_guard_globs")" python3 "${SQLITE_SNAPSHOT_HELPER:-$(dirname "$0")/sqlite-snapshot.py}" "$_stage" "${_paths[@]}")"; then
         warn "[$SERVICE_NAME] A consistent SQLite copy failed."
         record_failure "$failure_id" "$SERVICE_NAME" "$files_phase" "$files_snapshot_state" \
           "consistent SQLite copy failed"

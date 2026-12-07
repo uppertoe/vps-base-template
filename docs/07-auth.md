@@ -81,6 +81,13 @@ deploy.
 
 `apps/auth/.env` is gitignored and reset to mode 600 by the deploy helper.
 
+The template's `apps/auth/docker-compose.yml` mounts the gateway's restore
+guard (`RESTORE_GUARD_DIR=/guard` on the `auth_guard` volume), so that a
+restored gateway signs everyone out and repeats the removals made since the
+backup. The renderer refuses the setting without its volume. Backups leave
+the guard out, and the log export ships only its ledger.
+[gateway-restores.md](gateway-restores.md) says what each restore does.
+
 ## Protecting an app
 
 An app declares the roles it has and leaves the gateway's admin pages to

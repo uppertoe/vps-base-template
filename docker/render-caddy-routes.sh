@@ -57,6 +57,14 @@
 # holding only its own apps and sites, and its own members networks. The
 # top-level route-access.tsv still lists every site. See docs/07-auth.md.
 #
+# Before it writes anything, the renderer refuses a compose service that sets
+# RESTORE_GUARD_DIR without its own named *_guard volume there, or without
+# read_only: true, read from `docker compose config`, which it needs only on a
+# server whose apps mention the variable (check-restore-guard.py;
+# docs/gateway-restores.md). The
+# app-roles manifests carry "@contract N" when apps/auth/auth.caddy declares
+# "# guard-contract: N" on its first line (render-app-roles.sh).
+#
 # All of them are derived purely from committed sources, so they are committed
 # like lockfiles: run this after adding/changing apps and commit the result.
 # CI fails if they drift (scripts/check-generated-sync.sh).
@@ -88,6 +96,15 @@ cleanup() {
   rm -f "$snippets" "$sites" "$site_gateways" "$all_roles"
 }
 trap cleanup EXIT
+
+# --- the gateways' restore guards ---------------------------------------------
+# RESTORE_GUARD_DIR without its own named volume would make every recreate
+# look like a rebuild and sign everyone out (check-restore-guard.py says why).
+# Checked before anything is written, so a refusal leaves the bundle as it was.
+if ! python3 "$script_dir/check-restore-guard.py" "$repo_root"; then
+  echo "ERROR: a gateway's restore guard is not mounted as it must be; nothing was rendered" >&2
+  exit 1
+fi
 
 mkdir -p "$out_dir"
 : > "$snippets"
@@ -795,6 +812,8 @@ for g in "${gateways[@]}"; do
       next
     }
     /^#/ && !body { print; next }
+    # The guard contract belongs to the catalogue, which every gateway reads.
+    $1 == "@contract" { print; next }
     $0 == "" { gap = 1; next }
     {
       app = (substr($1, 1, 1) == "@") ? $2 : $1

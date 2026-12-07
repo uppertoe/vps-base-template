@@ -215,6 +215,7 @@ What to do about each alert, and the commands on the box (as admin):
 | **"Planned reboot failed its checks; rebooting once more"** | The checks after a planned reboot failed, so the server restored the files saved before the play and rebooted again. Read the alert that follows; if it says the checks pass, nothing more is needed beyond fixing the scaffold. |
 | **"Host rollback could not complete; retrying"** | A restore could not finish, usually for lack of disk space. The transaction stays open and is retried every five minutes and at boot. Free some space (`df -h /`), and check `sudo vps-host-txn status`. |
 | **"Host rollback refused: snapshot damaged"** | The saved files no longer match their checksum, so nothing was restored and the play's change stays. Check access at once, compare `/var/lib/vps-host-txn/<id>/` by hand, and close the transaction with `sudo vps-host-txn commit` once the server is right. |
+| **"SSH is not accepting logins after a host rollback"** | New SSH logins fail after the rollback. Use a session you already have open, or the provider's console, and read the failing checks in the alert; `sudo sshd -t` names a configuration the installed sshd refuses. |
 | **"Host rollback left access wider than before"** | After the rollback, the server still lets people do more than before the play (the alert names what). From a session you already have open, or the console, remove the widening at once, then compare `authority.txt` and `authority-after-rollback.txt` in `/var/lib/vps-host-txn/<id>/`. |
 | **"Host rollback made things worse; kept the play's state"** | The files saved before the play failed more checks than the play's own, so the server kept the play's. Check the failing items named in the alert from a session you already have open or the console. |
 | **"Host play may have cut off access"** (transaction off) | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
@@ -354,8 +355,20 @@ configuration files the rollback put back or removed can be repaired with
 `sudo apt-get install --reinstall -o Dpkg::Options::=--force-confmiss
 PACKAGE`; then `sudo vps-host-apply --notes-done` applies the release.
 
+Before a rollback reloads anything, the installed programs check the
+restored configuration: `sshd -t` for SSH, `visudo -c` for the sudoers, and
+`dockerd --validate` where Docker supports it. A play that upgraded one of
+these may leave a program that refuses the old files. In that case the
+server puts the play's files for that group back, unless the play's state
+widened access, and the alert says so. A rejected configuration never
+reaches its service, and a running sshd is never restarted, so it keeps
+serving. If SSH does not accept logins after a rollback, the alert is
+**"SSH is not accepting logins after a host rollback"**, and it comes before
+anything else.
+
 After every rollback, the server compares what it lets people do with the
-record taken before the play. If anything is still wider, the alert is
+record taken before the play. A comparison that cannot be made counts as
+wider. A packages check that cannot compare fails. If anything is still wider, the alert is
 **"Host rollback left access wider than before"**, and someone needs to
 check the server at once. The saved files include
 fail2ban's jails, the AppArmor profiles and the time zone, which the play

@@ -247,7 +247,7 @@ cmd_authority() {
   "$AUTH" fingerprint --admin "$ADMIN_USER" --deploy "$DEPLOY_USER"
 }
 widening() {   # widening BEFORE AFTER [ALLOW]
-  [[ -x "$AUTH" ]] || { echo "the authority helper is missing"; return 0; }
+  [[ -x "$AUTH" ]] || { echo "the authority helper is missing"; return 1; }
   "$AUTH" widening "$1" "$2" ${3:+--allow "$3"}
 }
 
@@ -537,7 +537,9 @@ check_origin() {
 # "Auto-apply: no" change.
 package_list() {
   if command -v dpkg-query >/dev/null 2>&1; then
-    dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' 2>/dev/null | LC_ALL=C sort
+    local out
+    out="$(dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' 2>/dev/null)" || return 1
+    printf '%s\n' "$out" | LC_ALL=C sort
   fi
 }
 
@@ -549,8 +551,11 @@ package_changes() {
   local d="${1:-$txn_dir}"
   pkg_changes=""
   [[ -f "$d/packages-before.txt" ]] || return 0
-  package_list > "$d/packages-now.txt"
-  python3 -I - "$d/packages-before.txt" "$d/packages-now.txt" > "$d/packages-changed.txt" <<'PY' || return 0
+  # Any error is a change: the check never passes on its own failure.
+  if ! package_list > "$d/packages-now.txt"; then
+    pkg_changes="the package comparison failed (the package list could not be written)"; return 0
+  fi
+  if ! python3 -I - "$d/packages-before.txt" "$d/packages-now.txt" > "$d/packages-changed.txt" <<'PY'; then
 import sys
 def load(p):
     m = {}
@@ -568,12 +573,17 @@ for pkg in sorted(set(a) | set(b)):
     if a.get(pkg) != b.get(pkg):
         print(f"{pkg} {fmt(b.get(pkg))} -> {fmt(a.get(pkg))}")
 PY
+    pkg_changes="the package comparison failed"; return 0
+  fi
   pkg_changes="$(sed '/^$/d' "$d/packages-changed.txt" | paste -sd';' - | sed 's/;/; /g')"
 }
 
 check_packages() {
-  if ! read_active || [[ ! -f "$txn_dir/packages-before.txt" ]]; then
+  if ! read_active; then
     out_pass packages "no open transaction to compare with"; return
+  fi
+  if [[ ! -f "$txn_dir/packages-before.txt" ]]; then
+    out_fail packages "the package record taken at begin is missing, which needs a person"; return
   fi
   package_changes
   if [[ -z "$pkg_changes" ]]; then out_pass packages "the play changed no package"
@@ -590,14 +600,20 @@ package_note() {
 # residual_widening DIR: what the server lets people do beyond what it let
 # them do at begin, after a rollback. Empty when nothing widened.
 residual_widening() {
-  local d="$1" now
-  [[ -f "$d/authority.txt" ]] || return 0
-  now="$(mktemp)" || return 0
-  if cmd_authority > "$now" 2>/dev/null; then
-    cp "$now" "$d/authority-after-rollback.txt" 2>/dev/null || true
-    widening "$d/authority.txt" "$now" 2>/dev/null | sed '/^$/d' | paste -sd';' - || true
+  local d="$1" now out rc=0
+  if [[ ! -f "$d/authority.txt" ]]; then echo "the comparison could not be made (no record from begin)"; return; fi
+  now="$(mktemp 2>/dev/null)" || { echo "the comparison could not be made (no temporary file)"; return; }
+  if ! cmd_authority > "$now" 2>/dev/null; then
+    rm -f "$now"; echo "the comparison could not be made (the authority fingerprint failed)"; return
   fi
-  rm -f "$now"
+  cp "$now" "$d/authority-after-rollback.txt" 2>/dev/null || true
+  out="$(widening "$d/authority.txt" "$now" 2>"$now.err")" || rc=$?
+  if (( rc != 0 )); then
+    printf 'the comparison could not be made (%s)\n' "$( { cat "$now.err" 2>/dev/null; printf '%s' "$out"; } | tr '\n' ' ' | head -c 200)"
+    rm -f "$now" "$now.err"; return
+  fi
+  rm -f "$now" "$now.err"
+  printf '%s\n' "$out" | sed '/^$/d' | paste -sd';' -
 }
 
 origin_restored=""; origin_left=""
@@ -988,16 +1004,85 @@ PY
 }
 
 # Bring the running services in line with the restored files.
+# A restored configuration that the installed program rejects (a play that
+# upgraded sshd or sudo, say) must never reach the service: validate_group
+# says whether the program accepts the files now in place.
+validate_group() {   # validate_group GROUP; prints the reason when rejected
+  local out
+  case "$1" in
+    ssh)
+      command -v sshd >/dev/null 2>&1 || return 0
+      out="$(timeout 20 sshd -t 2>&1)" || { printf 'sshd -t: %s' "$(printf '%s' "$out" | tr '\n' ' ' | head -c 200)"; return 1; } ;;
+    sudo)
+      command -v visudo >/dev/null 2>&1 || return 0
+      out="$(timeout 20 visudo -c 2>&1)" || { printf 'visudo -c: %s' "$(printf '%s' "$out" | tr '\n' ' ' | head -c 200)"; return 1; } ;;
+    docker)
+      [[ -f /etc/docker/daemon.json ]] && command -v dockerd >/dev/null 2>&1 || return 0
+      dockerd --help 2>/dev/null | grep -q -- '--validate' || return 0
+      out="$(timeout 20 dockerd --validate --config-file /etc/docker/daemon.json 2>&1)" \
+        || { printf 'dockerd --validate: %s' "$(printf '%s' "$out" | tr '\n' ' ' | head -c 200)"; return 1; } ;;
+  esac
+  return 0
+}
+VALIDATED_GROUPS=(ssh sudo docker)
+
+# check_restored_configs PLAY_TAR MAY_KEEP_PLAY: for each group a program
+# validates, if the restored files are rejected, put the play's files for
+# that group back (unless MAY_KEEP_PLAY is 0, when the play's state widened
+# access) and validate again. Sets config_kept (groups left as the play left
+# them, with why) and config_broken (groups whose service is not touched).
+# valid_before: the groups whose program accepts the play's files, read before
+# the restore. Only for those does a rejection of the restored files mean the
+# program changed; a validator that fails either way (no host keys, no
+# /run/sshd) says nothing, and the restore goes ahead as it always did.
+VALID_BEFORE=""
+validate_play_state() {
+  local g
+  VALID_BEFORE=""
+  for g in "${VALIDATED_GROUPS[@]}"; do
+    if validate_group "$g" >/dev/null; then VALID_BEFORE="$VALID_BEFORE $g"; fi
+  done
+}
+
+config_kept=""; config_broken=""; SKIP_RELOAD=""
+check_restored_configs() {
+  local tarf="$1" may="$2" g why gg p rest
+  local -a rel
+  config_kept=""; config_broken=""; SKIP_RELOAD=""
+  for g in "${VALIDATED_GROUPS[@]}"; do
+    [[ " $VALID_BEFORE " == *" $g "* ]] || continue
+    why="$(validate_group "$g")" && continue
+    if [[ "$may" == 1 && -f "$tarf" ]]; then
+      rel=()
+      while IFS=$'\t' read -r gg p rest; do
+        [[ "$gg" == "$g" && "$rest" != absent ]] && rel+=("${p#/}")
+      done < "$txn_dir/existed"
+      if (( ${#rel[@]} )) && tar -C / --acls --xattrs --numeric-owner -xpf "$tarf" -- "${rel[@]}" 2>/dev/null \
+         && validate_group "$g" >/dev/null; then
+        config_kept="${config_kept:+$config_kept; }$g ($why)"
+        log "the restored $g configuration was refused ($why); the play's $g files were put back"
+        continue
+      fi
+    fi
+    config_broken="${config_broken:+$config_broken; }$g ($why)"
+    SKIP_RELOAD="$SKIP_RELOAD $g"
+    log "the restored $g configuration was refused ($why); its service was left untouched"
+  done
+}
+
 reload_groups() {
   local g
   systemctl daemon-reload || true
   for g in "$@"; do
+    # A configuration its program rejects never reaches the service.
+    if [[ " $SKIP_RELOAD " == *" $g "* ]]; then continue; fi
     case "$g" in
       ssh)
         if systemctl is-enabled --quiet ssh.socket 2>/dev/null && ! systemctl is-active --quiet ssh.service; then
           systemctl restart ssh.socket || true
         fi
-        if systemctl is-active --quiet ssh.service; then systemctl reload-or-restart ssh.service || systemctl restart ssh.service || true
+        # Never restart a running sshd: a failed reload leaves it serving.
+        if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service || true
         elif ! systemctl is-active --quiet ssh.socket; then systemctl start ssh.service || true; fi ;;
       firewall)
         if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then
@@ -1049,7 +1134,8 @@ count_access_failures() {   # count_access_failures VERIFY_FILE
   local p
   p="$(cmd_judge --after "$1" 2>/dev/null || true)"
   if [[ -z "$p" ]]; then echo 0; return; fi
-  tr ',' '\n' <<<"$p" | grep -cvE '^(external|external-unverified)$' || true
+  # packages is a reason for a person, not a sign of broken access.
+  tr ',' '\n' <<<"$p" | grep -cvE '^(external|external-unverified|packages)$' || true
 }
 
 cmd_rollback() {
@@ -1084,6 +1170,7 @@ cmd_rollback() {
   { grep -rhoE '^[[:space:]]*-?[a-z0-9_.-]+[[:space:]]*=' /etc/sysctl.conf /etc/sysctl.d 2>/dev/null || true; } > "$txn_dir/play-sysctl-keys"
   : > "$txn_dir/digests-play"
   for g in "${SNAPSHOT_GROUPS[@]}"; do printf '%s %s\n' "$g" "$(digest "$g")" >> "$txn_dir/digests-play"; done
+  validate_play_state
   if ! restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id"; then
     # The transaction stays open; the rollback runs again shortly, and the
     # boot-time restore also covers it.
@@ -1098,8 +1185,13 @@ cmd_rollback() {
   disarm
   restore_origin || true
   # For test_vps_host_txn.sh only: a change made after the restore.
-  if [[ -n "${VPS_HOST_TXN_TEST_AFTER_RESTORE:-}" && -x "${VPS_HOST_TXN_TEST_AFTER_RESTORE}" ]]; then "$VPS_HOST_TXN_TEST_AFTER_RESTORE"; fi
+  if [[ -n "${VPS_HOST_TXN_TEST_AFTER_RESTORE:-}" && -x "${VPS_HOST_TXN_TEST_AFTER_RESTORE}" ]]; then "$VPS_HOST_TXN_TEST_AFTER_RESTORE" || true; fi
   package_changes
+  # The play's files for a rejected group may come back only when the play's
+  # state did not widen access.
+  local may_keep=1
+  if [[ "$reason" == *"widens access"* ]] || { [[ -n "$after_file" && -r "$after_file" ]] && grep -q '^FAIL no-widening:' "$after_file"; }; then may_keep=0; fi
+  check_restored_configs "$txn_dir/play-state.tar" "$may_keep"
   # shellcheck disable=SC2086
   reload_groups $restored
   restore_sysctl_runtime "$txn_dir"
@@ -1116,7 +1208,7 @@ cmd_rollback() {
   # A play state that widened access or changed files outside the snapshot is
   # never put back, however the restored state fares.
   if [[ -n "$bad" && -n "$after_file" && -r "$after_file" && -f "$txn_dir/play-state.tar" ]] \
-     && ! grep -qE '^FAIL (no-widening|origin|packages):' "$after_file" && [[ "$reason" != *"widens access"* ]] \
+     && ! grep -qE '^FAIL (no-widening|origin):' "$after_file" && [[ "$reason" != *"widens access"* ]] \
      && (( $(count_access_failures "$after_file") < $(count_access_failures "$vfile") )); then
     if restore_from "$txn_dir/play-state.tar" "$txn_dir/existed" "$txn_dir/digests-play" "/.vps-txn-stage-$txn_id-play"; then
       unrestore_origin
@@ -1154,7 +1246,17 @@ cmd_rollback() {
     { if [[ -s "$txn_dir/widening.txt" ]]; then cat "$txn_dir/widening.txt"; fi
       if [[ -s "$txn_dir/origin.txt" ]]; then sed 's/^/origin /' "$txn_dir/origin.txt"; fi; } > "$HA_STATE/needs-person.lines"
   fi
-  if [[ -n "$residual" ]]; then
+  [[ -n "$config_kept" ]] && origin_note="$origin_note The installed programs refused the restored configuration of: $config_kept; the server kept the play's files for those."
+  [[ -n "$config_broken" ]] && origin_note="$origin_note The installed programs refused the restored configuration of: $config_broken; their services were not reloaded, and a person needs to fix the files."
+  local ssh_down
+  ssh_down="$(grep -E '^FAIL (sshd-config|ssh-unit|ssh-login):' "$vfile" | head -3 || true)"
+  if [[ -n "$ssh_down" ]]; then
+    notify "SSH is not accepting logins after a host rollback" \
+"After vps-host-apply's change for scaffold ${txn_scaffold:0:7} was rolled back ($reason), SSH does not accept new logins:
+$ssh_down
+Use a session you already have open, or the provider's console.${residual:+ The server may also let people do more than before the play: $(printf '%s' "$residual" | head -c 300).}$origin_note The snapshot and the check results are in $txn_dir (root only)." \
+      urgent rotating_light
+  elif [[ -n "$residual" ]]; then
     notify "Host rollback left access wider than before" \
 "vps-host-apply's change for scaffold ${txn_scaffold:0:7} was undone, because $reason, but the server still lets people do more than it did before the play: $(printf '%s' "$residual" | head -c 400).$origin_note
 Check this now from a session you already have open, or from the provider's console. The comparison is in $txn_dir (authority.txt and authority-after-rollback.txt, root only)." \
@@ -1196,10 +1298,19 @@ cmd_boot_restore() {
   if [[ "$(sha256sum "$txn_dir/snapshot.tar" 2>/dev/null | cut -d' ' -f1)" != "$txn_sha" ]]; then
     printf 'damaged %s %s -\n' "$txn_id" "$txn_scaffold" > "$PENDING_ALERT"; exit 1
   fi
+  tar -C / --acls --xattrs --numeric-owner "${TAR_COMP[@]}" -cpf "$txn_dir/play-state.tar" -T "$txn_dir/list" 2>/dev/null || true
+  validate_play_state
   if ! restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id"; then
     printf 'restore-failed %s %s -\n' "$txn_id" "$txn_scaffold" > "$PENDING_ALERT"; exit 1
   fi
   restore_origin || true
+  # sshd, sudo and dockerd start after this unit: a restored configuration
+  # they reject gives way to the play's files (postboot then checks that
+  # nothing is wider than before).
+  check_restored_configs "$txn_dir/play-state.tar" 1
+  { [[ -n "$config_kept" ]] && echo " The installed programs refused the restored configuration of: $config_kept; the server kept the play's files for those."
+    [[ -n "$config_broken" ]] && echo " The installed programs refused the restored configuration of: $config_broken; a person needs to fix the files."
+  } > "$txn_dir/config-note.txt" || true
   # Packages stay as the play left them; the alert names them.
   package_changes
   package_note > "$txn_dir/package-note.txt"
@@ -1232,6 +1343,7 @@ cmd_postboot() {
       left=" These configuration files still differ from before the play, and a person needs to check them: $(paste -sd' ' - < "$BASE/$id/origin-left.txt" | head -c 300)."
     fi
     if [[ -s "$BASE/$id/package-note.txt" ]]; then left="$left$(head -c 600 "$BASE/$id/package-note.txt")"; fi
+    if [[ -s "$BASE/$id/config-note.txt" ]]; then left="$left$(tr -d '\n' < "$BASE/$id/config-note.txt" | head -c 600)"; fi
     local residual=""
     [[ -d "$BASE/$id" ]] && residual="$(residual_widening "$BASE/$id")"
     if [[ -n "$residual" ]]; then

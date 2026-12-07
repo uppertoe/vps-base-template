@@ -522,10 +522,87 @@ if command -v dpkg-deb >/dev/null; then
   chmod 0755 /root/txn-after-restore
   read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
   : > "$NOTES"
-  VPS_HOST_TXN_TEST_AFTER_RESTORE=/root/txn-after-restore "$tool" rollback --reason "test residual" >/dev/null 2>&1 || true
+  VPS_HOST_TXN_TEST_VERIFY="$STUB" VPS_HOST_TXN_TEST_AFTER_RESTORE=/root/txn-after-restore "$tool" rollback --reason "test residual" >/dev/null 2>&1 || true
   grep -q "Host rollback left access wider than before" "$NOTES" && grep -q "txn-late" "$NOTES" \
     && ok || bad "a widening left after the rollback was not alerted: $(head -c 400 "$NOTES")"
+  rm -f /etc/sudoers.d/txn-late
+  # M-D: a comparison that cannot be made counts as wider.
+  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+  printf '#!/bin/sh\nchmod -x %s/%s/vps-host-txn-authority /usr/local/sbin/vps-host-txn-authority\n' "$B" "$id" > /root/txn-after-restore
+  : > "$NOTES"
+  VPS_HOST_TXN_TEST_VERIFY="$STUB" VPS_HOST_TXN_TEST_AFTER_RESTORE=/root/txn-after-restore "$tool" rollback --reason "test residual broken" >/dev/null 2>&1 || true
+  chmod +x "$B/$id/vps-host-txn-authority" /usr/local/sbin/vps-host-txn-authority
+  grep -q "Host rollback left access wider than before" "$NOTES" && grep -q "could not be made" "$NOTES" \
+    && ok || bad "a residual check that could not run read as nothing wider: $(head -c 400 "$NOTES")"
+  # M-E: the packages check fails on its own error.
+  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+  mkdir "$B/$id/packages-now.txt"   # the current list cannot be written
+  { "$tool" verify 2>/dev/null || true; } | grep -q '^FAIL packages: .*comparison failed' \
+    && ok || bad "the packages check passed although its comparison failed"
+  rmdir "$B/$id/packages-now.txt"
+  mv "$B/$id/packages-before.txt" "$B/$id/packages-before.txt.off"
+  { "$tool" verify 2>/dev/null || true; } | grep -q '^FAIL packages: the package record taken at begin is missing' \
+    && ok || bad "the packages check passed without its record"
+  mv "$B/$id/packages-before.txt.off" "$B/$id/packages-before.txt"
+  "$tool" commit
   rm -f /etc/sudoers.d/txn-late /root/txn-after-restore; rm -rf "$W"; clear_hist
+  export VPS_HOST_TXN_TEST_VERIFY="$STUB"
+fi
+
+# 22. H-D: a restored configuration that the installed program rejects (a
+#     play that upgraded sshd or sudo) never reaches the service. The play's
+#     files for that group come back, unless the play's state widened access;
+#     sshd is never restarted, and keeps serving.
+if command -v sshd >/dev/null && systemctl is-active --quiet ssh.service && command -v dpkg-divert >/dev/null; then
+  unset VPS_HOST_TXN_TEST_VERIFY
+  real_sshd="$(command -v sshd)"
+  cp -a /etc/ssh/sshd_config /root/txn-sshd_config.bak
+  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+  # The play: a "new" sshd that refuses any config without its marker line.
+  dpkg-divert --local --rename --add "$real_sshd" >/dev/null
+  cat > "$real_sshd" <<WRAP
+#!/bin/sh
+for a in "\$@"; do case "\$a" in -t|-T) grep -q '^#NEWBIN' /etc/ssh/sshd_config || { echo "unsupported option (new binary)" >&2; exit 255; } ;; esac; done
+exec $real_sshd.distrib "\$@"
+WRAP
+  chmod 0755 "$real_sshd"
+  echo '#NEWBIN' >> /etc/ssh/sshd_config; systemctl reload ssh.service
+  : > "$NOTES"
+  "$tool" rollback --reason "the play changed packages, which needs a person (test)" >/dev/null 2>&1 || true
+  systemctl is-active --quiet ssh.service && [[ "$(ss -ltnH 'sport = :22' | wc -l)" -ge 1 ]] \
+    && ok || bad "SSH stopped after a rollback whose restored config the new sshd rejects"
+  grep -q '^#NEWBIN' /etc/ssh/sshd_config && ok || bad "the play's sshd_config was not put back for the new sshd"
+  grep -q "refused the restored configuration of: ssh" "$NOTES" && ok || bad "the alert does not say the restored ssh config was refused"
+  rm -f "$real_sshd"; dpkg-divert --local --rename --remove "$real_sshd" >/dev/null
+  cp -a /root/txn-sshd_config.bak /etc/ssh/sshd_config; rm -f /root/txn-sshd_config.bak; systemctl reload ssh.service || true
+  clear_hist
+  # The same for sudo, and a play state that widened is never put back.
+  if command -v visudo >/dev/null; then
+    real_visudo="$(command -v visudo)"; cp -a /etc/sudoers /root/txn-sudoers.bak
+    for widened in no yes; do
+      read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+      dpkg-divert --local --rename --add "$real_visudo" >/dev/null
+      printf '#!/bin/sh\ngrep -q "^#NEWSUDO" /etc/sudoers || { echo "syntax error (new sudo)" >&2; exit 1; }\nexec %s.distrib "$@"\n' "$real_visudo" > "$real_visudo"
+      chmod 0755 "$real_visudo"
+      echo '#NEWSUDO' >> /etc/sudoers
+      [[ $widened == yes ]] && echo "txnadm6 ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+      : > "$NOTES"
+      reason="the play changed packages, which needs a person (test)"
+      [[ $widened == yes ]] && reason="the change widens access, which needs a person (test)"
+      VPS_HOST_TXN_TEST_VERIFY="$STUB" "$tool" rollback --reason "$reason" >/dev/null 2>&1 || true
+      if [[ $widened == no ]]; then
+        grep -q '^#NEWSUDO' /etc/sudoers && grep -q "refused the restored configuration of: sudo" "$NOTES" \
+          && ok || bad "the play's sudoers was not kept for the new sudo"
+      else
+        ! grep -q 'txnadm6' /etc/sudoers && grep -q "their services were not reloaded" "$NOTES" \
+          && ok || bad "a widened sudoers was put back, or the alert does not say the restored one was refused"
+      fi
+      rm -f "$real_visudo"; dpkg-divert --local --rename --remove "$real_visudo" >/dev/null
+      cp -a /root/txn-sudoers.bak /etc/sudoers
+      clear_hist
+    done
+    rm -f /root/txn-sudoers.bak
+  fi
   export VPS_HOST_TXN_TEST_VERIFY="$STUB"
 fi
 

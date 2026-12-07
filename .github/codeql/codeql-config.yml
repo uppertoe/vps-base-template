@@ -14,3 +14,8 @@ paths-ignore:
   - scripts/server/aws-backup-setup.py
   - scripts/server/aws-logs-setup.py
   - scripts/server/aws-ses-setup.py
+  # Tests that give a stand-in AWS CLI made-up credentials through a state file
+  # in a temporary directory. The values are not secrets, and CodeQL's
+  # clear-text storage rule cannot tell a fixture from a real key.
+  - scripts/tests/test_dns_route53.py
+  - scripts/tests/test_dns_route53_review.py

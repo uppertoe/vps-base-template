@@ -39,6 +39,7 @@ exact    scripts/aws-backup-setup.py
 exact    scripts/aws-logs-setup.py
 exact    scripts/aws-ses-setup.py
 exact    scripts/fleet-app-setup.py
+exact    scripts/dns-route53.py
 exact    scripts/check-server-files.sh
 exact    ansible.cfg
 exact    docker-compose.override.yml.example

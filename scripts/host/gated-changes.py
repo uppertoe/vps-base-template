@@ -17,7 +17,9 @@ mode, for example), or a task whose result could not be read. "tasks" counts
 the tasks of those roles the log shows. The gated change applies unattended
 only when "changed" and "unproven" are both empty and "tasks" is not zero.
 ROLE ALL takes every task in the play, for a gated file outside any one role
-(ansible/group_vars/all.yml).
+(ansible/group_vars/all.yml). A gated role's tasks include the tasks of each
+role it includes (INCLUDED below): ssh-hardening writes sshd_config through
+devsec.hardening.ssh_hardening, whose tasks the log names by that role.
 
 Exit status: 0 when the log could be read, 2 on a usage error or an
 unreadable log. Only the standard library is used, and the log's content is
@@ -32,6 +34,18 @@ import sys
 
 TASK = re.compile(r"^(?:TASK|RUNNING HANDLER) \[(.*)\] \**\s*$")
 RESULT = re.compile(r"^(ok|changed|skipping|fatal|failed): \[[^\]]+\](?: => (.*))?$")
+# A failure in any form ("fatal: [h]: FAILED! => ...", "failed: [h] (item=x)
+# => ..."), ignored or not: the check run could not judge that task.
+FAILURE = re.compile(r"^(?:fatal|failed): \[")
+
+# The roles each gated role includes (include_role or import_role), by every
+# name a log may give them: the collection's full name and its short name.
+# scripts/tests/test_gated_changes.py fails when a gated role includes a role
+# that is not listed here.
+INCLUDED = {
+    "ssh-hardening": ("devsec.hardening.ssh_hardening", "ssh_hardening"),
+    "os-hardening": ("devsec.hardening.os_hardening", "os_hardening"),
+}
 ITEM = re.compile(r"^\(item=.*?\)\s+=> (\{.*\})\s*$")
 
 
@@ -61,7 +75,16 @@ def judge_skip(body: str | None) -> bool:
     return False
 
 
+def with_included(roles: set[str]) -> set[str]:
+    """The given roles and every role they include."""
+    out = set(roles)
+    for r in roles:
+        out.update(INCLUDED.get(r, ()))
+    return out
+
+
 def scan(lines: list[str], roles: set[str]) -> dict:
+    roles = with_included(roles)
     changed: list[str] = []
     unproven: list[str] = []
     seen: set[str] = set()
@@ -72,11 +95,16 @@ def scan(lines: list[str], roles: set[str]) -> dict:
             task = m.group(1)
             continue
         m = RESULT.match(line)
-        if not m or not task:
+        failure = FAILURE.match(line)
+        if not (m or failure) or not task:
             continue
         if "ALL" not in roles and role_of(task) not in roles:
             continue
         seen.add(task)
+        if failure:
+            if task not in unproven:
+                unproven.append(task)
+            continue
         status, body = m.group(1), m.group(2)
         if status == "changed":
             if task not in changed:
@@ -102,7 +130,7 @@ def main(argv: list[str]) -> int:
             print(f"gated-changes: unknown argument {a}", file=sys.stderr)
             return 2
     roles = {r for r in roles_arg.split(",") if r}
-    if not log or not roles or not all(r == "ALL" or re.match(r"^[a-z0-9][a-z0-9_-]*$", r) for r in roles):
+    if not log or not roles or not all(r == "ALL" or re.match(r"^[a-z0-9][a-z0-9_.-]*$", r) for r in roles):
         print("gated-changes: needs --log LOG and --roles ROLE[,ROLE...]|ALL", file=sys.stderr)
         return 2
     try:

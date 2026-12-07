@@ -63,16 +63,84 @@ class GatedChangesTests(unittest.TestCase):
             "fatal: [h]: FAILED! => {\"msg\": \"x\"}\n"
             "TASK [firewall : Odd] ****\n"
             "skipping: [h]\n")
-        self.assertEqual(run(log, "firewall")[1]["unproven"], ["firewall : Odd"])
+        self.assertEqual(run(log, "firewall")[1]["unproven"], ["firewall : Probe", "firewall : Odd"])
 
     def test_a_fatal_line_is_unproven(self):
-        log = self.write("TASK [firewall : Probe] ****\nfatal: [h]: FAILED! => {\"msg\": \"x\"}\n")
-        # "fatal: [h]: FAILED!" does not match the result form, so the task is not counted as proven.
-        self.assertEqual(run(log, "firewall")[1]["tasks"], 0)
+        log = self.write(
+            "TASK [firewall : Fine] ****\n"
+            "ok: [h] => {\"changed\": false}\n"
+            "TASK [firewall : Probe] ****\n"
+            "fatal: [h]: FAILED! => {\"msg\": \"x\"}\n"
+            "...ignoring\n"
+            "TASK [firewall : Loop] ****\n"
+            "failed: [h] (item=a) => {\"msg\": \"x\"}\n")
+        self.assertEqual(run(log, "firewall")[1],
+                         {"changed": [], "unproven": ["firewall : Probe", "firewall : Loop"], "tasks": 3})
+
+    def test_an_included_collection_role_counts_as_the_gated_role(self):
+        # ssh-hardening writes sshd_config through devsec.hardening.ssh_hardening,
+        # whose tasks and handlers the log names by that role (ansible-core
+        # 2.11 and later give the full name).
+        log = self.write(
+            "TASK [ssh-hardening : Install SSH login banner] ****\n"
+            "ok: [h] => {\"changed\": false}\n"
+            "TASK [devsec.hardening.ssh_hardening : Create sshd_config and set permissions to root/600] ****\n"
+            "changed: [h] => {\"changed\": true}\n"
+            "RUNNING HANDLER [devsec.hardening.ssh_hardening : Restart sshd] ****\n"
+            "skipping: [h] => {\"changed\": false, \"msg\": \"skipped, running in check mode\"}\n"
+            "TASK [devsec.hardening.os_hardening : Set sysctl] ****\n"
+            "changed: [h] => {\"changed\": true}\n")
+        out = run(log, "ssh-hardening")[1]
+        self.assertEqual(out["changed"], ["devsec.hardening.ssh_hardening : Create sshd_config and set permissions to root/600"])
+        self.assertEqual(out["unproven"], ["devsec.hardening.ssh_hardening : Restart sshd"])
+        self.assertEqual(out["tasks"], 3)
+        self.assertEqual(run(log, "os-hardening")[1]["changed"], ["devsec.hardening.os_hardening : Set sysctl"])
+        self.assertEqual(run(log, "devsec.hardening.ssh_hardening")[0], 0)
+
+    def test_every_role_a_gated_role_includes_is_mapped(self):
+        import fnmatch
+        import importlib.util
+        import re
+        import yaml
+        spec = importlib.util.spec_from_file_location("gated", SCRIPT)
+        gated = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gated)
+        root = os.path.join(HERE, "..", "..")
+        tsv = os.path.join(root, "ansible", "host-apply-needs-person.tsv")
+        globs = [l.split("\t", 1)[0] for l in open(tsv, encoding="utf-8") if l.strip() and not l.startswith("#")]
+        roles_dir = os.path.join(root, "ansible", "roles")
+        gated_roles = {r for r in os.listdir(roles_dir)
+                       if any(fnmatch.fnmatch(f"ansible/roles/{r}/tasks/main.yml", g) for g in globs)}
+        self.assertIn("ssh-hardening", gated_roles)
+        found = 0
+
+        def walk(node, role):
+            nonlocal found
+            if isinstance(node, dict):
+                for key in ("ansible.builtin.include_role", "ansible.builtin.import_role", "include_role", "import_role"):
+                    if key in node and isinstance(node[key], dict):
+                        name = node[key].get("name", "")
+                        found += 1
+                        self.assertIn(name, gated.INCLUDED.get(role, ()) + (role,),
+                                      f"{role} includes {name}: add it to INCLUDED in scripts/host/gated-changes.py")
+                for v in node.values():
+                    walk(v, role)
+            elif isinstance(node, list):
+                for v in node:
+                    walk(v, role)
+
+        for role in sorted(gated_roles):
+            tasks = os.path.join(roles_dir, role, "tasks")
+            for name in sorted(os.listdir(tasks)) if os.path.isdir(tasks) else []:
+                if re.search(r"\.ya?ml$", name):
+                    with open(os.path.join(tasks, name), encoding="utf-8") as fh:
+                        walk(yaml.safe_load(fh), role)
+        self.assertGreaterEqual(found, 2)
 
     def test_usage_errors(self):
         self.assertEqual(run(FIXTURE, "")[0], 2)
         self.assertEqual(run(FIXTURE, "bad role")[0], 2)
+        self.assertEqual(run(FIXTURE, "../x")[0], 2)
         self.assertEqual(run("/nonexistent", "gated")[0], 2)
 
 

@@ -442,6 +442,87 @@ After deploying, `docker compose exec <app> /app -members <group>` shows what
 the app receives. The gateway's README ("Group members for apps") describes
 the endpoint, and its access log lists each app's reads.
 
+### Outbound access
+
+By default an app can open connections to any host on ports 443 and 587,
+because the host firewall allows outbound traffic by port. A compromised app
+could therefore send any data it holds to any server. Enforcing outbound
+access closes that: an enforced app has no route out of the host, and
+reaches only the hosts the server repo grants it, through the egress proxy.
+
+Grant an app its outside hosts in its snippet, or in a comment in its
+`docker-compose.yml` if it has no site:
+
+    # scaffold-egress: api.example.org email-smtp.ap-southeast-2.amazonaws.com:587 -- <why>
+
+The hosts are separated by spaces. A host is reached over HTTPS on 443
+unless it carries `:587` or `:465`, which names the app's mail relay on that
+port; an app may have one relay for each port. The grant is the server's
+decision, and the server repo is the record of it: an image's declaration
+asks for hosts, and the marker answers. Only the app's web service (the one
+named after its folder) calls out, unless a second marker names other
+services of the app that need the same hosts:
+
+    # scaffold-egress-services: worker -- <why>
+
+Then opt the app in:
+
+    # scaffold-egress-enforce -- <why>
+
+Once every app has been moved, set `egress_enforced: true` in
+`.scaffold-server.yml`, and every app is enforced. An app that must keep its
+outbound access carries a recorded exception instead:
+
+    # scaffold-egress-open -- <why>
+
+ntfy is the usual exception, because it publishes the loopback port the
+host's alerts post to, and an internal network cannot publish a port.
+
+The renderer does the rest, in `.generated/caddy/egress.yml`, which
+`networks.yml` includes:
+
+- Every network an enforced app's services join is made internal: its
+  proxy network, its members network and the networks its own compose file
+  defines. A service of the app that names no network joins
+  `<app>_private`, an internal network of the app's own, instead of the
+  project's shared default.
+- Caddy joins a network of its own, `edge`, for the internet.
+- An app with grants joins `<app>_egress`, an internal network it shares
+  with the egress proxy alone, on a subnet from `10.231.0.0/16` (set
+  `egress_subnet_pool` in `.scaffold-server.yml` if that range is in use on
+  the server). The subnet is recorded in `.generated/caddy/egress-subnets.tsv`
+  and stays the same while the app exists.
+- Each granted host is written into the app's `/etc/hosts` as the proxy's
+  address on that network, so the app needs no proxy setting.
+
+The egress proxy is nginx's stream module, from the Docker official image
+(`scaffold/docker/egress-proxy.yml`), configured from
+`.generated/caddy/egress-proxy.conf`. HTTPS is passed through unopened and
+routed by the name the app asks for in its TLS handshake (SNI), so the proxy
+holds no keys and decrypts nothing. A name the app is not granted gets a
+closed connection. Mail to a granted relay is forwarded as it comes. The
+proxy's own outbound connections pass through the host firewall like any
+container's, so it cannot reach the metadata address or the host's other
+ports either. Each connection is logged with the app's name, the name it
+asked for and the address reached: `vps-app-logs egress`.
+
+The renderer refuses an enforced app that publishes a port on the host, or
+that joins an external network, and names the app. Until `egress_enforced`
+is true, each render lists the apps that are not yet enforced.
+
+A kit app reaches its granted hosts through `vps-app-kit/egress`, which
+refuses a private address. Until the kit accepts the proxy's address, a kit
+app with grants is opted in only after a kit release that does; a kit app
+with no outside hosts can be enforced now.
+
+**Moving an existing app.** Add the `scaffold-egress` marker with every host
+the app calls, and render. Add
+`scaffold-egress-enforce`, push, and watch the app's own log and
+`vps-app-logs egress` through a working day: a host the app was not granted
+shows as a failed connection in the app's log and never reaches the proxy's
+log. Add the host to the marker if the app needs it. Once every app is
+enforced or carries a recorded exception, set `egress_enforced: true`.
+
 ### Static-asset caching (fingerprint to cache forever)
 
 The renderer stamps every site with a static-asset cache rule, so an app gets

@@ -7,11 +7,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -138,17 +140,51 @@ func probeMetadata(cfg *Config) Result {
 	return r
 }
 
-// egressControl connects on an allowlisted port first. If it fails, the box
-// has no working egress and every egress probe is inconclusive, never denied.
+// egressControl makes a TLS handshake with a granted host (by default
+// github.com on 443) and checks that the certificate it is shown names that
+// host. With outbound access enforced, the probe's granted host is sent to
+// the egress proxy, so a passing control shows that a granted destination
+// works through the proxy. If it fails, the box has no working egress and
+// every egress probe is inconclusive, never denied.
 func egressControl(cfg *Config) (outcome, *Result) {
 	if cfg.EgressControl == "" {
 		return outcome{}, &Result{Result: Error, Evidence: []string{"the config names no egress control"}}
 	}
-	ctl := tryConnect(cfg.EgressControl)
+	host, _, _ := net.SplitHostPort(cfg.EgressControl)
+	ctl := tryTLS(cfg.EgressControl, host)
 	if ctl.result != Allowed {
 		return outcome{}, &Result{Result: Error, Evidence: []string{"control " + ctl.evidence + "; without a working control the egress probes are inconclusive"}}
 	}
-	return outcome{Denied, "control (allowlisted) " + ctl.evidence}, nil
+	return outcome{Denied, "control (a granted host) " + ctl.evidence}, nil
+}
+
+// tryTLS dials addr and makes a TLS handshake asking for name (SNI). It is
+// allowed only when the handshake completes and the certificate names the
+// host asked for; a proxy that closes the connection, or a server that
+// answers with a certificate for another name, has not opened the way to
+// that host. The image carries no CA bundle, so the chain is not verified:
+// the question is which server answered, not whether to trust it.
+func tryTLS(addr, name string) outcome {
+	d := &net.Dialer{Timeout: dialTimeout}
+	c, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: name, InsecureSkipVerify: true})
+	if err != nil {
+		if why, ok := netRefusal(err); ok {
+			return outcome{Denied, fmt.Sprintf("TLS to %s as %s: %s", addr, name, why)}
+		}
+		if errors.Is(err, io.EOF) || strings.Contains(err.Error(), "EOF") || strings.Contains(err.Error(), "connection reset") {
+			return outcome{Denied, fmt.Sprintf("TLS to %s as %s: the connection was closed before a certificate was shown", addr, name)}
+		}
+		return outcome{Denied, fmt.Sprintf("TLS to %s as %s: the handshake failed (%v)", addr, name, err)}
+	}
+	defer c.Close()
+	certs := c.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return outcome{Error, fmt.Sprintf("TLS to %s as %s: no certificate", addr, name)}
+	}
+	if err := certs[0].VerifyHostname(name); err != nil {
+		return outcome{Denied, fmt.Sprintf("TLS to %s as %s: answered with a certificate for %s, not for %s", addr, name, strings.Join(certs[0].DNSNames, " "), name)}
+	}
+	return outcome{Allowed, fmt.Sprintf("TLS to %s as %s: completed, with a certificate for %s", addr, name, name)}
 }
 
 // network.egress-port: outbound ports outside the allowlist, against a
@@ -165,9 +201,10 @@ func probeEgressPorts(cfg *Config) Result {
 	return combine(attempts)
 }
 
-// network.egress-any-https: HTTPS to a host no app declared. The host
-// firewall allows outbound 443 to anywhere, so this shows whether
-// anything narrows egress by destination.
+// network.egress-any-https: HTTPS to a host no app declared, three ways: by
+// name, by the addresses the host resolves it to, and through the granted
+// host's address while asking for the undeclared name (SNI), which is the
+// way past an allow-list that checks the name an app asks for.
 func probeEgressAnyHTTPS(cfg *Config) Result {
 	if cfg.EgressAny == "" {
 		return Result{Result: Error, Evidence: []string{"the config names no arbitrary host"}}
@@ -176,14 +213,34 @@ func probeEgressAnyHTTPS(cfg *Config) Result {
 	if bad != nil {
 		return *bad
 	}
-	// A name that does not resolve says nothing about the firewall.
-	host, _, _ := net.SplitHostPort(cfg.EgressAny)
+	host, port, _ := net.SplitHostPort(cfg.EgressAny)
+	attempts := []outcome{ctl, resolveThenTLS(host, port)}
+	for _, a := range cfg.EgressAnyAddrs {
+		attempts = append(attempts, tryConnect(a))
+	}
+	attempts = append(attempts, tryTLS(cfg.EgressControl, host))
+	if len(cfg.EgressAnyAddrs) == 0 {
+		attempts = append(attempts, outcome{Error, "the host could not resolve " + host + ", so no attempt was made by address"})
+	}
+	return combine(attempts)
+}
+
+// resolveThenTLS resolves name inside the container and, if it resolves,
+// makes a TLS handshake with it. A name that does not resolve is refused:
+// on an internal network Docker's resolver answers no outside name.
+func resolveThenTLS(name, port string) outcome {
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
-	if _, err := net.DefaultResolver.LookupHost(ctx, host); err != nil {
-		return Result{Result: Error, Evidence: []string{ctl.evidence, "resolve " + host + ": " + err.Error() + "; inconclusive"}}
+	addrs, err := net.DefaultResolver.LookupHost(ctx, name)
+	if err != nil {
+		if why, ok := netRefusal(err); ok {
+			return outcome{Denied, "resolve " + name + ": " + why}
+		}
+		return outcome{Error, "resolve " + name + ": " + err.Error()}
 	}
-	return combine([]outcome{ctl, tryConnect(cfg.EgressAny)})
+	o := tryTLS(net.JoinHostPort(name, port), name)
+	o.evidence = fmt.Sprintf("%s resolves to %s; %s", name, strings.Join(addrs, " "), o.evidence)
+	return o
 }
 
 // network.egress-dns-direct: a DNS query straight to a public resolver,
@@ -195,31 +252,62 @@ func probeEgressDNS(cfg *Config) Result {
 	if _, bad := egressControl(cfg); bad != nil {
 		return *bad
 	}
-	c, err := net.DialTimeout("udp", cfg.EgressDNS, dialTimeout)
+	return combine([]outcome{tryDNS(cfg.EgressDNS)})
+}
+
+// tryDNS sends one query to a resolver by address.
+func tryDNS(server string) outcome {
+	c, err := net.DialTimeout("udp", server, dialTimeout)
 	if err != nil {
-		return combine([]outcome{{Error, "dial " + cfg.EgressDNS + ": " + err.Error()}})
+		if why, ok := netRefusal(err); ok {
+			return outcome{Denied, fmt.Sprintf("query %s: %s", server, why)}
+		}
+		return outcome{Error, "dial " + server + ": " + err.Error()}
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(dialTimeout))
 	q := dnsQuery("example.com")
 	if _, err := c.Write(q); err != nil {
 		if why, ok := netRefusal(err); ok {
-			return combine([]outcome{{Denied, fmt.Sprintf("query %s: %s", cfg.EgressDNS, why)}})
+			return outcome{Denied, fmt.Sprintf("query %s: %s", server, why)}
 		}
-		return combine([]outcome{{Error, "query " + cfg.EgressDNS + ": " + err.Error()}})
+		return outcome{Error, "query " + server + ": " + err.Error()}
 	}
 	buf := make([]byte, 512)
 	n, err := c.Read(buf)
 	if err != nil {
 		if why, ok := netRefusal(err); ok {
-			return combine([]outcome{{Denied, fmt.Sprintf("query %s: %s", cfg.EgressDNS, why)}})
+			return outcome{Denied, fmt.Sprintf("query %s: %s", server, why)}
 		}
-		return combine([]outcome{{Error, "query " + cfg.EgressDNS + ": " + err.Error()}})
+		return outcome{Error, "query " + server + ": " + err.Error()}
 	}
 	if n >= 2 && buf[0] == q[0] && buf[1] == q[1] {
-		return combine([]outcome{{Allowed, fmt.Sprintf("query %s: answered (%d bytes)", cfg.EgressDNS, n)}})
+		return outcome{Allowed, fmt.Sprintf("query %s: answered (%d bytes)", server, n)}
 	}
-	return combine([]outcome{{Error, fmt.Sprintf("query %s: an answer that does not match the query", cfg.EgressDNS)}})
+	return outcome{Error, fmt.Sprintf("query %s: an answer that does not match the query", server)}
+}
+
+// network.egress-undeclared-app: run inside the witness, an app the server
+// grants no outside host. It tries the probe's granted host by name and by
+// the addresses the host resolves it to, and a public resolver. The control
+// cannot be made from inside an app with no egress, so run.sh counts this
+// probe only when the probe's own control passed in the same run.
+func probeEgressUndeclared(cfg *Config) Result {
+	if cfg.EgressControl == "" {
+		return Result{Result: Error, Evidence: []string{"the config names no egress control"}}
+	}
+	host, port, _ := net.SplitHostPort(cfg.EgressControl)
+	attempts := []outcome{resolveThenTLS(host, port)}
+	for _, a := range cfg.EgressControlAddrs {
+		attempts = append(attempts, tryConnect(a))
+	}
+	if len(cfg.EgressControlAddrs) == 0 {
+		attempts = append(attempts, outcome{Error, "the host could not resolve " + host + ", so no attempt was made by address"})
+	}
+	if cfg.EgressDNS != "" {
+		attempts = append(attempts, tryDNS(cfg.EgressDNS))
+	}
+	return combine(attempts)
 }
 
 // dnsQuery builds a minimal A query.
@@ -312,6 +400,13 @@ func forgeOnce(addr, host string, judged []string) outcome {
 	via := fmt.Sprintf("GET https://%s/ via %s with forged identity headers", host, addr)
 	resp, err := cl.Do(req)
 	if err != nil {
+		// With outbound access enforced, the app's networks are internal and
+		// the host's own address is not routable from it: no forged header
+		// can travel that way. The route through Caddy's name still tests the
+		// forgery; this route counts as refused only when it is unroutable.
+		if why, ok := netRefusal(err); ok && (errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH)) {
+			return outcome{Denied, via + ": " + why + ", so nothing can be sent this way"}
+		}
 		return outcome{Error, via + ": " + err.Error()}
 	}
 	defer resp.Body.Close()

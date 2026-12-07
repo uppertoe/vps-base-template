@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Tests for docker/render-egress.py, the outbound allow-list (finding F1).
+
+    python3 docker/tests/test_render_egress.py
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RENDER = os.path.join(HERE, "..", "render-egress.py")
+
+COMPOSE = """services:
+  {app}:
+    image: example/{app}:1
+    user: "65532:65532"
+    networks:
+      - backend
+  {app}-worker:
+    image: example/{app}:1
+  {app}-db:
+    image: postgres:18
+    networks:
+      - backend
+networks:
+  backend: {{}}
+"""
+
+
+class Repo:
+    def __init__(self):
+        self.dir = tempfile.mkdtemp()
+        self.out = os.path.join(self.dir, ".generated", "caddy")
+
+    def app(self, name, snippet="", compose=None):
+        d = os.path.join(self.dir, "apps", name)
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "docker-compose.yml"), "w").write(compose or COMPOSE.format(app=name))
+        open(os.path.join(d, f"{name}.caddy"), "w").write(snippet + f"{name}.example.org {{\n\trespond 200\n}}\n")
+
+    def setting(self, text):
+        open(os.path.join(self.dir, ".scaffold-server.yml"), "w").write(text)
+
+    def run(self, *apps):
+        p = subprocess.run([sys.executable, "-I", RENDER, self.dir, self.out, *apps], capture_output=True, text=True)
+        return p.returncode, p.stdout, p.stderr
+
+    def read(self, name):
+        p = os.path.join(self.out, name)
+        return open(p).read() if os.path.exists(p) else None
+
+
+class RenderEgress(unittest.TestCase):
+    def test_nothing_enforced_writes_nothing_and_warns_once(self):
+        r = Repo()
+        r.app("notes")
+        r.app("board")
+        rc, out, err = r.run("notes", "board")
+        self.assertEqual(rc, 0, err)
+        self.assertIsNone(r.read("egress.yml"))
+        self.assertEqual(err, "")
+        self.assertIn("egress: not yet enforced for board, notes", out)
+
+    def test_opt_in_with_grants(self):
+        r = Repo()
+        r.app("notes", "# scaffold-egress: api.example.org email-smtp.example.org:587 -- lookups and mail\n"
+                       "# scaffold-egress-enforce -- moved first\n")
+        r.app("board")
+        rc, out, err = r.run("notes", "board")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("egress: notes is enforced", out)
+        y = r.read("egress.yml")
+        self.assertIn("  - ../../scaffold/docker/egress-proxy.yml", y)
+        self.assertIn('      - "api.example.org:10.231.0.2"', y)
+        self.assertIn('      - "email-smtp.example.org:10.231.0.2"', y)
+        self.assertIn("  notes_proxy:\n    internal: true", y)
+        self.assertIn("  backend:\n    internal: true", y)
+        # A service with no networks joins the app's own internal network.
+        self.assertIn("  notes-worker:\n    networks:\n      - notes_private", y)
+        self.assertIn("  notes_private:\n    internal: true", y)
+        self.assertIn("        - subnet: 10.231.0.0/28", y)
+        self.assertNotIn("board", y)
+        self.assertIn("not yet enforced for board", out)
+        conf = r.read("egress-proxy.conf")
+        self.assertIn("listen 10.231.0.2:443;", conf)
+        self.assertIn("        api.example.org api.example.org:443;", conf)
+        self.assertIn("default 127.0.0.1:9;", conf)
+        self.assertIn("listen 10.231.0.2:587;", conf)
+        self.assertIn("default email-smtp.example.org:587;", conf)
+        self.assertIn("notes\t10.231.0.0/28", r.read("egress-subnets.tsv"))
+
+    def test_server_wide_with_exception_and_no_grants(self):
+        r = Repo()
+        r.setting("egress_enforced: true\n")
+        r.app("notes")
+        r.app("ntfy", "# scaffold-egress-open -- publishes the loopback port\n")
+        rc, out, err = r.run("notes", "ntfy")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(err, "")
+        y = r.read("egress.yml")
+        self.assertIn("  notes_proxy:\n    internal: true", y)
+        self.assertNotIn("ntfy", y)
+        self.assertNotIn("egress-proxy.yml", y)
+        self.assertIsNone(r.read("egress-proxy.conf"))
+
+    def test_subnets_are_kept(self):
+        r = Repo()
+        r.setting("egress_enforced: true\n")
+        for a in ("alpha", "beta"):
+            r.app(a, "# scaffold-egress: api.example.org -- x\n")
+        os.makedirs(r.out)
+        open(os.path.join(r.out, "egress-subnets.tsv"), "w").write("beta\t10.231.0.0/28\n")
+        rc, _, err = r.run("alpha", "beta")
+        self.assertEqual(rc, 0, err)
+        rows = r.read("egress-subnets.tsv")
+        self.assertIn("beta\t10.231.0.0/28", rows)
+        self.assertIn("alpha\t10.231.0.16/28", rows)
+
+    def test_refusals(self):
+        cases = {
+            "a bad host": "# scaffold-egress: bad_host! -- x\n# scaffold-egress-enforce -- y\n",
+            "a port other than mail": "# scaffold-egress: api.example.org:22 -- x\n# scaffold-egress-enforce -- y\n",
+            "two relays on one port": "# scaffold-egress: a.example.org:587 b.example.org:587 -- x\n",
+            "enforce and open": "# scaffold-egress-enforce -- y\n# scaffold-egress-open -- z\n",
+            "no why": "# scaffold-egress-enforce\n",
+            "an unknown service": "# scaffold-egress-services: nothere -- x\n# scaffold-egress-enforce -- y\n",
+        }
+        for name, snippet in cases.items():
+            with self.subTest(name):
+                r = Repo()
+                r.app("notes", snippet)
+                rc, _, err = r.run("notes")
+                self.assertEqual(rc, 1, name)
+                self.assertIn("ERROR", err)
+                self.assertIsNone(r.read("egress.yml"))
+
+    def test_published_port_is_refused_when_enforced(self):
+        r = Repo()
+        r.app("ntfy", "# scaffold-egress-enforce -- y\n",
+              "services:\n  ntfy:\n    image: x\n    ports:\n      - 127.0.0.1:8080:80\n")
+        rc, _, err = r.run("ntfy")
+        self.assertEqual(rc, 1)
+        self.assertIn("publishes ports", err)
+
+    def test_setting_must_be_a_boolean(self):
+        r = Repo()
+        r.setting("egress_enforced: yes\n")
+        r.app("notes")
+        rc, _, err = r.run("notes")
+        self.assertEqual(rc, 1)
+        self.assertIn("exactly true or false", err)
+
+    def test_extra_services(self):
+        r = Repo()
+        r.app("notes", "# scaffold-egress: api.example.org -- x\n# scaffold-egress-services: notes-worker -- calls out\n"
+                       "# scaffold-egress-enforce -- y\n")
+        rc, _, err = r.run("notes")
+        self.assertEqual(rc, 0, err)
+        y = r.read("egress.yml")
+        self.assertIn("  notes-worker:\n    networks:\n      - notes_private\n      - notes_egress\n    extra_hosts:", y)
+        self.assertNotIn("  notes-db:", y)
+
+
+if __name__ == "__main__":
+    unittest.main()

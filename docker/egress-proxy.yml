@@ -1,0 +1,46 @@
+# egress-proxy.yml: the egress proxy (finding F1, docs/04 "Outbound access").
+#
+# Included by .generated/caddy/egress.yml, which render-caddy-routes.sh writes
+# only when some app's outbound access is enforced and granted hosts. An
+# enforced app's networks are internal, so it has no route out of the host;
+# the renderer sends each host the server repo grants the app to this
+# proxy's address on the app's own <app>_egress network, through an
+# /etc/hosts entry in the app's container. The proxy passes HTTPS through
+# unopened and routes it by the name in the TLS handshake (SNI), so it holds
+# no keys and decrypts nothing; a name the app is not granted gets a closed
+# connection. Mail submission to a granted relay on 587 or 465 is forwarded
+# as it comes.
+#
+# nginx's stream module (ssl_preread) does this in a few lines of
+# configuration, from the Docker official image, so nothing here is code of
+# our own. The configuration is .generated/caddy/egress-proxy.conf.
+services:
+  egress:
+    # Pinned by digest (multi-arch index); Renovate bumps both.
+    image: nginx:1.30.8-alpine-slim@sha256:e9eaa7298465eab06d618c51556fdcf3fb5061f9ff40bd28ee898fbd7ee7f900
+    restart: unless-stopped
+    # nginx's own user in the image. Docker opens ports below 1024 to every
+    # user inside a container (net.ipv4.ip_unprivileged_port_start=0), so
+    # the proxy listens on 443, 587 and 465 with no capability at all.
+    user: "101:101"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    volumes:
+      - ../../.generated/caddy/egress-proxy.conf:/etc/nginx/nginx.conf:ro
+    cgroup_parent: vps-noswap.slice
+    mem_limit: 32m
+    pids_limit: 32
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"

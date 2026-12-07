@@ -1,0 +1,6 @@
+# The containment fixture's server settings. Outbound access is enforced for
+# every app, as finding F1 asks: an app reaches only the hosts its
+# scaffold-egress marker grants, through the egress proxy. ntfy keeps its
+# outbound access (run.sh adds its scaffold-egress-open marker), because it
+# publishes the loopback port the host's alerts post to.
+egress_enforced: true

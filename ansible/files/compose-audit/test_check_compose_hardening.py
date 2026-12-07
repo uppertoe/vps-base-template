@@ -116,6 +116,33 @@ NET_CASES = [
         },
     ),
     (
+        "the egress proxy shares each app's own egress network with that app alone -> passes",
+        {
+            "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "rota": netc("rota", ["rota_proxy", "rota_egress"]),
+            "egress": netc("egress", ["egress_out", "cases_egress", "rota_egress"], "nginx:1"),
+        },
+        {
+            "cases": {"internal_network_isolated": True},
+            "rota": {"internal_network_isolated": True},
+            "egress": {"internal_network_isolated": True},
+        },
+    ),
+    (
+        "a second app on another app's egress network -> internal isolation fails",
+        {
+            "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "rota": netc("rota", ["rota_proxy", "cases_egress"]),
+            "egress": netc("egress", ["egress_out", "cases_egress"], "nginx:1"),
+        },
+        {
+            "cases": {"internal_network_isolated": False},
+            "rota": {"internal_network_isolated": False},
+        },
+    ),
+    (
         "healthy estate: each app on its own proxy net, planka+db on planka_internal",
         {
             "caddy": netc("caddy", ["planka_proxy", "auth_proxy"], "caddy:2"),

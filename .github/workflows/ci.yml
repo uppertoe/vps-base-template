@@ -145,6 +145,11 @@ jobs:
       - name: Renderer checks
         run: bash docker/tests/test-render-caddy-routes.sh
 
+      # The outbound allow-list (render-egress.py): markers, internal
+      # networks, the proxy's configuration and the kept subnets.
+      - name: Egress renderer tests
+        run: python3 docker/tests/test_render_egress.py
+
       # The signed-out route check against the app-roles manifest, with a
       # stub curl: bash and awk only.
       - name: Route check tests

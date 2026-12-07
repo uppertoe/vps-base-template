@@ -335,6 +335,11 @@ def is_members_gateway(c, net):
     return bool(GATEWAY_SERVICE.match(compose_service(c) or "")) and net.endswith("_members")
 
 
+def is_egress_proxy(c, net):
+    """True for the egress proxy on an <app>_egress network (render-egress.py)."""
+    return compose_service(c) == "egress" and net.endswith("_egress")
+
+
 def network_controls(inspected):
     """Cross-container network-topology controls (pure — no docker calls).
 
@@ -370,6 +375,11 @@ def network_controls(inspected):
             # each app's token limits it to its own groups. It does not count
             # as the app's peer there; a second app on the network still does.
             if is_members_gateway(c, net):
+                continue
+            # The egress proxy shares each <app>_egress network with that app
+            # alone, as Caddy shares each proxy network; it forwards only to
+            # the hosts the app is granted, and is not the app's peer.
+            if is_egress_proxy(c, net):
                 continue
             if not is_db_container(c):
                 nondb_apps_per_net[net] = nondb_apps_per_net.get(net, 0) + 1

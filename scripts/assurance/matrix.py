@@ -23,6 +23,9 @@ from each component's own register:
                     the testkit access matrix, through the same snapshot
     asvs-map        docs/assurance/asvs.yaml: the ASVS requirements the kit
                     and the web layer meet, test, or leave to each app
+    crypto-inventory
+                    docs/assurance/crypto-inventory.yaml, through
+                    scripts/assurance/crypto_inventory.py
 
 A component may name more than one register, as a list.
 
@@ -222,10 +225,23 @@ def asvs_map_fields() -> dict[str, str]:
     return fields
 
 
+def crypto_fields() -> dict[str, str]:
+    spec = importlib.util.spec_from_file_location(
+        "crypto_inventory", os.path.join(REPO, "scripts/assurance/crypto_inventory.py"))
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    try:
+        return mod.fields()
+    except mod.InventoryError as e:
+        raise MatrixError(f"crypto-inventory.yaml: {e}") from e
+
+
 REGISTER_FIELDS = {
     "cis-rule-map": cis_fields,
     "audit-compose": compose_fields,
     "asvs-map": asvs_map_fields,
+    "crypto-inventory": crypto_fields,
 }
 
 

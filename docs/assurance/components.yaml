@@ -166,6 +166,20 @@ components:
     external:
       - The Scorecard result, published by OpenSSF
 
+  - name: Cryptography
+    standard: "A cryptographic inventory, judged against ASD's long-term targets (ML-KEM-1024, ML-DSA-87, AES-256, SHA-384 or SHA-512); no claim of post-quantum security"
+    register: crypto-inventory
+    evidence:
+      - docs/23-crypto-inventory.md
+      - docs/assurance/crypto-inventory.yaml
+      - scripts/assurance/crypto_inventory.py
+    ci:
+      - "The inventory check: {crypto_total} mechanisms, each with its algorithm, library, lifetime, post-quantum status, replacement and blocker, and the page generated from them"
+    box: []
+    person:
+      - "Mechanisms recorded as vulnerable to a quantum computer, each with its replacement and blocker: {crypto_vulnerable}; hybrid: {crypto_hybrid}; below ASD's long-term target: {crypto_below}"
+    external: []
+
   - name: Resources
     standard: Measured benchmarks on a 512 MB and a 2 GB server (planned)
     register: none

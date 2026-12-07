@@ -78,6 +78,7 @@ a submodule and includes the backup configuration structure.
 | [docs/20-essential-eight.md](docs/20-essential-eight.md) | How the ASD Essential Eight maps onto the platform: a mapping, not a compliance claim |
 | [docs/21-asvs.md](docs/21-asvs.md) | How OWASP ASVS 5.0 applies to the gateway, the kit and the web layer, and the app author's duties (partly generated) |
 | [docs/22-quarantine.md](docs/22-quarantine.md) | Quarantining one app, and routine drift against security drift |
+| [docs/23-crypto-inventory.md](docs/23-crypto-inventory.md) | Every cryptographic mechanism on the platform and where it stands against a quantum computer (generated) |
 
 ## CI
 

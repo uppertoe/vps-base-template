@@ -417,7 +417,7 @@ revalidation, so this is a no-op until the app opts in by fingerprinting.
 These boxes are small and their swap is encrypted, so a page faulted back in
 costs a decrypt on a single vCPU. An app that sits idle between visitors gets
 its working set evicted and the next visitor waits seconds for it — measured
-on prod-rch-vps, a first request took 3.9 s with the process mostly in swap
+on a production server, a first request took 3.9 s with the process mostly in swap
 and 18 ms once resident. `vm.swappiness` is therefore 10 rather than the
 distro's 60, so the kernel reclaims page cache (cheap to re-read) before it
 pages out anonymous memory.
@@ -436,7 +436,7 @@ The file is kept as overflow because zram's capacity is the uncompressed size
 and its RAM cost when full is a third to a half of that; a workload that
 genuinely exceeds RAM still needs somewhere to go, and a 4 GB file that is
 rarely reached is cheaper than an OOM kill. The 2026-11-01 stop on
-prod-rch-vps followed thirty seconds of writing about 200 MiB to that file
+a production server followed thirty seconds of writing about 200 MiB to that file
 while the kernel was reclaiming hard; with zram in front, the same burst stays
 in RAM. Encryption at rest is unaffected: zram never writes anywhere, and the
 file is still re-keyed every boot.

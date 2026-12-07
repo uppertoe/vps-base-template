@@ -202,7 +202,7 @@ notify_panic_guard_stable_min: 30
 notify_panic_guard_on_oops: true
 notify_panic_guard_on_softlockup: true
 # On: a storage hang is the failure mode actually seen in the field
-# (prod-rch-vps 2026-09-22 — the host kept serving cached pages while every
+# (a production server 2026-09-22 — the host kept serving cached pages while every
 # disk write blocked for 3.5 h, so nothing panicked and nothing was logged).
 # Tasks stuck in D state past hung_task_timeout_secs is exactly that, and it
 # raises a real panic, so the crash record captures it and the guard reboots

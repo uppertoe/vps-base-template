@@ -43,7 +43,7 @@ MemoryHigh=512M
 # Nice ranks the backup's own processes against each other only; the slice
 # above is what ranks it below the apps. IOWeight needs the BFQ scheduler, and these virtio disks use
 # mq-deadline, which ignores I/O weights and ionice; a bandwidth cap works
-# with any scheduler. On prod-rch-vps the hourly copy of neverdrugs' SQLite
+# with any scheduler. On a production server the hourly copy of neverdrugs' SQLite
 # databases (about 500 MB in 30 s) held a page load for 6 s on 2026-12-03.
 # At 10 MB/s each way a 200 MB service takes about 40 s and leaves the disk
 # to the apps; raise it in a drop-in for a server with more data.

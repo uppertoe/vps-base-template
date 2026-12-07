@@ -61,7 +61,7 @@ class CryptoInventoryTest(unittest.TestCase):
         self.refused("tls-web-cert: a vulnerable entry, below ASD's target, must name its replacement")
 
     def test_verification_required(self):
-        self.edit("    verified: Leaf key read from the RCH certificate with openssl x509, 2026-12-07.\n", "")
+        self.edit("    verified: Leaf key read from a production server's certificate with openssl x509, 2026-12-07.\n", "")
         self.refused("tls-web-cert: says neither how it was verified nor what was not")
 
     def test_missing_path_refused(self):

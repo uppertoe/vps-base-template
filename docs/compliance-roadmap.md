@@ -2,7 +2,7 @@
 
 Planned scaffold changes that turn per-deployment compliance gaps into reusable,
 secure-by-default capabilities every instance inherits. Derived from auditing a
-live deployment (`prod-rch-vps`, 2026-06-23) against the controls common to
+live deployment (a production server, 2026-06-23) against the controls common to
 **ACSC Essential Eight, ISO/IEC 27001, and AU health-data regimes (VPDSS, the
 Vic Health Records Act HPP 4)** — but written generically, since the scaffold
 serves all VPS work and the *binding* framework is chosen per deployment.

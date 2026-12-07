@@ -12,7 +12,7 @@ The review covered:
   base compose, and CI/security workflows.
 - `server-instance-template` compose files, app examples, deploy hooks, CI, and
   reports.
-- A read-only runtime check against the staging VPS (`rch-vps`) to validate
+- A read-only runtime check against the staging VPS to validate
   assumptions about user privileges, Docker networks, mounts, images, and
   firewall chains.
 
@@ -408,7 +408,7 @@ Recommended remediation:
 
 ## Staging Validation Notes
 
-Read-only SSH checks against `rch-vps` validated several important claims:
+Read-only SSH checks against the staging VPS validated several important claims:
 
 - Restricted mode works for the `deploy` user: no passwordless sudo and no
   Docker socket access.

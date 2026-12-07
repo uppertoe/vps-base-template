@@ -501,7 +501,7 @@
     group: root
     mode: "0644"
     # -r: earlyoom's memory report defaults to once a second, which was half
-    # of RCH's journal and cut its retention to about 31 hours (2026-11-04
+    # of a production server's journal and cut its retention to about 31 hours (2026-11-04
     # review). Kills are still logged when they happen.
     content: |
       EARLYOOM_ARGS="-m {{ host_earlyoom_min_free_mem_percent }} -s {{ host_earlyoom_min_free_swap_percent }} -r {{ host_earlyoom_report_interval | default(3600) }}"
@@ -511,7 +511,7 @@
 # The CIS remediation mounts /proc with hidepid=2, which hides every other
 # process from earlyoom's DynamicUser — under real memory pressure it logs
 # "Could not find a process to kill" and the box thrashes into a wedge
-# instead of shedding load (seen live on prod-rch-vps, 2026-08-05).
+# instead of shedding load (seen live on a production server, 2026-08-05).
 # CAP_SYS_PTRACE exempts a process from hidepid (proc(5)); granting it
 # alongside the caps the stock unit already carries is far narrower than
 # running earlyoom as root, and harmless on hosts without hidepid.
@@ -680,7 +680,7 @@
     # fstab-generated .swap unit waits for dev-mapper-<name>.device to reach
     # 'plugged', but udev never marks a random-key plain dm-crypt mapping
     # over a loop-mounted file ready — the device job times out and the box
-    # boots with zero swap, silently, every boot (prod-rch-vps ran a month
+    # boots with zero swap, silently, every boot (a production server ran a month
     # swapless this way and thrashed into an unreachable OOM wedge,
     # 2026-08-05). swapon against the mapper works fine; only systemd's
     # device unit is stuck. The fstab entry is actively removed so existing
@@ -694,7 +694,7 @@
     # A provider image often ships a plain swap PARTITION (e.g. /dev/vda3) with
     # its own fstab line. Left alone it stays active next to the encrypted
     # mapping -- and at a higher priority, so the kernel prefers the
-    # UNencrypted device (seen on prod-mch-vps after the 2026-09-05 reboot).
+    # UNencrypted device (seen on a second server after the 2026-09-05 reboot).
     # Comment the line out rather than delete it, so the operator can see what
     # was there, and swapoff anything still active that is not the mapping.
     - name: Disable plain swap partition entries in fstab
@@ -705,7 +705,7 @@
 
     # `swapon --show=NAME` reports the encrypted mapping by its resolved node
     # (/dev/dm-0), NOT /dev/mapper/<name> -- a name-prefix exclusion silently
-    # swapped off the encrypted swap on prod-rch-vps (2026-09-06). Compare
+    # swapped off the encrypted swap on a production server (2026-09-06). Compare
     # resolved paths, and only ever swapoff a real partition (lsblk TYPE=part).
     - name: Deactivate plain swap partitions still active
       ansible.builtin.shell: |
@@ -781,7 +781,7 @@
 # A compressed-RAM swap device at a higher priority than the swapfile. The
 # kernel fills the higher-priority device first, so under pressure pages move
 # into zram (microseconds, no I/O, nothing leaves RAM) and the encrypted file
-# is reached only once zram is full. The 2026-11-01 stop on prod-rch-vps
+# is reached only once zram is full. The 2026-11-01 stop on a production server
 # followed thirty seconds of writing about 200 MiB to the file swap through
 # loop0 -> dm-crypt -> ext4 -> vda while the kernel was reclaiming hard; that
 # path now carries overflow rather than the first page out.

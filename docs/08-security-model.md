@@ -202,7 +202,7 @@ Once evaluated, the eleven gave these results on a fresh Lima build
 | Ports 80/443 open; bound to all interfaces (UFW + KICS) | A public reverse proxy must listen publicly. (Docker Bench 5.8, KICS privileged-ports / host-interface.) |
 | `net.ipv4.ip_forward=1` | Docker requires IP forwarding. |
 | UFW kept instead of nftables | The scaffold uses UFW with Docker-aware `DOCKER-USER` filtering, and CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall path (4.1). The owner confirmed UFW on 2026-12-06. |
-| `deploy` user in the `docker` group (Docker Bench 1.1.2), default mode only | One half of a single accepted risk: **in default mode, `deploy` is root-equivalent** (docker group here + passwordless sudo, see the L2 `sudo_require_authentication` row — same risk, one entry in spirit). Compensating: key-only SSH, single operator, auditd on sudo/docker paths, quarterly access review. **Closed on both production servers:** `deploy_restricted_mode` (docs/05) removes both grants and is in force on RCH and MCH; the exception applies only to a server still in default mode, and is to be closed before any second operator is added there. |
+| `deploy` user in the `docker` group (Docker Bench 1.1.2), default mode only | One half of a single accepted risk: **in default mode, `deploy` is root-equivalent** (docker group here + passwordless sudo, see the L2 `sudo_require_authentication` row — same risk, one entry in spirit). Compensating: key-only SSH, single operator, auditd on sudo/docker paths, quarterly access review. **Closed on both production servers:** `deploy_restricted_mode` (docs/05) removes both grants and is in force on both; the exception applies only to a server still in default mode, and is to be closed before any second operator is added there. |
 | Caddy keeps `cap_add: NET_BIND_SERVICE` | Single retained capability so Caddy binds 80/443 as a non-root user. It still `cap_drop: ALL` first. |
 | ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines (582 in two hours on a live host, all background internet noise) were the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
 | `log_martians` lines from Docker bridges | `net.ipv4.conf.all.log_martians=1` is kept for the benchmark. Containers' gratuitous ARP on the `172.x` bridge networks at start trips it (about 400 lines per boot on a twenty-container host); these are the stack's own interfaces, not spoofed traffic, and are accepted as noise rather than silenced, since the sysctl is per-interface and the bridges are ephemeral. |
@@ -285,7 +285,7 @@ events here:
   hooks masked; ufw logging off and `log_martians` bridge noise accepted
   (rows above); the weekly prune removes unused tagged images by ID.
 - **2026-11-03** — Restricted mode on the release tree with the signature
-  gate is in force on prod-rch-vps and the MCH server; on those hosts the
+  gate is in force on both production servers; on those hosts the
   docker-group and `sudo_require_authentication` exceptions no longer apply
   to the deploy account. Secrets are SOPS files rendered at deploy on both,
   and the recovery bundle is retired there (and from the scaffold on

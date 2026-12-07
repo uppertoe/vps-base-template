@@ -170,7 +170,7 @@ printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"
 rc=0; (HOST_ALIAS=clinic DRY_RUN=0 ans scaffold/ansible/site-quick.yml >/dev/null 2>&1) || rc=$?
 [[ $rc -eq 1 ]] && ok_ "a failed play returns 1, not a checkpoint's 2" || bad "a failed play returned $rc"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/ansible-playbook"
-# The deploy key's path follows deploy_release_key_source (markbot's is gh-deploy).
+# The deploy key's path follows deploy_release_key_source (one production server's is gh-deploy).
 for case in "|/home/deploy/.ssh/github-deploy" \
             "/home/deploy/.ssh/gh-deploy|/home/deploy/.ssh/gh-deploy" \
             "'/home/{{deploy_user}}/.ssh/gh-deploy'|/home/deploy/.ssh/gh-deploy" \

@@ -417,11 +417,11 @@ service named after the folder as for any app. Its snippet names the domains
 it serves and its own sign-in site:
 
 ```caddy
-# apps/auth-markbot/auth-markbot.caddy
-# scaffold-gateway-domains: mark-bot.org
-# scaffold-lint: public -- the sign-in pages for mark-bot.org
-auth.mark-bot.org {
-	reverse_proxy auth-markbot:8080 {
+# apps/auth-quizbot/auth-quizbot.caddy
+# scaffold-gateway-domains: quiz-bot.example.com
+# scaffold-lint: public -- the sign-in pages for quiz-bot.example.com
+auth.quiz-bot.example.com {
+	reverse_proxy auth-quizbot:8080 {
 		header_up X-Forwarded-Proto https
 	}
 }
@@ -429,7 +429,7 @@ auth.mark-bot.org {
 
 The snippet does not repeat the guard snippets: every site uses the one
 catalogue in `apps/auth/auth.caddy`, and app guards are written as usual,
-`import role "markbot" "teacher" markbot:8000`.
+`import role "quizbot" "teacher" quizbot:8000`.
 
 The renderer places each site with the gateway whose domain covers its host
 (the domain itself or a subdomain, the longest domain winning), and every
@@ -447,9 +447,9 @@ compose file mounts as `apps/auth` mounts its own:
 
 ```yaml
     volumes:
-      - ../../.generated/caddy/auth-markbot/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
-      - ../../.generated/caddy/auth-markbot/member-readers.tsv:/etc/vps-auth/member-readers.tsv:ro
-      - ../../.generated/caddy/auth-markbot/route-access.tsv:/etc/vps-auth/route-access.tsv:ro
+      - ../../.generated/caddy/auth-quizbot/app-roles.tsv:/etc/vps-auth/app-roles.tsv:ro
+      - ../../.generated/caddy/auth-quizbot/member-readers.tsv:/etc/vps-auth/member-readers.tsv:ro
+      - ../../.generated/caddy/auth-quizbot/route-access.tsv:/etc/vps-auth/route-access.tsv:ro
 ```
 
 The top-level `route-access.tsv` still lists every site on the server,
@@ -479,8 +479,8 @@ The renderer refuses:
 To check a second gateway's routes, pass its name and sign-in host:
 
 ```bash
-bash scaffold/docker/check-routes.sh --gateway auth-markbot \
-  --auth-host auth.mark-bot.org --connect 127.0.0.1 mark-bot.org
+bash scaffold/docker/check-routes.sh --gateway auth-quizbot \
+  --auth-host auth.quiz-bot.example.com --connect 127.0.0.1 quiz-bot.example.com
 ```
 
 ## Signed identity

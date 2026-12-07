@@ -40,7 +40,7 @@ SERVICES_DIR="$CONFIG_DIR/services"
 RESTIC_CACHE_DIR="${RESTIC_CACHE_DIR:-/var/cache/restic}"
 DRILL_STATE_DIR="${DRILL_STATE_DIR:-/var/lib/backup-drill}"
 # Files-only restores land on disk, not in /var/tmp: the hardened /var/tmp is
-# a 256 MB tmpfs, so a larger restore failed there (RCH 2026-12-03, two
+# a 256 MB tmpfs, so a larger restore failed there (a production server, 2026-12-03, two
 # 187 MB copies of neverdrugs.db) and every byte it held was RAM.
 DRILL_SCRATCH_DIR="${DRILL_SCRATCH_DIR:-$DRILL_STATE_DIR/scratch}"
 # Space the host keeps free while a drill restore sits on disk.

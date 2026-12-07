@@ -1,7 +1,7 @@
 # Access Model
 
 **Status (2026-11-04): restricted mode is built and runs on both production
-servers (RCH and MCH), on the release tree.** The split-trust model below is
+servers, on the release tree.** The split-trust model below is
 built into the `deploy-user` and `docker` roles behind
 `deploy_restricted_mode`. The role default stays **false** so that a new
 server starts in the simpler model and is provisioned with the orchestrators,
@@ -270,9 +270,9 @@ For app-specific maintenance tasks, the wrapper exposes a narrow command
 surface:
 
 ```bash
-vps-app-manage journal-watch migrate
-vps-app-manage journal-watch collectstatic
-vps-app-manage journal-watch shell
+vps-app-manage myapp migrate
+vps-app-manage myapp collectstatic
+vps-app-manage myapp shell
 ```
 
 The wrapper maps only approved verbs to fixed `docker compose` commands, read

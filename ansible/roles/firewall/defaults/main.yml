@@ -57,7 +57,7 @@ docker_firewall_bridge_interfaces:
   - br+
 # The host's outbound ports, less SSH: the host pulls over SSH, but no
 # container needs to, and outbound SSH from a compromised container is a
-# ready tunnel (2026-11-04 review; RCH's counters on this rule were zero).
+# ready tunnel (2026-11-04 review; a production server's counters on this rule were zero).
 # UFW's own rules files accept some traffic before any rule the role adds:
 # mDNS and UPnP multicast inbound, and a long list of ICMPv6 types, several of
 # which only a router or a mobile-IPv6 node needs. The role comments out the

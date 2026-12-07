@@ -78,7 +78,7 @@ jobs:
 
       # vps-host-apply runs the site play with --check before every real run.
       # An assert or fail that reads a command or shell result --check skips
-      # fails that dry run (markbot, 2026-12-07), so each such result is read
+      # fails that dry run (one production server, 2026-12-07), so each such result is read
       # with check_mode: false or the check is guarded with ansible_check_mode.
       - name: Dry-run traps
         run: |

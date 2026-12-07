@@ -123,34 +123,34 @@ rm -rf "$srv/secrets"
 # signing-keys.pub by the rendered networks.yml. Without the file, the check
 # fails and names the gateway and the fix; an empty key set fails too; with
 # a key line it passes.
-mkdir -p "$srv/.generated/caddy" "$srv/apps/auth-markbot"
+mkdir -p "$srv/.generated/caddy" "$srv/apps/auth-quizbot"
 cat > "$srv/.generated/caddy/networks.yml" <<'EOF'
 services:
   caddy:
     networks:
-      - markbot_proxy
-  markbot:
+      - quizbot_proxy
+  quizbot:
     networks:
-      - markbot_proxy
+      - quizbot_proxy
     volumes:
       - type: bind
-        source: ../../apps/auth-markbot/signing-keys.pub
+        source: ../../apps/auth-quizbot/signing-keys.pub
         target: /etc/vps-auth/signing-keys.pub
         read_only: true
         bind:
           create_host_path: false
 networks:
-  markbot_proxy: {}
+  quizbot_proxy: {}
 EOF
 if out="$(run 2>&1)"; then bad "a missing gateway key set fails"
-elif grep -qF "missing: apps/auth-markbot/signing-keys.pub. apps/markbot verifies the signed identity of the gateway apps/auth-markbot" <<<"$out" \
+elif grep -qF "missing: apps/auth-quizbot/signing-keys.pub. apps/quizbot verifies the signed identity of the gateway apps/auth-quizbot" <<<"$out" \
      && grep -qF "does not write a gateway's key set" <<<"$out"; then ok "a missing gateway key set fails, naming the app, the gateway and the fix"
 else bad "a missing gateway key set fails, naming the app, the gateway and the fix"; echo "$out"; fi
-printf '# no key yet\n\n' > "$srv/apps/auth-markbot/signing-keys.pub"
+printf '# no key yet\n\n' > "$srv/apps/auth-quizbot/signing-keys.pub"
 if out="$(run 2>&1)"; then bad "an empty gateway key set fails"
-elif grep -qF "empty: apps/auth-markbot/signing-keys.pub lists no key" <<<"$out"; then ok "an empty gateway key set fails"
+elif grep -qF "empty: apps/auth-quizbot/signing-keys.pub lists no key" <<<"$out"; then ok "an empty gateway key set fails"
 else bad "an empty gateway key set fails"; echo "$out"; fi
-printf '# the gateway key\nkid1 AAAA\n' > "$srv/apps/auth-markbot/signing-keys.pub"
+printf '# the gateway key\nkid1 AAAA\n' > "$srv/apps/auth-quizbot/signing-keys.pub"
 expect_pass "a gateway key set with a key line passes" run
 rm -rf "$srv/.generated" "$srv/apps"
 

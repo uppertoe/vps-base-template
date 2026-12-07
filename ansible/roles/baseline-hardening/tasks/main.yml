@@ -1054,7 +1054,7 @@
     # Under the release tree, each deploy writes a new root-owned release from
     # a signature-checked commit, and vps-release verify checks the live one
     # against its manifest daily. AIDE leaves those paths alone, so a deploy
-    # no longer forces a whole-host re-baseline (about twelve a day on RCH,
+    # no longer forces a whole-host re-baseline (about twelve a day on one production server,
     # 2026-11-04 review). The checkout mode keeps watching /opt/deploy.
     block: |
       {% for p in baseline_aide_exclude_paths + (['/opt/deploy-releases', '/opt/deploy'] if deploy_release_tree | default(false) | bool else []) %}
@@ -1358,7 +1358,7 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 # The runtime queue the kernel holds before auditd reads it. Waits had grown
-# fivefold on RCH at 8192 (2026-11-04 review). The audit rules are immutable
+# fivefold on a production server at 8192 (2026-11-04 review). The audit rules are immutable
 # once loaded (-e 2), so this applies at the next boot, as the kernel's does.
 - name: Size the audit backlog
   tags:

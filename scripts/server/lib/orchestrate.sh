@@ -686,7 +686,7 @@ deploy_key_path() {
 
 # ensure_deploy_key <ssh-url> — the release tree fetches the server repo with
 # a read-only deploy key. The key is made in the deploy account's home, at
-# deploy_release_key_source (default ~deploy/.ssh/github-deploy; markbot uses
+# deploy_release_key_source (default ~deploy/.ssh/github-deploy; a server may use
 # its own name), and the first site play copies it to
 # /etc/vps-scaffold/deploy-key, so it must exist before that play. Make the
 # key if missing, pin GitHub's host key, and test access with that key

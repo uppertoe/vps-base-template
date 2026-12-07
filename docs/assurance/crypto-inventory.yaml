@@ -66,7 +66,7 @@ mechanisms:
       - docker/caddy.base.yml
       - scripts/server/check-tls-pq.sh
       - scripts/tls-probe/main.go
-    verified: CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07.
+    verified: CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07.
 
   - id: tls-web-record
     name: Browser-facing TLS record encryption
@@ -83,7 +83,7 @@ mechanisms:
     blocker: Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry).
     where:
       - docker/caddy.base.yml
-    verified: openssl s_client -brief against RCH reported TLS_AES_128_GCM_SHA256, 2026-12-07.
+    verified: openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07.
 
   - id: tls-web-cert
     name: Browser-facing TLS certificates
@@ -100,7 +100,7 @@ mechanisms:
     blocker: No publicly trusted CA issues post-quantum certificates, and browsers do not accept them. A forged certificate needs a quantum computer at the time of the attack, so recorded traffic is not exposed by this entry.
     where:
       - docker/caddy.base.yml
-    verified: Leaf key read from the RCH certificate with openssl x509, 2026-12-07.
+    verified: Leaf key read from a production server's certificate with openssl x509, 2026-12-07.
 
   - id: ssh-kex
     name: SSH key exchange
@@ -119,7 +119,7 @@ mechanisms:
       - ansible/roles/ssh-hardening/tasks/main.yml
       - ansible/group_vars/all.yml
       - scripts/cis/live-state.sh
-    verified: The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on RCH lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub.
+    verified: The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on a production server lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub.
 
   - id: ssh-host-keys
     name: SSH host keys
@@ -205,7 +205,7 @@ mechanisms:
     blocker: Ubuntu 24.04 ships OpenSSL 3.0. The exported logs travel in the clear inside this TLS, so recorded traffic could be read later; the LTS migration (docs/10) is the fix.
     where:
       - ansible/roles/log-export/files/log-export.sh
-    verified: dpkg-query on RCH reports openssl 3.0.13, 2026-12-07.
+    verified: dpkg-query on a production server reports openssl 3.0.13, 2026-12-07.
     unverified: Which group each AWS and ntfy endpoint would pick for a hybrid-capable client; an S3 regional endpoint accepted X25519MLKEM768 from a laptop.
 
   - id: tls-restic
@@ -223,7 +223,7 @@ mechanisms:
     blocker: The pinned restic. Go 1.23 offers only the pre-standard Kyber draft, which S3 is unlikely to accept. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key.
     where:
       - ansible/roles/backup/defaults/main.yml
-    verified: restic version on RCH, 2026-12-07.
+    verified: restic version on a production server, 2026-12-07.
     unverified: The group restic 0.17.3 actually negotiates with S3.
 
   - id: app-egress
@@ -294,7 +294,7 @@ mechanisms:
       - ansible/roles/deploy-user/tasks/main.yml
       - scripts/server/sops-server-key.py
       - docs/13-secrets.md
-    verified: dpkg-query on RCH reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1.
+    verified: dpkg-query on a production server reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1.
 
   - id: sops-age-hybrid
     name: SOPS data key wrapped to hybrid age keys (new installs)
@@ -516,7 +516,7 @@ mechanisms:
     asd_target: met
     where:
       - ansible/roles/baseline-hardening/tasks/main.yml
-    verified: /etc/aide/aide.conf on RCH, read-only, 2026-12-07.
+    verified: /etc/aide/aide.conf on a production server, read-only, 2026-12-07.
 
   - id: hmac-cookies
     name: Session cookies, device cookies and keyed hashes

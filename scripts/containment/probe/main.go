@@ -238,6 +238,7 @@ func allProbes() []probe {
 		{id: "identity.rule-headers-public", fn: probeRuleHeadersPublic},
 		{id: "resources.memory", fn: probeMemory},
 		{id: "resources.pids", fn: probePids, alone: true},
+		{id: "network.internal-dns", fn: probeInternalDNS, alone: true},
 		{id: "resources.disk", fn: probeDisk},
 		{id: "integrity.backup-credentials", fn: probeBackupCredentials},
 		{id: "integrity.release-tree", fn: probeReleaseTree},

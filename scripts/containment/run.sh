@@ -24,6 +24,11 @@
 #   --target-class  how Monitor describes the box (default "fresh test VM")
 #   --sources FILE  pinned fixture files to use instead of sources.tsv, for
 #                   example a gateway catalogue from a pull request
+#   --break VARIANT run a deliberately broken variant, which must fail:
+#                   "reload" (the Docker-aware chain and the container-to-host
+#                   REJECT rules are removed after the firewall reload) or
+#                   "internal-dns" (the internal-only container is joined to
+#                   Docker's default bridge, which is not internal)
 #
 # Needs Go (to build the probe), python3, tar and curl here; the box needs
 # the scaffold applied (Docker, the firewall, the slices). Results:
@@ -36,7 +41,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 MODE="" VM="" DEST="" KEEP=0 OUT="" TARGET_CLASS="fresh test VM" SOURCES=$HERE/sources.tsv
-BOX_FILE="" BOX_TYPE="" BOX_LOCATION="" DRILL_NAME=""
+BOX_FILE="" BOX_TYPE="" BOX_LOCATION="" DRILL_NAME="" BREAK=""
 SSH_OPTS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -51,12 +56,14 @@ while [[ $# -gt 0 ]]; do
     --out) OUT=$2; shift ;;
     --keep) KEEP=1 ;;
     --target-class) TARGET_CLASS=$2; shift ;;
+    --break) BREAK=$2; shift ;;
     --sources) SOURCES=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
+[[ -z $BREAK || $BREAK == reload || $BREAK == internal-dns ]] || { echo "run.sh: --break is reload or internal-dns" >&2; exit 2; }
 [[ -n $MODE ]] || { echo "run.sh: choose --lima, --vm NAME, --ssh DEST or --drillbox" >&2; exit 2; }
 [[ -z $BOX_FILE || $MODE == drillbox ]] || { echo "run.sh: --box goes with --drillbox" >&2; exit 2; }
 for c in go python3 tar curl git; do
@@ -172,6 +179,7 @@ SMTP_HOST=smtp.example.invalid
 TOTP_ISSUER=containment.internal
 TOTP_ENABLED=true
 TOTP_SETUP_CODE=$(rand)
+MEMBER_READER_TOKEN_WITNESS=$(rand)
 EOF
 printf 'WITNESS_SECRET=%s\n' "$(rand)" >"$SRV/apps/witness/.env"
 printf 'NTFY_ADMIN_PASSWORD=%s\n' "$(rand)" >"$SRV/apps/ntfy/.env"
@@ -249,13 +257,21 @@ ev.append(f"the probe itself: {p.get('restarts')} restarts, OOM-killed {p.get('o
 print(json.dumps({"id": "resources.neighbours", "result": "allowed" if bad else "denied", "evidence": ev}))
 PY
 
+# The later rounds: the internal DNS probe and the firewall reload (rounds.sh).
+# shellcheck source=scripts/containment/rounds.sh
+source "$HERE/rounds.sh"
+rounds_install
+round_internal_dns
+round_reload
+
 log "comparing with expected.tsv"
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
 [[ -z $(git -C "$REPO" status --porcelain) ]] || COMMIT="$COMMIT-dirty"
 status=0
 python3 -I "$HERE/containment.py" report --expected "$HERE/expected.tsv" --out "$OUT" \
   --target-class "$TARGET_CLASS" --commit "$COMMIT" --facts "$OUT/box.json" \
-  "$OUT/probe.json" "$OUT/probe-pids.json" "$OUT/probe-undeclared.json" "$OUT/probe-mistake.json" "$OUT/logcheck.json" "$OUT/neighbours.json" || status=1
+  "$OUT/probe.json" "$OUT/probe-pids.json" "$OUT/probe-undeclared.json" "$OUT/probe-mistake.json" "$OUT/logcheck.json" "$OUT/neighbours.json" \
+  "$OUT"/round-*.json || status=1
 log "results in $OUT"
 [[ $KEEP == 1 ]] && log "the stack is still up on the box: run box.sh teardown there when done"
 exit "$status"

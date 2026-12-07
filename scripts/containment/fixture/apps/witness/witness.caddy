@@ -1,3 +1,7 @@
+# The witness reads group members from the gateway, so the renderer gives it
+# an internal members network, witness_members, on which witness-internal
+# runs the internal DNS probe (scripts/containment/README.md).
+# scaffold-members: containment -- containment fixture: a members network for the internal DNS probe
 # The witness behind the gateway, as a staff app would be.
 witness.{$DOMAIN} {
 	import role "witness" "user" witness:8080

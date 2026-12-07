@@ -151,7 +151,9 @@ jobs:
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
 
       - name: Compose-audit control unit checks
-        run: python3 ansible/files/compose-audit/test_check_compose_hardening.py
+        run: |
+          python3 ansible/files/compose-audit/test_check_compose_hardening.py
+          python3 ansible/files/compose-audit/test_evidence_mount_bypasses.py
 
       # The Caddy renderer: the access-log token filter (same regex in the
       # per-site and global blocks, run through Go's RE2 against the token

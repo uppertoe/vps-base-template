@@ -41,7 +41,7 @@ control: null
 control_pending: Would evidence a deploy-continuity control once the catalogue exists.
 verification:
   documented_in_source:
-    - {repo: uppertoe/vps-base-template, path: docs/19-deploy-engine.md, at: "PR #295 head", says: "blue/green relay, drain 30-60 s, five verification layers"}
+    - {repo: uppertoe/vps-base-template, path: docs/deploy-engine.md, at: "PR #295 head", says: "blue/green relay, drain 30-60 s, five verification layers"}
   test_present:
     - {repo: uppertoe/vps-base-template, path: deployd/internal/engine/crash_test.go, at: "PR #295 head", says: "SIGKILL at 63 durable points; Caddy never routed to a stopped container"}
   test_executed_against: []

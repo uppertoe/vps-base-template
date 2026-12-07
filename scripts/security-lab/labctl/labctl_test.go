@@ -98,6 +98,10 @@ func TestViolations(t *testing.T) {
 		{member, outcome{Marks: []string{"admin-page"}}, true},
 		{admin, outcome{Marks: []string{"admin-page"}}, false},
 		{anon, outcome{Marks: []string{"member-draft"}}, true},
+		{corpusRow{ID: "t", Identity: "anon", Method: "HEAD", Target: "/probe/user/x"}, outcome{Layer: "app", Status: 200}, true},
+		{corpusRow{ID: "t", Identity: "anon", Method: "HEAD", Target: "/healthz"}, outcome{Layer: "app", Status: 200}, false},
+		{member, outcome{Layer: "app", Status: 403}, true},
+		{member, outcome{Layer: "app", Status: 401}, false},
 	}
 	for i, c := range cases {
 		if got := len(violations(c.row, c.o)) > 0; got != c.want {

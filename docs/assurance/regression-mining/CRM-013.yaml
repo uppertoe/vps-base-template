@@ -1,7 +1,7 @@
 id: CRM-013
 title: A static site's build cannot be steered by content to read outside its sources or to emit unsanitised markup
-status: candidate
-severity: null
+status: fix-proposed
+severity: low
 upstream:
   - project: Hugo
     advisory: GHSA-3gh5-7438-xc5j
@@ -33,20 +33,52 @@ components:
     applicability: partly
     reason: >-
       Themes and brand packs are Backbar's own, so the theme advisories
-      need a theme author to be hostile. Editors are staff who commit
-      Markdown through the content editor, so the shortcode sanitising
-      bypass is the one that applies, and only to an editor writing
-      shortcodes on a gated site.
+      need a theme author to be hostile. The shortcode sanitising fix
+      (GHSA-3gh5) applies only where Markdown's raw HTML is off
+      (markup.goldmark.renderer.unsafe = false). The static site template
+      (Block) sets unsafe = true, so that its theme's shortcodes work, and
+      most Theatre sites follow it; on those sites an editor can already
+      write raw HTML, script included, so who may edit is the only bound,
+      on any Hugo version. Sites with unsafe = false (the design-docs site)
+      gain the fix. (Reported by the dep-bumps agent, 2026-12-08.)
 control: null
 control_pending: Would evidence a static-site content control once the catalogue exists.
 verification:
   documented_in_source:
     - {repo: uppertoe/hugo-orchestrate, path: deploy/hugo-manifest.txt, at: a24c6cb, says: "0.168.0"}
-  test_present: []
-  test_executed_against: []
-verification_level: documented_in_source
-findings: []
+  test_present:
+    - {repo: uppertoe/vps-base-template, path: scripts/security-lab/hugo-sandbox/run.sh, at: crm/wave-a}
+  test_executed_against:
+    - target: "Hugo@0.168.0 (ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f...)"
+      result: fail
+      date: 2026-12-08
+      how: >-
+        hugo-sandbox's shortcode check: a page whose front matter holds a
+        javascript: URL and whose link takes it through the embedded param
+        shortcode builds with href="javascript:..." in the output.
+    - target: "Hugo@0.171.1 (ghcr.io/gohugoio/hugo:v0.171.1@sha256:1c89f030...)"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        The same check passes, and every other sandbox check (files outside
+        the sources, getenv, remote fetches) still holds. The fixture uses
+        Hugo's default, unsafe = false; with the template's unsafe = true
+        the same page renders javascript: on both versions (dep-bumps'
+        run), so this shows the fix only for sites that keep raw HTML off.
+verification_level: test_executed
+findings:
+  - id: CRM-013-F1
+    severity: low
+    summary: >-
+      On sites that keep raw HTML off, Hugo before 0.171.1 lets content
+      put a javascript: URL into a link through a shortcode
+      (GHSA-3gh5-7438-xc5j); 0.171.1 closes it. On sites made from the
+      template, which allows raw HTML, editors can publish script directly,
+      so the bound there is who may edit: a design decision for the owner,
+      not a Hugo fault.
+    routed_to: the dep-bumps agent (hugo-orchestrate #33), 2026-12-07
+    state: fix proposed for unsafe = false sites (effective in the lead's run, 2026-12-08); the raw-HTML question for template sites is with the owner
 owner: the dep-bumps agent (assigned 2026-12-07; Hugo 0.171.1, independently reviewed)
 next:
-  - Move the manifest to 0.171.1 or later; the orchestrator's manifest does not update itself.
-  - "A regression test for the template: a page whose shortcode output carries a javascript: link and an event attribute, built in CI; the built HTML must not contain either."
+  - Re-check the orchestrator's manifest once hugo-orchestrate #33 merges, then mark the entry fix-verified.
+  - "The owner decides whether template sites keep raw HTML on (editors trusted to publish script) or turn it off and give the theme's shortcodes another way; a regression test for 'no javascript: link or event attribute in built HTML' would fail on the template as it stands, by design."

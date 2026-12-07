@@ -112,13 +112,48 @@ def check_entry(path):
     return errs
 
 
+HB_OUTCOMES = {"pass", "fail", "error", "not_checked", "not_applicable", "accepted_exception", "pending"}
+
+
+def check_handbook_map(d, crm_ids):
+    """The handbook's cases, HB-001 to HB-032, each once, each mapped only
+    to entries that exist, with an outcome from the handbook's semantics and
+    a date for every case that ran."""
+    path = os.path.join(d, "handbook-map.yaml")
+    if not os.path.exists(path):
+        return []
+    errs = []
+    with open(path) as f:
+        cases = (yaml.safe_load(f) or {}).get("cases") or []
+    seen = set()
+    for c in cases:
+        hb = c.get("hb", "")
+        if not re.fullmatch(r"HB-\d{3}", hb) or hb in seen:
+            errs.append(f"handbook-map.yaml: {hb!r} is not a new HB-NNN id")
+        seen.add(hb)
+        for x in c.get("crm") or []:
+            if x not in crm_ids:
+                errs.append(f"handbook-map.yaml: {hb} maps to {x}, which the register does not hold")
+        if c.get("outcome") not in HB_OUTCOMES:
+            errs.append(f"handbook-map.yaml: {hb} outcome {c.get('outcome')!r} is not one of {sorted(HB_OUTCOMES)}")
+        if c.get("outcome") in {"pass", "fail", "error", "pending"} and not c.get("observed"):
+            errs.append(f"handbook-map.yaml: {hb} ran, so it needs the date it was observed")
+        if c.get("wave") not in {"A", "B", "C", "D"}:
+            errs.append(f"handbook-map.yaml: {hb} needs a wave, A to D")
+    want = {f"HB-{i:03d}" for i in range(1, 33)}
+    if seen != want:
+        errs.append(f"handbook-map.yaml: missing {sorted(want - seen)}")
+    return errs
+
+
 def main(argv):
     d = argv[1] if len(argv) > 1 else DEFAULT_DIR
     files = sorted(f for f in os.listdir(d) if re.fullmatch(r"CRM-\d{3}\.yaml", f))
-    stray = sorted(f for f in os.listdir(d) if f.endswith(".yaml") and f != "_schema.yaml" and f not in files)
+    stray = sorted(f for f in os.listdir(d) if f.endswith(".yaml") and f not in ("_schema.yaml", "handbook-map.yaml") and f not in files)
     errs = [f"{f}: not named CRM-NNN.yaml" for f in stray]
     for f in files:
         errs += check_entry(os.path.join(d, f))
+    errs += check_handbook_map(d, {f[:-5] for f in files})
     for e in errs:
         print("regression-mining:", e, file=sys.stderr)
     if errs:

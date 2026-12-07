@@ -1,6 +1,6 @@
 id: CRM-014
 title: Container network isolation holds after the host firewall reloads, and an internal network reaches nothing outside
-status: candidate
+status: no-defect-found
 severity: null
 upstream:
   - project: moby
@@ -43,8 +43,19 @@ verification:
   documented_in_source: []
   test_present:
     - {repo: uppertoe/vps-base-template, path: scripts/containment/expected.tsv, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, rows: [network.other-app-by-address, network.gateway-internal, network.host-ssh, network.host-ports, network.cloud-metadata]}
-  test_executed_against: []
-verification_level: test_present
+  test_executed_against:
+    - target: "Machine@1eb79eb plus #373 (containment suite), Ubuntu 24.04.5, Docker 29.10.1, Hetzner cpx12"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        Run by the containment agent and reviewed, not re-run, by the
+        regression-mining lead: all 35 probes unchanged after ufw reload
+        and a docker.service restart, the chain present before and after,
+        an internal network resolving nothing outside; --break reload and
+        --break internal-dns each failed only its own check. A separate
+        loopback-publication run (HB-018) on a box from main dd646c4 held
+        too.
+verification_level: test_executed
 findings: []
 owner: the containment agent (assigned 2026-12-07; both additions as one PR, each shown failing against a broken variant on a drill box)
 next:

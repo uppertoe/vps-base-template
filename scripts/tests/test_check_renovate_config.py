@@ -44,7 +44,7 @@ def report(ok, label, detail=""):
 def effective(config, manager, update_type, file_name):
     """The automerge and minimumReleaseAge Renovate would apply to one update."""
     out = {"automerge": config.get("automerge", False),
-           "minimumReleaseAge": config.get("minimumReleaseAge"), "groupName": None}
+           "minimumReleaseAge": config.get("minimumReleaseAge"), "groupName": None, "addLabels": []}
     for rule in config.get("packageRules", []):
         if "matchManagers" in rule and manager not in rule["matchManagers"]:
             continue
@@ -58,6 +58,7 @@ def effective(config, manager, update_type, file_name):
         for key in ("automerge", "minimumReleaseAge", "groupName"):
             if key in rule:
                 out[key] = rule[key]
+        out["addLabels"] = out["addLabels"] + rule.get("addLabels", [])
     return out
 
 
@@ -74,8 +75,13 @@ for manager in ("github-actions", "custom.regex"):
                    "automerges in a pull request of its own", str(e))
         for update_type in ("digest", "pin", "pinDigest"):
             e = effective(config, manager, update_type, wf)
-            report(e["automerge"] is False,
-                   f"scaffold config: a {what} {update_type} update in {wf} is read by a person", str(e))
+            if manager == "github-actions":
+                report(e["automerge"] is False,
+                       f"scaffold config: a {what} {update_type} update in {wf} is read by a person", str(e))
+            else:
+                report(e["automerge"] is True and "staged-by-pr-age" in e["addLabels"],
+                       f"scaffold config: a {what} {update_type} update in {wf} is staged by pull request "
+                       "age (label staged-by-pr-age)", str(e))
 e = effective(config, "custom.regex", "digest", "ansible/roles/vuln-scan/defaults/main.yml")
 report(e["automerge"] is True, "scaffold config: an Ansible-pinned image digest still automerges", str(e))
 e = effective(config, "docker-compose", "digest", "docker/caddy.base.yml")

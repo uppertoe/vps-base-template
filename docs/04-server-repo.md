@@ -401,6 +401,13 @@ the previous release has been run against the migrated data; otherwise
 `incompatible`, or nothing. On a server that uses the deploy engine, the
 same label decides whether the app is switched without downtime.
 
+A switch without downtime is complete for browsers. An HTTP/1.1 client
+can, rarely, have a POST sent at the moment of the switch fail with no
+answer (docs/deploy-engine.md, "Known limits"). If your app receives POSTs
+from a non-browser sender, such as a webhook, a script or another server,
+have that sender retry safely: give each request an idempotency key, or
+make the app recognise a request it has already done.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server

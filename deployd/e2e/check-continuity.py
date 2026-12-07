@@ -33,6 +33,11 @@ The invariants, each reported PASS or FAIL with the evidence:
 The request log is read one line at a time, and reads are kept only as
 loadgen's summary of them, so a long run's log is not held in memory.
 
+A known limit is reported as "FAIL 1a. known limit, not blocking" and does
+not change the result: an HTTP/1.1 writer's POST that met EOF during a
+deploy, when a Caddy reload closed its keep-alive connection
+(docs/deploy-engine.md, "Known limits"). HTTP/2 writers are never excused.
+
 Exit 0 when every invariant holds, 1 when one does not, 2 on bad input.
 """
 
@@ -73,6 +78,31 @@ def read_log(path: str):
                 continue
             e["_start"], e["_end"] = ts(e["start"]), ts(e["end"])
             yield e
+
+
+def deploy_spans(journal: str) -> list[tuple[dt.datetime, dt.datetime]]:
+    """Each deploy's span, from its first step to its last."""
+    spans = []
+    for path in sorted(glob.glob(os.path.join(journal, "*.json"))):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        hist = rec.get("history") or [] if isinstance(rec, dict) else []
+        if hist:
+            spans.append((ts(hist[0]["at"]), ts(hist[-1]["at"]) + dt.timedelta(seconds=2)))
+    return spans
+
+
+def known_limit(e: dict, spans) -> bool:
+    """The accepted HTTP/1.1 limit (docs/deploy-engine.md, "Known limits"):
+    a POST from an HTTP/1.1 writer that met EOF during a deploy, when a Caddy
+    reload closed the keep-alive connection it was sent on. HTTP/2 writers
+    (h2w...) are never excused."""
+    return (e["kind"] == "write" and e.get("client", "").startswith("w")
+            and "EOF" in (e.get("error") or "")
+            and any(s0 <= e["_start"] <= t1 for s0, t1 in spans))
 
 
 def windows(journal: str, app: str, rollback: bool) -> list[tuple[dt.datetime, dt.datetime, str]]:
@@ -140,6 +170,8 @@ def main() -> int:
         print(f"check-continuity: cannot read the dump: {err}", file=sys.stderr)
         return 2
     wins = windows(a.journal, a.app, a.rollback_window)
+    spans = deploy_spans(a.journal)
+    known = []
     ok = True
 
     def report(n: int, name: str, good: bool, detail: str) -> None:
@@ -164,6 +196,8 @@ def main() -> int:
             if why:
                 if any(s0 <= e["_end"] and e["_start"] <= t1 for s0, t1, _ in wins):
                     excused += 1
+                elif known_limit(e, spans):
+                    known.append((e["start"], e.get("client", ""), e.get("seq", ""), why))
                 elif len(bad) < 200:
                     bad.append((e["start"], e["kind"], e["target"], e.get("client", ""), e.get("seq", ""), why))
                 else:
@@ -188,6 +222,12 @@ def main() -> int:
     for b_ in [x for x in bad if x][:10]:
         detail += "\n    " + " ".join(str(x) for x in b_)
     report(1, "availability", nbad == 0, detail)
+    if known:
+        detail = (f"{len(known)} HTTP/1.1 POSTs met EOF at a Caddy reload during a deploy; "
+                  "an accepted limit (docs/deploy-engine.md, \"Known limits\"), shown but not counted")
+        for x in known[:5]:
+            detail += "\n    " + " ".join(str(y) for y in x)
+        print(f"FAIL 1a. known limit, not blocking: {detail}")
 
     # 2. identity
     print("N/A  2. identity: the rig has no gateway; every client is anonymous")

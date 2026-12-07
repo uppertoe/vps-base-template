@@ -935,6 +935,12 @@
           - (daemon_json_raw.content | b64decode | from_json)['log-opts']['max-file'] == '3'
         msg: "Docker does not log each container to bounded files of its own (docs/08, Container logs)"
 
+    - name: Assert new networks take /24s from the scaffold's address pool
+      ansible.builtin.assert:
+        that:
+          - (daemon_json_raw.content | b64decode | from_json)['default-address-pools'] == [{'base': '10.200.0.0/16', 'size': 24}]
+        msg: "Docker does not give new networks /24s from 10.200.0.0/16 (docs/08, Docker networks)"
+
     - name: Check the container log saver is installed
       ansible.builtin.stat:
         path: /usr/local/sbin/vps-container-logs

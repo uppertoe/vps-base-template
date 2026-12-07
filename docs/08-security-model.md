@@ -407,6 +407,31 @@ control over HTTPS. Widening the list for one app is a reviewable change to
 the inventory. A drill box blocks container egress altogether
 (`docker_firewall_block_egress`, docs/09).
 
+## Docker networks
+
+Docker numbers each new network from `10.200.0.0/16`, a /24 for each
+network, which holds 256 networks (`docker_default_address_pools`, docker
+role). Docker's built-in pools hold about 31, and each app can need a proxy
+network, a private network, an egress network and link networks, so a
+server with a dozen apps could have run out. The egress networks keep their
+own pool, `10.231.0.0/16` by default, and the renderer refuses an
+`egress_subnet_pool` that overlaps `10.200.0.0/16`.
+
+A network keeps its subnet until it is removed. A server that was running
+before 8 December 2026 keeps its networks in `172.16.0.0/12` and
+`192.168.0.0/16`, and only the networks it creates afterwards come from the
+new pool. The firewall rules name Docker's bridges by interface (`docker0`
+and `br+`), not by address, so they cover both. The default bridge,
+`docker0`, keeps `172.17.0.1/16`, because Docker installs and starts before
+the play writes its settings.
+
+Changing the pool restarts Docker. With `live-restore` the containers keep
+running, but requests to a published port can fail for a second or two
+while Docker restores its rules. A drill on 8 December 2026 sent five
+requests a second to a published port through the restart, and two of 113
+failed. The change therefore waits for a person, as every change to the
+Docker role does.
+
 ## Disk use
 
 Docker volumes have no quota. Every volume lives on the host's root file

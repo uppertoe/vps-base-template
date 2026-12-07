@@ -710,7 +710,9 @@ The renderer does the rest, in `.generated/caddy/egress.yml`, which
 - An app with grants is given an egress proxy of its own, `egress-<app>`,
   and joins `<app>_egress`, an internal network it shares with that proxy
   alone, on a /28 from `10.231.0.0/16` (set `egress_subnet_pool` in
-  `.scaffold-server.yml` if that range is in use on the server). The proxy
+  `.scaffold-server.yml` if that range is in use on the server; the
+  renderer refuses a pool that overlaps `10.200.0.0/16`, from which Docker
+  numbers every other network, docs/08 "Docker networks"). The proxy
   takes the second address of the /28, and Docker gives the app's
   containers addresses from its upper half only, so no container can take
   the proxy's. The subnet is recorded in

@@ -62,7 +62,10 @@ APPLY=/root/vps-base-template/scripts/cis/vm-apply.sh
 play() {
   local name=$1
   shift
-  box_job "$name" "$OUT/$name.log" "bash $APPLY play $name $(printf '%q ' "$@")"
+  local args=""
+  # printf with no arguments would still print one empty, quoted argument.
+  [[ $# == 0 ]] || args=$(printf '%q ' "$@")
+  box_job "$name" "$OUT/$name.log" "bash $APPLY play $name $args"
 }
 
 # The working tree as git sees it, as cis-scan.sh copies it.

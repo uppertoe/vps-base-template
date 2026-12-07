@@ -162,15 +162,15 @@ caller="$srv/.github/workflows/ci.yml"
 if grep -qF "uses: uppertoe/vps-base-template/.github/workflows/server-ci.yml@$commit" "$caller"; then
   ok "without a GitHub URL in .gitmodules, the callers name the scaffold's home"
 else bad "without a GitHub URL in .gitmodules, the callers name the scaffold's home"; grep uses: "$caller"; fi
-for url in https://github.com/backbar-dev/vps-base-template.git git@github.com:backbar-dev/vps-base-template.git \
-           ssh://git@github.com/backbar-dev/vps-base-template https://github.com/backbar-dev/vps-base-template; do
+for url in https://github.com/backbar-dev/machine.git git@github.com:backbar-dev/machine.git \
+           ssh://git@github.com/backbar-dev/machine https://github.com/backbar-dev/machine; do
   printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = %s\n' "$url" > "$srv/.gitmodules"
   if out="$(run 2>&1)"; then bad "a caller naming the old owner is drift once .gitmodules names another ($url)"
-  elif grep -qF "differs: .github/workflows/ci.yml (it does not name backbar-dev/vps-base-template" <<<"$out"; then
+  elif grep -qF "differs: .github/workflows/ci.yml (it does not name backbar-dev/machine" <<<"$out"; then
     ok "a caller naming the old owner is drift, with the reason ($url)"
   else bad "a caller naming the old owner is drift, with the reason ($url)"; echo "$out"; fi
   run --fix >/dev/null
-  if grep -qF "uses: backbar-dev/vps-base-template/.github/workflows/server-ci.yml@$commit" "$caller" \
+  if grep -qF "uses: backbar-dev/machine/.github/workflows/server-ci.yml@$commit" "$caller" \
      && ! grep -rqF "uppertoe/vps-base-template" "$srv/.github/workflows"; then
     expect_pass "--fix names the .gitmodules repository in every caller, and the check then passes ($url)" run
   else bad "--fix names the .gitmodules repository in every caller ($url)"; grep -r uses: "$srv/.github/workflows"; fi

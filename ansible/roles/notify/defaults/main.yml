@@ -82,7 +82,7 @@ notify_image_age_hours: 6
 notify_image_age_namespaces: []
 notify_image_age_exclude:
   - ghcr.io/uppertoe/vps-scaffold-auth
-  - ghcr.io/backbar-dev/vps-scaffold-auth
+  - ghcr.io/backbar-dev/interlock
 
 # Container health: unhealthy / restart-looping containers between deploys
 # (deploy's --wait only proves health at deploy time). Grace before the first

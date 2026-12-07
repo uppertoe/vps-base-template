@@ -247,5 +247,31 @@ sed 's/^/  /' "$W/check-rebuild.txt"
 reach=$(grep -m1 'record of removals holds' "$W/check-rebuild.txt" || echo "the ledger's reach was not reported")
 pass "after the rebuild the gateway repeated the removal from the exported ledger, and -check-revocations passes"
 
+# --- 8. a ledger copy with a line it did not seal: the urgent alert (L5) ---
+step "8. a rebuild with a ledger copy that holds a line the gateway did not seal"
+# The gateway refuses a line it did not seal, so the record is partial and
+# -check-revocations fails after the start. restore.sh must fail, send one
+# urgent alert naming the failure and the finishing command, and leave the
+# gateway serving (the owner's decision, 7 December 2026).
+dc down -v >/dev/null 2>&1
+dc up -d auth >/dev/null
+wait_healthy
+printf '{"l":"forged","n":1,"g":1,"t":%s,"k":"passkey","a":["x"]}\n' "$(date +%s)" >>"$W/ledgers/deploy_auth_guard/revocations.jsonl"
+# shellcheck disable=SC2016  # the $1, $2 and $3 belong to the stand-in
+printf '#!/bin/sh\nprintf "%%s\\t%%s\\t%%s\\n" "$1" "$3" "$2" >> %s\n' "$W/alerts.log" >"$W/fakebin/vps-notify"
+chmod 0755 "$W/fakebin/vps-notify"; : >"$W/alerts.log"
+rc=0
+BACKUP_NOTIFY=$W/fakebin/vps-notify RESTORE_NO_CONFIRM=true GATEWAY_HEALTH_WAIT=90 \
+  bash "$SCAFFOLD/ansible/roles/backup/files/restore.sh" --service auth \
+  --gateway-ledger-dir "$W/ledgers" >"$W/restore-rotated.log" 2>&1 || rc=$?
+[[ $rc -ne 0 ]] || { tail -20 "$W/restore-rotated.log"; die "restore.sh passed although the ledger copy holds a forged line"; }
+[[ $(grep -c . "$W/alerts.log") == 1 && $(cut -f2 "$W/alerts.log") == urgent ]] \
+  || die "restore.sh did not send exactly one urgent alert: $(cat "$W/alerts.log")"
+grep -q -- "-check-revocations" "$W/alerts.log" || die "the alert does not give the finishing command"
+state=$(docker inspect -f '{{.State.Status}}' "$(dc ps -aq auth)" 2>/dev/null || echo gone)
+[[ $state == running ]] || die "the gateway was not left running: $state"
+pass "with a forged ledger line, restore.sh failed after the start, sent one urgent alert, and left the gateway serving"
+sed 's/^/  alert: /' "$W/alerts.log" | cut -c1-400
+
 dc down -v >/dev/null 2>&1 || true
-echo "a restored gateway revived nothing, same host and rebuilt; ${reach}"
+echo "a restored gateway revived nothing, same host and rebuilt; a failed check alerts and keeps serving; ${reach}"

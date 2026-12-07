@@ -85,6 +85,14 @@ EOF
 # it. GUARD_DOCKER_DRY=1 records only, to prove the root side writes nothing.
 cat > "$stubs/guard-docker" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == inspect ]]; then
+  # The gateway container: STUB_STATE (default running), STUB_HEALTH (default healthy).
+  case "$3" in
+    *State.Status*) echo "${STUB_STATE:-running}" ;;
+    *) echo "${STUB_HEALTH:-healthy}" ;;
+  esac
+  exit 0
+fi
 printf '%s\n' "$*" >> "${STUB_GUARD_DOCKER_LOG:?}"
 [[ "${GUARD_DOCKER_DRY:-0}" == 1 ]] && { cat > /dev/null; exit 0; }
 vol="" script=""
@@ -132,6 +140,7 @@ printf '%s\t%s\tdb=%s wal=%s ledger=%s gen=%s\n' "$PWD" "$*" "$db" "$wal" "$ledg
 case " $* " in
   *" config "*) cat "${STUB_CONFIG_JSON:?}" ;;
   *" -check-revocations"*) [[ "${STUB_CHECK_FAIL:-0}" == 1 ]] && { echo "2 recorded removals do not hold"; exit 1; } ;;
+  " ps "*) echo stub-container ;;
 esac
 exit 0
 EOF
@@ -602,6 +611,18 @@ alert="$(cat "$STUB_NOTIFY_LOG")"
 u="$(first_line "$UP_RE")"; c="$(first_line '-check-revocations$')"
 [[ -n "$u" && -n "$c" && "$c" -gt "$u" ]] && ! calls | awk -v u="$u" 'NR > u' | grep -qE '^(stop|down|kill|rm) ' \
   && ok "L5: the check runs after the start, and the gateway is not stopped afterwards" || bad "L5: the calls: $(calls | tr '\n' ';')"
+# A gateway that dies at its start (a refused DATA_ENCRYPTION_KEY, say) is
+# never checked: before the start the check only reports the restore as
+# pending. The alert says it is not serving.
+restore_fixture; : > "$STUB_NOTIFY_LOG"
+STUB_STATE=exited do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+alert="$(cat "$STUB_NOTIFY_LOG")"
+[[ $rrc -ne 0 && -z "$(first_line '-check-revocations$')" && "$(cut -f2 <<<"$alert")" == urgent && "$alert" == *"is exited, not serving"* ]] \
+  && ok "L5: a gateway that dies at start is never checked, and one urgent alert says it is not serving" || bad "L5: a gateway that died at start (exit $rrc): $(calls | tr '\n' ';') / $alert"
+restore_fixture; : > "$STUB_NOTIFY_LOG"
+GATEWAY_HEALTH_WAIT=0 STUB_HEALTH=unhealthy do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -ne 0 && -z "$(first_line '-check-revocations$')" && "$(grep -c . "$STUB_NOTIFY_LOG")" == 1 ]] \
+  && ok "L5: an unhealthy gateway is never checked, and is alerted once" || bad "L5: unhealthy (exit $rrc): $(calls | tr '\n' ';')"
 restore_fixture; : > "$STUB_NOTIFY_LOG"
 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
 [[ $rrc -eq 0 && ! -s "$STUB_NOTIFY_LOG" ]] && ok "L5: a passing check sends no alert" || bad "L5: a passing restore (exit $rrc) alerted: $(cat "$STUB_NOTIFY_LOG")"

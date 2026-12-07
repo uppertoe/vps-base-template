@@ -455,12 +455,18 @@ gateway_install_ledger() {
   info "[$SERVICE_NAME] Ledger installed in $gvol from the off-host copy: $(grep -c . "$src") lines, the newest from $(ledger_newest "$src")."
 }
 
-# gateway_container_health SERVICE: the gateway's health, or nothing.
+# gateway_container_health SERVICE: "healthy", "starting", "unhealthy",
+# "running" (no healthcheck), the container's state when it is not running
+# ("exited", "restarting", ...), or "missing". Stopped containers count, so a
+# gateway that dies at start is never taken for one that has not reported.
 gateway_container_health() {
-  local id
-  id="$(compose ps -q "$1" 2>/dev/null | head -n1)"
-  [[ -n "$id" ]] || return 0
-  docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null || true
+  local id state health
+  id="$(compose ps -a -q "$1" 2>/dev/null | head -n1)"
+  [[ -n "$id" ]] || { echo missing; return 0; }
+  state="$(${RESTORE_DOCKER:-docker} inspect -f '{{.State.Status}}' "$id" 2>/dev/null || echo missing)"
+  [[ "$state" == running ]] || { echo "$state"; return 0; }
+  health="$(${RESTORE_DOCKER:-docker} inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null || true)"
+  echo "${health:-running}"
 }
 
 # gateway_mark SERVICE GUARD-VOLUME: put back the ledger and mark the
@@ -485,14 +491,15 @@ gateway_mark() {
 }
 
 # gateway_alert SERVICE REASON: the urgent alert after a gateway restore that
-# did not finish cleanly. The gateway keeps serving, with everyone signed out
-# (owner's decision, 7 December 2026, docs/gateway-restores.md), so a person
-# must finish the job; the alert says what failed and how.
+# did not finish cleanly. The gateway is never stopped for it: it keeps
+# serving, with everyone signed out (owner's decision, 7 December 2026,
+# docs/gateway-restores.md), so a person must finish the job; the alert says
+# what failed and how.
 gateway_alert() {
   local svc="$1" reason="$2" notifier="${BACKUP_NOTIFY:-/usr/local/bin/vps-notify}"
   [[ -x "$notifier" ]] || { warn "[$SERVICE_NAME] No notifier at $notifier, so no alert was sent."; return 0; }
   "$notifier" "Gateway restore of $svc needs a person" \
-"$reason The gateway '$svc' is serving, with everyone signed out, but a removal made since the backup may have come back. On the server, as root: cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T $svc -check-revocations. It lists what does not hold; remove each again from the gateway's admin pages, then run the check again until it passes (docs/gateway-restores.md)." \
+"$reason On the server, as root: cd -P /opt/deploy && COMPOSE_PROJECT_NAME=deploy docker compose run --rm --no-deps -T $svc -check-revocations. It lists what does not hold; remove each again from the gateway's admin pages, then run the check again until it passes (docs/gateway-restores.md)." \
     urgent rotating_light || warn "[$SERVICE_NAME] The alert could not be sent."
 }
 
@@ -506,12 +513,14 @@ gateway_start() {
   info "[$SERVICE_NAME] Starting the gateway '$svc'; it signs everyone out and repeats the recorded removals."
   compose up -d "$svc" || { warn "[$SERVICE_NAME] could not start the gateway '$svc'."; return 1; }
   GATEWAY_STOPPED="$(tr ' ' '\n' <<< "$GATEWAY_STOPPED" | grep -vxF -- "$svc" | tr '\n' ' ' | sed 's/ *$//')"
-  while health="$(gateway_container_health "$svc")"; [[ "$health" == starting ]] && (( waited < GATEWAY_HEALTH_WAIT )); do
+  # -check-revocations runs only on a started gateway: the start repeats the
+  # removals, and before it the check reports the restore as pending.
+  while health="$(gateway_container_health "$svc")"; [[ "$health" == starting || "$health" == restarting || "$health" == created ]] && (( waited < GATEWAY_HEALTH_WAIT )); do
     sleep 5; waited=$((waited + 5))
   done
-  if [[ -n "$health" && "$health" != healthy ]]; then
-    warn "[$SERVICE_NAME] The gateway '$svc' is $health after ${waited}s; check its log before relying on the restore."
-    gateway_alert "$svc" "After the restore the gateway was $health, not healthy, after ${waited} s, so -check-revocations has not run."
+  if [[ "$health" != healthy && "$health" != running ]]; then
+    warn "[$SERVICE_NAME] The gateway '$svc' is $health after ${waited}s, so -check-revocations has not run; check its log (docker compose logs $svc)."
+    gateway_alert "$svc" "After the restore the gateway is $health, not serving, after ${waited} s, so -check-revocations has not run. Read its log (docker compose logs $svc) first: a start refused for DATA_ENCRYPTION_KEY needs the key the backup was made with."
     return 1
   fi
   out="$(compose run --rm --no-deps -T "$svc" -check-revocations 2>&1)" || rc=$?
@@ -521,7 +530,7 @@ gateway_start() {
     return 0
   fi
   if [[ $rc -ne 0 ]]; then
-    local reason="After the restore, -check-revocations failed (exit $rc): not every recorded removal holds."
+    local reason="After the restore, -check-revocations failed (exit $rc): not every recorded removal holds. The gateway '$svc' is serving, with everyone signed out, but a removal made since the backup may have come back."
     warn "[$SERVICE_NAME] -check-revocations failed (exit $rc): not every recorded removal holds."
     if grep -qi 'cannot be read' <<< "$out"; then
       reason+=" Some ledger lines cannot be read: if DATA_ENCRYPTION_KEY was rotated after the copy was made, set DATA_ENCRYPTION_KEY_PREVIOUS to the earlier key in the gateway's settings, deploy, and restore again."

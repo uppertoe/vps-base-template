@@ -6,8 +6,10 @@ check-renovate-config.py's warning about a server's config.
 
 1. The scaffold's renovate.json5, with its packageRules applied in order as
    Renovate applies them (a later matching rule overrides an earlier one),
-   automerges no GitHub Actions update and no image a workflow runs, and
-   makes every Actions release wait at least 14 days.
+   stages GitHub Actions releases and releases of the images workflows run:
+   each waits at least 14 days and then automerges in a pull request of its
+   own. A digest update of either, which Renovate cannot date, is not
+   automerged.
 2. check-renovate-config.py warns, on stderr and without failing, about a
    rule that automerges Actions digest updates or Actions releases after less
    than 14 days, and stays quiet about rules that do neither.
@@ -42,7 +44,7 @@ def report(ok, label, detail=""):
 def effective(config, manager, update_type, file_name):
     """The automerge and minimumReleaseAge Renovate would apply to one update."""
     out = {"automerge": config.get("automerge", False),
-           "minimumReleaseAge": config.get("minimumReleaseAge")}
+           "minimumReleaseAge": config.get("minimumReleaseAge"), "groupName": None}
     for rule in config.get("packageRules", []):
         if "matchManagers" in rule and manager not in rule["matchManagers"]:
             continue
@@ -53,26 +55,27 @@ def effective(config, manager, update_type, file_name):
             continue
         if any(k in rule for k in ("matchDatasources", "matchPackageNames", "matchCategories")):
             continue  # none of the scaffold's Actions rules use these
-        for key in ("automerge", "minimumReleaseAge"):
+        for key in ("automerge", "minimumReleaseAge", "groupName"):
             if key in rule:
                 out[key] = rule[key]
     return out
 
 
 config = json.loads(crc.strip_json5((ROOT / "renovate.json5").read_text()))
-for update_type in ("major", "minor", "patch", "digest", "pin", "pinDigest"):
-    for wf in (".github/workflows/ci.yml", "server-files/.github/workflows/ci.yml"):
-        e = effective(config, "github-actions", update_type, wf)
-        report(e["automerge"] is False,
-               f"scaffold config: a GitHub Actions {update_type} update in {wf} is not automerged", str(e))
-    if update_type in ("major", "minor", "patch"):
-        e = effective(config, "github-actions", update_type, ".github/workflows/ci.yml")
-        days = crc.age_days(e["minimumReleaseAge"])
-        report(days is not None and days >= 14,
-               f"scaffold config: a GitHub Actions {update_type} release waits 14 days", str(e))
-for wf in (".github/workflows/ci.yml", "server-files/.github/workflows/container-security.yml"):
-    e = effective(config, "custom.regex", "digest", wf)
-    report(e["automerge"] is False, f"scaffold config: an image run by {wf} is not automerged", str(e))
+WORKFLOWS = (".github/workflows/ci.yml", "server-files/.github/workflows/container-security.yml")
+for manager in ("github-actions", "custom.regex"):
+    what = "GitHub Actions" if manager == "github-actions" else "workflow tool image"
+    for wf in WORKFLOWS:
+        for update_type in ("major", "minor", "patch"):
+            e = effective(config, manager, update_type, wf)
+            days = crc.age_days(e["minimumReleaseAge"])
+            report(e["automerge"] is True and days is not None and days >= 14 and e["groupName"] is None,
+                   f"scaffold config: a {what} {update_type} release in {wf} waits 14 days, then "
+                   "automerges in a pull request of its own", str(e))
+        for update_type in ("digest", "pin", "pinDigest"):
+            e = effective(config, manager, update_type, wf)
+            report(e["automerge"] is False,
+                   f"scaffold config: a {what} {update_type} update in {wf} is read by a person", str(e))
 e = effective(config, "custom.regex", "digest", "ansible/roles/vuln-scan/defaults/main.yml")
 report(e["automerge"] is True, "scaffold config: an Ansible-pinned image digest still automerges", str(e))
 e = effective(config, "docker-compose", "digest", "docker/caddy.base.yml")

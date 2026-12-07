@@ -65,8 +65,10 @@ run_pass() {
   local name="renovate-updater-$label" envf="$RUN_DIR/$label.env" token rules peak=0 rc oom
 
   log "pass $label: owner $owner, repositories $repos${dry_run:+, dry run $dry_run}"
-  token="$(installation_token "$owner" "$repos" "$TOKEN_PERMISSIONS")"
-  rules="$(host_rules)"
+  # Checked explicitly: set -e does not apply inside a function called with ||.
+  token="$(installation_token "$owner" "$repos" "$TOKEN_PERMISSIONS")" || token=""
+  [[ -n "$token" ]] || { log "pass $label: no installation token was minted; pass skipped"; return 1; }
+  rules="$(host_rules)" || { log "pass $label: the registry host rule could not be built"; return 1; }
   {
     printf 'RENOVATE_TOKEN=%s\n' "$token"
     printf 'RENOVATE_AUTODISCOVER_OWNER=%s\n' "$owner"
@@ -78,7 +80,7 @@ run_pass() {
     [[ -n "$dry_run" ]] && printf 'RENOVATE_DRY_RUN=%s\n' "$dry_run"
     local kv
     for kv in "$@"; do printf '%s\n' "$kv"; done
-  } >"$envf"
+  } >"$envf" || return 1
   unset token rules
 
   docker rm -f "$name" >/dev/null 2>&1 || true

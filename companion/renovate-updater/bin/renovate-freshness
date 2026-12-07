@@ -17,7 +17,7 @@ trap 'rm -f "$envf"; docker rm -f renovate-freshness >/dev/null 2>&1 || true' EX
 {
   for owner in ${FRESHNESS_OWNERS:-}; do
     var="FLEET_READ_TOKEN_$(printf '%s' "$owner" | tr '[:lower:]-' '[:upper:]_' | tr -cd 'A-Z0-9_')"
-    tok="$(installation_token "$owner" "*" "$FRESHNESS_PERMISSIONS")"
+    tok="$(installation_token "$owner" "*" "$FRESHNESS_PERMISSIONS")" || exit 1
     printf '%s=%s\n' "$var" "$tok"
   done
   # shellcheck disable=SC2086 # a space-separated list

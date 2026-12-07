@@ -430,7 +430,11 @@ def addrs(fam):
         return sorted({a[4][0] for a in socket.getaddrinfo(host, None, fam, socket.SOCK_STREAM)})
     except socket.gaierror:
         return []
-a, aaaa = addrs(socket.AF_INET), addrs(socket.AF_INET6)
+a = addrs(socket.AF_INET)
+# macOS answers an AF_INET6 lookup of a name with only an A record with the
+# IPv4-mapped form (::ffff:a.b.c.d). That is not an AAAA record, and counting
+# it refused every A-only host (backbar.run, 2026-12-07).
+aaaa = [x for x in addrs(socket.AF_INET6) if not x.lower().startswith("::ffff:")]
 probs = []
 if not a:
     probs.append("has no A record")

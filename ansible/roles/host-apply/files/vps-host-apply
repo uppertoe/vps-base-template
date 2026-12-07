@@ -12,7 +12,8 @@
 #                               or person, disabled, held, failed (a person
 #                               is needed). vps-deploy and the weekly drift
 #                               check alert only when it is not auto/current.
-#   vps-host-apply --retry      run again on a scaffold whose apply gave up
+#   vps-host-apply --retry      run now on a scaffold whose apply has failed,
+#                               rather than at the next weekly retry
 #   vps-host-apply --notes-done run although a person was asked to act first,
 #                               once that person has done so
 #
@@ -59,10 +60,15 @@
 #      priority if any that answered before does not answer now. Then
 #      vps-conformance runs.
 #   7. On a failure, one alert names the failing tasks and their messages
-#      (secret values replaced). A failure is retried on the next two nights,
-#      then the apply goes quiet until a newer scaffold is deployed or someone
-#      runs --retry. A failure that looks transient (the dpkg lock, the
-#      network, or a check run alone) is retried for up to seven nights.
+#      (secret values replaced). A failure is retried on the next two nights
+#      (seven for one that looks transient: the dpkg lock, the network, or a
+#      check run alone), then once a week for as long as the same scaffold is
+#      deployed. It never stops trying for good, because the play is
+#      idempotent and runs in check mode first. Each kind of failure (its
+#      phase and failing tasks) is alerted once per scaffold; a repeat of a
+#      kind already reported is logged, and one "Host play still failing"
+#      escalation is sent when the nightly retries are spent. --retry runs at
+#      once and starts the count again.
 set -euo pipefail
 umask 077
 
@@ -87,6 +93,8 @@ INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actio
 SERVICE=vps-host-apply.service
 MAX_FAILURES=3      # the night it failed, and two more
 MAX_TRANSIENT=7
+RETRY_EVERY_DAYS=7  # once the nightly retries are spent
+CLASSES="$STATE/failure-classes"   # "<scaffold> <kind>" per kind already alerted
 
 mode=run; retry=0; notes_done=0
 for a in "$@"; do
@@ -202,6 +210,13 @@ fi
 if [[ "${f_sha:-}" != "$deployed" || ! "${f_count:-}" =~ ^[0-9]+$ || ! "${f_transient:-}" =~ ^[0-9]+$ ]]; then
   f_count=0; f_transient=0
 fi
+# Once the nightly retries are spent, the apply waits RETRY_EVERY_DAYS from
+# the last failure (the record's time) and then tries again, for good.
+f_age_days=0; next_try=""
+if [[ -f "$STATE/last-failed" ]]; then
+  f_age_days=$(( ( $(date +%s) - $(stat -c %Y "$STATE/last-failed") ) / 86400 ))
+  next_try="$(date -u -d "@$(( $(stat -c %Y "$STATE/last-failed") + RETRY_EVERY_DAYS * 86400 ))" +%F)"
+fi
 
 # The off switch and the hold come first: a person who has put either in
 # place has already decided, so nothing below may ask for a person again.
@@ -259,11 +274,12 @@ if [[ -z "$plan" ]]; then
     fi
     if [[ -n "$reasons" && "$notes_done" -ne 1 && "$gate" -ne 1 ]]; then
       plan=person; reason="$reasons"
-    elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )); then
-      plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} failed on $((f_count + f_transient)) nights and has stopped trying; it starts again when a newer scaffold is deployed or someone runs sudo vps-host-apply --retry"
+    elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )) \
+         && (( f_age_days < RETRY_EVERY_DAYS )); then
+      plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} has failed on $((f_count + f_transient)) nights; it tries again weekly, next in the window after $next_try, or at once with sudo vps-host-apply --retry"
     else
       plan=auto
-      (( retry )) && { f_count=0; f_transient=0; }
+      (( retry )) && { f_count=0; f_transient=0; rm -f "$CLASSES"; }
     fi
   fi
 fi
@@ -392,12 +408,35 @@ print(text)
 PY
 )" || excerpt=""
   fi
-  if (( transient )); then
-    what="This looks transient, so it will try again in $WINDOW (up to $MAX_TRANSIENT nights)."
-  elif (( f_count < MAX_FAILURES )); then
-    what="It will try again in $WINDOW ($((MAX_FAILURES - f_count)) more night(s)) before it stops."
+  # The kind of failure: the phase and the failing tasks' names, without
+  # their messages, which can carry times or counts that change each night.
+  local kind
+  kind="$(printf '%s\n%s\n' "$phase" "$(printf '%s\n' "$excerpt" | sed 's/: .*//' | sort -u)" | sha256sum | cut -c1-12)"
+  local spent=0 new_kind=1
+  if (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )); then spent=1; fi
+  if grep -qxF "$deployed $kind" "$CLASSES" 2>/dev/null; then new_kind=0; else printf '%s %s\n' "$deployed" "$kind" >> "$CLASSES"; fi
+  if (( transient )) && (( ! spent )); then
+    what="This looks transient, so it will try again in $WINDOW (up to $MAX_TRANSIENT nights), then weekly."
+  elif (( ! spent )); then
+    what="It will try again in $WINDOW ($((MAX_FAILURES - f_count)) more night(s)), then weekly until it succeeds."
   else
-    what="It has failed on $f_count nights and will not try again until a newer scaffold is deployed, or someone runs sudo vps-host-apply --retry once the cause is fixed."
+    what="The nightly retries are spent, so it now tries again weekly while this scaffold is deployed. Once the cause is fixed, sudo vps-host-apply --retry runs it at once."
+  fi
+  if (( ! new_kind )); then
+    # A failure already reported for this scaffold: one escalation when the
+    # nightly retries run out, otherwise the journal only.
+    if (( spent )) && ! grep -qxF "$deployed escalated" "$CLASSES" 2>/dev/null; then
+      printf '%s escalated\n' "$deployed" >> "$CLASSES"
+      notify "Host play still failing" \
+"vps-host-apply has failed to apply scaffold ${deployed:0:7} on $((f_count + f_transient)) nights in the same way, so the host layer is still at ${applied:0:7}. $what
+${excerpt:+
+$excerpt
+}
+The full output is in ${log:-the journal of $SERVICE} on the box (root only)." \
+        high warning
+    fi
+    echo "vps-host-apply: the $phase failed again in the same way (see ${log:-above}); $what" >&2
+    exit 0
   fi
   notify "Host play failed" \
 "vps-host-apply could not apply scaffold ${deployed:0:7}, so the host layer is still at ${applied:0:7}. The $phase failed.
@@ -497,7 +536,7 @@ elif [[ "$CHECK_FIRST" == true ]]; then
 fi
 run_play run
 
-rm -f "$STATE/last-failed" "$STATE/last-notice" "$GATE_DECISION"
+rm -f "$STATE/last-failed" "$STATE/last-notice" "$GATE_DECISION" "$CLASSES"
 
 probe > "$workdir/probe-after.txt"
 broken="$(awk 'NR == FNR { before[$1] = $2; next } $2 == "FAIL" && before[$1] == "ok" { print $1 }' \

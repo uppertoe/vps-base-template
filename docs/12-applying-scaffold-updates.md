@@ -167,9 +167,15 @@ maintenance window. In order, it:
    then the play's recorded commits are checked and `vps-conformance` runs;
 7. on a failure, sends one **"Host play failed"** alert with the failing
    tasks and their messages, secret values replaced. It tries again on the
-   next two nights, then stops until a newer scaffold is deployed or someone
-   runs `--retry`. A failure that looks transient (the dpkg lock, the
-   network, or the check run alone) is retried for up to seven nights.
+   next two nights, or for up to seven nights when the failure looks
+   transient (the dpkg lock, the network, or the check run alone), and then
+   once a week for as long as the same scaffold is deployed. It never stops
+   trying for good, because the play is idempotent and runs in check mode
+   first. A failure of a kind already reported for this scaffold (the same
+   phase and the same failing tasks) is written to the journal only, and one
+   **"Host play still failing"** alert is sent when the nightly retries are
+   spent. A failure of a new kind is alerted as before. `--retry` runs at
+   once and starts the count again.
 
 While a play holds the site-play lock, the other heavy jobs wait for it (see
 "The heavy-operation lock" below), `vps-release prune` keeps the
@@ -192,7 +198,7 @@ What to do about each alert, and the commands on the box (as admin):
 | Situation | What to do |
 |---|---|
 | **"Host play needs you"** | Carry out the actions the alert names (they are the notes' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
-| **"Host play failed"** | Read the newest log in `/var/lib/vps-host-apply/logs`, fix the cause, then run `sudo vps-host-apply --retry`, or wait for the next night's retry. |
+| **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
 | You want to know what will happen | `sudo vps-host-apply --status` prints one sentence, and `--plan` prints one word (`current`, `auto`, `person`, `disabled`, `held` or `failed`); the "Host play due" alerts carry the same sentence. |
 | You want the host layer left alone for a while | `sudo touch /etc/vps/host-auto-apply.hold`, and remove the file afterwards. To turn the apply off for a server, set `host_auto_apply: false` in the inventory and run one play. |
@@ -233,8 +239,9 @@ Three alerts still say when the host layer is behind:
   pointer, and repeated weekly by `scaffold-drift-check` while the deployed
   scaffold differs from the applied one, but only when a person is needed:
   `vps-host-apply --plan` is anything but `auto` (a note says
-  `Auto-apply: no`, a person-gated file changed, the apply is off or has
-  given up, or the server deploys from a checkout). When the server will
+  `Auto-apply: no`, a person-gated file changed, the apply is held, off or
+  waiting a week after repeated failures, or the server deploys from a
+  checkout). When the server will
   apply the scaffold itself in the window, both write the status sentence to
   their journal instead of alerting. The alert says why a person must act.
 - **"Host apply on hold for N days"**, sent weekly by `scaffold-drift-check`

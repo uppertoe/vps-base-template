@@ -422,11 +422,22 @@ A ring lets a server take a scaffold change only after other servers have
 run it for some days. The scaffold keeps two ring branches, `ring-3` and
 `ring-7`. Once a day, before the servers' Renovate run, the Rings workflow
 (`.github/workflows/rings.yml`, `scripts/advance-rings.py`) moves each one
-to the newest commit on `main` that is at least 3 or 7 days old and carries
-a release tag, which the Release workflow cuts only after CI has passed. A
-ring branch only ever moves forward: the workflow leaves a ring that is
-already newer than its pick, refuses one that is not on `main`, and never
-forces a push.
+to the newest commit on `main` whose release GitHub published at least 3 or
+7 days earlier. The Release workflow publishes a release only after CI has
+passed on the commit, and the age is GitHub's publication time, never the
+commit's own date, which whoever made the commit can set. A commit with no
+release never becomes a ring head, so the rings stand still while releases
+are not being cut. A ring branch only ever moves forward: the workflow
+leaves a ring that is already newer than its pick, refuses one that is not
+on `main`, and never forces a push.
+
+The repository's rulesets hold the same line on GitHub's side, whoever
+pushes. `ring-3` and `ring-7` can be created and fast-forwarded but not
+force-pushed or deleted. Release tags (`v*` and `deployd-v*`) can be created
+but not moved or deleted, so a release's commit cannot be swapped after it
+is published. `main` takes changes only through pull requests, with no
+force-push or deletion. A ring push that is not a fast-forward is refused
+with "push declined due to repository rule violations".
 
 A server joins a ring with one line in its `.gitmodules`, under
 `[submodule "scaffold"]`:

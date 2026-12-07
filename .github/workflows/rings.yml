@@ -1,8 +1,9 @@
 name: Rings
 
 # Moves the ring branches forward once a day, before the servers' Renovate
-# run (about 19:16 UTC). ring-3 and ring-7 each go to the newest released
-# commit on main that is at least 3 or 7 days old, and only ever forwards
+# run (about 19:16 UTC). ring-3 and ring-7 each go to the newest commit on
+# main whose release GitHub published at least 3 or 7 days ago, and only
+# ever forwards
 # (scripts/advance-rings.py). A server joins a ring by naming the branch in
 # its .gitmodules (docs/12, "Rings"). The job can push only to this
 # repository, and the push is never forced, so GitHub refuses anything but a
@@ -34,6 +35,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Read the releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The ring age is GitHub's publication time of each release, which
+          # the Release workflow creates only after CI has passed; a commit's
+          # own dates are not trusted.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | {tag_name, target_commitish, published_at, draft, prerelease}' > "$RUNNER_TEMP/releases.jsonl"
+          wc -l < "$RUNNER_TEMP/releases.jsonl"
+
       - name: Move ring-3 and ring-7 forward
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,4 +58,4 @@ jobs:
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
-          python3 scripts/advance-rings.py --push ring-3=3 ring-7=7
+          python3 scripts/advance-rings.py --releases "$RUNNER_TEMP/releases.jsonl" --push ring-3=3 ring-7=7

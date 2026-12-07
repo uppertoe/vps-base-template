@@ -59,10 +59,15 @@ the scaffold it last applied with one in either layout.
         the changed files from the git directory DIR (root's scaffold mirror),
         A's notes from DIR in either layout, and D's notes and
         ansible/host-apply-needs-person.tsv from RELEASE_SCAFFOLD. Prints JSON:
-        {"reasons": [...], "actions": [...]}. Any reason means a person must
-        act; "actions" are the new notes' "Auto-apply: no" texts, newest
-        first. Exits 0 whenever it could decide, and the reasons then say why
-        not.
+        {"reasons": [...], "actions": [...], "gated": [...],
+        "gated_roles": [...]}. Any reason means a person must act; "actions"
+        are the new notes' "Auto-apply: no" texts, newest first. "gated" are
+        the reasons that come from host-apply-needs-person.tsv alone, and
+        "gated_roles" the roles their changed files belong to ("ALL" for a
+        file outside a role): when every reason is gated, vps-host-apply asks
+        a check run whether those roles change anything on the server
+        (scripts/host/gated-changes.py). Exits 0 whenever it could decide,
+        and the reasons then say why not.
 
 Only the standard library is used, and nothing in a note is ever evaluated
 or passed to a shell.
@@ -456,8 +461,15 @@ def cmd_plan(argv: list[str]) -> int:
     reasons: list[str] = []
     actions: list[str] = []
 
+    # The reasons that come only from ansible/host-apply-needs-person.tsv, and
+    # the roles their files belong to ("ALL" for a file outside any role), so
+    # vps-host-apply can ask a check run whether they change this server.
+    gated: list[str] = []
+    gated_roles: list[str] = []
+
     def done() -> int:
-        print(json.dumps({"reasons": reasons, "actions": actions}))
+        print(json.dumps({"reasons": reasons, "actions": actions,
+                          "gated": gated, "gated_roles": gated_roles}))
         return 0
 
     try:
@@ -501,7 +513,14 @@ def cmd_plan(argv: list[str]) -> int:
     for pat, why in rows:
         hits = [p for p in changed if fnmatch.fnmatchcase(p, pat)]
         if hits:
-            reasons.append(f"{hits[0]} changed, and a change there needs a person: {why}")
+            reason = f"{hits[0]} changed, and a change there needs a person: {why}"
+            reasons.append(reason)
+            gated.append(reason)
+            for h in hits:
+                m = re.match(r"^ansible/roles/([a-z0-9][a-z0-9_-]*)/", h)
+                role = m.group(1) if m else "ALL"
+                if role not in gated_roles:
+                    gated_roles.append(role)
     return done()
 
 

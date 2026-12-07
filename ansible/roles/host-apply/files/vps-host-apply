@@ -32,7 +32,8 @@
 #          "Auto-apply: no", or the host layer changed with no new entry;
 #        - a changed scaffold file is listed in
 #          ansible/host-apply-needs-person.tsv (SSH, PAM, sudoers, accounts,
-#          Docker, the firewall);
+#          Docker, the firewall), unless the check run below shows that the
+#          roles those files belong to change nothing on this server;
 #        - ansible/inventory.yml or secrets/host/ changed in the server repo
 #          since the commit the last play applied;
 #        - the inventory fails scripts/check-inventory.sh;
@@ -45,6 +46,12 @@
 #      its runtime directory, checks that SSH, Docker, admin's sudo and Caddy
 #      answer, and runs site-quick.yml with -c local from the release as a
 #      transient unit bound to this service: first --check, then for real.
+#      When the only reasons for a person are files on the person-gate list,
+#      the check run is verbose and scripts/host/gated-changes.py reads it:
+#      if any task in those roles would change, or was skipped for a reason
+#      other than a false condition, the apply stops there and asks a person
+#      (once per deployed scaffold, remembered in $STATE/gate-decision).
+#      Otherwise the real run follows, unattended.
 #      The play's output goes to a root-only log under
 #      /var/lib/vps-host-apply/logs, never to the journal, which leaves the
 #      host; the journal gets the recap and the unit's resource summary.
@@ -140,7 +147,8 @@ hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
 
 # --- What is deployed, and what was applied -----------------------------------
-plan=""; reason=""; actions=""
+plan=""; reason=""; actions=""; gate=0; gated_roles=""; gated_reasons=""
+GATE_DECISION="$STATE/gate-decision"   # "<scaffold> <what would change>", when a check run said a person is needed
 release=""; deployed=""; deployed_repo=""
 applied="$(first_hex "$APPLIED_FILE" || true)"; applied="${applied:-none}"
 applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
@@ -222,6 +230,10 @@ if [[ -z "$plan" ]]; then
     plan=person; reason="the deployed scaffold's upgrade notes could not be read"
   else
     reasons="$(python3 -I -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' "$workdir/plan.json")"
+    # The reasons that come from the person-gate list alone, and their roles.
+    gated_reasons="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("; ".join(d.get("gated", [])) if d.get("gated") and d.get("gated") == d["reasons"] else "")' "$workdir/plan.json")"
+    gated_roles="$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1])).get("gated_roles", [])))' "$workdir/plan.json")"
+    [[ "$gated_roles" =~ ^[A-Za-z0-9_,-]*$ ]] || { gated_roles=""; gated_reasons=""; }
     actions="$(python3 -I -c 'import json,sys; [print("- " + a) for a in json.load(open(sys.argv[1]))["actions"]]' "$workdir/plan.json")"
     changed_inv=""
     if [[ -z "$applied_repo" ]]; then
@@ -233,10 +245,19 @@ if [[ -z "$plan" ]]; then
     elif [[ -n "$changed_inv" ]]; then
       reasons="${reasons:+$reasons; }the inventory or the host secrets changed since the last play ($(printf '%s' "$changed_inv" | paste -sd, -))"
     fi
-    if [[ -z "$reasons" ]] && ! SERVER_ROOT="$release" bash "$release/scaffold/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
+    if [[ -z "$reasons" || ( -n "$gated_reasons" && "$reasons" == "$gated_reasons" ) ]] && ! SERVER_ROOT="$release" bash "$release/scaffold/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
       reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
     fi
-    if [[ -n "$reasons" && "$notes_done" -ne 1 ]]; then
+    # Only person-gated files changed: a check run decides, unless one has
+    # already said for this scaffold that a person is needed.
+    if [[ -n "$reasons" && "$notes_done" -ne 1 && -n "$gated_reasons" && "$reasons" == "$gated_reasons" && -n "$gated_roles" ]]; then
+      if [[ "$(cut -d' ' -f1 "$GATE_DECISION" 2>/dev/null || true)" == "$deployed" ]]; then
+        reasons="$reasons; a check run of scaffold ${deployed:0:7} showed that $(cut -d' ' -f2- "$GATE_DECISION" | head -c 400)"
+      else
+        gate=1
+      fi
+    fi
+    if [[ -n "$reasons" && "$notes_done" -ne 1 && "$gate" -ne 1 ]]; then
       plan=person; reason="$reasons"
     elif [[ "$retry" -ne 1 ]] && (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )); then
       plan=failed; reason="the automatic apply of scaffold ${deployed:0:7} failed on $((f_count + f_transient)) nights and has stopped trying; it starts again when a newer scaffold is deployed or someone runs sudo vps-host-apply --retry"
@@ -253,7 +274,12 @@ if [[ "$mode" == plan ]]; then
 fi
 if [[ "$mode" == status ]]; then
   case "$plan" in
-    auto) echo "This server will apply the host layer itself in $WINDOW." ;;
+    auto)
+      if (( gate )); then
+        echo "This server will apply the host layer itself in $WINDOW, once a check run shows that the person-gated changes ($gated_roles) change nothing here; otherwise it will ask a person, because $gated_reasons."
+      else
+        echo "This server will apply the host layer itself in $WINDOW."
+      fi ;;
     person) echo "This server will not apply the host layer by itself, because $reason. A person needs to run the site play (docs/12).${actions:+
 $actions}" ;;
     *) echo "This server will not apply the host layer now: $reason." ;;
@@ -396,6 +422,7 @@ run_play() {
   local phase="$1" unit="vps-host-apply-$1" log summary rc=0; shift
   log="$LOGS/$(date -u +%Y%m%dT%H%M%SZ)-${deployed:0:7}-$phase.log"
   : > "$log"; chmod 0600 "$log"
+  last_log="$log"
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
   echo "vps-host-apply: starting the $phase of scaffold ${deployed:0:7} ($unit, output in $log)"
   summary="$(systemd-run --wait --collect --unit="$unit" \
@@ -431,12 +458,46 @@ run_play() {
 }
 
 install -d -m 0700 "$workdir/tmp"
-if [[ "$CHECK_FIRST" == true ]]; then
+last_log=""
+if (( gate )); then
+  # The check run decides whether the person-gated changes touch this server.
+  run_play check --check -v
+  verdict="$(python3 -I "$release/scaffold/scripts/host/gated-changes.py" --log "$last_log" --roles "$gated_roles" 2>/dev/null || true)"
+  what="$(printf '%s' "$verdict" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    print("its log could not be read"); sys.exit()
+parts = []
+if d.get("changed"):
+    parts.append("these tasks would change: " + ", ".join(d["changed"][:6]))
+if d.get("unproven"):
+    parts.append("these tasks could not be judged in check mode: " + ", ".join(d["unproven"][:6]))
+if not d.get("tasks"):
+    parts.append("no task of those roles ran")
+print("; ".join(parts))
+' 2>/dev/null || echo "its log could not be read")"
+  if [[ -n "$what" ]]; then
+    printf '%s %s\n' "$deployed" "$what" > "$GATE_DECISION"
+    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "$deployed" ]]; then
+      notify "Host play needs you" \
+"The host layer is at scaffold ${applied:0:7} and scaffold ${deployed:0:7} is deployed. This server will not apply it by itself, because $gated_reasons; a check run on this server showed that $what.
+
+Run the site play from a laptop with a second SSH session open (scaffold/docs/12-applying-scaffold-updates.md), or on the box: sudo vps-host-apply --notes-done" \
+        default package
+      printf '%s\n' "$deployed" > "$STATE/last-notice"
+    fi
+    echo "vps-host-apply: not applying: a check run showed that $what"
+    exit 0
+  fi
+  echo "vps-host-apply: the check run shows that the person-gated roles ($gated_roles) change nothing on this server; applying"
+elif [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
 fi
 run_play run
 
-rm -f "$STATE/last-failed" "$STATE/last-notice"
+rm -f "$STATE/last-failed" "$STATE/last-notice" "$GATE_DECISION"
 
 probe > "$workdir/probe-after.txt"
 broken="$(awk 'NR == FNR { before[$1] = $2; next } $2 == "FAIL" && before[$1] == "ok" { print $1 }' \

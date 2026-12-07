@@ -15,7 +15,17 @@ stops at those and asks.
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
 bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
+bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant
 ```
+
+An assistant reads `--json` rather than the printed checklist. Each step has
+an `id`, a `state` of `done`, `todo` or `blocked-on-human`, the messages
+that say what is `missing`, a `remediation` with the exact `command` where
+the step has one and the `doc` that explains it, and `human` with `why` when
+a person must act. `next` names the first step that is not done, and the
+exit status is the checklist's: 0 when every step is done, 3 while one is
+pending. An assistant does the `todo` steps and stops at a
+`blocked-on-human` step to ask the person, giving them the `why`.
 
 The order is deliberate. Commit signing comes first, because every commit to
 the server repo should be signed and the server can be told to refuse one

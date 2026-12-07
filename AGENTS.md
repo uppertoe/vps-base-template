@@ -1,0 +1,65 @@
+# Working in vps-base-template
+
+This repository is the scaffold: the shared platform under every server.
+Each server repo, created from
+[server-instance-template](https://github.com/uppertoe/server-instance-template),
+pins it as the git submodule `scaffold/`. A change made here reaches every
+server once its pointer is bumped, so nothing in this repository is specific
+to one server. If you have been asked to change one server, work in that
+server's repository instead.
+
+Read `README.md` for what each part of the repository does, and the numbered
+guides in `docs/` before changing the part they cover. The design pages in
+`design-docs/` explain why the platform is built as it is.
+
+## Rules for a change
+
+- Every role, wrapper and check here runs as root on servers that hold other
+  people's information. Choose the narrowest change that does the job, and
+  never weaken a hardening setting to make a test pass. `docs/08-security-model.md`
+  names the benchmark each layer is held to and the register of accepted
+  exceptions.
+- A change to the host layer (`ansible/`, the wrappers and timers) needs an
+  entry in `UPGRADING.md` with its `Auto-apply:` line. Servers apply their own
+  host layer, and stop for a person when an entry says `Auto-apply: no`.
+  `python3 scripts/upgrading-notes.py pr-check origin/main` says whether a
+  change needs one.
+- A script a server repo runs lives in `scripts/server/`, with a shim in
+  `server-files/scripts/` listed in `server-files/MANIFEST`. A server repo
+  never edits its copy (`docs/14-server-tooling.md`).
+- Secrets never appear in a command line, a log line or a commit. Settings
+  are SOPS files (`docs/13-secrets.md`).
+- Each new check or behaviour has a test in `docker/tests/` or
+  `scripts/tests/`, wired into `.github/workflows/ci.yml` beside its peers.
+
+## Before you finish
+
+Run the checks CI runs that can run on this computer: `shellcheck` on every
+shell script you changed, `actionlint` on any workflow you changed, the tests
+in `docker/tests/` and `scripts/tests/` for the part you changed,
+`python3 scripts/check-scaffold-invariants.py`, and
+`python3 scripts/upgrading-notes.py check UPGRADING.md`. Commits are signed.
+
+## A server's setup state
+
+`scripts/server/setup.sh`, which every server repo runs as
+`bash scripts/setup.sh`, reports how far a new server's setup has come. An
+assistant runs it with `--json` and reads the result rather than the printed
+checklist:
+
+```json
+{"schema":1,"repo":"clinic-server","complete":false,"pending":3,"next":"signing",
+ "steps":[{"id":"signing","title":"2. Signed commits","state":"blocked-on-human",
+   "human":true,"why":"The signing key's passphrase belongs to the person, who types it at a terminal.",
+   "missing":["commits here are not signed with an SSH key ..."],
+   "remediation":{"command":"bash scripts/setup.sh signing","doc":"docs/03-provisioning-a-server.md"}}],
+ "then":[]}
+```
+
+A step's `state` is `done`, `todo` (the assistant can do it) or
+`blocked-on-human` (a person must act, for the reason in `why`). `missing`
+holds the messages that name what is missing and how to settle it, and
+`remediation` gives the exact `command` where the step has one and the `doc`
+that explains it. The exit status is 0 when every step is done and 3 while
+one is pending; `then` lists the provisioning commands once every step is
+done. `docs/03-provisioning-a-server.md` describes each step.

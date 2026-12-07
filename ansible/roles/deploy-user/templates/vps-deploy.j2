@@ -107,7 +107,36 @@ done
 # it reconciles after a crash, the plan, blue/green relays and layered
 # verification. It takes the same deploy lock, keeps the same rewind record
 # and calls vps-release for every release step.
-exec /usr/local/sbin/vps-deployd deploy "$@"
+# A broken engine must never block the deploy that fixes it: an engine that
+# does not run, or a root-owned /etc/vps-scaffold/deploy-engine-off (set by
+# an administrator), sends this deploy down the shell path below instead.
+if [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
+  echo "vps-deploy: /etc/vps-scaffold/deploy-engine-off exists, so this deploy runs through the shell wrapper rather than vps-deployd."
+elif ! /usr/local/sbin/vps-deployd version >/dev/null 2>&1; then
+  echo "vps-deploy: vps-deployd does not run, so this deploy runs through the shell wrapper." >&2
+  /usr/local/bin/vps-notify "The deploy engine does not run" \
+"vps-deploy could not start /usr/local/sbin/vps-deployd, so this deploy ran through the shell wrapper instead. The previous engine is kept as /usr/local/sbin/vps-deployd.prev (scaffold/docs/19-deploy-engine.md, \"When the engine itself is at fault\")." \
+    high warning || true
+else
+  exec /usr/local/sbin/vps-deployd deploy "$@"
+fi
+{% endif %}
+{% if deploy_release_tree | default(false) | bool %}
+
+# A deploy the engine left unfinished is reconciled before the shell path
+# deploys, so Caddy is never left on a candidate the shell knows nothing of.
+# When the engine cannot do it and an administrator has switched the engine
+# off on purpose, the shell goes ahead with a warning; otherwise it stops.
+if [[ -e /var/lib/vps-deploy/journal/current ]]; then
+  if [[ -x /usr/local/sbin/vps-deployd ]] && /usr/local/sbin/vps-deployd reconcile; then
+    echo "vps-deploy: the engine reconciled its unfinished deploy; the shell wrapper goes on."
+  elif [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
+    echo "vps-deploy: the engine left a deploy unfinished and could not reconcile it; the shell wrapper goes on because the engine is switched off. Check that Caddy routes to no candidate (sudo docker ps --filter label=vps-scaffold.candidate-of)." >&2
+  else
+    echo "vps-deploy: the engine left a deploy unfinished (/var/lib/vps-deploy/journal/current) and could not reconcile it, so the shell wrapper does not deploy. sudo vps-deployd status says where it stopped." >&2
+    exit 5
+  fi
+fi
 {% endif %}
 
 

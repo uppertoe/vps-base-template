@@ -17,10 +17,15 @@ REPO=/opt/deploy
 if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; then
   local_head="$(/usr/local/sbin/vps-release current)"
   remote_head="$(/usr/local/sbin/vps-release fetch)"
-  [[ "$local_head" == "$remote_head" ]] && exit 0
+  # A deploy the engine did not finish (docs/19, "The journal and
+  # reconcile") is finished now, even when the branch has not moved: the
+  # engine reconciles it and brings the live release up.
+  unfinished=0
+  [[ -e /var/lib/vps-deploy/journal/current ]] && unfinished=1
+  [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.
-  [[ "$(/usr/local/sbin/vps-release held)" == "$remote_head" ]] && exit 0
+  [[ "$(/usr/local/sbin/vps-release held)" == "$remote_head" && $unfinished == 0 ]] && exit 0
   rc=0; /usr/local/sbin/vps-deploy --auto || rc=$?
   [[ $rc -eq 3 ]] && exit 0
   # 75: the deploy waited for the heavy-operation lock and changed nothing;
@@ -32,6 +37,8 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   [[ $rc -eq 4 ]] && held_note="
 A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
   [[ $rc -eq 0 ]] || exit "$rc"
+  # Nothing new reached the branch: this run finished an interrupted deploy.
+  [[ "$local_head" == "$remote_head" ]] && exit 0
   mgit() {
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null "$@"

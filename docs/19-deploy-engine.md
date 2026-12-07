@@ -324,6 +324,26 @@ checked against the same checksum.
 A Renovate bump of the Go image changes the bytes, so the bump also needs a
 rebuilt `SHA256SUMS`. CI fails until it has one, which is intended.
 
+### When the engine itself is at fault
+
+A broken engine must never block the deploy that fixes it.
+- The wrapper asks `vps-deployd version` before it hands a deploy over. An
+  engine that does not run sends that deploy down the shell path, with one
+  alert.
+- An administrator can send every deploy down the shell path by creating
+  `/etc/vps-scaffold/deploy-engine-off` (root-owned) through the admin
+  alias, and remove it to return to the engine.
+- The play keeps the engine it replaces as `/usr/local/sbin/vps-deployd.prev`,
+  and installs a new one only after it has matched the checksum and run
+  `version` on the host. An engine already matching the checksum is not
+  downloaded again, so a play does not depend on GitHub when nothing changed.
+- A change to `SHA256SUMS` needs a new `VERSION`, which CI checks, so new
+  bytes are never published under a version a server has already installed.
+
+The shell path first asks the engine to reconcile any deploy it left
+unfinished. When that fails and the engine is switched off on purpose, the
+shell goes on with a warning; otherwise it stops with exit 5.
+
 ## 9. Migration
 
 1. Merge the engine; the role installs nothing until a server opts in.

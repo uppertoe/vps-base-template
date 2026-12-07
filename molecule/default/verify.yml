@@ -289,12 +289,18 @@
         path: /usr/local/sbin/vps-deployd
       register: vps_deployd_stat
 
+    - name: Look for the boot-time finish of an engine deploy
+      ansible.builtin.stat:
+        path: /etc/systemd/system/vps-deploy-resume.service
+      register: vps_deploy_resume_stat
+
     - name: Assert the default engine is the shell
       ansible.builtin.assert:
         that:
-          - "'vps-deployd' not in (vps_deploy_raw.content | b64decode)"
+          - "'vps-deployd deploy' not in (vps_deploy_raw.content | b64decode)"
           - not vps_deployd_stat.stat.exists
-        msg: "with deploy_engine: shell (the default) the wrapper must not call vps-deployd, and the role must not install it"
+          - not vps_deploy_resume_stat.stat.exists
+        msg: "with deploy_engine: shell (the default) the wrapper must not hand a deploy to vps-deployd, and the role must install neither it nor its boot unit"
 
     - name: Read vps-git-heal
       ansible.builtin.slurp:

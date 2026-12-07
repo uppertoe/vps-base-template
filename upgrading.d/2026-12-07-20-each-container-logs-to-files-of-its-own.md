@@ -19,3 +19,16 @@ person responsible for the server, because it restarts every app. Afterwards,
 `local`, `sudo docker logs <container>` shows the app's lines, and
 `journalctl` no longer shows container output; read container logs with
 `docker logs` from then on.
+
+The files take at most about 15 MB for each container before compression,
+so about 600 MB on a server with RCH's forty or so containers, beside the
+journal's own cap. Check the disk has that room before the containers move
+(`df -h /var/lib/docker`).
+
+A server without the log export (`log_export_s3_uri` empty, as on Journal
+Watch) keeps each container's lines only in those files: once a container
+has moved, its last 15 MB or so are all the server holds, they go when the
+container is recreated, and nothing reaches the journal or leaves the box.
+Such a server should either turn the log export on (docs/08, "Container
+logs"), or accept that retention and record the choice in the server repo's
+compliance pack.

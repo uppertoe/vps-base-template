@@ -433,6 +433,25 @@ def main():
             print(f"[FAIL] uid_matches_app: {label}: {got} (want {want})")
         else:
             print(f"[OK] uid_matches_app: {label}")
+    # With app-users.yml, a service that copies another app's uid and label
+    # is still refused (the re-review's live case).
+    moved = {"alpha": "alpha", "beta": "beta", "beta-uid-init": "beta"}
+    def svc(c, name):
+        c["Config"]["Labels"]["com.docker.compose.service"] = name
+        return c
+    for label, c, want in [
+        ("the moved service", svc(uc("60579:60579", "beta"), "beta"), True),
+        ("its init", svc(uc("0:0", "beta", init=True), "beta-uid-init"), True),
+        ("a copy of uid and label", svc(uc("60579:60579", "beta"), "alpha-x"), False),
+        ("a copy of the uid alone", svc(uc("60579:60579"), "alpha-x"), False),
+        ("an unlisted app", svc(uc("10011:10011"), "ntfy"), True),
+    ]:
+        got = cch.uid_matches_app(c, uids, moved)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] uid_matches_app with app-users.yml: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] uid_matches_app with app-users.yml: {label}")
 
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(

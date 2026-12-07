@@ -69,6 +69,7 @@
           --md {{ compose_audit_dir }}/compose-audit.md
           --exceptions {{ compose_audit_dir }}/exceptions.json
           --app-uids /opt/deploy/.generated/caddy/app-uids.tsv
+          --app-users /opt/deploy/.generated/caddy/app-users.yml
           {% for u in audit_compose_forbidden_uids %}--forbid-uid {{ u }} {% endfor %}
       register: compose_audit
       changed_when: false

@@ -420,7 +420,7 @@ def volume_controls(inspected):
 
 
 UID_CONTROLS = [
-    ("scaffold app: its uid and app label agree with app-uids.tsv", "uid_matches_app"),
+    ("scaffold app: its uid and app label are its own (app-uids.tsv, app-users.yml)", "uid_matches_app"),
 ]
 
 
@@ -436,12 +436,32 @@ def read_app_uids(path):
     return out
 
 
-def uid_matches_app(c, uids):
+def read_app_users(path):
+    """The services the rendered app-users.yml moves, as {service: app}."""
+    moved, svc = {}, None
+    for line in open(path, encoding="utf-8"):
+        m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
+        if m:
+            svc = m.group(1)
+            continue
+        m = re.match(r'^      - "' + re.escape(APP_LABEL) + r'=([a-z0-9][a-z0-9_-]*)"\s*$', line)
+        if m and svc:
+            moved[svc] = m.group(1)
+    return moved
+
+
+def uid_matches_app(c, uids, moved=None):
     """False when a container runs as an app's uid without that app's label,
     or carries an app's label while running as another uid. A labelled init
-    runs as root and is checked by its label alone."""
+    runs as root and is checked by its label alone. With the rendered
+    app-users.yml (moved), a container that runs as an app's uid or carries
+    its label must also be a service that file moved for that app, or that
+    app's init: a service that copies both uid and label is still refused."""
     user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
     label = app_label(c)
+    claimed = label if label is not None else (uids.get(int(user)) if user.isdigit() else None)
+    if moved is not None and claimed is not None and moved.get(compose_service(c) or "") != claimed:
+        return False
     app_uid = {a: u for u, a in uids.items()}
     if user.isdigit() and int(user) in uids and uids[int(user)] != label:
         return False
@@ -670,6 +690,11 @@ def main():
         "vps-scaffold.app label must agree with it",
     )
     ap.add_argument(
+        "--app-users",
+        help="The server repo's .generated/caddy/app-users.yml: a container that runs as an app's "
+        "uid or carries its label must be a service that file moved for that app",
+    )
+    ap.add_argument(
         "--exceptions",
         help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
     )
@@ -731,6 +756,7 @@ def main():
     net_controls = network_controls(inspected)
     vol_controls = volume_controls(inspected)
     app_uids = read_app_uids(args.app_uids) if args.app_uids and os.path.isfile(args.app_uids) else None
+    app_users = read_app_users(args.app_users) if args.app_users and os.path.isfile(args.app_users) else None
 
     for name in names:
         c = inspected[name]
@@ -761,7 +787,7 @@ def main():
             results.update(vol_controls[name])
             controls += VOLUME_CONTROLS
         if app_uids is not None:
-            results["uid_matches_app"] = uid_matches_app(c, app_uids)
+            results["uid_matches_app"] = uid_matches_app(c, app_uids, app_users)
             controls += UID_CONTROLS
         if egress_enforced(c):
             results["egress_internal"] = egress_internal(c, internal)

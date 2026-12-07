@@ -43,11 +43,11 @@ b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 # A GitHub App JWT, valid for nine minutes (GitHub allows ten).
 app_jwt() {
   local key="$SECRETS_DIR/app-key.pem" now header payload sig
-  [[ -s "$key" ]] || die "the GitHub App private key is missing: $key"
+  [[ -s "$key" ]] || { log "the GitHub App private key is missing: $key"; return 1; }
   now="$(date +%s)"
   header="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
   payload="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" "$APP_ID" | b64url)"
-  sig="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64url)"
+  sig="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64url)" || return 1
   printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
 
@@ -55,7 +55,7 @@ app_jwt() {
 # The Authorization header goes to curl on stdin, never in argv.
 gh_api_app() {
   local method="$1" path="$2" body="${3:-}" jwt
-  jwt="$(app_jwt)"
+  jwt="$(app_jwt)" || return 1
   local args=(-fsS --retry 3 --retry-all-errors -X "$method"
     -H "Accept: application/vnd.github+json"
     -H "X-GitHub-Api-Version: 2022-11-28" -H @-)
@@ -68,16 +68,20 @@ gh_api_app() {
 # repository names, or "*" for the whole installation.
 installation_token() {
   local owner="$1" repos="$2" perms="$3" inst body
-  inst="$(gh_api_app GET "/app/installations?per_page=100" \
-    | jq -r --arg o "$owner" '.[] | select(.account.login == $o) | .id' | head -n1)"
-  [[ -n "$inst" ]] || die "the app is not installed on $owner"
+  # Each step is checked: callers may run this where set -e does not apply.
+  local list
+  list="$(gh_api_app GET "/app/installations?per_page=100")" || { log "cannot list the app's installations"; return 1; }
+  inst="$(jq -r --arg o "$owner" '.[] | select(.account.login == $o) | .id' <<<"$list" | head -n1)"
+  [[ -n "$inst" ]] || { log "the app is not installed on $owner"; return 1; }
   body="$(mktemp -p "$RUN_DIR")"
   jq -n --arg repos "$repos" --argjson perms "$perms" '
     {permissions: $perms}
     + (if $repos == "*" then {} else {repositories: ($repos | split(",") | map(select(length > 0)))} end)
   ' >"$body"
-  gh_api_app POST "/app/installations/$inst/access_tokens" "$body" | jq -er .token
+  local resp
+  resp="$(gh_api_app POST "/app/installations/$inst/access_tokens" "$body")" || { rm -f "$body"; log "GitHub refused the installation token for $owner"; return 1; }
   rm -f "$body"
+  jq -er .token <<<"$resp"
 }
 
 # alert TITLE MESSAGE: one ntfy message. The topic and the optional token are

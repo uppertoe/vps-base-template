@@ -1,6 +1,12 @@
 ## 2026-12-06 — UFW no longer accepts multicast discovery or surplus ICMPv6
 
-Auto-apply: no — run the site play with a second SSH session open, then check that both sessions still work and that `sudo ufw status verbose` shows the firewall active
+Auto-apply: verified — live-state firewall
+
+Reclassified on 2026-12-07; it said "no — run the site play with a second SSH
+session open, then check that both sessions still work and that `sudo ufw
+status verbose` shows the firewall active". The host transaction now makes the
+new-login and UFW checks, and live-state's firewall check confirms the loaded
+rules.
 
 UFW's shipped `before.rules` and `before6.rules` accept mDNS (5353) and
 UPnP/SSDP (1900) multicast inbound, and ICMPv6 types that only a router, a

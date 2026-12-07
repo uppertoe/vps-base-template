@@ -1,6 +1,11 @@
 ## 2026-12-06 — The SSH socket switch no longer leaves sshd untracked on a new server
 
-Auto-apply: no — run the site play; on a running server the socket is already masked, so the switch does not run and SSH is unchanged
+Auto-apply: yes
+
+Reclassified on 2026-12-07; it said "no — run the site play; on a running
+server the socket is already masked, so the switch does not run and SSH is
+unchanged". On a running server the switch does not run, and the SSH role is
+now on the transaction's list.
 
 On fresh Ubuntu 24.04 VMs, the switch from socket activation to a plain
 `ssh.service` (2026-12-06, #249) failed in three builds out of four. The

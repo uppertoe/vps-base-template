@@ -20,10 +20,16 @@ count=${#pending[@]}
 if (( count > 0 )); then
   pkg_list="$(printf '%s ' "${pending[@]}")"
   echo "PATCH-SLA: ${count} security update(s) pending: ${pkg_list}"
+  # While a host transaction is open (vps-host-txn, docs/12), unattended
+  # upgrades skip their run, so the open transaction is the likely cause.
+  why="Check 'unattended-upgrades --dry-run' — a held or failed upgrade eats into the 48-hour patch window."
+  if [ -e /var/lib/vps-host-txn/active ]; then
+    why="A host transaction is open, and unattended upgrades skip their run until it is committed or rolled back; 'sudo vps-host-txn status' says which transaction and when it rolls back."
+  fi
   if [ -x /usr/local/bin/vps-notify ]; then
     /usr/local/bin/vps-notify \
       "Security updates pending (${count})" \
-      "Security updates are waiting on this host despite unattended-upgrades: ${pkg_list}. Check 'unattended-upgrades --dry-run' — a held or failed upgrade eats into the 48-hour patch window." \
+      "Security updates are waiting on this host: ${pkg_list}. ${why}" \
       urgent \
       package,warning
   fi

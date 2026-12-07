@@ -1,6 +1,11 @@
 ## 2026-12-06 — The CIS scan evaluates every rule, and the tailoring names UFW as the firewall
 
-Auto-apply: no — run the site play, reboot in the patch window so the added audit rules load, then check that `sudo auditctl -s` shows `enabled 2`
+Auto-apply: verified — reboot; live-state audit
+
+Reclassified on 2026-12-07; it said "no — run the site play, reboot in the
+patch window so the added audit rules load, then check that `sudo auditctl -s`
+shows `enabled 2`". The server now reboots itself in the reboot window and
+then runs live-state's audit check.
 
 Eleven CIS rules reported `error` on every scan, and docs/08 blamed UFW and
 the filesystem sweeps. The real cause was that oscap runs ComplianceAsCode's

@@ -134,6 +134,7 @@ MONITORED = {
     "/var/spool/cron": "cron persistence",
     "/var/lib/vps-site-applied": "written only by the site plays, which re-baseline AIDE after",
     "/var/lib/vps-site-applied-repo": "written only by the site plays, beside vps-site-applied, which re-baseline AIDE after",
+    "/var/lib/pam": "pam-auth-update's record of the PAM profiles; vps-host-txn restores it only in a rollback, which should show in AIDE",
 }
 seen = {}
 for f in ROLES.rglob("*"):

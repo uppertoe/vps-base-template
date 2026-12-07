@@ -1,6 +1,12 @@
 ## 2026-12-07 — Each container logs to files of its own
 
-Auto-apply: no — run the site play by hand, because the Docker role changes the daemon's configuration and restarts dockerd (docs/12)
+Auto-apply: yes
+
+Reclassified on 2026-12-07; it said "no — run the site play by hand, because
+the Docker role changes the daemon's configuration and restarts dockerd
+(docs/12)". The Docker role is now on the transaction's list: the transaction
+saves daemon.json, checks afterwards that Docker answers, and restores the
+file and restarts dockerd if it does not.
 
 Docker's default log driver changes from journald to `local`: each container
 writes at most three files of 5 MB, compressed when rotated, so one app's

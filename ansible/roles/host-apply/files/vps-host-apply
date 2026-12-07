@@ -56,9 +56,20 @@
 #      The play's output goes to a root-only log under
 #      /var/lib/vps-host-apply/logs, never to the journal, which leaves the
 #      host; the journal gets the recap and the unit's resource summary.
-#   6. After the real run, checks the same things again and alerts at urgent
-#      priority if any that answered before does not answer now. Then
-#      vps-conformance runs.
+#   6. With the host transaction on (host_apply_transaction, the default), the
+#      real run is one transaction (vps-host-txn): before it, a new SSH login
+#      from the box to its own address, sudo, PAM, UFW, Docker and Caddy
+#      must answer; the files a lockout can come from are saved and a
+#      rollback timer is armed; after the play the checks run again, and the
+#      transaction is committed only when they all pass. Otherwise the saved
+#      files are restored and an urgent alert says so. A reboot before the
+#      commit restores them at boot. Changes listed in
+#      ansible/host-apply-transaction.tsv and "Auto-apply: verified" notes
+#      apply unattended only this way; a note's "reboot" step is a planned
+#      reboot in the reboot window, checked afterwards.
+#      Without the transaction, the checks are repeated after the real run
+#      and an urgent alert names any that answered before and not now.
+#      Then vps-conformance runs.
 #   7. On a failure, one alert names the failing tasks and their messages
 #      (secret values replaced). A failure is retried on the next two nights
 #      (seven for one that looks transient: the dpkg lock, the network, or a
@@ -90,6 +101,10 @@ LOCK=/usr/local/sbin/vps-site-lock
 RENDER=/usr/local/sbin/vps-secrets-render
 CONFORMANCE=/usr/local/sbin/vps-conformance
 INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actions (notify role)
+TXN=/usr/local/sbin/vps-host-txn
+# The transaction's own copy of vps-host-txn, set by begin: the play may
+# replace the installed one, so everything after begin uses the copy.
+TXN_TOOL=""
 SERVICE=vps-host-apply.service
 MAX_FAILURES=3      # the night it failed, and two more
 MAX_TRANSIENT=7
@@ -143,8 +158,20 @@ MEM_HIGH="$(setting HOST_APPLY_MEMORY_HIGH 640M)"
 MEM_MAX="$(setting HOST_APPLY_MEMORY_MAX 900M)"
 SWAP_MAX="$(setting HOST_APPLY_MEMORY_SWAP_MAX 256M)"
 RUNTIME_MAX="$(setting HOST_APPLY_RUNTIME_MAX_SEC 10800)"
+# Off unless the role wrote it: an older settings file predates the transaction.
+TXN_ON="$(setting HOST_APPLY_TRANSACTION false)"
+TXN_VERIFY_SEC="$(setting HOST_APPLY_TRANSACTION_VERIFY_SEC 900)"
+[[ "$TXN_ON" == true && -x "$TXN" ]] || TXN_ON=false
+EXTERNAL_CHECK="$(setting HOST_APPLY_EXTERNAL_CHECK '')"
+txn_flag=()
+if [[ "$TXN_ON" == true ]]; then
+  txn_flag=(--transaction)
+  # A change to the firewall applies unattended only with an external witness,
+  # because a check from the box itself does not pass through its INPUT rules.
+  [[ -n "$EXTERNAL_CHECK" ]] && txn_flag+=(--witness)
+fi
 [[ "$MEM_HIGH" =~ ^[0-9]+[KMG]$ && "$MEM_MAX" =~ ^[0-9]+[KMG]$ && "$SWAP_MAX" =~ ^[0-9]+[KMG]$ \
-   && "$RUNTIME_MAX" =~ ^[0-9]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] \
+   && "$RUNTIME_MAX" =~ ^[0-9]+$ && "$TXN_VERIFY_SEC" =~ ^[0-9]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] \
   || { echo "vps-host-apply: $CONF holds a malformed setting" >&2; exit 1; }
 # The lock outlives both plays (check and run) with a margin; the service's
 # TimeoutStartSec (role template) sits above this again.
@@ -155,7 +182,7 @@ hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
 
 # --- What is deployed, and what was applied -----------------------------------
-plan=""; reason=""; actions=""; gate=0; gated_roles=""; gated_reasons=""
+plan=""; reason=""; actions=""; want_reboot=no; want_live=""; want_witness=no; want_strict=no; allow_widening=0; gate=0; gated_roles=""; gated_reasons=""
 GATE_DECISION="$STATE/gate-decision"   # "<scaffold> <what would change>", when a check run said a person is needed
 release=""; deployed=""; deployed_repo=""
 applied="$(first_hex "$APPLIED_FILE" || true)"; applied="${applied:-none}"
@@ -184,7 +211,7 @@ fi
 # The runtime directory (RuntimeDirectory=vps-host-apply, root 0700, removed
 # by systemd when the service stops) holds the secret variables; --status and
 # --plan, run from a shell, use a private directory of their own.
-token=""
+token=""; txn_open=0
 if [[ -n "${RUNTIME_DIRECTORY:-}" ]]; then
   workdir="$RUNTIME_DIRECTORY/work"
   rm -rf -- "$workdir"; install -d -m 0700 "$workdir"
@@ -192,10 +219,16 @@ else
   workdir="$(mktemp -d /run/vps-host-apply-status.XXXXXX)"
 fi
 cleanup() {
+  # A transaction still open here was neither checked nor committed: the
+  # service is being stopped, or this script failed. Put the files back.
+  if (( txn_open )); then
+    "${TXN_TOOL:-$TXN}" rollback --reason "vps-host-apply stopped before the change was checked" >/dev/null 2>&1 || true
+  fi
   rm -rf -- "$workdir"
   if [[ -n "$token" ]]; then "$LOCK" release --token "$token" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
+trap 'exit 143' TERM INT
 
 rgit() {
   env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
@@ -241,7 +274,8 @@ if [[ -z "$plan" ]]; then
   elif [[ ! -f "$release/ansible/inventory.yml" || -L "$release/ansible/inventory.yml" ]]; then
     plan=person; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
   elif ! python3 -I "$release/scaffold/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
-         --applied "$applied" --deployed "$deployed" --scaffold "$release/scaffold" > "$workdir/plan.json" 2>/dev/null; then
+         --applied "$applied" --deployed "$deployed" --scaffold "$release/scaffold" \
+         "${txn_flag[@]}" > "$workdir/plan.json" 2>/dev/null; then
     plan=person; reason="the deployed scaffold's upgrade notes could not be read"
   else
     reasons="$(python3 -I -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' "$workdir/plan.json")"
@@ -250,6 +284,18 @@ if [[ -z "$plan" ]]; then
     gated_roles="$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1])).get("gated_roles", [])))' "$workdir/plan.json")"
     [[ "$gated_roles" =~ ^[A-Za-z0-9_,-]*$ ]] || { gated_roles=""; gated_reasons=""; }
     actions="$(python3 -I -c 'import json,sys; [print("- " + a) for a in json.load(open(sys.argv[1]))["actions"]]' "$workdir/plan.json")"
+    # The "Auto-apply: verified" steps: a planned reboot, and live-state checks.
+    want_reboot="$(python3 -I -c 'import json,sys; print("yes" if json.load(open(sys.argv[1])).get("reboot") else "no")' "$workdir/plan.json")"
+    want_live="$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1])).get("live_state", [])))' "$workdir/plan.json")"
+    [[ "$want_live" =~ ^[a-z0-9,-]*$ ]] || want_live=""
+    want_witness="$(python3 -I -c 'import json,sys; print("yes" if json.load(open(sys.argv[1])).get("witness_required") else "no")' "$workdir/plan.json")"
+    want_strict="$(python3 -I -c 'import json,sys; print("yes" if json.load(open(sys.argv[1])).get("strict") else "no")' "$workdir/plan.json")"
+    # A change the transaction refused because it widens access waits for a
+    # person; --notes-done is that person's approval.
+    if [[ -f "$STATE/needs-person" ]] && [[ "$(cut -d' ' -f1 "$STATE/needs-person")" == "$deployed" ]]; then
+      if [[ "$notes_done" -eq 1 ]]; then allow_widening=1
+      else reasons="${reasons:+$reasons; }$(cut -d' ' -f2- "$STATE/needs-person" | head -c 400)"; fi
+    fi
     changed_inv=""
     if [[ -z "$applied_repo" ]]; then
       reasons="${reasons:+$reasons; }the server repo commit the last play applied is not recorded"
@@ -359,9 +405,98 @@ probe() {
 }
 probe > "$workdir/probe-before.txt"
 
+witness_args=(); [[ "$want_witness" == yes ]] && witness_args=(--require-witness)
+if [[ "$TXN_ON" == true ]]; then
+  "$TXN" verify --preflight > "$workdir/txn-before.txt" 2>&1 || true
+  pre_bad="$("$TXN" judge --preflight --after "$workdir/txn-before.txt" "${witness_args[@]}" 2>&1)" || true
+  if [[ -n "$pre_bad" ]]; then
+    if [[ "$(cat "$STATE/last-notice" 2>/dev/null || true)" != "$deployed" ]]; then
+      notify "Host play needs you" \
+"The host layer is at scaffold ${applied:0:7} and scaffold ${deployed:0:7} is deployed. This server applies such changes only inside a host transaction, and the transaction's checks fail before any change: $pre_bad.
+$(grep '^FAIL' "$workdir/txn-before.txt" | head -8)
+
+Once the checks pass (sudo vps-host-txn verify), the apply runs in the next window, or run: sudo vps-host-apply" \
+        default package
+      printf '%s\n' "$deployed" > "$STATE/last-notice"
+    fi
+    echo "vps-host-apply: not applying: the transaction's checks fail before the play ($pre_bad)"
+    exit 0
+  fi
+fi
+
+# Check the open transaction, and commit it or roll it back. Returns 0 when
+# committed, 1 when rolled back.
+external_note=""; external_ok=0; held_for_reboot=0
+finish_txn() {
+  local why="$1" bad="" vargs=() jargs=()
+  (( txn_open )) || return 0
+  # The longest the checks can take (two SSH tries, the PAM probes, the
+  # witness, Docker and live-state) is under 20 minutes.
+  "$TXN_TOOL" rearm --seconds "$(( TXN_VERIFY_SEC > 1200 ? TXN_VERIFY_SEC : 1200 ))" >/dev/null || true
+  # With a reboot to come, the note's live-state checks run after the reboot.
+  if [[ -n "$want_live" && "$want_reboot" != yes ]]; then
+    vargs=(--live-state "$want_live"); jargs=(--live-state "$want_live")
+  fi
+  "$TXN_TOOL" verify "${vargs[@]}" > "$workdir/txn-after.txt" 2>&1 || true
+  if bad="$("$TXN_TOOL" judge --after "$workdir/txn-after.txt" --baseline "$workdir/txn-before.txt" \
+         "${jargs[@]}" "${witness_args[@]}" 2>&1)"; then
+    if [[ "$want_reboot" == yes ]]; then
+      # The transaction stays open across the reboot the notes ask for, and
+      # is committed only when the checks pass after it.
+      if "$TXN_TOOL" hold-for-reboot ${want_live:+--live-state "$want_live"} >/dev/null; then
+        held_for_reboot=1; txn_open=0
+        echo "vps-host-apply: the checks pass after the $why; the transaction stays open for the planned reboot"
+      else
+        bad="the transaction could not be held for the reboot"
+      fi
+    elif "$TXN_TOOL" commit >/dev/null; then
+      txn_open=0
+      echo "vps-host-apply: the transaction's checks pass after the $why; committed"
+    else
+      bad="the transaction could not be committed"
+    fi
+    if [[ -z "$bad" ]]; then
+      grep -q '^PASS external:' "$workdir/txn-after.txt" && external_ok=1
+      # No external witness, or one that gave no verdict: the local checks
+      # decided alone, and the job record says so.
+      external_note="$(sed -n 's/^SKIP external: //p' "$workdir/txn-after.txt" | head -1)"
+      (( external_ok )) || external_note="${external_note:-the witness gave no line}"
+      if (( ! external_ok )); then
+        install -d -m 0755 /run/vps-job-notes
+        printf 'external unverified: %s\n' "$external_note" > "/run/vps-job-notes/$SERVICE"
+        echo "vps-host-apply: external unverified: $external_note"
+      fi
+      rm -f "$STATE/needs-person" "$STATE/needs-person.lines"
+      return 0
+    fi
+  fi
+  local reason="these checks failed after the $why: ${bad:-no result}"
+  if [[ ",$bad," == *",no-widening,"* ]]; then
+    reason="the change widens access, which needs a person ($(sed -n 's/^FAIL no-widening: //p' "$workdir/txn-after.txt" | head -c 300))"
+  elif [[ ",$bad," == *",origin,"* ]]; then
+    reason="the play changed files outside the transaction's saved files, which needs a person ($(sed -n 's/^FAIL origin: //p' "$workdir/txn-after.txt" | head -c 300))"
+  elif [[ ",$bad," == *",packages,"* ]]; then
+    # A transaction never undoes a package change: the configuration is
+    # rolled back, the packages stay as the play left them, and a person
+    # decides (the same as an "Auto-apply: no" change).
+    reason="the play changed packages, which needs a person ($(sed -n 's/^FAIL packages: the play changed packages, which needs a person: //p' "$workdir/txn-after.txt" | head -c 300))"
+  fi
+  echo "vps-host-apply: after the $why: ${bad:-no result}; rolling back"
+  "$TXN_TOOL" rollback --reason "$reason" --after "$workdir/txn-after.txt" || true
+  txn_open=0
+  return 1
+}
+
 transient=0
 fail() {
   local phase="$1" log="${2:-}" excerpt="" what
+  if (( txn_open )); then
+    # The play stopped part-way. Keep what it changed only if access still works.
+    if ! finish_txn "failed $phase"; then
+      echo "vps-host-apply: the $phase failed and its change was rolled back (see ${log:-above})" >&2
+      exit 0
+    fi
+  fi
   if [[ "$phase" == check ]]; then transient=1; fi
   if [[ -n "$log" ]] && grep -qiE 'Could not get lock|dpkg frontend lock|Temporary failure in name resolution|Could not resolve host|Network is unreachable|Connection timed out|Failed to establish a new connection|Connection refused|timed out' "$log" 2>/dev/null; then
     transient=1
@@ -464,6 +599,10 @@ if ! "$RENDER" --repo "$release" --host-vars "$workdir/vars.yml" >/dev/null 2>"$
   cat "$workdir/render.err" >&2
   fail "decryption of the host play's secret variables" ""
 fi
+# A server with no secret variables gets a file of comments only, which YAML
+# reads as nothing and Ansible refuses as extra vars ("could not be made into
+# a dictionary"; a fresh drill server, 2026-12-07). Make it an empty mapping.
+if ! grep -qvE '^[[:space:]]*(#|$)' "$workdir/vars.yml"; then printf '{}\n' >> "$workdir/vars.yml"; fi
 
 slice_args=()
 systemctl cat background.slice >/dev/null 2>&1 && slice_args=(-p Slice=background.slice)
@@ -545,7 +684,42 @@ Run the site play from a laptop with a second SSH session open (scaffold/docs/12
 elif [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
 fi
+if [[ "$TXN_ON" == true ]]; then
+  begin_args=(--scaffold "$deployed" --seconds $(( RUNTIME_MAX + TXN_VERIFY_SEC )) --baseline "$workdir/txn-before.txt")
+  [[ "$want_witness" == yes ]] && begin_args+=(--require-witness)
+  # A person's approval (--notes-done) covers exactly the widening lines the
+  # refused run recorded, and the files outside the snapshot it named
+  # ("origin PATH" lines); the origin check still runs, and fails on any other.
+  if (( allow_widening )); then
+    : >> "$STATE/needs-person.lines"
+    begin_args+=(--allow-widening "$STATE/needs-person.lines")
+  fi
+  if [[ "$want_strict" == yes ]]; then
+    begin_args+=(--strict)
+  fi
+  begin_rc=0
+  "$TXN" begin "${begin_args[@]}" > "$workdir/txn-id" 2>"$workdir/txn-begin.err" || begin_rc=$?
+  if (( begin_rc != 0 )); then
+    [[ -s "$workdir/txn-begin.err" ]] || echo "vps-host-txn begin exited $begin_rc without a message" > "$workdir/txn-begin.err"
+    fail "opening of the host transaction ($(head -c 200 "$workdir/txn-begin.err"))" ""
+  fi
+  read -r txn_id TXN_TOOL < "$workdir/txn-id" || true
+  # The transaction must really be open, with its own copy of the tool.
+  # (grep reads to the end: with pipefail, grep -q stopping early would
+  # fail the pipeline whenever status prints more than one line.)
+  if [[ ! "$txn_id" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ || "$TXN_TOOL" != "/var/lib/vps-host-txn/$txn_id/vps-host-txn" \
+        || ! -x "$TXN_TOOL" ]] || ! "$TXN_TOOL" status 2>/dev/null | grep "^Transaction $txn_id is open" >/dev/null; then
+    # Close whatever begin may have opened, so nothing is left to the timer.
+    "${TXN_TOOL:-$TXN}" rollback --reason "vps-host-apply could not confirm the transaction it opened" >/dev/null 2>&1 || true
+    fail "opening of the host transaction (no open transaction after begin)" ""
+  fi
+  txn_open=1
+fi
 run_play run
+if [[ "$TXN_ON" == true ]] && ! finish_txn "play"; then
+  # vps-host-txn has alerted, restored the files and counted the night.
+  exit 0
+fi
 
 rm -f "$STATE/last-failed" "$STATE/last-notice" "$GATE_DECISION" "$CLASSES"
 
@@ -553,7 +727,7 @@ probe > "$workdir/probe-after.txt"
 broken="$(awk 'NR == FNR { before[$1] = $2; next } $2 == "FAIL" && before[$1] == "ok" { print $1 }' \
   "$workdir/probe-before.txt" "$workdir/probe-after.txt" | paste -sd, -)"
 still="$(awk '$2 == "FAIL" { print $1 }' "$workdir/probe-after.txt" | paste -sd, -)"
-if [[ -n "$broken" ]]; then
+if [[ -n "$broken" && "$TXN_ON" != true ]]; then
   notify "Host play may have cut off access" \
 "vps-host-apply applied scaffold ${deployed:0:7}, and afterwards these checks fail that passed before the play: $broken.
 (sshd-config is sshd -t, ssh and docker are their units, admin-sudo is sudo -n as $ADMIN_USER, caddy is a request to 127.0.0.1.)
@@ -571,8 +745,22 @@ if [[ "$now_applied" != "$deployed" ]]; then
   exit 0
 fi
 echo "vps-host-apply: the host layer now matches scaffold ${deployed:0:7}"
+after_text=""
+if [[ "$TXN_ON" == true ]]; then
+  widen_text="nothing widened access"
+  (( allow_widening )) && widen_text="the widening a person approved (--notes-done) was kept"
+  after_text=" Afterwards a new SSH login, sudo, PAM and the firewall all answered, nothing that answered before stopped answering, and $widen_text${want_live:+; live-state $want_live passed}. The transaction was committed."
+  if (( held_for_reboot )); then
+    after_text=" The checks passed, and the transaction stays open: the upgrade notes ask for a reboot, so the server reboots in the reboot window and commits only if the checks pass after it${want_live:+, including live-state $want_live}; otherwise it restores the files and reboots once more."
+  fi
+  if (( external_ok )); then
+    after_text="$after_text The external witness reached SSH from outside."
+  else
+    after_text="$after_text External reachability is unverified, because $external_note."
+  fi
+fi
 notify "Host layer applied: scaffold ${deployed:0:7}" \
-  "vps-host-apply ran site-quick.yml from the deployed release; the host layer moved from ${applied:0:7} to ${deployed:0:7}." \
+  "vps-host-apply ran site-quick.yml from the deployed release; the host layer moved from ${applied:0:7} to ${deployed:0:7}.$after_text" \
   low package
 if [[ -x "$CONFORMANCE" ]]; then
   "$CONFORMANCE" --notify || true

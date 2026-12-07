@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Reboot in the reboot window when an applied scaffold asked for it (vps-host-txn)
+OnFailure=notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'id=$$(sed -n "s/^id=//p" /var/lib/vps-host-txn/active 2>/dev/null); t=/var/lib/vps-host-txn/$$id/vps-host-txn; if [ -z "$$id" ] || [ ! -x "$$t" ]; then t=/usr/local/sbin/vps-host-txn; fi; exec "$$t" reboot-if-due'
+TimeoutStartSec=4000

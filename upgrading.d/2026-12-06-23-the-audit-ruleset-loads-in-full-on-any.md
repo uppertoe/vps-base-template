@@ -1,6 +1,11 @@
 ## 2026-12-06 — The audit ruleset loads in full on any architecture, and three gaps a fresh build exposed
 
-Auto-apply: no — run the site play, reboot in the patch window so the full audit ruleset loads, then check that `sudo auditctl -s` shows `enabled 2`
+Auto-apply: verified — reboot; live-state audit
+
+Reclassified on 2026-12-07; it said "no — run the site play, reboot in the
+patch window so the full audit ruleset loads, then check that `sudo auditctl
+-s` shows `enabled 2`". The server now reboots itself in the reboot window and
+then runs live-state's audit check.
 
 `make cis-scan` and the new live-state checks found four defects on a fresh
 server:

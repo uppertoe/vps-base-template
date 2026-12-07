@@ -141,6 +141,19 @@ class Recorder(unittest.TestCase):
             self.assertTrue(rec["person_needed"])
             self.assertEqual(oct((e.results / "backup.service.json").stat().st_mode & 0o777), "0o640")
 
+    def test_skipped_by_its_condition_is_not_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = Env(tmp)
+            notes = pathlib.Path(tmp) / "notes"
+            notes.mkdir()
+            (notes / "apt-daily-upgrade.service").write_text("skipped: a host transaction is open\n")
+            e.record("apt-daily-upgrade.service", SERVICE_RESULT="exec-condition", VPS_JOB_NOTES_DIR=str(notes))
+            rec = e.read("apt-daily-upgrade.service")
+            self.assertFalse(rec["person_needed"])
+            self.assertEqual(rec["failure_reason"], "")
+            self.assertIsNone(rec["last_success"])
+            self.assertEqual(rec["note"], "skipped: a host transaction is open")
+
     def test_failure_with_no_history_and_timeout(self):
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)

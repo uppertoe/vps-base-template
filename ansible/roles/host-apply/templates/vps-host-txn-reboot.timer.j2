@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Planned reboot window for the host transaction's reboot step
+
+[Timer]
+OnCalendar={{ host_apply_reboot_schedule }}
+# A missed window is not caught up at boot: the reboot waits for the next one.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

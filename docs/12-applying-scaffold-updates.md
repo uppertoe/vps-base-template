@@ -11,7 +11,7 @@ stops for a person when an upgrade note asks for one.
 | Lane | What flows | How it applies | Speed |
 |---|---|---|---|
 | **Compose / Caddy** | app images, routes, the Caddy base, `run-caddy.sh`, the route renderer, the scaffold pointer | Renovate bumps the `scaffold` pointer and the image digests, CI proves the merged stack, Renovate automerges, and `auto-deploy` ships it | within minutes when the push trigger is on, otherwise at the next daily run |
-| **Host / Ansible** | hardening roles, timers, scripts, the wrappers | `vps-host-apply` on the box runs `site-quick.yml` against itself from the deployed release, unless an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no` | the next nightly window (13:10 UTC by default) after the deploy |
+| **Host / Ansible** | hardening roles, timers, scripts, the wrappers | `vps-host-apply` on the box runs `site-quick.yml` against itself from the deployed release, as a transaction that rolls itself back if access breaks, unless an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no` | the next nightly window (13:10 UTC by default) after the deploy |
 
 On a server where Renovate manages the `scaffold` submodule (every server
 made from the instance template), Renovate opens the bump pull request, its
@@ -139,15 +139,22 @@ maintenance window. In order, it:
    - the host layer (`ansible/`) changed and no new note says whether it
      may be applied unattended;
    - a changed scaffold file is listed in
-     `ansible/host-apply-needs-person.tsv`: the SSH, PAM, sudoers, account,
-     Docker daemon and firewall settings, each with its reason, because a
-     mistake there can lock everyone out. When these files are the only
-     reason, the server first asks a check run (`--check -v`) whether the
-     roles they belong to change anything on this server. If no task in
+     `ansible/host-apply-needs-person.tsv`: the accounts, keys and sudoers
+     (which grant authority) and the trim manifests (whose package removals
+     cannot be rolled back), each with its reason. When these files are the
+     only reason, the server first asks a check run (`--check -v`) whether
+     the roles they belong to change anything on this server. If no task in
      those roles would change, and none was skipped for a reason other than
      a false condition, the change is applied unattended. Otherwise the
-     alert names the tasks, and the decision is kept for that scaffold so the
-     check run is not repeated each night;
+     alert names the tasks, and the decision is kept for that scaffold so
+     the check run is not repeated each night;
+   - with the host transaction off, a changed scaffold file is listed in
+     `ansible/host-apply-transaction.tsv` (SSH, PAM, the firewall, Docker and
+     the hardening roles), or a new note says `Auto-apply: verified`;
+   - without an external witness, the firewall role changed, or a new entry
+     names the live-state firewall check;
+   - the last transaction for this scaffold was rolled back because the
+     change widens access (`--notes-done` is a person's approval);
    - `ansible/inventory.yml` or `secrets/host/` changed in the server repo
      since the commit the last play applied (`/var/lib/vps-site-applied-repo`);
    - the inventory fails `scripts/check-inventory.sh`;
@@ -162,9 +169,13 @@ maintenance window. In order, it:
    `/var/lib/vps-host-apply/logs` (the last twenty are kept), never to the
    journal, which leaves the host; the journal gets the play's recap and
    systemd's summary, including its memory peak;
-6. after the real run, repeats the checks and sends an urgent **"Host play
-   may have cut off access"** alert if one that passed before fails now;
-   then the play's recorded commits are checked and `vps-conformance` runs;
+6. runs the real play as a host transaction (below): the change is kept only
+   when a new SSH login, sudo, PAM and UFW all answer afterwards and nothing
+   that answered before has stopped answering, and is otherwise rolled back
+   with an urgent alert. With the
+   transaction off, it repeats the checks and sends an urgent **"Host play
+   may have cut off access"** alert if one that passed before fails now.
+   Then the play's recorded commits are checked and `vps-conformance` runs;
 7. on a failure, sends one **"Host play failed"** alert with the failing
    tasks and their messages, secret values replaced. It tries again on the
    next two nights, or for up to seven nights when the failure looks
@@ -199,11 +210,244 @@ What to do about each alert, and the commands on the box (as admin):
 |---|---|
 | **"Host play needs you"** | Carry out the actions the alert names (they are the notes' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
 | **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |
-| **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
+| **"Host change rolled back"** or **"Host change rolled back at boot"** | The server has undone the change, and every check that passed before it passes again. Read `verify-after-rollback.txt` and the play's log (named in the alert) to see which check failed, then fix the scaffold. The apply tries again on its own, nightly at first and then weekly. |
+| **"Host rollback did not restore access"** or **"Host rollback at boot needs you"** | The restore ran, but a check still fails. From a session you already have open, or from the provider's console, look at the failing item (`sudo vps-host-txn verify` lists them). The snapshot is in `/var/lib/vps-host-txn/<id>/snapshot.tar`. |
+| **"Planned reboot failed its checks; rebooting once more"** | The checks after a planned reboot failed, so the server restored the files saved before the play and rebooted again. Read the alert that follows; if it says the checks pass, nothing more is needed beyond fixing the scaffold. |
+| **"Host rollback could not complete; retrying"** | A restore could not finish, usually for lack of disk space. The transaction stays open and is retried every five minutes and at boot. Free some space (`df -h /`), and check `sudo vps-host-txn status`. |
+| **"Host rollback refused: snapshot damaged"** | The saved files no longer match their checksum, so nothing was restored and the play's change stays. Check access at once, compare `/var/lib/vps-host-txn/<id>/` by hand, and close the transaction with `sudo vps-host-txn commit` once the server is right. |
+| **"SSH is not accepting logins after a host rollback"** | New SSH logins fail after the rollback. Use a session you already have open, or the provider's console, and read the failing checks in the alert; `sudo sshd -t` names a configuration the installed sshd refuses. |
+| **"Host rollback left access wider than before"** | After the rollback, the server still lets people do more than before the play (the alert names what). From a session you already have open, or the console, remove the widening at once, then compare `authority.txt` and `authority-after-rollback.txt` in `/var/lib/vps-host-txn/<id>/`. |
+| **"Host rollback made things worse; kept the play's state"** | The files saved before the play failed more checks than the play's own, so the server kept the play's. Check the failing items named in the alert from a session you already have open or the console. |
+| **"Host play may have cut off access"** (transaction off) | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
 | You want to know what will happen | `sudo vps-host-apply --status` prints one sentence, and `--plan` prints one word (`current`, `auto`, `person`, `disabled`, `held` or `failed`); the "Host play due" alerts carry the same sentence. |
 | You want the host layer left alone for a while | `sudo touch /etc/vps/host-auto-apply.hold`, and remove the file afterwards. To turn the apply off for a server, set `host_auto_apply: false` in the inventory and run one play. |
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
 | **"A deploy did not run"** | A play or another heavy job held the lock for the whole of the deploy's wait. Nothing was changed. `sudo vps-heavy-lock status` names the holder; once it has finished, run the deploy again, or wait for the next push or the daily auto-deploy. |
+
+## The host transaction
+
+Every real run of `vps-host-apply` is one transaction, made by
+`vps-host-txn`, so that a change which cuts off access is undone by the
+server itself, and a change which widens access waits for a person. The
+transaction is on by default (`host_apply_transaction`).
+
+1. **Before the play**, the server checks that it can verify a change. Each
+   access check must print PASS; if any fails, or is missing, the apply stops
+   with a "Host play needs you" alert naming it:
+   - `sshd -t` passes, SSH is running, and SSH, UFW and the boot-time restore
+     are enabled for the next boot;
+   - a new SSH session opens from the box to its own address (the source
+     address of its default route) as admin, with the probe key;
+   - `sudo -n true` works for admin;
+   - PAM accepts the right password for the `vps-pamprobe` account through
+     `login` (with a session), `sudo` and `cron` (with credentials set), and
+     refuses a wrong one;
+   - UFW is active, and the first rule naming the SSH port allows it, in its
+     rules and in the loaded chain.
+
+   Docker, its containers, Caddy (any answer below 500) and `findmnt --verify`
+   on `/etc/fstab` are checked too, and afterwards must not stop passing. The
+   checks end with an `END` line; output that stops early counts as failed.
+2. **It opens the transaction** in `/var/lib/vps-host-txn/<id>/` (root
+   only). It copies `vps-host-txn`, its authority helper, its settings and
+   the configured witness there, and from then on uses those copies, so a
+   play that installs new ones cannot change how its own change is judged
+   or undone. The live-state checks a note asks for come from the deployed
+   release, which a play does not write. If less than 1 GB is free under
+   `/var/lib`, the transaction does not open, and the alert says so; the
+   apply tries again in the next window. Otherwise it saves a compressed
+   snapshot of the files a lockout can come from, with its checksum: `/etc/ssh` and the SSH units,
+   PAM (`/etc/pam.d`, `/etc/security`, `/usr/share/pam-configs`,
+   `/var/lib/pam`), the sudoers, the account files, the login profiles,
+   `/etc/ufw` and the Docker-aware firewall, sysctl, Docker's `daemon.json`,
+   `/etc/fstab`, `/etc/crypttab`, `/etc/modprobe.d`, GRUB's defaults, the
+   audit rules, every `authorized_keys`, the transaction's own tools and
+   units, and the play's applied-commit records. It records the running
+   sysctl values and the server's authority (below), and arms a rollback
+   timer for the play's time limit plus `host_apply_transaction_verify_sec`
+   (20 minutes, the longest the checks can take).
+3. **The play runs.** When it ends, the timer is moved to 20 minutes from
+   then, and the checks run again, with any live-state checks a `verified`
+   note named.
+4. **If every check passes and nothing widened**, the transaction is
+   committed. If a note asks for a reboot, the transaction stays open
+   instead: `vps-host-txn-reboot.timer` reboots the server in the reboot
+   window, after any heavy job has finished, and after the boot the checks
+   run again with the note's live-state checks. The transaction is committed
+   only if they pass; otherwise the saved files are restored and the server
+   reboots once more, so that they are the ones in force.
+5. **If a check fails**, the server restores the snapshot (a file the play
+   added is removed), puts back the sysctl values a removed file had set,
+   reloads SSH, UFW, sysctl, Docker or GRUB where their files differ, checks
+   again, and sends an urgent **"Host change rolled back"** alert. The night
+   counts as a failed apply, so it is tried twice more and then waits for a
+   person. A play that fails part-way is checked the same way. If the
+   restored files fail more access checks than the play's did (old
+   configuration against new packages), the server puts the play's files
+   back and says so.
+6. **If nothing commits the transaction** (the play hangs, or
+   `vps-host-apply` is stopped), the timer rolls it back. **If the server
+   restarts** with the transaction open, `vps-host-txn-boot.service`
+   restores the snapshot early in boot, before the local mounts, SSH, UFW
+   and Docker start, so a broken `fstab` is put right before it is used;
+   `vps-host-txn-postboot.service` checks and alerts once the network is up.
+7. **If the restore cannot finish** (a full disk, say), each path it was
+   changing is left as the play left it, the transaction stays open, and the
+   rollback runs again in five minutes and at the next boot. A snapshot that
+   no longer matches its checksum is never applied, in part or in whole; the
+   alert says so and asks for a person. The three newest closed transactions stay in
+   `/var/lib/vps-host-txn` for a person to compare with, and older ones are
+   removed.
+
+### What widens access
+
+The transaction records what the server lets people do before the play,
+and compares it afterwards (`vps-host-txn-authority`). A change that adds to
+any of these is rolled back and waits for a person, even when every other
+check passes:
+
+- every value `sshd -T` prints, for no context and for each account that can
+  sign in (root, admin, deploy, every `AllowUsers` name and every account
+  with a login shell) from a loopback and a non-local address, so a `Match`
+  block that applies to any of them shows. A new member of `AllowUsers` or
+  `AllowGroups`, a removed member of `DenyUsers` or `DenyGroups`, a more
+  permissive `PermitRootLogin` or yes/no setting, a higher sign-in limit and
+  a new algorithm count as widening; any other change to sshd's settings,
+  a new port or listen address among them, counts as widening too;
+- each `Match` section of `sshd_config` and the files it includes: one that
+  is added, changed or removed counts as widening;
+- UFW's allow rules, each ACCEPT rule in `/etc/ufw/*.rules`, and each ACCEPT
+  rule loaded in UFW's input chains;
+- the sudoers files, and the members of the root, sudo, admin, wheel,
+  docker, adm, shadow, disk, lxd and systemd-journal groups, by the group
+  file and by primary group;
+- the accounts that can sign in (a login shell) or hold a usable password;
+- every authorized key, in every file sshd's `AuthorizedKeysFile` names for
+  any account (the scaffold sets it to `.ssh/authorized_keys` alone);
+- the TCP ports listening on an address other than loopback;
+- docker.socket's mode, group and listeners, and the drop-ins of
+  docker.socket and docker.service;
+- polkit's rules and actions;
+- `pam_group`, `pam_permit`, `pam_rootok` and `pam_wheel` lines in
+  `/etc/pam.d`, and `/etc/security/group.conf`.
+
+A list of places to look can always miss one, so a second rule backs it.
+When a role that can widen access changed (every role in
+`ansible/host-apply-transaction.tsv`), the transaction also takes a list of
+every configuration file under `/etc`, `/usr/local/sbin`, `/usr/local/bin`,
+the system unit directories and polkit's, and the **origin** check fails if
+the play changed the contents, mode or owner of any file outside the ones
+the transaction saved. Such a change rolls back and waits for a person as
+well. The transaction also saves those files themselves, so the rollback
+puts back each file the play changed and removes each file it added; the
+alert names any file that still differs afterwards. Binaries larger than
+4 MB under `/usr/local` are not saved, only their checksums, so a change to
+one still fails the check, and the alert names it as a file the rollback
+could not put back.
+
+A transaction never undoes a package change. The transaction records every
+package's version and installed state before the play (a hold alone is no
+change). If the play installed, removed or upgraded a package, the
+**packages** check fails: the configuration is rolled back as for any other
+refusal, the packages stay as the play left them, and the alert names them
+and asks for a person, as for an `Auto-apply: no` change. A package whose
+configuration files the rollback put back or removed can be repaired with
+`sudo apt-get install --reinstall -o Dpkg::Options::=--force-confmiss
+PACKAGE`; then `sudo vps-host-apply --notes-done` applies the release.
+
+Before a rollback reloads anything, the installed programs check the
+restored configuration: `sshd -t` for SSH, `visudo -c` for the sudoers, and
+`dockerd --validate` where Docker supports it. A play that upgraded one of
+these may leave a program that refuses the old files. In that case the
+server puts the play's files for that group back, unless the play's state
+widened access, and the alert says so. A rejected configuration never
+reaches its service, and a running sshd is never restarted, so it keeps
+serving. If SSH does not accept logins after a rollback, the alert is
+**"SSH is not accepting logins after a host rollback"**, and it comes before
+anything else.
+
+After every rollback, the server compares what it lets people do with the
+record taken before the play. A comparison that cannot be made counts as
+wider. A packages check that cannot compare fails. If anything is still wider, the alert is
+**"Host rollback left access wider than before"**, and someone needs to
+check the server at once. The saved files include
+fail2ban's jails, the AppArmor profiles and the time zone, which the play
+rewrites as a matter of course.
+
+The alert names what widened. The refused run records those lines, and
+`sudo vps-host-apply --notes-done` is a person's approval of exactly them,
+and of the files outside the saved ones that the refused run named: the next
+run accepts those lines and files and no others, and still rolls back if
+access breaks, anything else widens or any other file changes. `ansible/group_vars/all.yml` and the
+deploy-user role are on the needs-person list, because they decide who may
+sign in.
+
+### The probe accounts
+
+The probe key is made on the box by the deploy-user role. Its line in
+admin's `authorized_keys` can run only `/usr/bin/true`, with no terminal and
+no forwarding, and only from loopback and the address of the default route
+(the one the check signs in to). Docker's bridge addresses are left out, so
+the line does not change when an app's network does. If the server's
+address changes, the preflight fails until a play rewrites the line. The
+`vps-pamprobe` account has no shell and no home, is not in
+`ssh_allow_users`, and its password is locked except for the seconds the
+PAM check takes (CIS 5.4.2.8). The password is readable only by root and is
+replaced every 90 days, by the play or by the check itself.
+
+### What the transaction does not cover
+
+- **The firewall from outside.** The new-login check runs from the box to
+  its own address, so the connection does not pass through the firewall's
+  input rules. A change to the firewall role, and a note that names the
+  live-state firewall check, therefore applies unattended only on a server
+  with an external witness (below); without one it waits for a person.
+- **A reboot that does not come back.** The checks after a planned reboot
+  roll back what they can, but if the server does not boot, only the
+  provider's console helps.
+- **Packages.** Restoring files cannot reinstall a package the play
+  removed; the trim's lists stay on the needs-person list. A new system
+  account a package created is kept when the account files are restored.
+- **Everything else the play changed** (new timers, scripts, packages)
+  stays applied after a rollback, and AIDE reports the restored files at its
+  next check.
+
+On the box, `sudo vps-host-txn status` says whether a transaction is open and
+when it rolls back, and `sudo vps-host-txn verify` runs the checks.
+
+### The external witness
+
+A login from the box to its own address proves that sshd, PAM and the
+account work, but it cannot see the firewall's input rules, a provider's
+firewall or a broken upstream route. An external witness is a machine
+elsewhere that confirms SSH answers from outside before the transaction
+commits. Set `host_transaction_external_check` in the inventory:
+
+| Value | The witness |
+|---|---|
+| `""` (the default) | None. The local checks decide alone, and firewall changes wait for a person. |
+| `gatus` | The operator's Gatus, which already TCP-checks the server's port 22 and HTTPS. Set `host_transaction_gatus_url` and `host_transaction_gatus_endpoints` (the endpoint keys, `group_name`). `vps-txn-witness-gatus` waits up to four minutes for a result from each endpoint newer than the change. Give those endpoints an interval of a minute or less. |
+| `pull` | A machine elsewhere (a monitoring host, or a drill's laptop) that signs in every half minute over a new connection. Set `host_transaction_witness_public_key` (that machine's key) and `host_transaction_witness_from` (its addresses). The deploy-user role makes a `vps-witness` account whose key can run only `sudo vps-txn-witness-pull --beat`, from only those addresses; the witness never holds a key that reaches a shell or root. The beat records when its SSH connection was opened, so a connection kept open through a change does not count as a new sign-in. `vps-txn-witness-pull` waits up to three minutes for a sign-in made after the change. |
+| an absolute path | Any root-owned executable, in root-owned directories that nobody else can write, that follows the contract below. |
+
+The witness runs as `CHECK --phase before|after|rollback|boot --address
+ADDR --port PORT --since EPOCH`, within five minutes, and judges a connection
+made after `EPOCH`. Its exit status decides:
+
+- **0, up:** the witness reached SSH from outside, and the check passes.
+- **1, down:** the witness could not reach SSH. The check fails like any
+  other access check, so a change is rolled back. Before the play, a witness
+  that reports the server down stops the apply with a "Host play needs you"
+  alert.
+- **Anything else, a timeout, or no witness configured:** the local checks
+  decide alone, except for a firewall change, which then rolls back. The
+  apply's alert says "External reachability is unverified", and the job
+  record (`/var/lib/vps-notify/job-results/vps-host-apply.service.json`)
+  carries the note "external unverified" with the reason.
+
+The pull witness reports down only when the outside machine had signed in
+within the five minutes before the change and then stopped. If no outside
+machine has been signing in, it reports unverified, never down.
 
 ## The heavy-operation lock
 
@@ -317,6 +561,7 @@ carries one classification line under the heading:
 
 ```
 Auto-apply: yes
+Auto-apply: verified — <steps>
 Auto-apply: no — <the operator action>
 ```
 
@@ -328,17 +573,44 @@ dated entry added to it.
 
 A change to a path listed in `ansible/host-apply-needs-person.tsv` always
 waits for a person on the box, whatever its note says. Add a path there,
-with its reason, when a mistake in it could lock people out.
+with its reason, when its change can grant authority (a new account, key or
+sudo right) or cannot be rolled back by restoring files. Add a path to
+`ansible/host-apply-transaction.tsv` instead when a mistake in it could lock
+people out but restoring the files undoes it; the transaction then covers it.
+Mark a row `witness` when only a check from outside can see the mistake.
 
-Choose `no` when a person must do anything before the unattended play, or
-instead of it: a new required inventory variable, a server-repo change that
-`check-server-files.sh --fix` does not write, a one-way migration, or a play
-that must run at a particular time. Choose `yes` when the play alone carries
-the change. CI (`scripts/upgrading-notes.py`) refuses a note without the
-line, a changed or removed heading, and a host-layer change without a new
-note. A pull request opened by Renovate (its author is one of the Renovate
-identities in the CI job), which moves pins only, is exempt from the new-note rule. The box applies the same
-rule again: a host-layer change with no new note waits for a person.
+Choose `no` when a person must decide or do something the server cannot: a
+new required inventory variable, a server-repo change that
+`check-server-files.sh --fix` does not write, a one-way migration, or a
+review of what the play removed. Choose `yes` when the play alone carries the
+change. Choose `verified` when the follow-up is mechanical. Its steps,
+separated by `; `, come from a fixed list:
+
+- `reboot`: the server reboots itself in the reboot window
+  (`host_apply_reboot_schedule`, 17:00 UTC by default), keeping the
+  transaction open until the checks pass after the reboot. While the
+  transaction is open, the unattended upgrade skips its run, so the checks
+  after the reboot judge only the play's changes; the job's record says
+  "skipped: a host transaction is open", and the upgrade runs on the next
+  day's timer;
+- `live-state NAME[,NAME]`: these checks of `scripts/cis/live-state.sh`
+  (`audit`, `sysctl`, `sshd`, `pam`, `apparmor`, `motd`, `firewall`) must
+  pass after the play, or the change is rolled back. With a `reboot` step,
+  they run after the reboot, and the transaction stays open until they pass.
+  A note that names `firewall` applies unattended only on a server with an
+  external witness.
+
+For example, `Auto-apply: verified — reboot; live-state audit` replaces "run
+the site play, reboot in the patch window, then check that `sudo auditctl
+-s` shows `enabled 2`". "Open a second session" and "check that a new SSH
+session opens" need no step, because every transaction makes those checks.
+A server without the transaction treats a `verified` note as `no` and names
+its steps in the alert. CI (`scripts/upgrading-notes.py`) refuses a note
+without the line, a changed or removed heading, and a host-layer change
+without a new note. A pull request opened by Renovate (its author is one of
+the Renovate identities in the CI job), which moves pins only, is exempt from
+the new-note rule. The box applies the same rule again: a host-layer change
+with no new note waits for a person.
 
 ## Running the play by hand
 
@@ -446,8 +718,9 @@ that submodule (Renovate's documentation says so), and
 ## Cadence
 
 - The host lane applies routine and security changes the night after they
-  deploy. A "Host play needs you" alert is the only one that waits for a
-  person; deal with it promptly when the change is security-relevant.
+  deploy, including SSH, PAM, firewall and Docker changes, inside the host
+  transaction. A "Host play needs you" alert is the only one that waits for
+  a person; deal with it promptly when the change is security-relevant.
 - The quarterly maintenance window (`maintenance-day.yml` opens the reminder
   issue on the first day of January, April, July and October) is the time to
   bump the pins Renovate does not manage, including the pinned Ansible in the

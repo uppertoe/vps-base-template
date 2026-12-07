@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# vps-txn-witness-pull — an external witness for vps-host-txn that a machine
+# elsewhere feeds by logging in (docs/12, "The external witness").
+#
+#   vps-txn-witness-pull --beat
+#       Run through the vps-witness account's single-command key by the
+#       outside machine, over a new SSH connection every 30 seconds or so:
+#         ssh -o BatchMode=yes -o ControlPath=none vps-witness@SERVER
+#       Records when the SSH connection that ran it was opened (the start of
+#       the sshd process serving it), not the time now: a connection kept open
+#       (ControlMaster, a long session) through a change cannot count as a new
+#       login after it.
+#   vps-txn-witness-pull --phase P --address A --port N --since EPOCH
+#       Run by vps-host-txn as host_transaction_external_check. Waits up to
+#       WITNESS_PULL_WAIT seconds (default 180) for a beat after EPOCH: one
+#       arrives, exit 0 (up). None arrives although the outside machine beat
+#       within the five minutes before EPOCH, exit 1 (down). The outside
+#       machine was not beating at all, exit 75 (unverified).
+set -euo pipefail
+DIR=/var/lib/vps-txn-witness
+BEAT="$DIR/last-beat"
+[[ "$(id -u)" -eq 0 ]] || { echo "vps-txn-witness-pull: must run as root" >&2; exit 2; }
+install -d -m 0700 "$DIR"
+# When the sshd process serving this command started, in epoch seconds: the
+# nearest ancestor named sshd (or sshd-session). Prints nothing if none.
+session_start() {
+  local pid=$$ comm _ btime ticks start
+  btime="$(awk '/^btime/ { print $2 }' /proc/stat)"
+  ticks="$(getconf CLK_TCK)"
+  for _ in $(seq 1 12); do
+    pid="$(awk '/^PPid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null)"
+    [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]] || return 0
+    comm="$(cat "/proc/$pid/comm" 2>/dev/null)"
+    if [[ "$comm" == sshd || "$comm" == sshd-session ]]; then
+      start="$(awk '{ print $22 }' "/proc/$pid/stat" 2>/dev/null)"
+      [[ "$start" =~ ^[0-9]+$ ]] && echo $(( btime + start / ticks ))
+      return 0
+    fi
+  done
+}
+if [[ "${1:-}" == --beat ]]; then
+  t="$(session_start)"
+  if [[ -z "$t" ]]; then
+    # Run by root on the box itself (a test), not through SSH.
+    [[ -n "${SSH_CONNECTION:-}" ]] && { echo "no sshd process found for this connection" >&2; exit 1; }
+    t="$(date +%s)"
+  fi
+  printf '%s\n' "$t" > "$BEAT.tmp"; mv -f "$BEAT.tmp" "$BEAT"
+  echo "beat recorded (connection opened at $t)"; exit 0
+fi
+since=""
+while (( $# )); do
+  case "$1" in
+    --since) since="$2"; shift 2 ;;
+    --phase|--address|--port) shift 2 ;;
+    *) echo "vps-txn-witness-pull: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+[[ "$since" =~ ^[0-9]+$ ]] || { echo "vps-txn-witness-pull: --since EPOCH is required" >&2; exit 2; }
+last() { local v; v="$(head -c 20 "$BEAT" 2>/dev/null | tr -cd 0-9)"; echo "${v:-0}"; }
+before="$(last)"
+deadline=$(( $(date +%s) + ${WITNESS_PULL_WAIT:-180} ))
+while (( $(date +%s) < deadline )); do
+  if (( $(last) > since )); then echo "an outside login arrived $(( $(last) - since ))s after the check began"; exit 0; fi
+  sleep 3
+done
+if (( before > 0 && since - before <= 300 )); then
+  echo "no outside login arrived, although one came $(( since - before ))s before the check"; exit 1
+fi
+echo "no outside machine has been logging in"; exit 75

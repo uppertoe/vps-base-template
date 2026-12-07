@@ -1,0 +1,27 @@
+# Scaffold paths whose change a server applies unattended only inside the host
+# transaction (vps-host-txn, docs/12 "The host transaction"): the server saves
+# the files a lockout can come from, applies the play, checks from a new SSH
+# login, sudo, PAM, the firewall and Docker that access still works, and
+# restores the saved files by itself when a check fails, or when the box
+# restarts before the checks pass.
+#
+# vps-host-apply passes --transaction to upgrading-notes.py plan only when its
+# own transaction is installed and switched on. On a server without it, a
+# change to one of these paths waits for a person, as it always has.
+#
+# Columns, separated by a tab: a glob over repository paths (fnmatch, where
+# "*" also crosses "/"), the reason, and optionally "witness": such a change
+# applies unattended only on a server with an external witness
+# (host_transaction_external_check), because the transaction's own login
+# check runs over loopback and does not pass through the firewall's rules.
+#
+# Even inside the transaction, a change that widens what the server lets
+# people do (a new account, key, sudo right, open port or relaxed SSH or PAM
+# setting) is rolled back and waits for a person: the transaction compares
+# the server's authority before and after the play (docs/12).
+ansible/roles/ssh-hardening/*	SSH daemon settings: a mistake refuses every login
+ansible/roles/os-hardening/*	PAM, login and kernel settings: a mistake can refuse every login
+ansible/roles/baseline-hardening/tasks/*	PAM faillock and the audit and AIDE configuration: a PAM mistake refuses good passwords and sudo
+ansible/roles/baseline-hardening/defaults/*	PAM faillock and other hardening settings
+ansible/roles/docker/*	the Docker daemon: a mistake stops every container
+ansible/roles/firewall/*	the firewall: a mistake can close SSH	witness

@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+# Once the network and Docker are up: reports a boot-time restore, and checks
+# a planned reboot the upgrade notes asked for (docs/12, "The host transaction").
+[Unit]
+Description=Check the host after a boot-time restore or a planned reboot (vps-host-txn)
+After=network-online.target docker.service ssh.service
+Wants=network-online.target
+ConditionPathExists=|/var/lib/vps-host-txn/pending-alert
+ConditionPathExists=|/var/lib/vps-host-txn/active
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'id=$$(sed -n "s/^id=//p" /var/lib/vps-host-txn/active 2>/dev/null); t=/var/lib/vps-host-txn/$$id/vps-host-txn; if [ -z "$$id" ] || [ ! -x "$$t" ]; then t=/usr/local/sbin/vps-host-txn; fi; exec "$$t" postboot'
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

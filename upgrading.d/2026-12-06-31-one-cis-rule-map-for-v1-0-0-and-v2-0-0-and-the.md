@@ -1,6 +1,12 @@
 ## 2026-12-06 — One CIS rule map for v1.0.0 and v2.0.0, and the new v2.0.0 exceptions
 
-Auto-apply: no — run the site play when convenient; it changes nothing on a server, but it touches the hardening roles' task files (tags only), which are on the needs-person list
+Auto-apply: yes
+
+Reclassified on 2026-12-07; it said "no — run the site play when convenient;
+it changes nothing on a server, but it touches the hardening roles' task files
+(tags only), which are on the needs-person list". The change touches task tags
+only, and the hardening roles are now on the transaction's list rather than
+the needs-person list.
 
 `ansible/cis/rule-map.tsv` gains a fifth column, the CIS v2.0.0 numbers each
 ComplianceAsCode rule answers, and rows named `v2:<number>` for the 46 v2.0.0

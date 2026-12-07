@@ -1,6 +1,11 @@
 ## 2026-12-03 — Security updates install overnight
 
-Auto-apply: no — on a busy server, run the play after that day's update run and its re-baseline have finished
+Auto-apply: yes
+
+Reclassified on 2026-12-07; it said "no — on a busy server, run the play after
+that day's update run and its re-baseline have finished". The nightly host
+apply runs at 13:10 UTC, before the update run and its re-baseline, so the
+timing this entry warned about concerns only a play run by hand.
 
 Ubuntu installs its daily updates at 06:00 UTC plus up to an hour, which is
 17:00–18:00 in Melbourne. Any package change then starts a full AIDE

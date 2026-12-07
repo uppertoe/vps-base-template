@@ -141,6 +141,7 @@ notify_job_result_units:
   - scaffold-drift.service
   - vps-host-apply.service
   - vps-conformance.service
+  - vps-host-txn-reboot.service
   - vps-release-verify.service
   - dailyaidecheck.service
   - vuln-scan.service

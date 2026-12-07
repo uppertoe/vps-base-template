@@ -1,6 +1,11 @@
 ## 2026-12-06 — The OpenSCAP audit uses ComplianceAsCode 0.1.83, pinned, at Level 2
 
-Auto-apply: no — run the site play; the SSH role's only change is the console banner in /etc/issue, so no second session is needed
+Auto-apply: yes
+
+Reclassified on 2026-12-07; it said "no — run the site play; the SSH role's
+only change is the console banner in /etc/issue, so no second session is
+needed". The SSH role's only change is the console banner, and the SSH role is
+now on the transaction's list.
 
 `audit-openscap.yml` now scans with ComplianceAsCode 0.1.83, downloaded from
 the project's GitHub release and refused unless its SHA-256 matches the pin

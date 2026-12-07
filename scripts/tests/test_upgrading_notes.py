@@ -66,6 +66,17 @@ class OldLayout(unittest.TestCase):
         _, errors = notes.parse(H + "## 2026-12-04 — One\n\nAuto-apply: yes\nAuto-apply: yes\n")
         self.assertTrue(any("more than one" in e for e in errors))
 
+    def test_verified_steps(self):
+        entries, errors = notes.parse(H + "## 2026-12-04 — One\n\nAuto-apply: verified — reboot; live-state audit\n")
+        self.assertEqual(errors, [])
+        self.assertTrue(entries[0]["verified"] and entries[0]["auto_apply"] and entries[0]["reboot"])
+        self.assertEqual(entries[0]["live_state"], ["audit"])
+
+    def test_verified_refuses_free_text_and_unknown_checks(self):
+        for v in ("verified — run the play", "verified — live-state nosuch", "verified — reboot, then check", "verified —"):
+            _, errors = notes.parse(H + f"## 2026-12-04 — One\n\nAuto-apply: {v}\n")
+            self.assertTrue(errors, v)
+
     def test_bad_values(self):
         for v in ("Yes", "no", "no - hyphen", "no —", "maybe"):
             _, errors = notes.parse(H + f"## 2026-12-04 — One\n\nAuto-apply: {v}\n")
@@ -178,9 +189,9 @@ class Repo(unittest.TestCase):
     def run_script(self, *args, env=None):
         return subprocess.run([sys.executable, SCRIPT, *args], cwd=self.work, capture_output=True, text=True, env=env)
 
-    def plan(self, applied, deployed):
+    def plan(self, applied, deployed, *extra):
         r = self.run_script("plan", "--git-dir", os.path.join(self.work, ".git"),
-                            "--applied", applied, "--deployed", deployed, "--scaffold", self.work)
+                            "--applied", applied, "--deployed", deployed, "--scaffold", self.work, *extra)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
@@ -355,13 +366,59 @@ class Plan(Repo):
         self.notes(**{"2026-12-04-one": ONE})
         self.write("ansible/roles/x/tasks/main.yml", "---\n")
         self.write("ansible/host-apply-needs-person.tsv", "# c\nansible/roles/ssh-hardening/*\tSSH settings\n")
+        self.write("ansible/host-apply-transaction.tsv",
+                   "# c\nansible/roles/firewall/*\tthe firewall\twitness\nansible/roles/docker/*\tthe Docker daemon\n")
         self.base = self.commit("base")
 
     def test_a_classified_yes_change_may_apply(self):
         self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
         self.notes(**{"2026-12-05-two": TWO})
         self.assertEqual(self.plan(self.base, self.commit("two")),
-                         {"reasons": [], "actions": [], "gated": [], "gated_roles": []})
+                         {"reasons": [], "actions": [], "gated": [], "gated_roles": [], "reboot": False, "live_state": [], "witness_required": False, "strict": False})
+
+    def test_a_covered_path_needs_a_person_without_the_transaction(self):
+        self.write("ansible/roles/docker/tasks/main.yml", "---\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        d = self.commit("docker")
+        self.assertTrue(any("cannot roll such a change back" in r for r in self.plan(self.base, d)["reasons"]))
+        self.assertEqual(self.plan(self.base, d, "--transaction")["reasons"], [])
+        self.assertTrue(self.plan(self.base, d, "--transaction")["strict"])
+
+    def test_a_firewall_change_needs_a_witness(self):
+        self.write("ansible/roles/firewall/tasks/main.yml", "---\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        d = self.commit("fw")
+        self.assertTrue(any("external witness" in r for r in self.plan(self.base, d, "--transaction")["reasons"]))
+        out = self.plan(self.base, d, "--transaction", "--witness")
+        self.assertEqual(out["reasons"], [])
+        self.assertTrue(out["witness_required"])
+
+    def test_a_verified_note_applies_only_with_the_transaction(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
+        self.notes(**{"2026-12-05-two": "## 2026-12-05 — Two\n\nAuto-apply: verified — reboot; live-state audit,sshd\n"})
+        d = self.commit("v")
+        old = self.plan(self.base, d)
+        self.assertTrue(old["reasons"])
+        self.assertIn("no host transaction", old["actions"][0])
+        new = self.plan(self.base, d, "--transaction")
+        self.assertEqual(new["reasons"], [])
+        self.assertTrue(new["reboot"])
+        self.assertEqual(new["live_state"], ["audit", "sshd"])
+
+    def test_a_verified_firewall_note_needs_a_witness(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
+        self.notes(**{"2026-12-05-two": "## 2026-12-05 — Two\n\nAuto-apply: verified — live-state firewall\n"})
+        d = self.commit("v")
+        self.assertTrue(self.plan(self.base, d, "--transaction")["reasons"])
+        out = self.plan(self.base, d, "--transaction", "--witness")
+        self.assertEqual(out["reasons"], [])
+        self.assertTrue(out["witness_required"])
+
+    def test_the_transaction_never_overrides_the_needs_person_list(self):
+        self.write("ansible/roles/ssh-hardening/tasks/main.yml", "---\n")
+        self.notes(**{"2026-12-05-two": "## 2026-12-05 — Two\n\nAuto-apply: verified — live-state sshd\n"})
+        d = self.commit("ssh")
+        self.assertTrue(any("SSH settings" in r for r in self.plan(self.base, d, "--transaction")["reasons"]))
 
     def test_a_no_note_needs_a_person_and_names_the_action(self):
         self.notes(**{"2026-12-05-two": TWO_NO})

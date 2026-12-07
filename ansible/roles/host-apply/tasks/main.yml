@@ -201,6 +201,43 @@
   loop:
     - vps-host-apply
     - vps-conformance
+    - vps-host-txn
+    - vps-host-txn-authority
+    - vps-txn-witness-pull
+    - vps-txn-witness-gatus
+
+# --- The host transaction (docs/12, "The host transaction") --------------------
+# pamtester runs the PAM probes; vps-host-txn setup creates the probe account
+# (no shell, no home, not allowed to SSH) and its root-only password. The probe
+# key for the new-login check is made by the deploy-user role, which writes
+# admin's authorized_keys.
+- name: Install pamtester for the transaction's PAM probes, openssl to hash its password, and zstd for its snapshots
+  ansible.builtin.apt:
+    name: [pamtester, openssl, zstd]
+    state: present
+  when: host_apply_transaction | bool
+
+- name: Write the Gatus witness's settings
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/host-txn/gatus.env
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      GATUS_URL={{ host_transaction_gatus_url }}
+      GATUS_ENDPOINTS={{ host_transaction_gatus_endpoints | join(',') }}
+  when:
+    - host_apply_transaction | bool
+    - host_transaction_external_check == 'gatus'
+
+- name: Create the PAM probe account and its password
+  ansible.builtin.command:
+    argv: [/usr/local/sbin/vps-host-txn, setup]
+  register: host_apply_txn_setup
+  changed_when: host_apply_txn_setup.stdout == 'changed'
+  when:
+    - host_apply_transaction | bool
+    - not ansible_check_mode
 
 # The copy a checkout server runs (vps-conformance runs the deployed
 # release's own copy on the release tree).
@@ -263,14 +300,64 @@
     - vps-host-apply.timer
     - vps-conformance.service
     - vps-conformance.timer
+    - vps-host-txn-boot.service
+    - vps-host-txn-boot-late.service
+    - vps-host-txn-postboot.service
+    - vps-host-txn-reboot.service
+    - vps-host-txn-reboot.timer
   register: host_apply_units
+
+# Unattended upgrades skip their run while a transaction is open, so a
+# transaction held for the planned reboot judges only the play's changes.
+- name: Create the apt-daily-upgrade drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/apt-daily-upgrade.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Skip unattended upgrades while a host transaction is open
+  ansible.builtin.copy:
+    src: apt-daily-upgrade-txn.conf
+    dest: /etc/systemd/system/apt-daily-upgrade.service.d/host-txn.conf
+    owner: root
+    group: root
+    mode: "0644"
+  register: host_apply_upgrade_gate
 
 - name: Enable the host-apply and conformance timers
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
     state: started
-    daemon_reload: "{{ host_apply_units is changed }}"
+    daemon_reload: "{{ host_apply_units is changed or host_apply_upgrade_gate is changed }}"
   loop:
     - vps-host-apply.timer
     - vps-conformance.timer
+
+# The boot units run only when their marker files exist, so enabling them is
+# harmless with the transaction off; the reboot timer follows the setting.
+- name: Enable the host transaction's boot units
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    daemon_reload: "{{ host_apply_units is changed }}"
+  loop:
+    - vps-host-txn-boot.service
+    - vps-host-txn-boot-late.service
+    - vps-host-txn-postboot.service
+
+# The early boot unit moved from sysinit.target to local-fs-pre.target; a
+# reenable removes the old WantedBy link.
+- name: Re-enable the boot-time restore units after a change
+  ansible.builtin.command:
+    argv: [systemctl, reenable, vps-host-txn-boot.service, vps-host-txn-boot-late.service]
+  when: host_apply_units is changed
+  changed_when: true
+
+- name: Set the planned-reboot timer
+  ansible.builtin.systemd:
+    name: vps-host-txn-reboot.timer
+    enabled: "{{ host_apply_transaction | bool }}"
+    state: "{{ 'started' if host_apply_transaction | bool else 'stopped' }}"

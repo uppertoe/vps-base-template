@@ -113,12 +113,120 @@
     path: "/home/{{ deploy_admin_user }}"
     mode: "0750"
 
+# The host transaction's probe key (docs/12, "The host transaction"). After
+# an unattended host change, vps-host-txn opens a NEW SSH session from the box
+# to its own address as admin with this key, and rolls the change back if the
+# login fails. The private key never leaves the box (root, 0600). Its line in
+# admin's authorized_keys can run only /usr/bin/true, with no terminal and no
+# forwarding (restrict), and only from loopback and the address of the default
+# route (the one vps-host-txn signs in to), so it grants nothing that root on
+# the box does not already have. Docker's bridge addresses are left out: they
+# change whenever an app's network does, and the line must not change with
+# them.
+- name: Create the host transaction's key directory
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/host-txn
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  when: host_apply_transaction | default(true) | bool
+
+- name: Make the host transaction's probe key
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, vps-host-txn-probe, -f, /etc/vps-scaffold/host-txn/probe_ed25519]
+    creates: /etc/vps-scaffold/host-txn/probe_ed25519
+  when: host_apply_transaction | default(true) | bool
+
+- name: Check for the probe key's public half
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/host-txn/probe_ed25519.pub
+  register: deploy_user_probe_pub
+
+- name: Read the probe key's public half
+  ansible.builtin.slurp:
+    src: /etc/vps-scaffold/host-txn/probe_ed25519.pub
+  register: deploy_user_probe_slurp
+  when:
+    - host_apply_transaction | default(true) | bool
+    - deploy_user_probe_pub.stat.exists
+
+- name: Compose the probe key's authorized_keys line
+  ansible.builtin.set_fact:
+    deploy_user_probe_line: >-
+      {%- if deploy_user_probe_slurp.content is defined -%}
+      restrict,command="/usr/bin/true",from="{{ (['127.0.0.1', '::1']
+      + ([ansible_facts.default_ipv4.address] if (ansible_facts.default_ipv4.address | default('')) else [])
+      + ([ansible_facts.default_ipv6.address] if (ansible_facts.default_ipv6.address | default('')) else [])) | unique | join(',') }}"
+      {{ (deploy_user_probe_slurp.content | b64decode).split()[:2] | join(' ') }} vps-host-txn-probe
+      {%- endif -%}
+
 - name: Add SSH public key to admin authorized_keys
   ansible.posix.authorized_key:
     user: "{{ deploy_admin_user }}"
-    key: "{{ deploy_admin_public_key }}"
+    key: "{{ deploy_admin_public_key ~ (('\n' ~ deploy_user_probe_line) if deploy_user_probe_line | length > 0 else '') }}"
     state: present
     exclusive: true
+
+# The pull witness's own account (docs/12, "The external witness"). An outside
+# machine signs in with its own key, which can run only the beat, from only
+# the addresses given, and sudo lets it run only that command. The witness
+# therefore never holds a key that reaches a shell or root.
+- name: Decide whether this server has a pull witness
+  ansible.builtin.set_fact:
+    deploy_user_witness: >-
+      {{ (host_transaction_external_check | default('')) == 'pull'
+         and (host_transaction_witness_public_key | default('') | length) > 0
+         and (host_transaction_witness_from | default([]) | length) > 0 }}
+
+- name: Create the pull witness's account
+  ansible.builtin.user:
+    name: vps-witness
+    shell: /bin/sh
+    create_home: true
+    password: "!"
+    comment: "External witness for vps-host-txn (one command only)"
+    state: present
+  when: deploy_user_witness | bool
+
+- name: Restrict the witness's home directory
+  ansible.builtin.file:
+    path: /home/vps-witness
+    mode: "0750"
+  when: deploy_user_witness | bool
+
+- name: Give the witness its single-command key
+  ansible.posix.authorized_key:
+    user: vps-witness
+    key: >-
+      restrict,command="sudo -n /usr/local/sbin/vps-txn-witness-pull --beat",from="{{ host_transaction_witness_from | join(',') }}"
+      {{ host_transaction_witness_public_key | trim }}
+    state: present
+    exclusive: true
+  when: deploy_user_witness | bool
+
+- name: Let the witness run the beat, and nothing else, as root
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/vps-witness
+    content: "vps-witness ALL=(root) NOPASSWD: /usr/local/sbin/vps-txn-witness-pull --beat\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+  when: deploy_user_witness | bool
+
+- name: Remove the witness's sudo rule when there is no pull witness
+  ansible.builtin.file:
+    path: /etc/sudoers.d/vps-witness
+    state: absent
+  when: not (deploy_user_witness | bool)
+
+- name: Remove the witness's account when there is no pull witness
+  ansible.builtin.user:
+    name: vps-witness
+    state: absent
+    remove: true
+  when: not (deploy_user_witness | bool)
 
 - name: Grant passwordless sudo to admin user
   ansible.builtin.copy:

@@ -58,6 +58,6 @@ else:
     print("Upgrade notes in this release:")
     print()
     for e in entries:
-        print(f"- {e['heading']} (Auto-apply: {'yes' if e['auto_apply'] else 'no'})")
+        print(f"- {e['heading']} (Auto-apply: {'verified' if e.get('verified') else 'yes' if e['auto_apply'] else 'no'})")
 PY
 echo "$tag"

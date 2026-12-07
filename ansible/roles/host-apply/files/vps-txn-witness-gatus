@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""vps-txn-witness-gatus: ask the operator's Gatus whether the server answers
+from outside (docs/12, "The external witness").
+
+Run by vps-host-txn as host_transaction_external_check:
+
+    vps-txn-witness-gatus --phase P --address A --port N --since EPOCH
+
+Reads /etc/vps-scaffold/host-txn/gatus.env (root only):
+
+    GATUS_URL=https://status.example.org
+    GATUS_ENDPOINTS=servers_prod-ssh,servers_prod-https   (endpoint keys)
+    GATUS_WAIT=240                                        (optional; under 300)
+
+and waits for every endpoint to have a result newer than EPOCH, from Gatus's
+API (/api/v1/endpoints/<key>/statuses). Exit 0 when every new result is a
+success, 1 when any new result failed, and 75 when Gatus cannot be read or
+an endpoint has no newer result in time: the local checks then decide alone.
+Gatus's own interval decides how soon a result arrives, so give the SSH and
+HTTPS endpoints an interval of a minute or less.
+"""
+import datetime
+import json
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+CONF = "/etc/vps-scaffold/host-txn/gatus.env"
+
+
+def settings():
+    out = {}
+    with open(CONF, encoding="utf-8") as f:
+        for line in f:
+            k, sep, v = line.strip().partition("=")
+            if sep and not k.startswith("#"):
+                out[k] = v
+    return out
+
+
+def newest(url, key):
+    """The newest result of one endpoint: (unix seconds, success)."""
+    req = url.rstrip("/") + "/api/v1/endpoints/" + urllib.parse.quote(key, safe="") + "/statuses?page=1&pageSize=5"
+    with urllib.request.urlopen(req, timeout=20) as r:
+        data = json.load(r)
+    results = data.get("results") or []
+    best = None
+    for res in results:
+        ts = res.get("timestamp", "")
+        try:
+            t = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if best is None or t > best[0]:
+            best = (t, bool(res.get("success")))
+    return best
+
+
+def main(argv):
+    since = None
+    it = iter(argv)
+    for a in it:
+        if a == "--since":
+            since = int(next(it, "0"))
+        elif a in ("--phase", "--address", "--port"):
+            next(it, None)
+        else:
+            print(f"unknown argument {a}")
+            return 2
+    if since is None:
+        print("--since is required")
+        return 2
+    try:
+        conf = settings()
+        url = conf["GATUS_URL"]
+        keys = [k for k in conf.get("GATUS_ENDPOINTS", "").split(",") if k]
+        wait = int(conf.get("GATUS_WAIT", "240"))
+    except (OSError, KeyError, ValueError):
+        print("no usable Gatus settings")
+        return 75
+    if not url.startswith("https://") or not keys:
+        print("Gatus settings need an https URL and at least one endpoint")
+        return 75
+    deadline = time.time() + wait
+    pending = set(keys)
+    while pending and time.time() < deadline:
+        for key in sorted(pending):
+            try:
+                got = newest(url, key)
+            except (OSError, ValueError):
+                got = None
+            if got and got[0] > since:
+                if not got[1]:
+                    print(f"Gatus reports {key} down")
+                    return 1
+                pending.discard(key)
+        if pending:
+            time.sleep(10)
+    if pending:
+        print(f"Gatus has no result newer than the change for {', '.join(sorted(pending))}")
+        return 75
+    print(f"Gatus reports {', '.join(keys)} up")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

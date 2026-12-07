@@ -1,6 +1,11 @@
 ## 2026-12-07 — No container reaches the cloud metadata address
 
-Auto-apply: no — run the site play with a second SSH session open, because the firewall role changes (docs/12)
+Auto-apply: verified — live-state firewall
+
+Reclassified on 2026-12-07; it said "no — run the site play with a second SSH
+session open, because the firewall role changes (docs/12)". The host
+transaction now makes the new-login and UFW checks, and live-state's firewall
+check confirms the loaded rules.
 
 The Docker-aware firewall chain (`VPS-SCAFFOLD-DOCKER-USER`) now drops
 traffic from every container bridge to `169.254.0.0/16`, and over IPv6 to

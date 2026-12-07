@@ -68,11 +68,11 @@ type entry struct {
 	// A read's answer, summarised: the highest number, how many there were,
 	// and how many of 1..max were missing. Writers post 1, 2, 3 ... in turn,
 	// so a complete answer is 1..max with no gaps.
-	SeqMax   int `json:"seq_max,omitempty"`
-	SeqCount int `json:"seq_count,omitempty"`
-	SeqGaps  int `json:"seq_gaps,omitempty"`
-	Lines   int    `json:"lines,omitempty"`
-	Done    bool   `json:"complete,omitempty"`
+	SeqMax   int  `json:"seq_max,omitempty"`
+	SeqCount int  `json:"seq_count,omitempty"`
+	SeqGaps  int  `json:"seq_gaps,omitempty"`
+	Lines    int  `json:"lines,omitempty"`
+	Done     bool `json:"complete,omitempty"`
 }
 
 type logger struct {
@@ -341,6 +341,9 @@ func main() {
 				}
 				e.End = stamp(time.Now())
 				lg.put(e)
+				if !e.Done {
+					time.Sleep(time.Second) // a refused stream is not retried in a tight loop
+				}
 			}
 		}()
 	}

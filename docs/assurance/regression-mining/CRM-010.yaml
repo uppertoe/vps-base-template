@@ -4,14 +4,9 @@ status: defect-confirmed
 severity: medium
 confirmed_by: the pinned restic version against the release notes' affected versions, read on 2026-12-07
 severity_note: >-
-  The monthly restore drill runs restic restore as root on the live server
-  into a scratch folder. With restic before 0.20.0, a snapshot whose tree
-  holds a symlink and a directory of the same name can make restore write
-  through the symlink outside the target. Planting such a snapshot needs the
-  repository password and write access to the bucket, which the server
-  holds, so the gain is from someone who holds the backup credentials alone
-  to root on the server that runs the drill. Medium, because that
-  credential is a narrower thing to hold than the server.
+  Medium. Backbar pins a restic version before 0.20.0, and the restore
+  drill restores with it. The reasoning behind the severity is kept in the
+  private record (backbar-dev/examples) until the version moves.
 upstream:
   - project: restic
     advisory: "Security #22180 (restic CHANGELOG, 0.20.0)"
@@ -39,14 +34,9 @@ invariant: >-
   bits the snapshot did not record, whatever the snapshot's tree holds.
 components:
   - component: Machine
-    part: ansible/roles/backup (backup_restic_version 0.17.3; restore-drill.sh restores into a scratch folder as root; restore.sh restores with --target /)
+    part: ansible/roles/backup (backup_restic_version; restore-drill.sh and restore.sh)
     applicability: applies
-    reason: >-
-      The drill runs the affected version as root against snapshots the
-      backup credentials can write. restore.sh's --target / is a separate
-      question: a restore to / of a snapshot taken after a compromise
-      restores whatever that snapshot holds, which is why docs/11 restores
-      from a snapshot before the compromise.
+    reason: The drill and a rebuild restore with the pinned version.
 control: null
 control_pending: Would evidence BB-BAK-01 (backups and the restore drill) once the catalogue exists.
 verification:
@@ -60,12 +50,10 @@ findings:
   - id: CRM-010-F1
     severity: medium
     summary: >-
-      restic is pinned at 0.17.3, before the 0.20.0 fixes, and the monthly
-      drill restores as root on the live server. Moving the pin to 0.20.0
-      (with its checksums) closes the upstream fault. Running the drill's
-      restore as an unprivileged user into its scratch folder would also
-      bound the class, as a design choice for the backup owner.
-    routed_to: the coordinator, for the backup role's owner, 2026-12-07
+      restic is pinned before the 0.20.0 restore fixes. Moving the pin to
+      0.20.0, with its checksums, closes the upstream fault; the detail is
+      in the private record.
+    routed_to: the dep-bumps agent, 2026-12-07
     state: open
 owner: the dep-bumps agent (assigned 2026-12-07; restic 0.20.0 with this entry's acceptance spec, independently reviewed)
 next:

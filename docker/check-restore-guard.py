@@ -26,7 +26,10 @@ read_only: true. In every enabled app, no service may mount a *_guard volume
 writable other than a gateway at its RESTORE_GUARD_DIR, nor bind writable a
 guard's directory or a directory above /var/lib/docker/volumes (directly, or
 through a local volume's driver_opts), nor take volumes_from a gateway's
-service or container, directly or through another service, unless :ro. The
+service (directly or through another service) or any container, unless :ro.
+Because the files are read without interpolation, a writable mount whose
+bind source, volume name or driver_opts device holds a variable is refused:
+the variable could name the guard on the server. The
 variable belongs in the compose files, and never in the app's secrets.
 
 The check reads what Docker Compose itself makes of each enabled app, from
@@ -306,16 +309,7 @@ def gateways_of(cfg):
             if env_of(svc).get(GUARD_VAR)}
 
 
-def container_is_gateway(name, gateways):
-    """Whether a container name is a gateway's, given (project, service,
-    container_name) for every gateway on the server."""
-    for project, svc, cname in gateways:
-        if name == cname or re.fullmatch(rf"{re.escape(project)}[-_]{re.escape(svc)}([-_]\d+)?", name):
-            return True
-    return False
-
-
-def check_writers(cfg, where, problems, gateways=()):
+def check_writers(cfg, where, problems):
     """Only a gateway writes its guard (review of #389, finding 2): in every
     app's resolved configuration, refuse a writable mount of a Docker volume
     named *_guard other than a gateway's own mount at its RESTORE_GUARD_DIR,
@@ -332,13 +326,24 @@ def check_writers(cfg, where, problems, gateways=()):
             if m.get("type") == "volume" and m.get("source"):
                 spec = vols.get(m["source"]) or {}
                 real = spec.get("name") or f"{project}_{m['source']}"
+                # The check reads the files without interpolation, so a
+                # variable could name the guard on the box (the app's .env
+                # sets it). A writable mount must name its volume and its
+                # driver_opts device outright.
+                device = str((spec.get("driver_opts") or {}).get("device") or "")
+                # Unresolved, "${DIR}:/x" reads as a volume named "${DIR}",
+                # though on the box it is a bind of whatever DIR names.
+                for what, value in (("source", str(m["source"])), ("name", str(spec.get("name") or "")), ("driver_opts device", device)):
+                    if "$" in value:
+                        problems.append(f"{where}: service {name} mounts the volume {m['source']} writable, at {m.get('target')}, whose {what} ({value}) holds a variable, which could name a gateway's restore guard on the server. Write it out, or mount it read-only.")
                 if real.endswith("_guard") and not (guard and target == guard):
                     problems.append(f"{where}: service {name} mounts the guard volume {real} writable, at {m.get('target')}. Only the gateway writes its guard; mount it read-only, or not at all.")
                 # A local volume whose driver_opts bind a host directory
                 # (type: none, o: bind, device: ...) is a bind by another name.
-                device = (spec.get("driver_opts") or {}).get("device") or ""
                 if device and bind_reaches_a_guard(device):
                     problems.append(f"{where}: service {name} mounts the volume {m['source']} writable, at {m.get('target')}, whose driver_opts bind {device}, which reaches a gateway's restore guard. Only the gateway writes its guard; mount it read-only, or bind a narrower path.")
+            elif m.get("type") == "bind" and "$" in str(m.get("source") or ""):
+                problems.append(f"{where}: service {name} binds {m.get('source')} writable, at {m.get('target')}. The source holds a variable, which could name a gateway's restore guard on the server. Write the path out, or bind it read-only.")
             elif m.get("type") == "bind" and bind_reaches_a_guard(m.get("source") or ""):
                 problems.append(f"{where}: service {name} binds {m.get('source')} writable, at {m.get('target')}, which reaches a gateway's restore guard. Only the gateway writes its guard; bind it read-only, or a narrower path.")
     # volumes_from inherits every mount of the service or container it names,
@@ -357,7 +362,14 @@ def check_writers(cfg, where, problems, gateways=()):
                 kind, ref, ro = volumes_from_entry(entry)
                 if ro:
                     continue
-                if (kind == "service" and ref in reaching) or (kind == "container" and container_is_gateway(ref, gateways)):
+                if kind == "container":
+                    # Any container may be a gateway, under any name, so a
+                    # writable container reference is refused outright.
+                    reaching.add(name)
+                    changed = True
+                    problems.append(f"{where}: service {name} takes volumes_from {entry} writable. A container named there could be a gateway, whose restore guard it would then write. Take it read-only (:ro), or name a service of this app.")
+                    break
+                if ref in reaching:
                     reaching.add(name)
                     changed = True
                     problems.append(f"{where}: service {name} takes volumes_from {entry}, which reaches a gateway's restore guard writable. Take it read-only (:ro), or not at all.")
@@ -394,12 +406,10 @@ def main(argv):
         resolved.append((app, cfg))
         if check_project(cfg, f"apps/{app}", problems) == 0 and mentioned:
             problems.append(f"apps/{app} mentions {GUARD_VAR}, but in the configuration Docker Compose reads no service sets it. Write it as a plain environment entry of the gateway's service.")
-    # Only a gateway writes its guard, judged across every app once all are
-    # read, so another app's volumes_from can be matched to a gateway's
-    # container.
-    gateways = [(cfg.get("name") or PROJECT, svc, cname) for _app, cfg in resolved for svc, cname in gateways_of(cfg).items()]
+    # Only a gateway writes its guard, judged in every app's resolved
+    # configuration.
     for app, cfg in resolved:
-        check_writers(cfg, f"apps/{app}", problems, gateways)
+        check_writers(cfg, f"apps/{app}", problems)
     for p in problems:
         print(f"check-restore-guard: {p}", file=sys.stderr)
     if problems:

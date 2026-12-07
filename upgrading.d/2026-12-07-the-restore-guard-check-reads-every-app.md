@@ -15,8 +15,11 @@ review of that change named.
 - The check refuses, in every enabled app, a writable mount of a guard
   volume other than the gateway's own, a writable bind of a guard's
   directory or of a directory above the volumes directory (directly, or
-  through a local volume's `driver_opts`), and a `volumes_from` that
-  reaches a gateway unless it is taken `:ro`.
+  through a local volume's `driver_opts`), a `volumes_from` that reaches a
+  gateway's service, and any writable `volumes_from` a container. A writable
+  mount whose bind source, volume `name` or `driver_opts` device holds a
+  variable is refused as well, because the check reads the files without
+  interpolation. Each may be taken `:ro` instead.
 - `/opt/backup/restore.sh` decides which gateways to stop from the paths the
   latest snapshot holds as well as from `BACKUP_PATHS`, and compares each
   path in its canonical form (`./`, `//`, `..` and links resolved), so a

@@ -57,10 +57,13 @@ mount of a Docker volume named `*_guard` other than the gateway's own (an
 `external` volume named `deploy_auth_guard`, say), and a writable bind of a
 guard's directory or of a directory above the volumes directory. It also
 refuses a local volume whose `driver_opts` bind such a directory (`type:
-none`, `o: bind`, `device: …`), and a `volumes_from` that reaches a gateway,
-by its service or its container, directly or through another service. Each
-path is judged with `./`, `//`, `..` and links resolved. A read-only mount,
-or a `volumes_from` taken with `:ro`, is allowed. Without these rules, every recreate would empty the guard,
+none`, `o: bind`, `device: …`), a `volumes_from` that reaches a gateway's
+service, directly or through another service, and any writable
+`volumes_from` a container. Each path is judged with `./`, `//`, `..` and
+links resolved. The files are read without interpolation, so a writable
+mount whose bind source, volume `name` or `driver_opts` device holds a
+variable is refused too: on the server the variable could name the guard.
+A read-only mount, or a `volumes_from` taken with `:ro`, is allowed. Without these rules, every recreate would empty the guard,
 and every deploy would look like a rebuild and sign everyone out. The
 gateway's own `-check-config` refuses a guard directory that is not a mount
 point, and the pre-deploy check runs it once the server labels the gateway

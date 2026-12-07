@@ -1026,6 +1026,70 @@ volumes:
 EOF
 expect_guard pass "re-check: a driver_opts bind of the volumes directory, mounted read-only, passes"
 
+# --- Second re-check of #389: variables, and any writable container ---------
+# The files are read without interpolation, so a variable could name the
+# guard on the box; a writable mount must spell its source out.
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - ${NOTES_DIR}:/somewhere
+EOF
+expect_guard refuse "re-check 2: a writable bind whose source is a variable is refused"
+
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - $NOTES_DIR/sub:/somewhere:ro
+EOF
+expect_guard pass "re-check 2: a read-only bind whose source is a variable passes"
+
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - sneaky:/somewhere
+volumes:
+  sneaky:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${NOTES_DEVICE}
+EOF
+expect_guard refuse "re-check 2: a writable volume whose driver_opts device is a variable is refused"
+
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - stolen:/somewhere
+volumes:
+  stolen:
+    external: true
+    name: ${NOTES_VOLUME}
+EOF
+expect_guard refuse "re-check 2: a writable external volume whose name is a variable is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes_from:
+      - container:some-other-app-1
+EOF
+expect_guard refuse "re-check 2: any writable volumes_from a container is refused"
+
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
 # =============================================================================

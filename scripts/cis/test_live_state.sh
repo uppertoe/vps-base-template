@@ -127,6 +127,6 @@ expect "an ML-KEM hybrid first passes" "PASS sshd" \
 expect "a classical key exchange first fails" "FAIL sshd: no Match context: kexalgorithms does not start with a post-quantum hybrid (first: curve25519-sha256)" \
   "$(KEX=curve25519-sha256,sntrup761x25519-sha512@openssh.com DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
 expect "no key exchange list at all fails" "FAIL sshd: no Match context: kexalgorithms does not start with a post-quantum hybrid (first: none)" \
-  "$(KEX= DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
+  "$(KEX='' DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
 expect "a failing sshd -T fails" "FAIL sshd: sshd -T failed" "$(SSHD_FAIL=1 PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
 exit "$bad"

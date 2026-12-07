@@ -91,6 +91,7 @@ fi
 echo "TASK [demo task] ****"
 echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
+  if [[ -s /etc/vps/stub-fail ]]; then echo "TASK [$(cat /etc/vps/stub-fail)] ****"; fi
   echo "fatal: [myserver]: FAILED! => {\"changed\": false, \"msg\": \"token s3cretvalue refused\", \"other\": \"s3cretvalue\"}"
   exit 2
 fi
@@ -274,12 +275,42 @@ run
 grep -q "Host play failed" "$NOTES" && grep -q "demo task: token <secret> refused" "$NOTES" && ok || bad "the failure alert lacks the task and its message"
 grep -q "s3cretvalue" "$NOTES" && bad "the failure alert carried the secret value" || ok
 journal_has s3cretvalue && bad "a failure put a secret in the journal" || ok
-run; run; : > "$PLAYLOG"; run
-[[ ! -s "$PLAYLOG" ]] && ok || bad "the apply kept trying after three failed nights"
-[[ "$($HA --status)" == *"stopped trying"* ]] && ok || bad "status after giving up: $($HA --status)"
+run; run
+# The same failure on the second and third nights: no repeat of "Host play
+# failed", and one "still failing" escalation when the nightly retries run out.
+[[ "$(grep -c 'Host play failed' "$NOTES")" -eq 1 ]] && ok || bad "the same failure was alerted again: $(grep -c 'Host play failed' "$NOTES")"
+[[ "$(grep -c 'Host play still failing' "$NOTES")" -eq 1 ]] && ok || bad "no single escalation after three nights"
+grep -q "s3cretvalue" "$NOTES" && bad "the escalation carried the secret value" || ok
+: > "$PLAYLOG"; run
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the apply tried again within the week after three failed nights"
+[[ "$($HA --status)" == *"tries again weekly"* ]] && ok || bad "status after the nightly retries: $($HA --status)"
+[[ "$($HA --plan)" == failed ]] && ok || bad "plan within the week: $($HA --plan)"
+# A week after the last failure it tries again by itself, and never gives up.
+touch -d '8 days ago' /var/lib/vps-host-apply/last-failed
+[[ "$($HA --plan)" == auto ]] && ok || bad "plan a week after the last failure: $($HA --plan)"
+: > "$NOTES"; run
+[[ "$(plays)" -ge 1 ]] && ok || bad "the weekly retry did not run the play"
+[[ ! -s "$NOTES" ]] && ok || bad "a weekly retry that failed in the same way alerted again: $(cat "$NOTES")"
+[[ "$(cut -d' ' -f2 /var/lib/vps-host-apply/last-failed)" -eq 4 ]] && ok || bad "the weekly failure was not counted"
+# A new kind of failure (a different task) is alerted, even after the escalation.
+touch -d '8 days ago' /var/lib/vps-host-apply/last-failed
+echo "other task" > /etc/vps/stub-fail
+run
+grep -q "Host play failed" "$NOTES" && grep -q "other task" "$NOTES" && ok || bad "a new kind of failure was not alerted: $(cat "$NOTES")"
+: > "$NOTES"; touch -d '8 days ago' /var/lib/vps-host-apply/last-failed; run
+[[ ! -s "$NOTES" ]] && ok || bad "the new kind was alerted twice"
+# Two different tasks in one role are two kinds: a task header is
+# "role : task", so the kind must not be cut at the role.
+echo "myrole : first task" > /etc/vps/stub-fail
+: > "$NOTES"; touch -d '8 days ago' /var/lib/vps-host-apply/last-failed; run
+grep -q "myrole : first task" "$NOTES" && ok || bad "the first task in a role was not alerted: $(cat "$NOTES")"
+echo "myrole : second task" > /etc/vps/stub-fail
+: > "$NOTES"; touch -d '8 days ago' /var/lib/vps-host-apply/last-failed; run
+grep -q "Host play failed" "$NOTES" && grep -q "myrole : second task" "$NOTES" && ok || bad "a second failing task in the same role was not alerted: $(cat "$NOTES")"
 rm -f /etc/vps/stub-fail
 run --retry
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "--retry did not apply"
+[[ ! -e /var/lib/vps-host-apply/failure-classes ]] && ok || bad "a success left the failure kinds behind"
 
 # 9. Another play holds the lock: the apply waits for the next window.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"

@@ -13,8 +13,9 @@ calls the API.
 **Operator actions.** None. The change is in `caddy.base.yml` and
 `run-caddy.sh`, so the deploy that brings the scaffold bump recreates Caddy
 once, which interrupts every site for a few seconds, as any change to Caddy
-does. A server repo whose own `Caddyfile` opens with a global block that
-sets `admin` must remove that line, because Caddy accepts only one.
+does. An `admin` line in a server repo's own global block is now dropped, and the
+socket line is written last, so the API cannot be moved off the socket that
+way. None of the servers sets one.
 
 A `caddy` command that talks to the admin API now needs the socket's
 address, because its default is `localhost:2019`. For local development

@@ -128,6 +128,10 @@ jobs:
       # fails in CI instead of stopping Caddy on the box.
       - name: Caddy adapt check tests
         run: bash docker/tests/test-check-caddy-adapt.sh
+      # run-caddy.sh keeps the admin API on its unix socket whatever the
+      # server repo's own global block says.
+      - name: Caddy admin socket tests
+        run: bash docker/tests/test-run-caddy-admin.sh
 
       # The shared-files drift check's Renovate rules (managed workflows in
       # ignorePaths, no age requirement on digest updates), and the scaffold's

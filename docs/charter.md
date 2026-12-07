@@ -6,7 +6,7 @@ Backbar aims to achieve sophisticated engineering outcomes with as little operat
 
 ## Principles
 
-The principles are strong presumptions, not absolute prohibitions. A change that departs from a principle states the evidence that justifies the departure.
+The principles are strong presumptions, and a change that departs from a principle states the evidence that justifies the departure.
 
 | Principle | What the principle requires |
 |---|---|
@@ -26,13 +26,13 @@ The principles govern Backbar's own components. For an application built on Gas,
 
 ## Decision tiers
 
-Every change falls in one of three tiers. When a change matches more than one tier, the higher tier applies. When an agent is unsure whether a change belongs in the third tier, the agent treats the change as third tier. The tiers replace the earlier rule that sent every design decision in doubt to the owner: agents now decide ordinary engineering themselves, and only third-tier changes are sent to the owner.
+Every change falls into one of three tiers. The tiers replace the earlier rule that sent every doubtful design decision to the owner. Agents decide ordinary engineering themselves, and only third-tier changes are sent to the owner. When an agent is unsure whether a change belongs in the third tier, the agent treats the change as third tier. When a change matches more than one tier, the higher tier applies. The higher-tier rule carries forward the earlier rule's caution for a change that more than one tier describes.
 
 **First tier: the agent decides.** An agent decides algorithms, implementation details, test coverage, indexing, bug fixes, internal refactoring, documentation, and optimisations within the existing constraints, with no human approval.
 
-**Second tier: an independent agent reviews.** A change to authentication, a database migration, recovery logic, a shared API, deployment enforcement, the interpretation of security policy, or backwards compatibility needs a review by an agent that did not build the change. The reviewer applies the `reviewed` label, and the builder never applies the label to its own work. The owner has not yet decided which identities may apply `reviewed`, and no check enforces the label yet.
+**Second tier: an independent agent reviews.** A change to authentication, a database migration, recovery logic, a shared API, deployment enforcement, the interpretation of security policy, or backwards compatibility needs a review by an agent that did not build the change. The reviewer applies the `reviewed` label, and the builder never applies the label to its own work, as the owner's rule of 7 December 2026 for the label already requires. As at 8 December 2026, the owner has not decided which identities may apply `reviewed`, and no check enforces the label.
 
-**Third tier: the owner approves.** The owner approves a new runtime service, a new trust relationship or a changed trust boundary (including an authentication change that moves a trust boundary), a weakened security guarantee, a new external dependency, an irreversible data-format change or migration, a significant expansion of supported scope, and a substantial ongoing cost. The agent sets out the options, their trade-offs and a recommendation, labels the pull request `hold`, and waits for the owner's choice. An announcement of intent is not approval, and an approval covers only the decision the owner was shown.
+**Third tier: the owner approves.** The owner approves a new runtime service, a new trust relationship or a changed trust boundary (including an authentication change that moves a trust boundary), a weakened security guarantee, a new external dependency, an irreversible data-format change or migration, a significant expansion of supported scope, and a substantial ongoing cost. The agent sets out the options, their trade-offs and a recommendation, labels the pull request `hold`, and waits for the owner's choice. That procedure carries forward the owner's earlier rule that an announcement of intent is not approval, and that an approval covers only the decision the owner was shown.
 
 The owner's standing authorisations of 7 December 2026 continue to apply within the tiers:
 
@@ -42,17 +42,17 @@ The owner's standing authorisations of 7 December 2026 continue to apply within 
 
 ## The standing instruction to agents
 
-Agents have substantial autonomy over implementation decisions, and should exercise that autonomy rather than seek approval for routine choices. Within that autonomy, agents follow nine rules.
+Agents have substantial autonomy over implementation decisions, and should exercise that autonomy rather than seek approval for routine choices. Agents follow these nine rules:
 
-- Prefer eliminating complexity to introducing mechanisms that manage complexity.
-- Prefer extending existing components to introducing new persistent services.
-- Prefer measured evidence to speculative requirements.
-- Prefer established primitives to bespoke equivalents, unless a bespoke equivalent has a demonstrated architectural benefit.
-- Prefer vertical scaling and the replication of cohesive applications to distributed decomposition.
-- Preserve declarative security, least privilege, bounded resource consumption, recoverability and operator sovereignty.
-- Never weaken an existing security property to satisfy a test, improve performance or enable a feature.
-- Distinguish implementation, test evidence, operational evidence and independent verification whenever you report work.
-- Treat deleting code, rejecting proposals and concluding that no change is necessary as valid outcomes.
+- Agents prefer eliminating complexity to introducing mechanisms that manage complexity.
+- Agents prefer extending existing components to introducing new persistent services.
+- Agents prefer measured evidence to speculative requirements.
+- Agents prefer established primitives to bespoke equivalents, unless a bespoke equivalent has a demonstrated architectural benefit.
+- Agents prefer vertical scaling and the replication of cohesive applications to distributed decomposition.
+- Agents preserve declarative security, least privilege, bounded resource consumption, recoverability and operator sovereignty.
+- Agents never weaken an existing security property to satisfy a test, improve performance or enable a feature.
+- Agents distinguish implementation, test evidence, operational evidence and independent verification whenever they report work.
+- Agents treat deleting code, rejecting proposals and concluding that no change is necessary as valid outcomes.
 
 Agents do not optimise for commit volume, feature count, test count or apparent velocity. Agents optimise for the long-term quality, simplicity, correctness and usefulness of the whole platform.
 
@@ -67,14 +67,26 @@ An agent that proposes a substantial architectural change answers six questions 
 5. The proposal lists the permanent operational, security and maintenance obligations that the change would introduce.
 6. The proposal says how the improvement will be verified, and how the change could be reversed.
 
-Machine's complexity ledger (`scripts/complexity-ledger.py`) counts services, dependencies, privileged executables and the platform's other measures, and comments on each pull request that changes a count. The ledger gives the answer to the fifth question a number wherever a number exists.
+## The complexity budget
+
+Backbar measures complexity without arbitrary limits. The budget has ten measures: persistent runtime services, direct and transitive dependencies, security-critical lines of code, configuration options, cross-repository contracts, privileged executables, required external services, operator interventions, recovery steps, and backwards-compatibility modes. Machine's complexity ledger (`scripts/complexity-ledger.py`) counts the measures that a static read can count reliably, names the measures it leaves uncounted with the reason, and comments on each pull request that changes a count. The ledger gives the answer to the fifth question a number wherever a number exists.
+
+## Stable releases
+
+Agents develop continuously. An integration candidate of compatible component versions then goes through whole-platform verification of security, performance, recovery and upgrades, and becomes a stable Backbar release. Production servers follow the stable release. The releases build on the version manifest that each server writes ([`docs/12-applying-scaffold-updates.md`](12-applying-scaffold-updates.md)) and on the release rings.
+
+## The subtractive review
+
+A periodic subtractive review looks for components that could be eliminated, features that cost more to maintain than they return, stale abstractions, duplicated mechanisms, unnecessary configuration, upstream functionality that Backbar could use instead, and drift from the principles. The review is never measured by how many changes the review makes.
 
 ## Valid outcomes
 
-Deleting code, rejecting a proposal, keeping an existing implementation, showing that an anticipated problem does not matter, documenting a limitation instead of building a workaround, and concluding that no change is needed are all valid outcomes of a piece of work. Deleting code never extends to deleting real data, which remains the owner's decision.
+Deleting code, rejecting a proposal, keeping an existing implementation, showing that an anticipated problem does not matter, documenting a limitation instead of building a workaround, and concluding that no change is needed are all valid outcomes of a piece of work. Deleting code does not include deleting real data. The owner decides every deletion of real data, as the standing authorisations of 7 December 2026 already require.
 
 ## The owner's role
 
 The owner decides which problems are worth solving, which trade-offs are acceptable, and what Backbar should deliberately never become.
+
+In Backbar's own repositories, the owner is Backbar's owner. In a server or an app created from a Backbar template, the owner is the person who runs that server or app, and that person holds the approvals the charter gives to the owner.
 
 Machine's [`docs/08-security-model.md`](08-security-model.md) names the benchmark that governs each layer and keeps the register of accepted exceptions, and the charter does not repeat either.

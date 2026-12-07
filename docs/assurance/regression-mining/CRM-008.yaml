@@ -49,4 +49,5 @@ verification_level: test_present
 findings: []
 owner: deploy-engine agent
 next:
-  - Proposed to deploy-engine on 2026-12-07; the test must run against the real engine on a Lima VM or drill box, not the in-memory host.
+  - "deploy-engine agreed (2026-12-07) to extend its own rig, deployd/e2e (#296), rather than a parallel one; the spec was handed over for it to land, so that the verifier stays independent: per-request log lines with identity and sequence, writer and reader clients, a records route with UNIQUE(client, seq), a one-shot job per fiftieth record, check-continuity.py over the log, the journal and the tables, and an e2e_broken build (drain skipped) that must fail."
+  - Once it lands, the regression-mining lead runs it on a drill box (50 blue/green and 10 stop-first deploys, then the broken build) and records the result here.

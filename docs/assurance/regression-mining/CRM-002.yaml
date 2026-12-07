@@ -70,6 +70,14 @@ verification:
         by the client library 1). The same run with --mutant decode failed on
         P-M049, P-M050 and P-M051 (I1), so the test catches a handler that
         serves a less restrictive request under a stricter route.
+    - target: "Interlock@046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243 (main, with guard contract v2, policy.Decide and the unknown-session-kind refusal; image built locally, catalogue deploy/auth.caddy from the same commit); the rest as the run above"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        The same lab with its gateway image and guard catalogue swapped for
+        Interlock main's, by hand, then lab.sh smoke (every check passed)
+        and lab.sh differential with SECLAB_BASELINE set to the first run:
+        every invariant held, and no outcome changed.
 verification_level: test_executed
 findings:
   - id: CRM-002-O1
@@ -96,5 +104,5 @@ findings:
     state: recorded
 owner: regression-mining lead
 next:
-  - Re-run when the security lab's pins move (Interlock 47d47e5 is behind Interlock main 046af8f; Circuit v0.14.0 is behind v0.16.0), and give the earlier outcomes as SECLAB_BASELINE so that changed interpretations are listed.
+  - Re-run when the security lab's own pins move (Circuit v0.14.0 is behind v0.16.0), with the earlier outcomes as SECLAB_BASELINE.
   - The security-lab workflow runs the corpus and the mutant after the smoke test on every change to the lab.

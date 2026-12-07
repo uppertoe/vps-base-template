@@ -1,6 +1,6 @@
 id: CRM-003
 title: The sign-in flow answers an unknown address exactly as a known one, in every part of the response
-status: candidate
+status: no-defect-found
 severity: null
 upstream:
   - project: Django
@@ -33,9 +33,23 @@ verification:
     - {repo: uppertoe/vps-scaffold-auth, path: docs/security-assumptions.md, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "G11: decoys answered alike; mail sent after the response"}
   test_present:
     - {repo: uppertoe/vps-scaffold-auth, path: internal/server/signin_code_test.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, tests: [TestVerifyCodeDoesNotEnumerate, TestDisallowedEmailNoCodeButSameResponse, TestResendTransitionsMatchForDecoy, TestDailyWrongCodeCapMatchesForDecoy, TestDailyWrongCodeCapWithNoCode]}
-  test_executed_against: []
-verification_level: test_present
+    - {repo: uppertoe/vps-scaffold-auth, path: internal/server/enumeration_full_response_test.go, at: "e0f7a0e34f7e308ff5645ba3e7862b01a52e34d6 (PR #204, open)", tests: [TestEnumerationFullResponseMatchesForDecoy, TestEnumerationConditionsApply, TestEnumAnswerSeesEachPart]}
+  test_executed_against:
+    - target: "Interlock@e0f7a0e34f7e308ff5645ba3e7862b01a52e34d6 (main 046af8f plus the test)"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        go test ./internal/server: every header but Date, every Set-Cookie
+        attribute, the Location, the body and the stored state (live code,
+        code within the cooldown, the day's wrong codes) matched for an
+        address that may sign in and a decoy, at every step, under a relay
+        that refuses, one that hangs, the per-address send limit and the
+        daily cap, and a third address's request afterwards matched too.
+        Mutations SM190 (a header for permitted addresses only, which the
+        earlier G11 tests do not notice) and SM191 (the state cookie told
+        apart) are both killed by the new test (cmd/secmutate).
+verification_level: test_executed
 findings: []
 owner: the Interlock owner session
 next:
-  - Proposed to the Interlock session: extend the G11 comparison to every header and Set-Cookie attribute, redirects and stored state, under a failing and a slow mail relay and at each limit (sent 2026-12-07).
+  - The Interlock owner session reviews and merges PR #204; then re-record the run at the merged commit.

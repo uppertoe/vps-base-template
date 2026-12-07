@@ -1,6 +1,6 @@
 id: CRM-004
 title: The time the sign-in flow takes does not show whether an address is known
-status: candidate
+status: no-defect-found
 severity: null
 upstream:
   - project: Django
@@ -34,10 +34,31 @@ control_pending: Would evidence the G11 control once the catalogue exists.
 verification:
   documented_in_source:
     - {repo: uppertoe/vps-scaffold-auth, path: docs/security-assumptions.md, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "mail sent after the response"}
-  test_present: []
-  test_executed_against: []
-verification_level: documented_in_source
-findings: []
+  test_present:
+    - {repo: uppertoe/vps-scaffold-auth, path: internal/server/timing_probe_test.go, at: "2f2e0e8ca2f2651ec077f1e27585fb55173a2af0 (PR #205, open; build tag timing, outside CI)", tests: [TestTimingProbe, TestTimingProbeDetects, TestTimingKS]}
+  test_executed_against:
+    - target: "Interlock@2f2e0e8ca2f2651ec077f1e27585fb55173a2af0 (main plus the probe), in process on Apple silicon"
+      result: pass
+      date: 2026-12-07
+      how: >-
+        N=400 interleaved samples per address, step and relay (fast, slow,
+        failing). The agreed rule (KS p < 0.001 and medians more than 2 ms
+        apart) found no step distinguishable. The 20 ms variant was found at
+        every relay and step, so the probe detects what it is for.
+verification_level: test_executed
+findings:
+  - id: CRM-004-O1
+    severity: info
+    summary: >-
+      /request takes about 25 to 50 microseconds longer for a decoy than for
+      an address that may sign in, consistently at every relay (KS p below
+      1e-70 in process). This is below the agreed 2 ms floor, and the rate
+      limits stand in the way of the many thousands of requests a network
+      measurement would need. /verify-code cannot be told apart. The cause
+      is not confirmed; it is left to the Interlock owner session.
+    routed_to: the Interlock owner session, in PR #205's description, 2026-12-07
+    state: open
 owner: the Interlock owner session
 next:
-  - Proposed to the Interlock session: a statistical timing test (sent 2026-12-07); the security lab's Mailpit can stand in for the controlled relay.
+  - The Interlock owner session decides on CRM-004-O1 and reviews PR #205.
+  - A run against the security lab, through Caddy and TLS, would add the network's jitter; the in-process run is the stricter one.

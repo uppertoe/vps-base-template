@@ -27,6 +27,26 @@ def uncommented(text):
             if line.strip() and not line.lstrip().startswith("#")]
 
 
+# --- fail2ban before its package ---------------------------------------------
+# apt starts fail2ban as it installs it, and the stock jail reads the last ten
+# minutes of the journal; the failed sign-ins from before a fresh server had
+# its keys then banned the operator mid-bootstrap (2026-12-06, 2026-12-07). The
+# SSH jail, with its ignoreip, must be written before any task installs
+# fail2ban.
+common_tasks = ROLES / "common" / "tasks" / "main.yml"
+ctext = common_tasks.read_text()
+jail_at = ctext.find("- name: Deploy fail2ban SSH jail config")
+install_at = ctext.find("- name: Install common packages")
+if jail_at < 0 or install_at < 0:
+    problem(common_tasks, "the fail2ban jail task or the common package install was not found")
+elif jail_at > install_at:
+    problem(common_tasks, "the fail2ban SSH jail is written after the package install; move "
+            "'Deploy fail2ban SSH jail config' above 'Install common packages', or a fresh "
+            "server bans its operator during the bootstrap")
+jail_tpl = ROLES / "common" / "templates" / "fail2ban-jail-ssh.conf.j2"
+if not jail_tpl.exists() or "ignoreip" not in jail_tpl.read_text():
+    problem(jail_tpl, "the SSH jail must set ignoreip from common_fail2ban_ignore")
+
 # --- systemd timers -------------------------------------------------------
 # Requires= in a timer starts the service whenever the timer starts, which is
 # at every boot: every batch job ran at once after each reboot (2026-07-07).

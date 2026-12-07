@@ -88,6 +88,11 @@ class RescueRuns(unittest.TestCase):
                 - name: Change something
                   ansible.builtin.command: "true"
                   notify: Handler
+                - name: Fail with a secret
+                  ansible.builtin.fail:
+                    msg: the token s3cr3t-value
+                  no_log: true
+                  when: secret_fails | bool
                 - name: Fail part-way
                   ansible.builtin.fail:
                     msg: the original error
@@ -105,7 +110,7 @@ class RescueRuns(unittest.TestCase):
         rescue = site["tasks"][0]["rescue"]
         play = [{
             "hosts": "localhost", "gather_facts": False, "force_handlers": True,
-            "vars": {"role_fails": True, "handler_fails": False},
+            "vars": {"role_fails": True, "handler_fails": False, "secret_fails": False},
             "pre_tasks": [{"name": "Take the lock (stand-in)", "ansible.builtin.command": "echo acquired 0123",
                            "register": "site_lock", "changed_when": False, "check_mode": False, "tags": ["always"]}],
             "tasks": [{"name": "Apply the roles", "block": [
@@ -148,6 +153,17 @@ class RescueRuns(unittest.TestCase):
         r = self.run_play("--check")
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertTrue(os.path.exists(self.marker), r.stdout)
+
+    def test_a_no_log_failure_is_not_repeated(self):
+        r = self.run_play("-e", "secret_fails=true")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertTrue(os.path.exists(self.marker), r.stdout)
+        self.assertIn("Fail with a secret failed: the message is hidden because the task is no_log", r.stdout)
+        # Newer ansible-core prints a failed fail task's own message in its
+        # error header whatever no_log says; what matters here is the rescue's
+        # line, which vps-host-apply sends on.
+        rescue_out = r.stdout.split("TASK [Fail the play with the original error]", 1)[1]
+        self.assertNotIn("s3cr3t-value", rescue_out)
 
     def test_a_successful_play_does_not_reach_the_rescue(self):
         r = self.run_play("-e", "role_fails=false")

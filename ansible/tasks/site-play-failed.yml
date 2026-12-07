@@ -14,8 +14,15 @@
     - name: Release the site-play lock
       ansible.builtin.import_tasks: site-lock-release.yml
 
+    # ansible_failed_result is the task's raw result, not the censored copy,
+    # so a no_log task's message (which may hold a rendered secret) is never
+    # repeated here: vps-host-apply sends this line in its alert.
     - name: Fail the play with the original error
       ansible.builtin.fail:
         msg: >-
           {{ ansible_failed_task.name | default('A task') }} failed:
+          {% if ansible_failed_task.no_log | default(false) in [false, none] -%}
           {{ ansible_failed_result.msg | default('no message') }}
+          {%- else -%}
+          the message is hidden because the task is no_log
+          {%- endif %}

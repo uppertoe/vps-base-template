@@ -83,6 +83,11 @@
         dest: "{{ host_apply_dir }}/dl/ansible_core-{{ host_apply_ansible_core_version }}-py3-none-any.whl"
         checksum: "sha256:{{ host_apply_ansible_core_wheel_sha256 }}"
         mode: "0600"
+        timeout: 60
+      register: host_apply_core_dl
+      retries: 4
+      delay: 15
+      until: host_apply_core_dl is succeeded
 
     # The wheel's own dependencies come from Ubuntu's archive (above), so
     # nothing unpinned is fetched from PyPI. --ignore-installed: when the
@@ -107,6 +112,13 @@
         dest: "{{ host_apply_dir }}/dl/{{ item.name | replace('.', '-') }}-{{ item.version }}.tar.gz"
         checksum: "sha256:{{ item.sha256 }}"
         mode: "0600"
+        # Galaxy's artefact store sometimes takes longer than get_url's
+        # default 10 s to answer; CI timed out here twice on 2026-12-07.
+        timeout: 60
+      register: host_apply_collection_dl
+      retries: 4
+      delay: 15
+      until: host_apply_collection_dl is succeeded
       loop: "{{ host_apply_collections }}"
       loop_control:
         label: "{{ item.name }} {{ item.version }}"

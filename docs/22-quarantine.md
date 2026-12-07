@@ -78,7 +78,9 @@ into it:
 
 - `docker inspect` of each container, its image ID and the registry digests
   that image carries, and `docker diff` of its filesystem;
-- the container's journal, which the journald log driver holds;
+- the container's own log, which Docker's local log driver keeps until the
+  container is removed, and the lines the log export has already saved under
+  `/var/lib/log-export/containers`;
 - Caddy's access log, which records every request to the app's sites with the
   signed-in person;
 - the release in use and the last twenty deploys;

@@ -433,6 +433,31 @@ The recommendation is the separate file system at the next rebuild of each
 server, and a loop file for a volume only where an app's data needs a hard
 limit.
 
+## Container logs
+
+Each container logs to files of its own with Docker's `local` driver: at
+most three files of 5 MB (`docker_log_max_file`, `docker_log_max_size`),
+compressed when rotated. A container that writes too much rotates out only
+its own earlier lines. Until 2026-12-07 every container logged to journald
+through dockerd, which journald rate-limits as one unit, `docker.service`,
+for each priority. The containment suite showed that one app's flood dropped
+another app's next lines, which then never reached the journal or the log
+export (scripts/containment, finding F6). Raising journald's limit would not
+have helped: the journal's size cap would then let a flood rotate every app's
+older lines out before the hourly export read them.
+
+The log export ships each container's lines as files of their own, one
+folder for each app (`containers/<project>_<service>/` in the archive), so
+centralised logging (docker-bench 2.13, ISM-1988) still holds.
+`vps-container-logs` copies each container's lines since its last save,
+from `docker logs`, into the export's state directory. The export runs it on
+every run, and the deploy wrapper runs it before it recreates containers,
+because a container's files go when the container does. A container removed
+by anything else loses at most the lines since the last export. The worst
+case on disk is about 15 MB for each container before compression, beside the
+journal's own cap. `docker logs` reads the files as before; `journalctl` no
+longer shows container output.
+
 ## Least functionality: the trim
 
 The `trim` role removes the Ubuntu packages a server does not need. The

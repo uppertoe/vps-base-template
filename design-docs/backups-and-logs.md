@@ -63,8 +63,8 @@ rewrite.
 ## The log archive
 
 Every hour, the server packs everything new in its system journal, its raw
-audit logs, Caddy's access logs and any kernel crash records into one
-compressed archive. Each archive's fingerprint is chained to the previous
+audit logs, Caddy's access logs, each app's own log and any kernel crash
+records into one compressed archive. Each archive's fingerprint is chained to the previous
 archive's, so editing or removing any earlier archive breaks the chain. The
 archive is uploaded to a bucket that has Object Lock enabled, using
 credentials that may add objects and do nothing else. A person who had
@@ -77,6 +77,12 @@ Caddy's access log records each request's address, status and, on a guarded
 page, the person who made it. Tokens in addresses, such as a sign-in link or
 an unsubscribe link, are replaced before the line is written. The server
 keeps up to 90 days of access log, and the archive keeps the rest.
+
+Each app writes its log to files of its own, a few megabytes at most, so an
+app that writes far too much can push out only its own earlier lines. The
+archive carries each app's lines in a folder of its own. Before a deploy
+replaces an app's container, the server saves the lines that container has
+not yet sent, because its files go with it.
 
 ## Rebuilding a lost server
 

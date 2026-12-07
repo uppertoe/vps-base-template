@@ -64,6 +64,7 @@ jobs:
           python3 -m py_compile scripts/cis/rule-map.py scripts/cis/test_rule_map.py scripts/cis/cis-results.py scripts/cis/test_cis_results.py
           python3 -m py_compile ansible/roles/trim/files/vps-trim scripts/trim/role-packages.py scripts/trim/test_trim.py
           python3 -m py_compile scripts/containment/containment.py scripts/containment/test_containment.py
+          python3 -m py_compile ansible/roles/log-export/files/vps-container-logs
 
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and

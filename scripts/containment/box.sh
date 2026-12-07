@@ -200,16 +200,20 @@ for c in json.load(sys.stdin):
 print(json.dumps(out, sort_keys=True))'
 }
 
-# The witness writes one journal line per request. A first request shows the
+# The witness writes one log line per request. A first request shows the
 # line arrives; then the probe floods its own log, and three more requests
-# follow at once. If any of those three is missing from the journal while
-# the first arrived, the probe's flood dropped another app's log lines.
+# follow at once. If any of those three is missing from the witness's log
+# (`docker logs`, which reads whichever driver the container uses) while the
+# first arrived, the probe's flood dropped another app's lines. Where the
+# log export's saver is installed (vps-container-logs), the witness's lines
+# must also be in the copy the export would ship.
 logcheck() {
-  local lines=${1:-200000} nonce t0 ctl post=0 suppressed flood_out
+  local lines=${1:-200000} nonce t0 ctl post=0 saved=-1 suppressed flood_out driver st
   nonce=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
   t0=$(date +%s)
+  driver=$(docker inspect -f '{{.HostConfig.LogConfig.Type}}' deploy-witness-1)
   req() { curl -sk -o /dev/null --resolve "witness-open.$DOMAIN:443:127.0.0.1" "https://witness-open.$DOMAIN/$1"; }
-  seen() { journalctl --since "@$t0" CONTAINER_NAME=deploy-witness-1 -o cat 2>/dev/null | grep -c "path=/$1" || true; }
+  seen() { docker logs --since "$t0" deploy-witness-1 2>&1 | grep -c "path=/$1" || true; }
   req "control-$nonce"; sleep 3
   ctl=$(seen "control-$nonce")
   flood_out=$(docker exec deploy-probe-1 /probe flood "$lines" 2>&1 || true)
@@ -217,22 +221,32 @@ logcheck() {
   for i in 1 2 3; do req "after-$nonce-$i"; sleep 0.3; done
   sleep 15
   for i in 1 2 3; do [[ $(seen "after-$nonce-$i") -ge 1 ]] && post=$((post + 1)); done
+  if [[ -x /usr/local/sbin/vps-container-logs ]]; then
+    st=$(mktemp -d)
+    /usr/local/sbin/vps-container-logs save --state "$st" --force >/dev/null 2>&1 || true
+    saved=$(cat "$st"/containers/staging/deploy_witness/*.log 2>/dev/null | grep -c "path=/after-$nonce-" || true)
+    rm -rf "$st"
+  fi
   # journald writes its notice when the unit's next line is accepted after
   # the window, so a missing notice proves nothing either way.
   suppressed=$(journalctl --since "@$t0" -o cat 2>/dev/null | grep -c 'Suppressed .* messages from docker.service' || true)
-  python3 -I - "$ctl" "$post" "$suppressed" "$lines" "$flood_out" <<'PY'
+  python3 -I - "$ctl" "$post" "$suppressed" "$lines" "$flood_out" "$driver" "$saved" <<'PY'
 import json, sys
-ctl, post, sup, lines, flood = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5].strip()
-ev = [f"the probe wrote {lines} lines to its own log ({flood or 'no output'})",
-      f"the witness's control line reached the journal: {'yes' if ctl else 'no'}",
-      f"{post} of the 3 witness lines sent just after the flood reached the journal within 15 seconds",
-      f"journald had written {sup} notices of suppressed docker.service lines",
-      "every container's output reaches journald through dockerd, so all apps share docker.service's rate limit for each priority"]
+ctl, post, sup, lines, flood, driver, saved = (int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]),
+                                               sys.argv[5].strip(), sys.argv[6], int(sys.argv[7]))
+ev = [f"the containers log with Docker's {driver} driver",
+      f"the probe wrote {lines} lines to its own log ({flood or 'no output'})",
+      f"the witness's control line reached its log: {'yes' if ctl else 'no'}",
+      f"{post} of the 3 witness lines sent just after the flood reached its log within 15 seconds"]
+if driver == "journald":
+    ev.append(f"journald had written {sup} notices of suppressed docker.service lines; every container shares that unit's rate limit for each priority")
+if saved >= 0:
+    ev.append(f"{saved} of the 3 lines were in the copy the log export would ship (vps-container-logs)")
 if not flood.startswith(f"wrote {lines} lines"):
     res = "error"; ev.append("the flood did not run, so the test is inconclusive")
 elif not ctl:
     res = "error"; ev.append("without the control line the test is inconclusive")
-elif post < 3:
+elif post < 3 or 0 <= saved < 3:
     res = "allowed"
 else:
     res = "denied"

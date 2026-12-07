@@ -652,6 +652,13 @@ bring_up() {
     compose_up --force-recreate "${recreate[@]}" || return 1
   fi
 }
+# Each container's log lines live with the container (Docker's local
+# driver), so a container that is recreated would take its lines not yet
+# exported with it. They are saved for the log export first (log-export
+# role); a failure here is reported and does not hold the deploy.
+if [[ -x /usr/local/sbin/vps-container-logs ]]; then
+  /usr/local/sbin/vps-container-logs save || echo "vps-deploy: could not save the containers' log lines before the deploy" >&2
+fi
 bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold" || exit 1
 
 record_deployed "$new_head"

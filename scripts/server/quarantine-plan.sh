@@ -219,7 +219,7 @@ for c in containers:
     p(f"  [box]    docker inspect --format '{{{{.Image}}}}' {c} > image-id-{c}.txt")
     p(f"  [box]    docker image inspect --format '{{{{json .RepoDigests}}}}' \"$(cat image-id-{c}.txt)\" > image-digests-{c}.json")
     p(f"  [box]    docker diff {c} > diff-{c}.txt")
-    p(f"  [box]    journalctl --no-pager -o json CONTAINER_NAME={c} > journal-{c}.json")
+    p(f"  [box]    sudo docker logs --timestamps {c} > container-{c}.stdout.log 2> container-{c}.stderr.log")
 p("  [box]    readlink -f /opt/deploy > release.txt; tail -n 20 /var/lib/vps-deploy/history > deploy-history.txt")
 p("  [box]    cp -p /var/lib/docker/volumes/deploy_caddy_logs/_data/access.log* .")
 for _, vname, _ext in volumes:

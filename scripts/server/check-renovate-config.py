@@ -15,11 +15,12 @@
    check-server-files.sh --fix; a Renovate bump inside one fails the drift
    check instead (the codeql-action bumps of November 2026).
 
-3. GitHub Actions updates are high risk (2026-12-07): an action runs with
-   the workflow's token and secrets. A packageRule that automerges
-   github-actions updates is reported as a warning, on stderr, when it
-   covers digest updates (a moved tag) or waits less than 14 days for a
-   release. A warning never fails the check, because the server's Renovate
+3. GitHub Actions updates are staged (2026-12-07): an action runs with the
+   workflow's token and secrets, so a release may automerge only after 14
+   days, and a digest update (a moved tag, which cannot be dated) not at
+   all. A packageRule that automerges github-actions updates is reported as
+   a warning, on stderr, when it covers digest updates or waits less than
+   14 days for a release. A warning never fails the check, because the server's Renovate
    config is its own; UPGRADING.md (2026-12-07) gives the rules to use.
 
 The config is JSON5 as Renovate writes it: comments and trailing commas are

@@ -2,8 +2,9 @@
   // Renovate config for the scaffold repo. JSON5 (comments allowed), matching the
   // server-instance-template. This repo ships only THIRD-PARTY images (Trivy
   // scanner, Caddy base) and GitHub Actions. Image digest bumps automerge once
-  // CI passes; GitHub Actions updates wait 14 days and are merged by a person
-  // (the rules at the end).
+  // CI passes. GitHub Actions releases, and releases of the images workflows
+  // run, wait 14 days and then automerge; a digest update of either, which
+  // cannot be dated, is merged by a person (the rules below).
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
@@ -90,15 +91,29 @@
     {
       // The images a workflow runs (the Trivy scanner in the docker-run
       // lines) run with that workflow's token and secrets on every server,
-      // so they are workflow tooling and get the same reading as an action
-      // update: their own group, never automerged. Their own group keeps
-      // them from holding back the image digests above, since Renovate
-      // automerges a group only when every member may.
-      "description": "Images that workflows run are workflow tooling: own group, never automerged",
+      // so they are workflow tooling and are staged like an action update
+      // (the rules at the end). A digest update, a rebuild of the same tag,
+      // cannot be staged by age: Renovate gives a Docker digest no release
+      // timestamp ("digest update of <image> has no releaseTimestamp to age
+      // against"), so a minimumReleaseAge on it either waits for ever, as
+      // the third-party digest group did from July to September 2026, or,
+      // with timestamp-optional, does not wait at all. It is held in its own
+      // group for a person, which also keeps it from holding back the image
+      // digests above.
+      "description": "Digest updates of images that workflows run: own group, read by a person",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
-      "groupName": "workflow tool images",
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "workflow tool image digests",
       "automerge": false,
+    },
+    {
+      "description": "Releases of images that workflows run: 14-day wait, then automerge, each on its own",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "minimumReleaseAge": "14 days",
+      "automerge": true,
     },
     {
       "description": "Group Docker image digest bumps so base-image CVE fixes flow through in one PR",
@@ -109,27 +124,29 @@
     },
     {
       // GitHub Actions run with the workflows' tokens and the repository's
-      // secrets, and the server-files copies reach every server, so an action
-      // update is high risk and none is automerged: a person reads the
-      // upstream change and merges it. A digest update on an unchanged
-      // version is a tag that has been moved to another commit, the pattern
-      // of the tj-actions compromise (March 2025), so it gets the same
-      // reading. Actions stay pinned by commit SHA
+      // secrets, and the server-files copies reach every server, so action
+      // updates are staged (owner's decision, 2026-12-07). A new release
+      // waits 14 days, so that a poisoned release can be found and withdrawn
+      // upstream first, and then merges by itself once every check has
+      // passed. Each update has its own pull request, so that a broken one
+      // holds back no other. Actions stay pinned by commit SHA
       // (check-scaffold-invariants.py refuses any other reference).
-      "description": "GitHub Actions updates are high risk: never automerged",
-      "matchManagers": ["github-actions"],
-      "automerge": false,
-    },
-    {
-      // A new release waits 14 days, so that a poisoned release can be found
-      // and withdrawn upstream before a pull request proposes it. Digest
-      // updates are left out of this rule because Renovate cannot date a
-      // digest, and an age wait would hold a moved tag's pull request for
-      // ever; it opens at once instead, for a person to read.
-      "description": "GitHub Actions releases wait 14 days",
+      "description": "GitHub Actions releases: 14-day wait, then automerge, each on its own",
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["major", "minor", "patch", "replacement"],
       "minimumReleaseAge": "14 days",
+      "automerge": true,
+    },
+    {
+      // A digest update on an unchanged version is a tag that has been moved
+      // to another commit, the pattern of the tj-actions compromise (March
+      // 2025). A moved tag is an exceptional supply-chain signal, so we
+      // escalate it (level 4), don't automate it: the pull request opens at
+      // once, is never automerged, and a person reads the upstream change.
+      "description": "A moved GitHub Actions tag is escalated (level 4), never automated",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "automerge": false,
     },
   ],
 }

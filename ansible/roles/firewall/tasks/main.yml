@@ -104,7 +104,7 @@
     from_ip: 0.0.0.0/0
     from_port: "67"
     to_port: "68"
-    comment: DHCPv4 replies to this server's lease
+    comment: DHCPv4 replies to this server lease
   when: firewall_dhcp4_leases.matched | default(0) > 0
 
 - name: Allow outbound TCP ports

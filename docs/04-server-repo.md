@@ -91,7 +91,7 @@ python3 scaffold/scripts/server/register-app.py handover.json
 The script writes `apps/<name>/`: the compose file with the image pinned by
 digest, the `.caddy` snippet and `.env.example` as the app generated them,
 `backup.env.example` when the app has one, and `accounts.yaml`
-([25-handover.md](25-handover.md)) with the accounts the author declared and
+([handover.md](handover.md)) with the accounts the author declared and
 the owner, payer and vault item left for you to fill in. It refuses a
 handover that lists a hard-to-undo decision nobody has confirmed, a role
 mapping that does not match the app's declared roles, a credential's value
@@ -353,6 +353,34 @@ the same image (docs/07, "A second gateway for another domain"). Another app
 can adopt the label when its image has a command that loads the settings as
 a start would, exits non-zero on a problem, and neither serves nor writes.
 
+### Whether a failed deploy can go back
+
+When a deploy's acceptance probes fail, the release tree rolls back to the
+previous release (docs/15, "Automatic rollback"), unless going back could
+harm the data. Whether it could is the server repo's declaration, a label on
+each service:
+
+```yaml
+services:
+  myapp:
+    labels:
+      vps-scaffold.deploy.migration: none
+```
+
+| Value | Meaning | When the probes fail after its image changed |
+|---|---|---|
+| `none` | the app never changes how its data is stored (it keeps no data, or only a cache it rebuilds) | rolled back |
+| `compatible` | every release keeps its data readable by the release before it: a schema change is made in two steps, first adding, then removing in a later release | rolled back |
+| `incompatible` | a release may write data the release before it cannot read | stays live, held, with an alert |
+| (not set) | not known | stays live, held, with an alert that says how to declare it |
+
+The label is set once on the service and holds for every release, so it
+describes how the app is built, not one change. An app with migrations
+declares `compatible` only when its releases follow the two-step rule and
+the previous release has been run against the migrated data; otherwise
+`incompatible`, or nothing. On a server that uses the deploy engine, the
+same label decides whether the app is switched without downtime.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server
@@ -603,6 +631,16 @@ enforced:
   IPC namespace (`service:<x>`), any container's (`container:<x>`) or the
   host's.
 - Each egress proxy must equal the one the renderer wrote, exactly.
+- An app's files reach no file outside `apps/<app>/`: every `env_file`,
+  bind-mount source, `configs` or `secrets` file and `extends` file of its
+  services lies under its own folder (a bind mount may also read the
+  rendered `.generated/caddy`, read-only). No such path may carry a
+  `${VARIABLE}`, and neither may an `include:` path; the filled-in stack is
+  checked as well. No service takes another app's volumes with
+  `volumes_from`, or any container's. What an app adds to Caddy is
+  read-only mounts of its own named volumes or of paths under its own
+  folder, and environment; Caddy faces the internet, and an app's snippet
+  could otherwise serve anything Caddy can read.
 
 For an enforced app, each of its services must also join internal networks
 alone: not the project's default network, not a network given a `name:`, and

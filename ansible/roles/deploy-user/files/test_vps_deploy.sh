@@ -35,7 +35,16 @@ if [ "$1 $2 $3" = "compose config --images" ]; then cat images.txt 2>/dev/null |
 # compose config --services lists the stack's services, for the pre-deploy
 # check's hold.
 if [ "$1 $2 $3" = "compose config --services" ]; then printf 'app\nauth\n'; exit 0; fi
-if [ "$1 $2" = "compose config" ]; then echo '{"services":{}}'; fi
+# compose config (JSON) shows one service, "app", with the release's image
+# and, when the release has a migration.txt, its declared migration.
+if [ "$1 $2" = "compose config" ]; then
+  img="$(head -n1 images.txt 2>/dev/null || echo app:1)"; mig="$(cat migration.txt 2>/dev/null || true)"
+  if [ -n "$mig" ]; then
+    printf '{"services":{"app":{"image":"%s","labels":{"vps-scaffold.deploy.migration":"%s"}}}}\n' "$img" "$mig"
+  else
+    printf '{"services":{"app":{"image":"%s"}}}\n' "$img"
+  fi
+fi
 exit 0
 EOF
 printf '#!/bin/sh\nexit 0\n' >/usr/local/sbin/vps-git-heal
@@ -363,18 +372,48 @@ rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
 [[ "$(live)" == "$base" ]] || fail "--auto moved /opt/deploy while the commit was held"
 ok "--auto skips the held commit"
 
-# 14. Probes fail on a deploy that changed an image: no rollback, the deploy
-#     stays live and the alert says why. The new commit also clears the hold.
+# 14. Probes fail on a deploy that changed an image whose service does not
+#     declare whether its data stays readable: going back could harm the
+#     data, so the deploy stays live, the commit is held, and the alert says
+#     why and how to declare it.
 : >/tmp/notify.log
 echo app:2 >/srv/work/images.txt && commit "rt-image"
 imaged="$(tip)"; echo "$imaged" >/tmp/probes-fail
 if run >/tmp/out.log 2>&1; then fail "a failed probe exited 0"; fi
-[[ "$(live)" == "$imaged" ]] || fail "a deploy that changed an image was rolled back"
-[[ -z "$(/usr/local/sbin/vps-release held)" ]] || fail "the hold was not cleared by the new commit, or the deploy held it"
+[[ "$(live)" == "$imaged" ]] || fail "an undeclared image change was rolled back"
+[[ "$(/usr/local/sbin/vps-release held)" == "$imaged" ]] || fail "the live, failing commit is not held"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$imaged" ]] || fail "the live deploy was not recorded"
-grep -q 'outcome=The deploy is live and has not been rolled back, because it changed an image' /tmp/docker.log || fail "the alert does not give the image as the reason: $(cat /tmp/docker.log)"
+grep -q 'outcome=The deploy is live and has not been rolled back, because it changed the image of app, which does not declare whether its data stays readable' /tmp/docker.log || fail "the alert does not give the missing declaration as the reason: $(cat /tmp/docker.log)"
+grep -q 'declare vps-scaffold.deploy.migration: none (or compatible)' /tmp/docker.log || fail "the alert does not say how to declare it: $(cat /tmp/docker.log)"
 [[ ! -s /tmp/notify.log ]] || fail "the wrapper sent an alert of its own as well as the probes': $(cat /tmp/notify.log)"
-ok "probes fail after an image changed: not rolled back, and the alert says why"
+ok "probes fail after an undeclared image change: live, held, and the alert says why and how to declare"
+
+# 14a. The same with the migration declared incompatible: live, held, and the
+#      alert names the declaration.
+echo app:3 >/srv/work/images.txt && echo incompatible >/srv/work/migration.txt && commit "rt-incompatible"
+incompat="$(tip)"; echo "$incompat" >/tmp/probes-fail
+if run >/tmp/out.log 2>&1; then fail "a failed probe exited 0"; fi
+[[ "$(live)" == "$incompat" && "$(/usr/local/sbin/vps-release held)" == "$incompat" ]] || fail "an incompatible migration was rolled back or not held"
+grep -q 'which declares an incompatible migration' /tmp/docker.log || fail "the alert does not name the incompatible migration: $(cat /tmp/docker.log)"
+ok "probes fail after an image change declared incompatible: live, held, and the alert says why"
+
+# 14b. With the migration declared none, the failed image change is rolled
+#      back: the previous image serves again, the commit is held, one alert.
+echo app:4 >/srv/work/images.txt && echo none >/srv/work/migration.txt && commit "rt-none-base"
+echo -n >/tmp/probes-fail && rm -f /tmp/probes-fail
+run >/tmp/out.log 2>&1 || fail "the declared base did not deploy: $(cat /tmp/out.log)"
+nonebase="$(tip)"
+: >/tmp/notify.log
+echo app:5 >/srv/work/images.txt && commit "rt-none"
+nonebad="$(tip)"; echo "$nonebad" >/tmp/probes-fail
+if run >/tmp/out.log 2>&1; then fail "a rolled-back deploy exited 0"; fi
+[[ "$(live)" == "$nonebase" ]] || fail "a declared-safe image change was not rolled back: $(cat /tmp/out.log)"
+[[ "$(/usr/local/sbin/vps-release held)" == "$nonebad" ]] || fail "the failed commit is not held"
+grep -q "^notify: Deploy probes failed: rolled back to ${nonebase:0:7}$" /tmp/notify.log || fail "the rollback alert is missing: $(cat /tmp/notify.log)"
+grep -q 'every service whose image changed declares that the previous version can read its data' /tmp/notify.log || fail "the rollback alert does not say why it was safe: $(cat /tmp/notify.log)"
+[[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
+rm -f /tmp/probes-fail
+ok "probes fail after an image change declared none: rolled back, held, one alert"
 
 # 14b. The same for a deploy that changed a hook.
 printf '#!/bin/bash\necho hook-ran >>/tmp/hook.log\necho changed >/dev/null\n' >/srv/work/apps/x/deploy.sh
@@ -382,8 +421,9 @@ commit "rt-hook"
 hooked="$(tip)"; echo "$hooked" >/tmp/probes-fail
 if run >/tmp/out.log 2>&1; then fail "a failed probe exited 0"; fi
 [[ "$(live)" == "$hooked" ]] || fail "a deploy that changed a hook was rolled back"
+[[ "$(/usr/local/sbin/vps-release held)" == "$hooked" ]] || fail "a live deploy that changed a hook is not held"
 grep -q 'outcome=The deploy is live and has not been rolled back, because it changed an app deploy hook (apps/x/deploy.sh)' /tmp/docker.log || fail "the alert does not give the hook as the reason: $(cat /tmp/docker.log)"
-ok "probes fail after a hook changed: not rolled back, and the alert says why"
+ok "probes fail after a hook changed: live, held, and the alert says why"
 
 # 15. Probes fail with automatic rollback switched off: no rollback, and the
 #     alert says so.
@@ -533,5 +573,26 @@ rm -f /tmp/uid-verifier /tmp/egress-verifier
 echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the volume-owner gate refuses before the switch with one alert"
+
+# 19. The interventions ledger: a deploy or rollback a person runs is recorded
+#     once (the heavy-lock re-run is the same deploy); auto-deploy is not.
+cat >/usr/local/sbin/vps-intervention <<'STUB'
+#!/bin/bash
+echo "$*" >>/tmp/interventions.log
+STUB
+chmod 0755 /usr/local/sbin/vps-intervention
+: >/tmp/interventions.log
+echo ledger1 >>/srv/work/docker-compose.yml && commit "rt-ledger1"
+run >/tmp/out.log 2>&1 || fail "a hand deploy failed: $(cat /tmp/out.log)"
+[[ "$(grep -c '^record deploy-by-hand' /tmp/interventions.log)" == 1 ]] || fail "a hand deploy was not recorded once: $(cat /tmp/interventions.log)"
+: >/tmp/interventions.log
+echo ledger2 >>/srv/work/docker-compose.yml && commit "rt-ledger2"
+run --auto >/tmp/out.log 2>&1 || fail "an --auto deploy failed: $(cat /tmp/out.log)"
+VPS_DEPLOY_BY=auto-deploy run >/tmp/out.log 2>&1 || fail "a checkout-style auto deploy failed: $(cat /tmp/out.log)"
+[[ ! -s /tmp/interventions.log ]] || fail "auto-deploy was recorded as a person's: $(cat /tmp/interventions.log)"
+run --rollback >/tmp/out.log 2>&1 || true
+grep -q '^record rollback-by-hand vps-deploy --rollback' /tmp/interventions.log || fail "a hand rollback was not recorded: $(cat /tmp/interventions.log)"
+rm -f /usr/local/sbin/vps-intervention
+ok "the ledger records a deploy or rollback a person runs, once, and never auto-deploy"
 
 echo "all vps-deploy checks passed"

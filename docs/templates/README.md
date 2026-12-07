@@ -15,6 +15,7 @@ pass-through with the same artifacts.
 | [hosting-jurisdiction-record.md](hosting-jurisdiction-record.md) | Where the data physically lives and why that's lawful | HPP 9 / IPP 9 |
 | [retention-deletion-design.md](retention-deletion-design.md) | How the 7-year/age-25 rule survives the platform | HPP 4.2–4.4 |
 | [incident-response-runbook.md](incident-response-runbook.md) | Who does what, within the hour | DH Policy Guide §24.4 |
+| [vault.yaml](vault.yaml) and [accounts.yaml](accounts.yaml) | Where the estate's fixed items are kept, and each app's outside accounts (copy to the server repo's root and to `apps/<app>/`, not `compliance/`; docs/25) | — |
 
 Background and sequencing: [../compliance-plan-vic-health.md](../compliance-plan-vic-health.md).
 Keep the completed documents under version control in the server repo — the

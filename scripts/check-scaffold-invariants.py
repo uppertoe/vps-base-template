@@ -306,6 +306,37 @@ for unit in sorted(p for p in ROLES.rglob("*") if p.is_file() and re.search(r"\.
                           "with 226/NAMESPACE; write it as -" + path + ", or create the directory "
                           "in the role's tasks")
 
+# --- ufw comments hold no quote ----------------------------------------------
+# community.general.ufw splits its command line like a shell, so a quote in a
+# rule's comment fails the task ("No closing quotation"). The comment "this
+# server's lease" (#348) did exactly that on every server that takes its
+# address by DHCP, where the task runs, and stopped the first site play on
+# Hetzner drill boxes (2026-12-07); Lima and CI hold no lease, so they never
+# ran it.
+ufw_comments = 0
+for f in sorted(p for p in (ROOT / "ansible").rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml")):
+    in_ufw, indent = False, 0
+    for n, line in enumerate(f.read_text().splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        lead = len(line) - len(line.lstrip())
+        if re.match(r"(community\.general\.)?ufw:\s*$", stripped):
+            in_ufw, indent = True, lead
+            continue
+        if in_ufw and lead <= indent:
+            in_ufw = False
+        if in_ufw:
+            m = re.match(r"comment:\s*(.*)$", stripped)
+            if m:
+                ufw_comments += 1
+                value = m.group(1).strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                    value = value[1:-1]
+                if "'" in value or '"' in value:
+                    problem(f, f"line {n}: a ufw rule's comment holds a quote, which fails the task "
+                               "(\"No closing quotation\"); reword the comment without ' or \"")
+
 for p in problems:
     print(f"check-scaffold-invariants: {p}")
 if problems:

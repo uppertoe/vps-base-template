@@ -52,11 +52,11 @@ A fact that has not been checked is marked "Not verified" in its entry.
 <!-- crypto:summary:begin -->
 | Exposure | Vulnerable | Hybrid | Symmetric | Not applicable | Below ASD's target |
 |---|---|---|---|---|---|
-| In transit | 3 | 4 | 1 | 1 | 8 |
+| In transit | 2 | 5 | 1 | 1 | 8 |
 | At rest | 1 | 1 | 5 | 0 | 2 |
 | Signatures | 8 | 0 | 0 | 0 | 8 |
 | Integrity | 0 | 0 | 7 | 1 | 6 |
-| **All** | **12** | **5** | **13** | **2** | **24** |
+| **All** | **11** | **6** | **13** | **2** | **24** |
 <!-- crypto:summary:end -->
 
 ## What this means in practice
@@ -134,23 +134,6 @@ the entry names.
 | Where | `ansible/roles/log-export/files/log-export.sh` |
 | Component | scaffold (`tls-host-outbound`) |
 
-#### Backup transport to S3
-
-| | |
-|---|---|
-| Post-quantum status | **Vulnerable**; ASD's long-term target: below |
-| Purpose | Confidentiality of the backup upload; the payload is already encrypted by restic. |
-| Algorithm | TLS 1.3 from Go's crypto/tls. |
-| Key or output size | X25519, or a hybrid if the build offers one the endpoint accepts. |
-| Library and version | restic 0.17.3, built with Go 1.23.3. |
-| Lifetime and rotation | Ephemeral, per connection. |
-| Replacement | A restic built with Go 1.24 or later, which offers X25519MLKEM768 by default. |
-| Blocker | The pinned restic. Go 1.23 offers only the pre-standard Kyber draft, which S3 is unlikely to accept. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key. |
-| Verified | restic version on a production server, 2026-12-07. |
-| Not verified | The group restic 0.17.3 actually negotiates with S3. |
-| Where | `ansible/roles/backup/defaults/main.yml` |
-| Component | scaffold (`tls-restic`) |
-
 #### App outbound HTTPS and SMTP (kit)
 
 | | |
@@ -201,6 +184,23 @@ the entry names.
 | Where | `ansible/roles/ssh-hardening/tasks/main.yml`<br>`ansible/group_vars/all.yml`<br>`scripts/cis/live-state.sh` |
 | Component | scaffold (`ssh-kex`) |
 
+#### Backup transport to S3
+
+| | |
+|---|---|
+| Post-quantum status | **Hybrid**; ASD's long-term target: below |
+| Purpose | Confidentiality of the backup upload; the payload is already encrypted by restic. |
+| Algorithm | TLS 1.3 from Go's crypto/tls, whose default groups put X25519MLKEM768 first. |
+| Key or output size | ML-KEM-768 with X25519 where the endpoint accepts it, otherwise X25519. |
+| Library and version | restic 0.20.0, built with Go 1.27.4. |
+| Lifetime and rotation | Ephemeral, per connection. |
+| Replacement | X25519MLKEM1024 or ML-KEM-1024 alone, once Go offers it. |
+| Blocker | Go negotiates ML-KEM-768 only. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key. |
+| Verified | restic version of the pinned 0.20.0 release build reported go1.27.4, 2026-12-07. Until a server's host play installs the new pin it runs restic 0.17.3 (Go 1.23.3), which offers only the pre-standard Kyber draft. |
+| Not verified | The group restic 0.20.0 actually negotiates with S3. |
+| Where | `ansible/roles/backup/defaults/main.yml` |
+| Component | scaffold (`tls-restic`) |
+
 #### Browser-facing TLS key exchange
 
 | | |
@@ -209,11 +209,11 @@ the entry names.
 | Purpose | Confidentiality of every request and response between a browser and Caddy, including sign-in. |
 | Algorithm | TLS 1.3 with X25519MLKEM768 when the client offers it, otherwise X25519 or P-256; TLS 1.2 (ECDHE) is still accepted. |
 | Key or output size | ML-KEM-768 with X25519 |
-| Library and version | Caddy 2.11.7 (Go crypto/tls), pinned by digest in docker/caddy.base.yml; no curves directive, so Go's defaults apply. |
+| Library and version | Caddy 2.11.9 (Go crypto/tls), pinned by digest in docker/caddy.base.yml; no curves directive, so Go's defaults apply. |
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | X25519MLKEM1024 or ML-KEM-1024 alone, once Go and browsers offer it. |
 | Blocker | Browsers and Go negotiate ML-KEM-768 only; a client without the hybrid (older browsers, Ubuntu 24.04's OpenSSL 3.0) falls back to classical X25519. |
-| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
+| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07, on Caddy 2.11.7; the Go probe negotiated X25519MLKEM768 with the 2.11.9 image on 2026-12-07. |
 | Where | `docker/caddy.base.yml`<br>`scripts/server/check-tls-pq.sh`<br>`scripts/tls-probe/main.go` |
 | Component | scaffold (`tls-web-kex`) |
 
@@ -225,11 +225,11 @@ the entry names.
 | Purpose | Encrypts and authenticates the data in each TLS 1.3 connection once the keys are agreed. |
 | Algorithm | AES-128-GCM was negotiated with a client that also offers AES-256-GCM and ChaCha20-Poly1305. |
 | Key or output size | 128-bit |
-| Library and version | Caddy 2.11.7 (Go crypto/tls) |
+| Library and version | Caddy 2.11.9 (Go crypto/tls) |
 | Lifetime and rotation | Per connection. |
 | Replacement | AES-256-GCM for TLS 1.3. |
 | Blocker | Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry). |
-| Verified | openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07. |
+| Verified | openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07, on Caddy 2.11.7. |
 | Where | `docker/caddy.base.yml` |
 | Component | scaffold (`tls-web-record`) |
 
@@ -310,12 +310,12 @@ the entry names.
 | Purpose | Encrypts and authenticates every backup in S3. |
 | Algorithm | AES-256-CTR with Poly1305-AES; the master key is unlocked by a password through scrypt; blobs are named by SHA-256. |
 | Key or output size | 256-bit AES key, 128-bit Poly1305-AES keys |
-| Library and version | restic 0.17.3 |
+| Library and version | restic 0.20.0 |
 | Lifetime and rotation | The repository master key lives as long as the repository; the password is in secrets/backup and can be changed with restic key passwd. |
 | Replacement | None. |
 | Blocker | None. |
 | Verified | restic's doc/design.rst at v0.20.0, 2026-12-07. |
-| Not verified | That 0.17.3 uses the same construction; the repository format has not changed since, but the older document was not read. |
+| Not verified | That the repositories' 0.17.3-era data uses the same construction; the repository format (version 2) has not changed since, but the older document was not read. |
 | Where | `ansible/roles/backup/defaults/main.yml` |
 | Component | scaffold (`restic-repo`) |
 

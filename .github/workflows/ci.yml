@@ -141,7 +141,9 @@ jobs:
           python3 scripts/tests/test_register_app.py
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
+          python3 scripts/tests/test_check_ownership.py
           bash scripts/tests/test-drill-box-guards.sh
+          bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
@@ -413,6 +415,7 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
+          python3 ansible/roles/notify/files/test_vps_intervention.py
 
       # The dead-man heartbeat (docs/03, Step 10): the stack template, with
       # the subscription's ntfy templates rendered against sample messages;
@@ -621,11 +624,14 @@ jobs:
         with:
           python-version: "3.15"
 
+      # The restic the backup role pins, checked against its pinned checksum,
+      # not Ubuntu's older package: the tests include restores that only a
+      # restic at the role's floor refuses (restic #22180).
       - name: Install restic
         if: steps.scope.outputs.run == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y restic
+          bash backup/tests/integration/install-pinned-restic.sh "$RUNNER_TEMP/restic-bin"
+          echo "$RUNNER_TEMP/restic-bin" >> "$GITHUB_PATH"
 
       - name: Run backup integration tests
         if: steps.scope.outputs.run == 'true'

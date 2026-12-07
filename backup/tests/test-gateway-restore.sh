@@ -66,7 +66,12 @@ mkdir -p "$stubs" "$W/config/services" "$W/cache" "$W/sqlite-stage" "$W/stamps" 
 cp "$here/backup/tests/integration/fixtures/config.env" "$W/config/config.env"
 
 # vps-notify stand-in (the dump-size warning); never reached for files.
-printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/vps-notify"
+# It records each alert, one line: title TAB priority TAB message.
+cat > "$stubs/vps-notify" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\t%s\t%s\n' "$1" "${3:-}" "$2" >> "${STUB_NOTIFY_LOG:-/dev/null}"
+exit 0
+EOF
 # docker must not be needed: a stand-in that records and fails.
 cat > "$stubs/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -148,6 +153,7 @@ export BACKUP_NOTIFY="$stubs/vps-notify"
 export BACKUP_DOCKER_VOLUMES_DIR="$VOL"
 export STUB_DOCKER_LOG="$W/docker.log"
 export STUB_GUARD_DOCKER_LOG="$W/guard-docker.log"
+export STUB_NOTIFY_LOG="$W/notify.log"
 export RESTORE_DOCKER="$stubs/guard-docker" RESTORE_UTILITY_IMAGE=stub/caddy:test
 export RESTORE_SIDEFILE_DIR="$W/sidefiles"
 export PATH="$stubs:$PATH"
@@ -582,6 +588,26 @@ a="$(first_line "$AFTER_RE")"; u="$(first_line "$UP_RE")"
 # 4. Regressions from the independent review of #362 (H1, H2, M2, M3, M4, L1, L2)
 # =============================================================================
 echo "--- review regressions"
+
+# L5, the owner's decision: when -check-revocations fails after the start,
+# the gateway keeps serving and one urgent alert names the failure and the
+# command that finishes the job. The check runs only after the start.
+restore_fixture; : > "$STUB_NOTIFY_LOG"
+STUB_CHECK_FAIL=1 do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+alert="$(cat "$STUB_NOTIFY_LOG")"
+[[ "$(grep -c . <<<"$alert")" == 1 && "$(cut -f2 <<<"$alert")" == urgent ]] \
+  && ok "L5: a failed -check-revocations sends one urgent alert" || bad "L5: the alerts sent: ${alert:-none}"
+[[ "$alert" == *"auth"* && "$alert" == *"-check-revocations failed (exit 1)"* && "$alert" == *"docker compose run --rm --no-deps -T auth -check-revocations"* ]] \
+  && ok "L5: the alert names the failure and the command that finishes the job" || bad "L5: the alert text: $alert"
+u="$(first_line "$UP_RE")"; c="$(first_line '-check-revocations$')"
+[[ -n "$u" && -n "$c" && "$c" -gt "$u" ]] && ! calls | awk -v u="$u" 'NR > u' | grep -qE '^(stop|down|kill|rm) ' \
+  && ok "L5: the check runs after the start, and the gateway is not stopped afterwards" || bad "L5: the calls: $(calls | tr '\n' ';')"
+restore_fixture; : > "$STUB_NOTIFY_LOG"
+do_restore --service auth --gateway-ledger-dir "$W/ledgers"
+[[ $rrc -eq 0 && ! -s "$STUB_NOTIFY_LOG" ]] && ok "L5: a passing check sends no alert" || bad "L5: a passing restore (exit $rrc) alerted: $(cat "$STUB_NOTIFY_LOG")"
+restore_fixture; : > "$STUB_NOTIFY_LOG"
+STUB_CHECK_FAIL=1 do_restore --service auth --dry-run --gateway-ledger-dir "$W/ledgers"
+[[ ! -s "$STUB_NOTIFY_LOG" ]] && ok "L5: a dry run sends no alert" || bad "L5: a dry run alerted"
 
 # H1: a restore of every service fails when the gateway's check fails.
 restore_fixture

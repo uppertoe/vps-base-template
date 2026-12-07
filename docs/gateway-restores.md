@@ -90,8 +90,15 @@ works through these steps:
 3. It runs `docker compose run --rm --no-deps auth -after-restore`.
 4. It starts the gateway with `docker compose up -d auth`.
 5. Once the gateway is healthy, it runs `-check-revocations`, which must pass.
-   If it fails, the restore fails, and the gateway is left serving. Whether
-   it should stop instead is the owner's decision.
+
+If `-check-revocations` fails, the gateway keeps serving with everyone
+signed out, the restore exits non-zero, and `restore.sh` sends an urgent
+alert. The alert names the failure and gives the commands that finish the
+job. The owner decided this on 7 December 2026 (decision inbox, item 22).
+Stopping the gateway would close every app's sign-in, while a removed
+passkey or authenticator that works again can be removed by an
+administrator from the admin pages. The same alert is sent when the
+gateway is not healthy after the restore.
 
 A restore of every service reports each service that failed, the gateway
 included, and exits non-zero.

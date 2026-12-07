@@ -134,5 +134,18 @@ rc=0; systemctl start vps-heavy-test.service || rc=$?
 VPS_HEAVY_LOCK_TOKEN="$tp" $H held && ok || bad "the play should still hold the lock after the units gave up"
 $L release --token "$tp" >/dev/null
 
+# The interventions ledger.
+if [[ -x /usr/local/sbin/vps-intervention ]]; then :; else
+  install -m 0755 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../notify/files" && pwd)/vps-intervention" /usr/local/sbin/vps-intervention
+fi
+LEDGER=/var/lib/vps-notify/interventions.jsonl
+rm -f "$LEDGER"
+t="$("$L" acquire --owner "vps-host-apply")"; "$L" release --token "${t#acquired }" >/dev/null
+[[ ! -s "$LEDGER" ]] && ok || bad "vps-host-apply's own acquire was recorded as a person's"
+t="$("$L" acquire --owner "site-quick as eamonn")"
+grep '"kind": "site-play"' "$LEDGER" | grep -q 'site-quick as eamonn' && ok || bad "a person's site play was not recorded: $(cat "$LEDGER" 2>/dev/null)"
+"$L" release --force >/dev/null
+grep -q '"kind": "site-lock-force"' "$LEDGER" && ok || bad "a forced release was not recorded"
+
 echo "vps-site-lock and vps-heavy-lock tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

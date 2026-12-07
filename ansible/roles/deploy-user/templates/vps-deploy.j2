@@ -101,7 +101,7 @@ while apt_busy; do
 done
 {% if deploy_release_tree | default(false) | bool and deploy_engine | default('shell') == 'deployd' %}
 
-# The deploy engine (docs/19-deploy-engine.md). Everything above still runs
+# The deploy engine (docs/deploy-engine.md). Everything above still runs
 # here: the heavy-operation lock, where the host has it, and the wait for
 # apt. The engine then does what the rest of this file does, with a journal
 # it reconciles after a crash, the plan, blue/green relays and layered
@@ -115,7 +115,7 @@ if [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
 elif ! /usr/local/sbin/vps-deployd version >/dev/null 2>&1; then
   echo "vps-deploy: vps-deployd does not run, so this deploy runs through the shell wrapper." >&2
   /usr/local/bin/vps-notify "The deploy engine does not run" \
-"vps-deploy could not start /usr/local/sbin/vps-deployd, so this deploy ran through the shell wrapper instead. The previous engine is kept as /usr/local/sbin/vps-deployd.prev (scaffold/docs/19-deploy-engine.md, \"When the engine itself is at fault\")." \
+"vps-deploy could not start /usr/local/sbin/vps-deployd, so this deploy ran through the shell wrapper instead. The previous engine is kept as /usr/local/sbin/vps-deployd.prev (scaffold/docs/deploy-engine.md, \"When the engine itself is at fault\")." \
     high warning || true
 else
   exec /usr/local/sbin/vps-deployd deploy "$@"
@@ -166,7 +166,7 @@ record_deployed() {  # record_deployed HEAD
   install -d -m 0700 -o root -g root /var/lib/vps-deploy
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
   # The shell has brought up the whole live release, which is all the engine's
-  # bring-up marker asks for (docs/19), so the marker is removed. Otherwise a
+  # bring-up marker asks for (docs/deploy-engine.md), so the marker is removed. Otherwise a
   # shell deploy, with the engine switched off or broken, would leave it and
   # auto-deploy would run the deploy again on every tick.
   rm -f /var/lib/vps-deploy/journal/converge

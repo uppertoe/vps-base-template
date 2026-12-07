@@ -574,7 +574,7 @@ echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the volume-owner gate refuses before the switch with one alert"
 
-# 19. The deploy engine (docs/19). With deploy_engine: deployd on the release
+# 19. The deploy engine (docs/deploy-engine.md). With deploy_engine: deployd on the release
 #     tree, the wrapper keeps its own preamble (here, the apt wait) and then
 #     hands the run, with its arguments, to vps-deployd, whose exit status
 #     becomes the wrapper's. Without it, or in checkout mode, the shell path

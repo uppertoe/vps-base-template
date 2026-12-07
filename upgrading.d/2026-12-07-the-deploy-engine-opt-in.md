@@ -2,7 +2,7 @@
 
 Auto-apply: yes
 
-`vps-deployd` (docs/19) can now take over the deploy from the shell wrapper
+`vps-deployd` (docs/deploy-engine.md) can now take over the deploy from the shell wrapper
 on a release-tree server. It keeps a journal that it reconciles after a
 crash, prints and stores a plan of each deploy and refuses one whose
 inputs changed after planning, checks disk and inodes before the pull,
@@ -44,4 +44,4 @@ journalctl -u auto-deploy.service`, then `sudo vps-deployd status`). Caddy
 must already run with the admin socket (the note "Caddy's admin API listens
 only on a unix socket"). Zero-downtime switching and automatic rollback
 both follow each service's `vps-scaffold.deploy.migration` declaration
-(docs/04, docs/19). To go back, set `deploy_engine: shell` and run the play.
+(docs/04, docs/deploy-engine.md). To go back, set `deploy_engine: shell` and run the play.

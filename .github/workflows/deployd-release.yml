@@ -1,6 +1,6 @@
 name: Deploy engine release
 
-# Publishes vps-deployd (docs/19) as the GitHub release deployd-v<VERSION>
+# Publishes vps-deployd (docs/deploy-engine.md) as the GitHub release deployd-v<VERSION>
 # once CI has passed on a commit on main: both architectures and the
 # SHA256SUMS they were checked against. The deploy-user role downloads the
 # binary from here and installs it only if it matches deployd/SHA256SUMS in
@@ -57,5 +57,5 @@ jobs:
           fi
           cp deployd/SHA256SUMS deployd/dist/SHA256SUMS
           gh release create "$tag" --target "$SHA" --title "vps-deployd $v" \
-            --notes "The deploy engine, built reproducibly from $SHA (docs/19-deploy-engine.md). Servers install it only when it matches deployd/SHA256SUMS in their scaffold commit." \
+            --notes "The deploy engine, built reproducibly from $SHA (docs/deploy-engine.md). Servers install it only when it matches deployd/SHA256SUMS in their scaffold commit." \
             deployd/dist/vps-deployd-linux-amd64 deployd/dist/vps-deployd-linux-arm64 deployd/dist/SHA256SUMS

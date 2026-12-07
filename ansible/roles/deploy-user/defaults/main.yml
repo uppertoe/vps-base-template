@@ -159,7 +159,7 @@ deploy_release_keep: 3
 # failed deploy live and leave the rollback to an administrator (the alert
 # then says so). Written to /etc/vps-scaffold/release.env as PROBE_ROLLBACK.
 deploy_probe_rollback: true
-# --- The deploy engine (docs/19-deploy-engine.md) ----------------------------
+# --- The deploy engine (docs/deploy-engine.md) ----------------------------
 # shell: vps-deploy runs the deploy itself, as it always has. deployd:
 # vps-deploy takes the heavy-operation lock and waits for apt as before, then
 # hands the run to /usr/local/sbin/vps-deployd (the journal, the plan,

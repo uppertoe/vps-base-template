@@ -281,7 +281,7 @@
           - "'xargs' not in (vps_deploy_raw.content | b64decode)"
         msg: "vps-deploy must pass GIT_DIR/GIT_WORK_TREE, refuse program-selecting config keys and stray attributes, run its chmod passes as the deploy account and refuse a rewind (2026-11-03 review)"
 
-    # The deploy engine is opt-in (docs/19): with the default
+    # The deploy engine is opt-in (docs/deploy-engine.md): with the default
     # deploy_engine: shell, the wrapper never hands over and no engine is
     # installed.
     - name: Look for the deploy engine

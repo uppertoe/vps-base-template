@@ -67,7 +67,7 @@ the settings they had before the deploy. `sudo tail
 pre-deploy check").
 
 On a server that has opted into the deploy engine (`deploy_engine:
-deployd`, [19-deploy-engine.md](19-deploy-engine.md)), the log ends with
+deployd`, [deploy-engine.md](deploy-engine.md)), the log ends with
 `vps-deployd: deploy <id> committed` instead, and `sudo vps-deployd
 status` prints the deploy's record: its plan, each verification layer and
 the outcome. A blue/green app keeps answering throughout, and its old

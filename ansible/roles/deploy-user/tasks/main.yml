@@ -403,7 +403,7 @@
         mode: "0600"
 
 
-# --- The deploy engine (docs/19-deploy-engine.md) ---
+# --- The deploy engine (docs/deploy-engine.md) ---
 # Installed before the wrapper, so a wrapper that hands over to the engine is
 # never in place without it. The binary must match the checksum committed in
 # this scaffold commit's deployd/SHA256SUMS: the release download is only the
@@ -415,7 +415,7 @@
       ansible.builtin.assert:
         that:
           - deploy_release_tree | bool
-        fail_msg: "deploy_engine: deployd needs deploy_release_tree: true (docs/19, section 9)."
+        fail_msg: "deploy_engine: deployd needs deploy_release_tree: true (docs/deploy-engine.md, section 9)."
 
     - name: Read the engine's version and checksum
       ansible.builtin.set_fact:
@@ -490,7 +490,7 @@
           failed_when: deploy_engine_selftest.rc != 0 or (deploy_engine_selftest.stdout | trim) != deploy_engine_version
 
         # The engine it replaces is kept, so an administrator can go back to
-        # it at once (docs/19, "When the engine itself is at fault").
+        # it at once (docs/deploy-engine.md, "When the engine itself is at fault").
         - name: Keep the engine being replaced
           ansible.builtin.copy:
             src: /usr/local/sbin/vps-deployd
@@ -511,7 +511,7 @@
             mode: "0750"
 
     # A deploy the engine did not finish is finished at boot, once Docker is
-    # up, rather than at the next push (docs/19, "The journal and reconcile").
+    # up, rather than at the next push (docs/deploy-engine.md, "The journal and reconcile").
     - name: Install the boot-time finish of an interrupted deploy
       ansible.builtin.copy:
         dest: /etc/systemd/system/vps-deploy-resume.service

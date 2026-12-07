@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The vps-deployd end-to-end run on a laptop (docs/19, "Testing"): a Lima VM,
+# The vps-deployd end-to-end run on a laptop (docs/deploy-engine.md, "Testing"): a Lima VM,
 # the rig (setup.sh), N deploys under continuous traffic, then K deploys
 # killed at random points and reconciled, then the VM is deleted.
 #

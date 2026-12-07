@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The end-to-end rig for vps-deployd (docs/19, "Testing"). Runs as root inside
+# The end-to-end rig for vps-deployd (docs/deploy-engine.md, "Testing"). Runs as root inside
 # a throwaway Ubuntu 24.04 VM (deployd/e2e/run.sh starts one with Lima); never
 # on a server. It builds a made-up server repo with two apps from
 # vps-app-template, one on blue/green ("web") and one recreated in place

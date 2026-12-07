@@ -171,7 +171,7 @@ names the release that `/opt/deploy` now points at, and asks for
 A server with `deploy_engine: deployd` runs the same steps through
 `vps-deployd`, which records each one in a journal and adds the plan,
 blue/green relays and layered verification
-([19-deploy-engine.md](19-deploy-engine.md)). The automatic-rollback rule
+([deploy-engine.md](deploy-engine.md)). The automatic-rollback rule
 below is the same in both.
 
 ## 5. What changes for people

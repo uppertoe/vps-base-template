@@ -13,7 +13,12 @@ and decrypts nothing). An app opts in with
 `.scaffold-server.yml` enforces every app that does not carry
 `# scaffold-egress-open -- <why>` (docs/04, "Outbound access").
 
-Nothing changes on a server until an app opts in. Each render lists the apps
+A new server starts with `egress_enforced: true`: the scaffold's seed
+`.scaffold-server.yml` and the server template carry it, so every app on a
+new server is enforced unless it carries a recorded exception, and an image
+that declares a host its marker does not grant is held back rather than
+warned about. An existing server keeps its own `.scaffold-server.yml`, and
+nothing changes on it until an app opts in or the file gains the line. Each render lists the apps
 that are not yet enforced. Each enforced app with grants gets an egress proxy
 of its own (`egress-<app>`, about 2.5 MiB).
 
@@ -35,7 +40,9 @@ Docker daemon are not changed.
 
 **Operator actions.** None for the bump: re-render and commit `.generated`
 as usual; a release whose `.generated` was not re-rendered is now refused at
-deploy as well as in CI. To move an app, follow "Moving an existing app" in docs/04. Leave
+deploy as well as in CI. To enforce an existing server once its apps are
+moved (docs/04, "Moving an existing app"), add `egress_enforced: true` to its
+`.scaffold-server.yml`. To move an app, follow "Moving an existing app" in docs/04. Leave
 kit apps that call outside hosts open until the kit accepts the proxy's
 address, and mark ntfy `scaffold-egress-open` before setting
 `egress_enforced: true`.

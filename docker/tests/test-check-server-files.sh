@@ -24,6 +24,16 @@ git -C "$srv" init -q
 run() { SERVER_ROOT="$srv" bash "$srv/scaffold/scripts/server/check-server-files.sh" "$@"; }
 run --fix >/dev/null
 expect_pass "a freshly fixed server repo passes" run
+# A new server starts with outbound access enforced; --fix never rewrites an
+# existing settings file, so a server set up earlier keeps its own choice.
+if grep -qx 'egress_enforced: true' "$srv/.scaffold-server.yml"; then ok "a new server is seeded with egress_enforced: true"
+else bad "a new server is seeded with egress_enforced: true"; fi
+cp "$srv/.scaffold-server.yml" "$srv/seed.bak"
+printf 'gateway_chain: false\n' >"$srv/.scaffold-server.yml"
+run --fix >/dev/null 2>&1 || true
+if ! grep -q egress_enforced "$srv/.scaffold-server.yml"; then ok "an existing settings file is left as it is"
+else bad "an existing settings file is left as it is"; fi
+cp "$srv/seed.bak" "$srv/.scaffold-server.yml"; rm -f "$srv/seed.bak"
 
 managed_with_actions() {
   awk '$1 ~ /^(exact|ref)$/ && $2 ~ /^\.github\/workflows\// {print $2}' "$REPO/server-files/MANIFEST" |

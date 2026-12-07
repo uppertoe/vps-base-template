@@ -469,7 +469,9 @@ Then opt the app in:
 
     # scaffold-egress-enforce -- <why>
 
-Once every app has been moved, set `egress_enforced: true` in
+A new server starts with `egress_enforced: true` in `.scaffold-server.yml`,
+so every app on it is enforced from the start. On a server set up before
+that, once every app has been moved, add `egress_enforced: true` to
 `.scaffold-server.yml`, and every app is enforced. An app that must keep its
 outbound access carries a recorded exception instead:
 

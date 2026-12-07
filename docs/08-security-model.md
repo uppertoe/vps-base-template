@@ -455,12 +455,12 @@ every run, and the deploy wrapper runs it before it recreates containers,
 because a container's files go when the container does. A container removed
 by anything else loses at most the lines since the last export. The worst
 case on disk is about 15 MB for each container before compression, so about
-600 MB on a server with forty or so containers, as RCH has, beside the
-journal's own cap. `docker logs` reads the files as before; `journalctl` no
-longer shows container output.
+15 MB times the number of containers on the server, beside the journal's own
+cap. `docker logs` reads the files as before; `journalctl` no longer shows
+container output.
 
-A server without the log export (as Journal Watch has it today) keeps each
-container's lines only in those files: the last 15 MB or so for each
+A server with the log export turned off (`log_export_enabled: false`) keeps
+each container's lines only in those files: the last 15 MB or so for each
 container, gone when the container is recreated, and never in the journal or
 off the box. Such a server should turn the log export on, or accept that
 retention and record it in its compliance pack.

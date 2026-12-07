@@ -31,6 +31,11 @@
   'interventions': '/var/lib/vps-notify/interventions.jsonl',
   'caddy_access_log': '/var/lib/docker/volumes/' ~ project ~ '_caddy_logs/_data/access.log',
 } -%}
+{#- The availability fetcher's record; the key is written only when it is on,
+    because a collector before v0.4.0 refuses it. -#}
+{%- if availability_fetch_enabled | default(false) | bool -%}
+{%-   set _ = sources.update({'external_records_dir': '/var/lib/backbar-monitor/external-records'}) -%}
+{%- endif -%}
 {%- if notify_cis_scan_enabled | default(false) | bool -%}
 {%-   set _ = sources.xccdf.append({
   'suite': 'cis-host',

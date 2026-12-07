@@ -69,6 +69,10 @@
     # so every unit-installing role must have run before it.
     - role: log-export
       tags: [logging, log-export]
+    # The independent availability checker's history, as one record for
+    # Monitor; off unless availability_fetch_enabled.
+    - role: availability-fetch
+      tags: [availability-fetch]
     # Monitor's evidence collector; off unless monitor_collector_enabled.
     - role: monitor-collector
       tags: [monitor-collector]

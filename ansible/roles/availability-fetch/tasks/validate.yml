@@ -1,0 +1,26 @@
+---
+# The inventory checks, run before anything is written. They need no root
+# and change nothing. An assert reports the failing expression, never a
+# variable's value, so the URL and token stay out of the output.
+
+- name: Check the checker's URL, token and scope name
+  ansible.builtin.assert:
+    that:
+      - availability_fetch_endpoint_secret is string
+      - availability_fetch_endpoint_secret | length <= 2048
+      # https://host[:443]/path, with no user, query or fragment.
+      - availability_fetch_endpoint_secret is match('^https://[A-Za-z0-9.-]+(:443)?(/[A-Za-z0-9._~!$&()*+,;=:@%/-]*)?$')
+      - availability_fetch_bearer_token | default('') is string
+      - availability_fetch_bearer_token | default('') is match('^[!-~]{0,4096}$')
+      - availability_fetch_scope_name is string
+      - availability_fetch_scope_name is match("^[A-Za-z][A-Za-z0-9 ,'()-]{1,59}$")
+      # Monitor's collector reads the external folder from v0.4.0.
+      - monitor_collector_version is not defined or monitor_collector_version is version('0.4.0', '>=')
+    fail_msg: >-
+      availability_fetch_enabled is true, but the checker's settings are
+      missing or malformed. Set availability_fetch_endpoint_secret (an
+      https:// URL with no user, query or fragment, on port 443) and, if the
+      checker needs one, availability_fetch_bearer_token in
+      secrets/host/vars.env.sops, and give availability_fetch_scope_name as
+      a plain name.
+    quiet: true

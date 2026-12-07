@@ -1,0 +1,24 @@
+---
+# =============================================================================
+# availability-fetch role: the independent availability checker's history,
+# brought onto the server as one evidence record for Monitor.
+# =============================================================================
+# Off unless the inventory turns it on. When on, a timer runs a small
+# standard-library Python program every five minutes, as its own user, that
+# fetches the checker's history over HTTPS and writes
+# /var/lib/backbar-monitor/external-records/availability.json, which the
+# monitor-collector role's collector publishes. See README.md for what the
+# checker must provide.
+
+availability_fetch_enabled: false
+
+# The checker's history URL and its read-only bearer token are secrets: set
+# them in secrets/host/vars.env.sops, never in the inventory (their names end
+# as a secret's do, so check-inventory refuses them in the tracked file):
+#   availability_fetch_endpoint_secret=https://checker.example/history.json
+#   availability_fetch_bearer_token=<token, or leave unset>
+availability_fetch_endpoint_secret: ""
+availability_fetch_bearer_token: ""
+
+# How the record names what was checked, such as "the club's server".
+availability_fetch_scope_name: "the server"

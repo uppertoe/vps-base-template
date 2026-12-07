@@ -312,7 +312,7 @@ KEYS = {
     "Sources": {"proc_root": str, "cgroup_root": str, "docker_root": str, "conformance": str,
                 "xccdf": list, "live_state": str, "live_state_target_class": str,
                 "deploy_history": str, "deploy_journal": str, "site_applied": str,
-                "backup_stamps": str, "passwd_file": str, "machine_id": str, "records_dir": str,
+                "backup_stamps": str, "passwd_file": str, "machine_id": str, "records_dir": str, "external_records_dir": str,
                 "job_results": str, "interventions": str, "caddy_access_log": str},
     "Traffic": {"low_volume_threshold": int},
     "Publish": {"backup_age": bool, "release_ids": bool},

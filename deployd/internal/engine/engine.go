@@ -85,6 +85,9 @@ type Engine struct {
 	oldProj     *plan.Project
 }
 
+// kitDeclaration is the label vps-app-kit images carry (#259).
+const kitDeclaration = "org.vps-app-kit.declaration"
+
 var (
 	shaRe     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	composeRe = regexp.MustCompile(`(?m)^[ \t]*(export[ \t]+)?(COMPOSE|DOCKER)_[A-Za-z0-9_.-]*[ \t]*[=:]`)
@@ -531,6 +534,22 @@ func (e *Engine) doValidate() error {
 	p := e.loadPlan()
 	if err := e.gates(p); err != nil {
 		return err
+	}
+	// A service eligible for a switch without downtime by default (no
+	// strategy label, migration declared none or compatible) is relayed when
+	// its image is a kit app, which answers /readyz and sends X-Release.
+	for i := range p.Services {
+		c := &p.Services[i]
+		if !c.DefaultBlueGreen || c.Strategy != plan.Recreate {
+			continue
+		}
+		s := e.newProj.Services[c.Name]
+		if s == nil {
+			continue
+		}
+		if labels, err := e.W.Stack.ImageLabels(s.Image); err == nil && labels[kitDeclaration] != "" {
+			c.Strategy, c.Reason = plan.BlueGreen, "by default: a kit app that declares its migration "+c.Migration
+		}
 	}
 	// Memory headroom for the candidates, which run together: each one
 	// admitted takes its share from what the next one may have.
@@ -989,10 +1008,14 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		outcome = "The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
 	case prev == "":
 		outcome = "The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
-	case len(p.HooksChanged) > 0:
-		outcome = fmt.Sprintf("The deploy is live and has not been rolled back, because it changed an app deploy hook (%s), which may have migrated data into a form the previous release cannot read. Check the app before choosing between sudo vps-deploy --rollback and a fix forward.", strings.Join(p.HooksChanged, " "))
-	case p.ImagesMoved:
-		outcome = "The deploy is live and has not been rolled back, because it changed an image, and an app may have migrated its data as it started, into a form the previous release cannot read. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+	case p.RollbackBlock() != "":
+		// Going back could damage data: the deploy stays live, and the commit
+		// is held so automatic deploys do not apply it again.
+		holdNote := fmt.Sprintf(" Automatic deploys skip %s until a new commit reaches the branch.", short(r.NewHead))
+		if err := w.Releases.Hold(r.NewHead); err != nil {
+			holdNote = fmt.Sprintf(" The hold on %s could not be recorded.", short(r.NewHead))
+		}
+		outcome = "The deploy is live and has not been rolled back, because " + p.RollbackBlock() + "." + holdNote + " Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
 	}
 	if outcome == "" {
 		if err := w.Releases.Recheck(prev); err != nil {
@@ -1005,7 +1028,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		return stop(ExitFailed, journal.Failed, "verification failed (%s). %s", why, outcome)
 	}
 	prevHead := w.Releases.Field(prev, "commit")
-	e.logf("verification failed and the deploy changed no image or hook; rolling back to the previous release %s.", short(prevHead))
+	e.logf("verification failed, and the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", short(prevHead))
 	if err := w.Releases.Switch(prev); err != nil {
 		w.Host.Notify("Deploy checks failed and the rollback did not start", fmt.Sprintf("These checks failed: %s.\n\nvps-deployd could not switch %s back to %s, so %s is still live. An administrator can try sudo vps-deploy --rollback, or fix forward.", why, e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitFailed, journal.Failed, "the switch back to %s failed; %s is still live.", short(prevHead), short(r.NewHead))
@@ -1017,7 +1040,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
 	}
 	if err := w.Stack.Up(e.C.Link, UpOptions{}); err != nil {
-		w.Host.Notify("Deploy checks failed and the rollback did not come up", fmt.Sprintf("These checks failed: %s.\n\n%s changed no image and no app deploy hook, so vps-deployd switched %s back to %s, but compose up did not bring that release up. Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", why, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
+		w.Host.Notify("Deploy checks failed and the rollback did not come up", fmt.Sprintf("These checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s, but compose up did not bring that release up. Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", why, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitAttention, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
 	}
 	// The services whose mounted files differ between the two releases are
@@ -1030,7 +1053,7 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
 	}
-	w.Host.Notify("Deploy checks failed: rolled back to "+short(prevHead), fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s changed no image and no app deploy hook, so vps-deployd switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", why, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote), "high", "warning")
+	w.Host.Notify("Deploy checks failed: rolled back to "+short(prevHead), fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", why, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	e.housekeeping()
 	return stop(ExitFailed, journal.RolledBack, "the checks failed and the previous release %s is live again.", short(prevHead))

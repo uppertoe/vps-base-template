@@ -1,0 +1,141 @@
+package engine_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/uppertoe/vps-base-template/deployd/internal/engine"
+	"github.com/uppertoe/vps-base-template/deployd/internal/fake"
+	"github.com/uppertoe/vps-base-template/deployd/internal/journal"
+)
+
+// The owner's decisions of 2026-12-07 (inbox items 14 and 21).
+
+func setMigration(r *rig, svc, m string) {
+	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+		x := r.h.S.Releases[d].Services[svc]
+		labels := map[string]string{}
+		for k, v := range x.Labels {
+			labels[k] = v
+		}
+		if m == "" {
+			delete(labels, "vps-scaffold.deploy.migration")
+		} else {
+			labels["vps-scaffold.deploy.migration"] = m
+		}
+		x.Labels = labels
+		r.h.S.Releases[d].Services[svc] = x
+	}
+}
+
+// Item 21: a failed deploy whose changed images all declare their data safe
+// rolls back; the previous image serves again and the commit is held.
+func TestItem21DeclaredSafeImageChangeRollsBack(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	s := r.h.S
+	if r.last().State != journal.RolledBack || s.Link != fake.Dir(A) || s.Hold != B {
+		t.Fatalf("state %s link %s hold %s\n%s", r.last().State, s.Link, s.Hold, r.out)
+	}
+	if s.Containers["deploy-web-1"].Image != "web@sha256:01" || s.Containers["deploy-api-1"].Image != "api@sha256:01" {
+		t.Fatalf("the previous images must serve again: %+v", s.Containers)
+	}
+	n := 0
+	for _, x := range s.Notifications {
+		if strings.HasPrefix(x, "Deploy checks failed") {
+			n++
+		}
+	}
+	if n != 1 || !r.hasNotification("rolled back to aaaaaaa") {
+		t.Fatalf("expected one alert: %v", s.Notifications)
+	}
+}
+
+// Item 21: an undeclared migration stays live, held, and the alert says how
+// to declare one.
+func TestItem21UndeclaredStaysLiveHeld(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	o := r.last().Outcome
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(o, "does not declare") || !strings.Contains(o, "declare vps-scaffold.deploy.migration: none (or compatible)") {
+		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, o)
+	}
+}
+
+// Item 21: an incompatible migration stays live, held, with the reason.
+func TestItem21IncompatibleStaysLiveHeld(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "incompatible")
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(r.last().Outcome, "declares an incompatible migration") {
+		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
+	}
+}
+
+// Item 21: a changed hook stays live and held.
+func TestItem21ChangedHookStaysLiveHeld(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.Releases[fake.Dir(B)].Files["apps/api/deploy.sh"] = "#!/bin/sh\n"
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	r.h.Save()
+	r.run("deploy")
+	if r.h.S.Link != fake.Dir(B) || r.h.S.Hold != B || !strings.Contains(r.last().Outcome, "changed an app deploy hook") {
+		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
+	}
+}
+
+// Item 14: a kit app with no strategy label that declares migration none is
+// switched without downtime by default; the same app on a non-kit image is
+// recreated.
+func TestItem14KitAppSwitchedWithoutDowntimeByDefault(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	r.h.S.KitImages = map[string]bool{"api@sha256:02": true}
+	r.h.Save()
+	if code := r.run("deploy"); code != engine.ExitOK {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if x := r.last().Relays["api"]; x == nil || !x.CandidateGone || x.NewRelease != "api-r2" {
+		t.Fatalf("api was not relayed: %+v\n%s", r.last().Relays, r.out)
+	}
+	r.noViolations()
+
+	r2 := newRig(t)
+	setMigration(r2, "api", "none")
+	r2.h.Save()
+	r2.run("deploy")
+	if _, ok := r2.last().Relays["api"]; ok {
+		t.Fatal("a non-kit image must not be relayed by default")
+	}
+}
+
+// Item 14: an app that opts out keeps the plain restart even when it is a
+// kit app that declares no migration.
+func TestItem14OptOutKeepsTheRestart(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "api", "none")
+	for _, d := range []string{fake.Dir(A), fake.Dir(B)} {
+		x := r.h.S.Releases[d].Services["api"]
+		x.Labels["vps-scaffold.deploy.strategy"] = "recreate"
+		r.h.S.Releases[d].Services["api"] = x
+	}
+	r.h.S.KitImages = map[string]bool{"api@sha256:02": true}
+	r.h.Save()
+	r.run("deploy")
+	if _, ok := r.last().Relays["api"]; ok {
+		t.Fatal("an explicit recreate must not be relayed")
+	}
+}

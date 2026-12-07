@@ -320,6 +320,19 @@ func (s *Stack) imageHasLabel(container, label string) bool {
 	return ok
 }
 
+// ImageLabels reads a pulled image's labels.
+func (s *Stack) ImageLabels(ref string) (map[string]string, error) {
+	out, err := (&Runner{}).Output(time.Minute, "/", nil, s.Docker, "image", "inspect", "--format", "{{json .Config.Labels}}", "--", ref)
+	if err != nil {
+		return nil, err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(out, &labels); err != nil {
+		return nil, err
+	}
+	return labels, nil
+}
+
 // CandidateIP is a container's IP on a network it shares with Caddy.
 func (s *Stack) CandidateIP(name string) (string, error) {
 	nets := func(n string) (map[string]string, error) {

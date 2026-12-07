@@ -64,6 +64,9 @@ type Stack interface {
 	Container(name string) (Container, bool, error)
 	ServiceContainer(service string) (Container, bool, error)
 	Candidates() ([]Container, error)
+	// ImageLabels reads a pulled image's labels (data only: never trusted
+	// for what an app may do, only to know it is a kit app).
+	ImageLabels(ref string) (map[string]string, error)
 	// CandidateIP is a container's IP on the network it shares with Caddy.
 	CandidateIP(name string) (string, error)
 	MemoryUsage(name string) (int64, error)

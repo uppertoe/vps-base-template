@@ -444,18 +444,6 @@ func TestVerifyFailureRollsBackWhenNoImageChanged(t *testing.T) {
 	}
 }
 
-func TestVerifyFailureWithImageChangeStaysLive(t *testing.T) {
-	r := newRig(t)
-	r.h.S.Fail["probes:"+fake.Dir(B)] = true
-	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed {
-		t.Fatalf("exit %d", code)
-	}
-	if r.last().State != journal.Failed || r.h.S.Link != fake.Dir(B) || !strings.Contains(r.last().Outcome, "changed an image") {
-		t.Fatalf("state %s outcome %s", r.last().State, r.last().Outcome)
-	}
-}
-
 // M5: a layer other than the local probes alerts and never rolls back, even
 // when nothing but routes changed.
 func TestNonLocalLayerFailureNeverRollsBack(t *testing.T) {

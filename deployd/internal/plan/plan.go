@@ -55,6 +55,11 @@ type ServiceChange struct {
 	Migration          string   `json:"migration,omitempty"`
 	Readiness          string   `json:"readiness,omitempty"`
 	Drain              int      `json:"drain_seconds,omitempty"`
+	// DefaultBlueGreen marks a service with no strategy label that declares
+	// no migration (or a compatible one): it is switched without downtime
+	// when its image turns out to be a kit app (the engine checks after the
+	// pull), and recreated otherwise.
+	DefaultBlueGreen bool `json:"default_blue_green,omitempty"`
 }
 
 // Plan is the structured diff of one deploy.
@@ -125,6 +130,9 @@ func Build(old, cur *Project, in Inputs) *Plan {
 		decide(&c, o, cur.Services[n], in.FirstSwitch)
 		if c.Strategy == BlueGreen && in.HookApps[n] {
 			c.Strategy, c.Reason = StopFirst, "the app has a deploy hook, which runs after the switch, so a candidate would take traffic before it"
+		}
+		if c.DefaultBlueGreen && in.HookApps[n] {
+			c.DefaultBlueGreen = false
 		}
 		if c.Strategy == "refuse" {
 			p.Refusals = append(p.Refusals, fmt.Sprintf("%s: %s", n, c.Reason))
@@ -323,7 +331,10 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		return
 	}
 	declared := n.Labels[LabelStrategy]
-	if IsShared(n.Name) && (declared != "" || n.Labels[LabelMigration] != "" || n.Labels[LabelDrain] != "") {
+	// A shared service takes no per-app strategy, but it may declare its
+	// migration: that is about its data, and decides whether a failed deploy
+	// that changed its image can go back.
+	if IsShared(n.Name) && (declared != "" || n.Labels[LabelDrain] != "") {
 		c.Strategy, c.Reason = "refuse", "the shared "+n.Name+" service serves every app, so it takes no per-app deploy strategy"
 		return
 	}
@@ -363,6 +374,15 @@ func decide(c *ServiceChange, o, n *Service, firstSwitch bool) {
 		c.Strategy = BlueGreen
 	case declared == StopFirst:
 		c.Strategy, c.Reason = StopFirst, "the service declares stop-first"
+	case declared == "" && (c.Migration == "none" || c.Migration == "compatible") && !IsShared(n.Name) && len(n.Ports) == 0 && n.NetworkMode == "":
+		// The owner's default (2026-12-07): a service that declares its data
+		// safe for two versions at once is switched without downtime, if its
+		// image is a kit app; the engine decides after the pull.
+		c.Strategy, c.DefaultBlueGreen = Recreate, true
+		if c.Readiness == "" {
+			c.Readiness = "/readyz"
+		}
+		c.Drain = DefaultDrain
 	case declared == "" || declared == Recreate:
 		c.Strategy = Recreate
 	default:
@@ -400,6 +420,37 @@ func setDiff(a, b []string) (removed, added []string) {
 		}
 	}
 	return
+}
+
+// RollbackBlock says why a failed deploy must stay live rather than go back
+// to the previous release, or returns "" when going back is safe: a changed
+// app hook may have migrated data; and a service whose image changed is safe
+// to go back from only when the server repo declares its migration "none" or
+// "compatible". "incompatible", or no declaration, could damage data.
+func (p *Plan) RollbackBlock() string {
+	if len(p.HooksChanged) > 0 {
+		return fmt.Sprintf("it changed an app deploy hook (%s), which may have migrated data into a form the previous release cannot read", strings.Join(p.HooksChanged, " "))
+	}
+	var incompatible, undeclared []string
+	for _, c := range p.Services {
+		if c.Image == nil || c.Image.From == "" || c.Change == "added" || c.Change == "removed" {
+			continue
+		}
+		switch c.Migration {
+		case "none", "compatible":
+		case "incompatible":
+			incompatible = append(incompatible, c.Name)
+		default:
+			undeclared = append(undeclared, c.Name)
+		}
+	}
+	switch {
+	case len(incompatible) > 0:
+		return fmt.Sprintf("it changed the image of %s, which declares an incompatible migration (%s: incompatible), so the previous release may not read the data the new one has written", strings.Join(incompatible, ", "), LabelMigration)
+	case len(undeclared) > 0:
+		return fmt.Sprintf("it changed the image of %s, which does not declare whether its data stays readable by the previous version. To let a failed deploy roll back by itself, declare %s: none (or compatible) on the service in the server repo (scaffold/docs/04-server-repo.md)", strings.Join(undeclared, ", "), LabelMigration)
+	}
+	return ""
 }
 
 // Service returns the change for one service, or nil.

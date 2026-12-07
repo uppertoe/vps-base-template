@@ -51,16 +51,18 @@ type Ctr struct {
 
 // State is the whole host.
 type State struct {
-	Link          string              `json:"link"`
-	Releases      map[string]*Release `json:"releases"`
-	Tip           string              `json:"tip"`
-	History       []string            `json:"history"`
-	Hold          string              `json:"hold"`
-	LastDeployed  string              `json:"last_deployed"`
-	Containers    map[string]*Ctr     `json:"containers"`
-	Dials         []string            `json:"dials"`
-	ImageRelease  map[string]string   `json:"image_release"` // image -> X-Release
-	ImageIDs      map[string]string   `json:"image_ids"`
+	Link         string              `json:"link"`
+	Releases     map[string]*Release `json:"releases"`
+	Tip          string              `json:"tip"`
+	History      []string            `json:"history"`
+	Hold         string              `json:"hold"`
+	LastDeployed string              `json:"last_deployed"`
+	Containers   map[string]*Ctr     `json:"containers"`
+	Dials        []string            `json:"dials"`
+	ImageRelease map[string]string   `json:"image_release"` // image -> X-Release
+	ImageIDs     map[string]string   `json:"image_ids"`
+	// KitImages are the images that carry the kit's declaration label.
+	KitImages     map[string]bool     `json:"kit_images,omitempty"`
 	Pulled        map[string]bool     `json:"pulled"`
 	Hosts         map[string]string   `json:"hosts"` // host -> service
 	Gated         map[string]bool     `json:"gated"`
@@ -473,6 +475,12 @@ func (s *stack) Candidates() ([]engine.Container, error) {
 	return out, nil
 }
 func (s *stack) MemoryUsage(string) (int64, error) { return 40 << 20, nil }
+func (s *stack) ImageLabels(ref string) (map[string]string, error) {
+	if s.S.KitImages[ref] {
+		return map[string]string{"org.vps-app-kit.declaration": "{}"}, nil
+	}
+	return map[string]string{}, nil
+}
 func (s *stack) CandidateIP(name string) (string, error) {
 	if c, ok := s.S.Containers[name]; ok && c.IP != "" {
 		return c.IP, nil

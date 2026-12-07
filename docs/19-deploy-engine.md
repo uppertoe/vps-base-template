@@ -132,7 +132,7 @@ image's own labels.
 | `vps-scaffold.deploy.strategy` | `blue-green`, `stop-first`, `recreate` | `recreate` |
 | `vps-scaffold.deploy.readiness` | the readiness path | `/readyz` |
 | `vps-scaffold.deploy.drain` | seconds a replaced container is kept, 30 to 60 | 45 |
-| `vps-scaffold.deploy.migration` | `none`, `compatible`, `incompatible` | not declared |
+| `vps-scaffold.deploy.migration` | `none`, `compatible`, `incompatible` (the only one a shared service may carry) | not declared |
 | `vps-scaffold.deploy.release-path` | a public path that answers with `X-Release` | `/healthz` |
 | `vps-scaffold.deploy.port` | the port Caddy dials, when the routes do not say | from Caddy |
 
@@ -152,7 +152,12 @@ quarantined app is not run, and the log says so.
 ## 5. Blue/green
 
 Blue/green is for first-party apps built on the kit (v0.11.1 or later,
-for `/readyz`, `X-Release` and the drain on stop). Compose stays the only
+for `/readyz`, `X-Release` and the drain on stop). It is the default (owner,
+2026-12-07) for a service with no strategy label that declares its
+migration `none` or `compatible`, when its image carries the kit's
+declaration label; every other app keeps the plain restart unless it opts
+in with `vps-scaffold.deploy.strategy: blue-green`, and an app can opt out
+with `recreate`. Compose stays the only
 owner of the long-lived container, so the new version reaches it in two
 hops, which this document calls the relay.
 
@@ -226,9 +231,20 @@ always routes to the service containers.
 ## 6. Verification
 
 A deploy is committed only when every configured layer passes. Only the
-local probes roll a deploy back (under the shell's rule, docs/15 §4); the
-other layers can fail for reasons outside the release, such as a
-certificate still being issued, so they alert and leave the deploy live.
+local probes roll a deploy back; the other layers can fail for reasons
+outside the release, such as a certificate still being issued, so they
+alert and leave the deploy live.
+
+The rollback rule is the shell's (docs/15 §4, owner 2026-12-07): a failed
+deploy goes back to the previous release, whose images are still on the
+host, and the commit is held, with one alert, when no app hook changed and
+every service whose image changed declares `vps-scaffold.deploy.migration:
+none` or `compatible`. When a service declares `incompatible`, or declares
+nothing, or a hook changed, going back could damage data: the deploy stays
+live, the commit is held, and the alert names the service and the reason,
+and for a missing declaration says how to declare one. The same reviewed
+declaration therefore decides both the switch without downtime and the
+automatic rollback.
 
 | Layer | What is checked | When it is skipped |
 |---|---|---|

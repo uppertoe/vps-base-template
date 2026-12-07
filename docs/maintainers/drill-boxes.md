@@ -134,6 +134,52 @@ like the smallest production server. In December 2026 Hetzner had deprecated
 `cx22` and `cpx11` in Europe and had sold out of `cx23` and `cax11`, so
 `drillbox up` asks Hetzner what is offered before it creates anything.
 
+## The spend ledger
+
+Hetzner has no spending cap, so drillbox keeps its own books and enforces a
+monthly budget of US$10. The budget is `DRILLBOX_BUDGET_USD` in
+`scripts/drillbox/budget.conf`. The wrapper reads it from that file and from
+nowhere else: no option and no environment variable changes it, so raising it
+is a change to the repository.
+
+The ledger is `~/.local/state/backbar/drillbox/ledger.jsonl`, an append-only
+file with one JSON line for each event. `up` writes a line with the box's name,
+type, location and start, and `down` and `reap` write the end. A reconcile
+reads the live server list and mends the ledger: it adopts a live box the
+ledger has not recorded, and ends a box that has gone. `up`, `down`, `reap`
+and `spend` each reconcile first. A box that vanished at or after its expiry,
+because the reaper on another machine (the homelab) deleted it, ends at its
+`expires` label or when last seen live, whichever is later. A box that vanished
+before its expiry ends when last seen live.
+
+A box costs its hourly price for each started hour, from creation to deletion.
+The hourly price is the server type plus its primary IPv4 address in that
+location, taken from Hetzner's pricing API with the same token, and cached for
+the UTC day in `prices.json` in the state directory. Prices in euros are
+converted at a pinned rate, rounded up. If the API fails, drillbox uses the
+pinned table in `scripts/drillbox/tool/spend.go`, which also rounds up. A month
+is a calendar month in UTC, and each billed hour belongs to the month it begins
+in.
+
+When `up` runs it works out the month's committed spend, which is what has been
+billed plus what each running box will cost if it runs to its expiry. It adds
+the worst case for the new box, which is its price times its TTL in whole
+hours. It refuses, before creating anything, if the total would pass the
+budget. It warns when the total reaches 80% of the budget. For a soak, it
+prints the projected cost before it creates the box.
+
+```bash
+scripts/drillbox/drillbox spend           # the month's total, each box, and what is left
+scripts/drillbox/drillbox spend --json
+```
+
+The ledger covers what drillbox knows. A box made by hand in the Hetzner
+console without the `backbar-drill=1` label is not in it, and neither is
+anything else in the project, so the Hetzner invoice is still the final word.
+The reaper on the homelab runs an older drillbox that writes no ledger, and
+that is fine: the next reconcile on the laptop ends those boxes at their
+expiry.
+
 ## The reaper
 
 Four things stand between a forgotten drill box and an open-ended bill.
@@ -165,7 +211,7 @@ drill server uses. `drillbox reap --dry-run` says what it would delete, and
 ## What Hetzner does not do
 
 Hetzner Cloud has no server expiry and no spending cap. Its cost alerts are
-a convenience and do not stop spending. A server is billed by the hour,
+a convenience and do not stop spending; the spend ledger above is the cap. A server is billed by the hour,
 rounded up, from creation until it is deleted, whether it is running or
 stopped. A primary IPv4 address is billed separately. Each account has
 resource limits, shown on the project's Limits tab and raised only by a

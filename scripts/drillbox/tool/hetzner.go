@@ -448,3 +448,65 @@ func (h *hetzner) ListServers(ctx context.Context, sel map[string]string) ([]clo
 	}
 	return out, nil
 }
+
+// HourlyPrices reads /pricing: the gross hourly price of each server type
+// plus the primary IPv4 address, in each location, in the project's currency.
+func (h *hetzner) HourlyPrices(ctx context.Context) (map[string]float64, string, error) {
+	var r struct {
+		Pricing struct {
+			Currency   string `json:"currency"`
+			PrimaryIPs []struct {
+				Type   string `json:"type"`
+				Prices []struct {
+					Location string `json:"location"`
+					Hourly   struct {
+						Gross string `json:"gross"`
+					} `json:"price_hourly"`
+				} `json:"prices"`
+			} `json:"primary_ips"`
+			ServerTypes []struct {
+				Name   string `json:"name"`
+				Prices []struct {
+					Location string `json:"location"`
+					Hourly   struct {
+						Gross string `json:"gross"`
+					} `json:"price_hourly"`
+				} `json:"prices"`
+			} `json:"server_types"`
+		} `json:"pricing"`
+	}
+	if err := h.c.do(ctx, http.MethodGet, "/pricing", nil, &r); err != nil {
+		return nil, "", err
+	}
+	ip := map[string]float64{}
+	for _, p := range r.Pricing.PrimaryIPs {
+		if p.Type != "ipv4" {
+			continue
+		}
+		for _, pr := range p.Prices {
+			v, err := strconv.ParseFloat(pr.Hourly.Gross, 64)
+			if err != nil {
+				return nil, "", fmt.Errorf("Hetzner API: unreadable IPv4 price %q", pr.Hourly.Gross)
+			}
+			ip[pr.Location] = v
+		}
+	}
+	out := map[string]float64{}
+	for _, t := range r.Pricing.ServerTypes {
+		if !hetznerTypes[t.Name] {
+			continue
+		}
+		for _, pr := range t.Prices {
+			v, err := strconv.ParseFloat(pr.Hourly.Gross, 64)
+			if err != nil {
+				return nil, "", fmt.Errorf("Hetzner API: unreadable price %q", pr.Hourly.Gross)
+			}
+			v4, ok := ip[pr.Location]
+			if !ok {
+				continue // cannot price the address: leave it to the pinned table
+			}
+			out[t.Name+"@"+pr.Location] = v + v4
+		}
+	}
+	return out, r.Pricing.Currency, nil
+}

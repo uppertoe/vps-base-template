@@ -7,6 +7,7 @@
 #   scripts/drillbox/drillbox down --name RUN
 #   scripts/drillbox/drillbox reap [--dry-run]
 #   scripts/drillbox/drillbox list [--json]
+#   scripts/drillbox/drillbox spend [--json]
 #   scripts/drillbox/drillbox store-token [--sops AGE_RECIPIENT]
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,4 +15,6 @@ command -v go >/dev/null || { echo "drillbox: needs Go" >&2; exit 2; }
 BIN=${XDG_CACHE_HOME:-$HOME/.cache}/backbar/drillbox/drillbox
 mkdir -p "$(dirname "$BIN")"
 (cd "$HERE/tool" && CGO_ENABLED=0 go build -trimpath -o "$BIN" .) || { echo "drillbox: the tool did not build" >&2; exit 2; }
-exec "$BIN" "$@"
+# The monthly budget comes from budget.conf in the repo and nowhere else.
+unset DRILLBOX_BUDGET_USD
+DRILLBOX_BUDGET_FILE="$HERE/budget.conf" exec "$BIN" "$@"

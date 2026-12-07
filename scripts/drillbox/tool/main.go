@@ -11,6 +11,7 @@
 //	drillbox down --name RUN
 //	drillbox reap [--dry-run]
 //	drillbox list [--json]
+//	drillbox spend [--json]
 //	drillbox store-token [--sops AGE_RECIPIENT] [--file PATH]
 //
 // The token comes from HCLOUD_TOKEN, from ~/.config/backbar/hcloud-token
@@ -25,6 +26,12 @@
 // allow-list of small server types (at Hetzner: cpx12, cpx22, cx23, cax11
 // and cpx11, each only where Hetzner offers it at the time). Every box also
 // powers itself off at its expiry (cloud-init), behind reap.
+//
+// A spend ledger (ledger.jsonl in the state directory) records each box's
+// start and end. Billing is per started hour at the price of the type plus its
+// IPv4 address, and up refuses a box that would take the month's spend (UTC),
+// counting running boxes to their expiry, past the budget in
+// scripts/drillbox/budget.conf (10 US dollars). drillbox spend shows it.
 //
 // Each run keeps its key, ssh_config, known_hosts and box.json under
 // ~/.local/state/backbar/drillbox/RUN (DRILLBOX_STATE_DIR names another
@@ -50,6 +57,7 @@ func usage(w io.Writer) {
   drillbox down --name RUN
   drillbox reap [--dry-run]
   drillbox list [--json]
+  drillbox spend [--json]
   drillbox store-token [--sops AGE_RECIPIENT] [--file PATH]
 See docs/maintainers/drill-boxes.md.
 `)
@@ -124,7 +132,7 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		name = fs.String("name", "", "the run's name")
 	case "reap":
 		dryRun = fs.Bool("dry-run", false, "say what would be deleted, and delete nothing")
-	case "list":
+	case "list", "spend":
 		asJSON = fs.Bool("json", false, "print JSON")
 	case "-h", "--help", "help":
 		usage(out)
@@ -155,7 +163,11 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	a := &app{api: api, stateDir: sd, now: time.Now, out: out, errOut: errOut, keygen: sshKeygen,
+	budget, err := readBudget()
+	if err != nil {
+		return err
+	}
+	a := &app{budgetUSD: budget, api: api, stateDir: sd, now: time.Now, out: out, errOut: errOut, keygen: sshKeygen,
 		waitSSH: sshWait, poll: 3 * time.Second, maxWait: 6 * time.Minute}
 
 	switch cmd {
@@ -181,6 +193,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return a.down(ctx, *name)
 	case "reap":
 		return a.reap(ctx, *dryRun)
+	case "spend":
+		return a.spend(ctx, *asJSON)
 	default:
 		return a.list(ctx, *asJSON)
 	}

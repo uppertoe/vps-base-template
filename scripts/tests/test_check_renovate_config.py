@@ -80,6 +80,9 @@ e = effective(config, "custom.regex", "digest", "ansible/roles/vuln-scan/default
 report(e["automerge"] is True, "scaffold config: an Ansible-pinned image digest still automerges", str(e))
 e = effective(config, "docker-compose", "digest", "docker/caddy.base.yml")
 report(e["automerge"] is True, "scaffold config: the Caddy base digest still automerges", str(e))
+report(config.get("automergeType") == "pr-comment"
+       and not any(r.get("automergeType") not in (None, "pr-comment") for r in config.get("packageRules", [])),
+       "scaffold config: Renovate only comments; the named-check gate is the only merge path")
 
 
 def run(cfg_text):
@@ -90,7 +93,7 @@ def run(cfg_text):
 
 
 def rules(*rs):
-    return json.dumps({"packageRules": list(rs)})
+    return json.dumps({"automergeType": "pr-comment", "packageRules": list(rs)})
 
 
 GA = ["github-actions"]
@@ -119,6 +122,22 @@ table = [
      rules({"description": "r", "matchManagers": GA, "automerge": False}), []),
     ("an image digest rule that automerges",
      rules({"description": "img", "matchManagers": ["docker-compose"], "matchUpdateTypes": ["digest"], "automerge": True}), []),
+]
+PRC = {"automergeType": "pr-comment"}
+table += [
+    ("automerge with Renovate allowed to merge by itself",
+     json.dumps({"packageRules": [{"matchManagers": ["docker-compose"], "matchUpdateTypes": ["digest"],
+                                   "automerge": True}]}),
+     ["Renovate may merge by itself"]),
+    ("automerge with pr-comment at the top",
+     json.dumps({**PRC, "packageRules": [{"matchManagers": ["docker-compose"], "matchUpdateTypes": ["digest"],
+                                          "automerge": True}]}), []),
+    ("pr-comment at the top but a rule sets pr",
+     json.dumps({**PRC, "packageRules": [{"description": "x", "matchManagers": ["docker-compose"],
+                                          "automerge": True, "automergeType": "pr"}]}),
+     ["also set in: x"]),
+    ("nothing automerged, no pr-comment needed",
+     json.dumps({"packageRules": [{"matchManagers": ["docker-compose"], "automerge": False}]}), []),
 ]
 for label, cfg, expected in table:
     proc = run(cfg)

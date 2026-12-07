@@ -266,6 +266,12 @@ names the head commit it checked, so GitHub refuses it if anything was
 pushed in between. A pull request that is held stays open for Renovate's
 daily run, or for a person.
 
+Renovate itself never merges: `"automergeType": "pr-comment"` in
+`renovate.json5` makes it comment on a green pull request instead, so
+Renovate Automerge's named checks are the only way a Renovate pull request
+merges. `check-server-files.sh` warns while a server's config lets Renovate
+merge by itself.
+
 Two things set this up, both once:
 
 - **A server** is listed in the servers job's matrix in

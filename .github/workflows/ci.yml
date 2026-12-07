@@ -123,7 +123,8 @@ jobs:
       # Renovate Automerge's merge step, run against a table of fake check
       # runs: a required check that is missing, skipped, neutral, cancelled,
       # failed, from another app or workflow, or on another commit holds the
-      # merge, and so does a head that moves before the merge.
+      # merge, and so does a head that moves before the merge. The scaffold's
+      # own copy runs the same step, with every CI job required.
       - name: Renovate Automerge tests
         run: python3 scripts/tests/test_renovate_automerge.py
 

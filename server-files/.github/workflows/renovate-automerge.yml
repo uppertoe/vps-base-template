@@ -168,5 +168,9 @@ jobs:
           gh api --method PUT "repos/$REPO/pulls/$number/merge" \
             -f merge_method=squash -f sha="$head" >/dev/null
           echo "Merged #$number."
-          gh workflow run deploy-ping.yml -R "$REPO" --ref main
-          echo "Started Deploy Ping."
+          # A server deploys the merge; the scaffold repository, which runs
+          # this same step, has no Deploy Ping.
+          if gh api "repos/$REPO/contents/.github/workflows/deploy-ping.yml" --jq .name >/dev/null 2>&1; then
+            gh workflow run deploy-ping.yml -R "$REPO" --ref main
+            echo "Started Deploy Ping."
+          fi

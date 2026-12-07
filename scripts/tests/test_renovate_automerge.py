@@ -21,6 +21,9 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / "server-files/.github/workflows/renovate-automerge.yml"
+SCAFFOLD_WORKFLOW = ROOT / ".github/workflows/renovate-automerge.yml"
+SCAFFOLD_CHECKS = ["Lint (shellcheck, python, playbook syntax)", "Deploy Wrapper", "Molecule Default",
+                   "Molecule Backup", "Molecule SSH Socket", "Backup Integration"]
 REPO = "example/server"
 BRANCH = "renovate/docker-image-digests"
 HEAD = "a" * 40
@@ -220,6 +223,8 @@ def run_case(state, step, tmp):
             f"repos/{REPO}/commits/{state['pr']['head']['sha']}/check-runs": {"check_runs": state["checks"]},
             f"repos/{REPO}/commits/{state['pr']['head']['sha']}/status": state["status"],
             f"repos/{REPO}/compare/{OLD}...main": state["compare"],
+            **({f"repos/{REPO}/contents/.github/workflows/deploy-ping.yml": {"name": "deploy-ping.yml"}}
+               if state.get("deploy_ping", True) else {}),
         },
         "sequence": {pr_path: [pr_after]},
     }
@@ -235,19 +240,41 @@ def run_case(state, step, tmp):
     return proc, calls
 
 
-def main():
-    wf = yaml.safe_load(WORKFLOW.read_text())
-    step = next(s for s in wf["jobs"]["merge"]["steps"] if s.get("name") == "Merge if every condition holds")
+def scaffold_state(drop=None, conclusion=None):
+    s = base_state()
+    s["deploy_ping"] = False
+    s["files"] = [{"filename": ".github/workflows/ci.yml", "patch": "-a\n+b"}]
+    s["checks"] = [check(n + 1, name, 100) for n, name in enumerate(SCAFFOLD_CHECKS) if name != drop]
+    if conclusion:
+        s["checks"][0]["conclusion"] = conclusion
+    return s
+
+
+def scaffold_cases():
+    yield "scaffold: every CI job passed", scaffold_state(), True
+    for name in SCAFFOLD_CHECKS:
+        yield f"scaffold: {name} has not run", scaffold_state(drop=name), False
+    yield "scaffold: Lint was skipped", scaffold_state(conclusion="skipped"), False
+    yield "scaffold: Lint failed", scaffold_state(conclusion="failure"), False
+
+
+def step_of(path):
+    wf = yaml.safe_load(path.read_text())
+    return wf, next(s for s in wf["jobs"]["merge"]["steps"] if s.get("name") == "Merge if every condition holds")
+
+
+def run_table(step, table, want_ping):
     failures = 0
-    for label, state, want_merge in cases():
+    for label, state, want_merge in table:
         with tempfile.TemporaryDirectory() as tmp:
             proc, calls = run_case(state, step, tmp)
         merged = f"merge repos/{REPO}/pulls/7/merge merge_method=squash sha={HEAD}" in calls
         merged_any = "merge " in calls
         ok = proc.returncode == 0 and merged == want_merge and merged_any == want_merge
-        if want_merge:
-            ok = ok and "workflow deploy-ping.yml" in calls
-        print(f"{'ok  ' if ok else 'FAIL'} {label}: {'merged' if merged_any else 'not merged'}")
+        pinged = "workflow deploy-ping.yml" in calls
+        ok = ok and pinged == (want_merge and want_ping)
+        print(f"{'ok  ' if ok else 'FAIL'} {label}: {'merged' if merged_any else 'not merged'}"
+              + (", Deploy Ping started" if pinged else ""))
         if not ok:
             failures += 1
             print("  stdout:", proc.stdout.strip().replace("\n", "\n          "))
@@ -255,6 +282,31 @@ def main():
             print("  calls:", calls.strip())
         elif not want_merge:
             print("        " + (proc.stdout.strip().splitlines() or ["(no output)"])[-1])
+    return failures
+
+
+def main():
+    server_wf, step = step_of(WORKFLOW)
+    scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
+    failures = run_table(step, cases(), want_ping=True)
+    failures += run_table(scaffold_step, scaffold_cases(), want_ping=False)
+
+    # The scaffold's copy is the servers' step: the same script, the same job
+    # condition and permissions; only REQUIRED_CHECKS differs.
+    same = (scaffold_step["run"] == step["run"]
+            and scaffold_wf["jobs"]["merge"]["if"] == server_wf["jobs"]["merge"]["if"]
+            and scaffold_wf["jobs"]["merge"]["permissions"] == server_wf["jobs"]["merge"]["permissions"]
+            and {k: v for k, v in scaffold_step["env"].items() if k != "REQUIRED_CHECKS"}
+            == {k: v for k, v in step["env"].items() if k != "REQUIRED_CHECKS"})
+    print(f"{'ok  ' if same else 'FAIL'} the scaffold's merge step is the servers' step, apart from REQUIRED_CHECKS")
+    failures += 0 if same else 1
+    listed = [l.split("|")[0].strip() for l in scaffold_step["env"]["REQUIRED_CHECKS"].splitlines() if l.strip()]
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    names = [j.get("name", k) for k, j in ci["jobs"].items()]
+    full = sorted(listed) == sorted(names)
+    print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
+    failures += 0 if full else 1
+
     if failures:
         print(f"{failures} case(s) failed")
         return 1

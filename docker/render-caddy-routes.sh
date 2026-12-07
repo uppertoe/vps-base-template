@@ -428,7 +428,7 @@ if [[ -d "$repo_root/apps" ]]; then
           print "            roll_size 50MiB" >> target
           print "            roll_keep 20" >> target
           print "            roll_keep_for 2160h" >> target
-          print "            roll_uncompressed" >> target
+          print "            roll_compression none" >> target
           print "        }" >> target
           print "        format filter {" >> target
           print "            wrap json" >> target

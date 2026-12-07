@@ -8,5 +8,5 @@ and compressed each with gzip. Compressing a rolled file stalled requests for
 up to a second under load. The `caddy_logs` volume can now hold about 1 GiB
 in the worst case, where it held about 50 MiB, and the hourly log export
 still ships every entry (docs/08, "Caddy access log"). The pointer bump
-re-renders `.generated/caddy/apps.caddy`, and the deploy reloads Caddy. No
+re-renders `.generated/caddy/apps.caddy`, and the deploy recreates Caddy. No
 operator action is needed.

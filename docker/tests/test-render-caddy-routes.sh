@@ -97,12 +97,12 @@ bash "$renderer" "$work/fixture" "$work/fixture-out" >/dev/null
 # --- 0. the access log's roll settings ----------------------------------------
 # Rolled files stay uncompressed: Caddy gzips a rolled file in the request
 # path, which stalled requests under load (docs/08, "Caddy access log").
-if grep -q '^[[:space:]]*roll_uncompressed$' "$work/fixture-out/apps.caddy" \
+if grep -q '^[[:space:]]*roll_compression none$' "$work/fixture-out/apps.caddy" \
   && grep -q '^[[:space:]]*roll_size 50MiB$' "$work/fixture-out/apps.caddy" \
   && grep -q '^[[:space:]]*roll_keep 20$' "$work/fixture-out/apps.caddy"; then
   pass "the access log rolls at 50 MiB, keeps 20 files and does not compress them"
 else
-  fail "the access log's roll settings are not roll_size 50MiB, roll_keep 20, roll_uncompressed"
+  fail "the access log's roll settings are not roll_size 50MiB, roll_keep 20, roll_compression none"
 fi
 
 # --- 1. the token filter -----------------------------------------------------

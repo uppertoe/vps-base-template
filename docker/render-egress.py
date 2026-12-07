@@ -75,6 +75,11 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 MARKER_RE = re.compile(r"^\s*#\s*(scaffold-egress(?:-enforce|-open|-services)?)(?::|\s|$)(.*)$")
 MAIL_PORTS = ("465", "587")
 DEFAULT_POOL = "10.231.0.0/16"
+# The pool Docker gives every other network its subnet from (the docker
+# role's docker_default_address_pools). An egress pool inside it would let
+# Docker hand an egress subnet to another network first, and the deploy
+# would then fail to create the egress network.
+DOCKER_POOL = "10.200.0.0/16"
 PREFIX = 28
 PROXY = "egress"
 LIMIT_CONN = 128
@@ -211,6 +216,8 @@ def allocate(root, apps, pool):
         raise Refused(f".scaffold-server.yml: egress_subnet_pool \"{pool}\" is not a network")
     if pool_net.version != 4 or pool_net.prefixlen > PREFIX:
         raise Refused(f".scaffold-server.yml: egress_subnet_pool must be an IPv4 network of /{PREFIX} or larger")
+    if pool_net.overlaps(ipaddress.ip_network(DOCKER_POOL)):
+        raise Refused(f".scaffold-server.yml: egress_subnet_pool {pool} overlaps {DOCKER_POOL}, the pool Docker gives every other network its subnet from")
     kept = {a: n for a, n in previous_subnets(root).items() if a in apps}
     used = set()
     for a, n in kept.items():

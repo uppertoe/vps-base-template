@@ -24,7 +24,7 @@ MemoryMax=64M
 TimeoutStartSec=120
 # Read everything, write only these two folders.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/backbar-monitor /run/backbar-monitor
+ReadWritePaths=-/var/lib/backbar-monitor -/run/backbar-monitor
 ProtectHome=read-only
 PrivateTmp=true
 PrivateNetwork=true

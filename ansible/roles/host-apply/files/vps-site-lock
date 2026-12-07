@@ -41,6 +41,7 @@ LOCK=/run/vps-heavy.lock
 OWNER=/run/vps-site-play.owner
 UNIT=vps-site-play-lock.service
 SELF=/usr/local/sbin/vps-site-lock
+INTERVENTION=/usr/local/sbin/vps-intervention   # the ledger of a person's actions (notify role)
 
 die() { echo "vps-site-lock: $*" >&2; exit "${2:-1}"; }
 
@@ -125,6 +126,10 @@ case "$cmd" in
     deadline=$(( $(date +%s) + wait + 10 ))
     while :; do
       if read_owner && [[ "$o_token" == "$token" ]] && active; then
+        # Every acquire except vps-host-apply's own is a play a person started.
+        if [[ "$text" != vps-host-apply && -x "$INTERVENTION" ]]; then
+          "$INTERVENTION" record site-play "$text" >/dev/null 2>&1 || true
+        fi
         echo "acquired $token"
         exit 0
       fi
@@ -141,6 +146,9 @@ case "$cmd" in
   release)
     case "${1:-}" in
       --force)
+        if [[ -x "$INTERVENTION" ]]; then
+          "$INTERVENTION" record site-lock-force "$(describe)" >/dev/null 2>&1 || true
+        fi
         systemctl stop "$UNIT" >/dev/null 2>&1 || true
         rm -f "$OWNER"
         echo "released"

@@ -114,6 +114,30 @@ avoid that:
 - A token printed by the container is captured into a variable on the laptop,
   handed to `set-app-secret.sh`, and then unset. It is never echoed.
 
+## The interventions ledger
+
+Each time a person acts on the server in place of the automation, the
+server adds one line to `/var/lib/vps-notify/interventions.jsonl`. The
+ledger is the measure of how often the platform needed a person, so the
+aim is to see it grow slowly. The wrappers write it themselves:
+
+| Kind | Written when |
+|---|---|
+| `host-apply-notes-done` | a person runs `sudo vps-host-apply --notes-done` |
+| `host-apply-retry` | a person runs `sudo vps-host-apply --retry` |
+| `host-apply-hold` | the nightly apply first finds `/etc/vps/host-auto-apply.hold` |
+| `deploy-by-hand` | a person runs `vps-deploy` or `~/deploy` (auto-deploy is not recorded) |
+| `rollback-by-hand` | a person runs `vps-deploy --rollback` |
+| `site-play` | a person starts a site play, from a laptop or on the box |
+| `site-lock-force` | a person runs `vps-site-lock release --force` |
+| `unclean-boot` | the server stopped uncleanly and the kernel left no crash record, so it was reset from the provider's panel or by the host |
+
+Each line names the time, the kind, the person (`SUDO_USER`, or `root`
+where none is known), a short detail and the boot. `sudo vps-intervention
+summary --since 2026-01-01` prints the counts by kind as one JSON object,
+which is what Monitor's collector reads, and `sudo vps-intervention list`
+prints the lines themselves. Nothing in the ledger is a secret.
+
 ## Worked example: an ntfy publisher for an app
 
 An app that posts to an ntfy topic needs its own write-only user and token:

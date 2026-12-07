@@ -663,6 +663,27 @@ echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the volume-owner gate refuses before the switch with one alert"
 
+# 18b. The interventions ledger: a deploy or rollback a person runs is recorded
+#      once (the heavy-lock re-run is the same deploy); auto-deploy is not.
+cat >/usr/local/sbin/vps-intervention <<'STUB'
+#!/bin/bash
+echo "$*" >>/tmp/interventions.log
+STUB
+chmod 0755 /usr/local/sbin/vps-intervention
+: >/tmp/interventions.log
+echo ledger1 >>/srv/work/docker-compose.yml && commit "rt-ledger1"
+run >/tmp/out.log 2>&1 || fail "a hand deploy failed: $(cat /tmp/out.log)"
+[[ "$(grep -c '^record deploy-by-hand' /tmp/interventions.log)" == 1 ]] || fail "a hand deploy was not recorded once: $(cat /tmp/interventions.log)"
+: >/tmp/interventions.log
+echo ledger2 >>/srv/work/docker-compose.yml && commit "rt-ledger2"
+run --auto >/tmp/out.log 2>&1 || fail "an --auto deploy failed: $(cat /tmp/out.log)"
+VPS_DEPLOY_BY=auto-deploy run >/tmp/out.log 2>&1 || fail "a checkout-style auto deploy failed: $(cat /tmp/out.log)"
+[[ ! -s /tmp/interventions.log ]] || fail "auto-deploy was recorded as a person's: $(cat /tmp/interventions.log)"
+run --rollback >/tmp/out.log 2>&1 || true
+grep -q '^record rollback-by-hand vps-deploy --rollback' /tmp/interventions.log || fail "a hand rollback was not recorded: $(cat /tmp/interventions.log)"
+rm -f /usr/local/sbin/vps-intervention
+ok "the ledger records a deploy or rollback a person runs, once, and never auto-deploy"
+
 # 19. The release tree. The check runs in the prepared release, before the
 #     switch. An image within the server's allowance deploys as usual. The
 #     scaffold stays put from here, so no host-play alert is mixed in.

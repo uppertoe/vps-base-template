@@ -412,6 +412,7 @@ jobs:
         run: |
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
+          python3 ansible/roles/notify/files/test_vps_intervention.py
 
       # The dead-man heartbeat (docs/03, Step 10): the stack template, with
       # the subscription's ntfy templates rendered against sample messages;

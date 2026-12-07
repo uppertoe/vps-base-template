@@ -109,6 +109,11 @@ cmd_arm() {
     # No orderly stop was recorded: the previous boot ended in a crash, a
     # lockup, a hard reset from the panel, or a host-side event.
     strikes=$((strikes + 1))
+    # Without a crash record, the box was reset from outside: the ledger
+    # counts it as a person's (or the host's) action.
+    if [ -x /usr/local/sbin/vps-intervention ]; then
+      /usr/local/sbin/vps-intervention unclean-boot --pending >/dev/null 2>&1 || true
+    fi
   fi
   printf '%s\n' "$strikes" > "$STRIKE_FILE"
 

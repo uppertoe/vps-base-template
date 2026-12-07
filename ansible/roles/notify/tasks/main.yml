@@ -260,6 +260,16 @@
     - vps-panic-guard
   notify: Re-apply panic guard settings
 
+# The ledger of a person's actions (/var/lib/vps-notify/interventions.jsonl),
+# written by vps-host-apply, vps-site-lock, vps-deploy and the panic guard.
+- name: Install the interventions ledger helper
+  ansible.builtin.copy:
+    src: vps-intervention
+    dest: /usr/local/sbin/vps-intervention
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Create watcher state directory
   ansible.builtin.file:
     path: /var/lib/vps-notify
@@ -289,6 +299,8 @@
     - vps-log-digest.timer
     - vps-notify-retry.service
     - vps-notify-retry.timer
+    - vps-intervention-boot.service
+  register: notify_watcher_units
   notify: Reload systemd
 
 - name: Install vps-container-watch.timer
@@ -377,7 +389,18 @@
   loop:
     - vps-panic-guard.service
     - vps-panic-guard-stable.timer
-  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - vps-intervention-boot.service
+  # In --check the copy above writes nothing, so a unit it would install for
+  # the first time does not exist yet and systemd refuses to enable it. Skip
+  # the enable for a unit whose copy changed in a dry run (as the trim role
+  # does); the real run installs and enables it.
+  when:
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - >-
+      not (ansible_check_mode and
+      (notify_watcher_units.results | default([])
+       | selectattr('item', 'equalto', item)
+       | selectattr('changed') | list | length > 0))
   tags:
     - molecule-notest
 

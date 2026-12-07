@@ -478,8 +478,9 @@
 # age-keygen, from the pinned release (defaults: Ubuntu's age 1.1.1 cannot
 # make hybrid post-quantum keys). The tarball is checked against its pinned
 # checksum and unpacked into a directory named for its version, which the
-# links in /usr/local/bin point at. The Ubuntu package, where an older run
-# installed it, is left alone; the tasks below call the pinned binary by path.
+# links in /usr/local/bin point at. The tasks below call the pinned binary by
+# path. Nothing uses the Ubuntu package that older runs installed, so the trim
+# role lists it as unneeded (and removes it where trim_apply is on).
 - name: Resolve the age checksum
   ansible.builtin.set_fact:
     deploy_age_checksum: "{{ deploy_secrets_age_checksums.get(deploy_secrets_age_version, {}).get(deploy_sops_arch, '') }}"

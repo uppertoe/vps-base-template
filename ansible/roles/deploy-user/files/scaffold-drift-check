@@ -10,6 +10,8 @@
 set -euo pipefail
 
 SCAFFOLD=/opt/deploy/scaffold
+HOLD=/etc/vps/host-auto-apply.hold
+HOLD_REMIND_DAYS=14
 
 # What happens next, from vps-host-apply itself (docs/12): whether this
 # server will apply the host layer in its window, or why a person must.
@@ -38,6 +40,18 @@ if [[ -L /opt/deploy ]]; then
     fi
     if [[ "$plan" == auto || "$plan" == current ]]; then
       echo "scaffold-drift-check: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied. $(next_step)"
+    elif [[ "$plan" == held ]]; then
+      # A hold is a person's decision, so it is not repeated back to them
+      # while it is fresh. A hold older than HOLD_REMIND_DAYS is reminded
+      # weekly, so a forgotten one does not stop the host layer for good.
+      held_days=$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || date +%s) ) / 86400 ))
+      if (( held_days >= HOLD_REMIND_DAYS )); then
+        /usr/local/bin/vps-notify "Host apply on hold for ${held_days} days" \
+"Scaffold ${checked_out:0:7} is deployed and the host layer is at ${applied:0:7}. Automatic host apply has been on hold since $(date -u -d "@$(stat -c %Y "$HOLD")" +%F), because $HOLD is in place. Once the reason for the hold has passed, remove the file with sudo rm $HOLD, and the server applies the host layer in its next window." \
+          default package || true
+      else
+        echo "scaffold-drift-check: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied; on hold for ${held_days} day(s)."
+      fi
     else
       /usr/local/bin/vps-notify "Host play due: scaffold ${checked_out:0:7} deployed, ${applied:0:7} applied" \
         "$(next_step)" \

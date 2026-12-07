@@ -39,7 +39,7 @@ calls() { cat "$work/calls" 2>/dev/null || true; }
 
 printf 'DEPLOY_TRIGGER_URL=https://ntfy.production.example/deploy-topic\nDEPLOY_TRIGGER_TOKEN=tk_x\n' > "$work/trigger.env"
 printf 'LOG_EXPORT_S3_URI=s3://production-logs/box\n' > "$work/log-export.env"
-printf 'DEADMAN_URL=https://hc-ping.com/production-check\n' > "$work/notify.env"
+printf 'DEADMAN_URL=https://status.production.example/production-check\n' > "$work/notify.env"
 
 # --- on a drill box ------------------------------------------------------------
 : > "$marker"; : > "$work/calls"
@@ -54,6 +54,11 @@ rc=0; VPS_DRILL_MARKER="$marker" LOG_EXPORT_ENV="$work/log-export.env" STATE_DIR
 rc=0; VPS_DRILL_MARKER="$marker" VPS_NOTIFY_CONF="$work/notify.env" \
   bash "$here/ansible/roles/notify/files/vps-deadman" || rc=$?
 [[ $rc -eq 0 ]] && ! calls | grep -q '^curl' && ok "vps-deadman on a drill box sends no ping" || bad "vps-deadman on a drill box (rc $rc): $(calls)"
+# vps-heartbeat stops at the marker before it reads its credential or opens a
+# connection, so an endpoint that refuses everything proves it sent nothing.
+rc=0; out="$(VPS_DRILL_MARKER="$marker" CREDENTIALS_DIRECTORY="$work/no-credentials" HEARTBEAT_ENDPOINT=http://127.0.0.1:9/ \
+  "$py" -I "$here/ansible/roles/notify/files/vps-heartbeat" 2>&1)" || rc=$?
+[[ $rc -eq 0 && -z "$out" ]] && ok "vps-heartbeat on a drill box sends no heartbeat" || bad "vps-heartbeat on a drill box (rc $rc): $out"
 
 # --- on a production box, the same scripts do act ---------------------------------
 rm -f "$marker"; : > "$work/calls"
@@ -70,10 +75,12 @@ for u in ansible/roles/deploy-user/templates/deploy-trigger.service.j2 \
          ansible/roles/log-export/templates/log-export.service.j2 \
          ansible/roles/log-export/templates/log-export.timer.j2 \
          ansible/roles/notify/files/vps-deadman.service \
-         ansible/roles/notify/templates/vps-deadman.timer.j2; do
+         ansible/roles/notify/templates/vps-deadman.timer.j2 \
+         ansible/roles/notify/files/vps-heartbeat.service \
+         ansible/roles/notify/templates/vps-heartbeat.timer.j2; do
   grep -qx 'ConditionPathExists=!/etc/vps-scaffold/drill-box' "$here/$u" && ok "$u will not start on a drill box" || bad "$u lacks the drill-box condition"
 done
-for triple in "deploy-user:deploy_trigger_run:deploy-trigger.service" "log-export:log_export_run:log-export.timer" "notify:notify_deadman_run:vps-deadman.timer"; do
+for triple in "deploy-user:deploy_trigger_run:deploy-trigger.service" "log-export:log_export_run:log-export.timer" "notify:notify_deadman_run:vps-deadman.timer" "notify:notify_heartbeat_run:vps-heartbeat.timer"; do
   IFS=: read -r role fact unit <<< "$triple"
   f="$here/ansible/roles/$role/tasks/main.yml"
   "$py" -I - "$f" "$fact" "$unit" <<'PY' && ok "the $role role enables its unit only through $fact, which the marker turns off" || bad "the $role role's drill-box decision"
@@ -94,10 +101,10 @@ done
 "$py" -I - "$here/ansible/host-expectations.tsv" <<'PY' && ok "conformance does not expect the dead-man or log export on a drill box" || bad "conformance and the drill box"
 import sys
 rows = {l.split()[0]: l.split()[1] for l in open(sys.argv[1]) if l.strip() and not l.startswith(("#", "exempt"))}
-for t in ("vps-deadman.timer", "log-export.timer"):
+for t in ("vps-deadman.timer", "vps-heartbeat.timer", "log-export.timer"):
     assert "!file:/etc/vps-scaffold/drill-box" in rows[t].split("&"), t
 PY
-for s in deploy_push_trigger=false log_export_s3_uri= log_export_accept_none=true; do
+for s in deploy_push_trigger=false log_export_s3_uri= log_export_accept_none=true notify_heartbeat_cloudwatch=false; do
   grep -qE "^  $s\$" "$here/scripts/server/restore.sh" && ok "restore.sh --drill sets $s" || bad "restore.sh --drill sets $s"
 done
 

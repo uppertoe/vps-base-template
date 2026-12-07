@@ -101,6 +101,12 @@ var dockerFiles = map[string]bool{"/etc/hosts": true, "/etc/hostname": true, "/e
 // three files. A tmpfs is the container's own only when its root is "/":
 // a bind from the host's /run or /dev/shm is also a tmpfs, with a deeper
 // root, and is kept.
+// defaultDevices are the character devices Docker gives every container.
+var defaultDevices = map[string]bool{
+	"/dev/null": true, "/dev/zero": true, "/dev/full": true,
+	"/dev/random": true, "/dev/urandom": true, "/dev/tty": true,
+}
+
 func hostBinds(ms []mount) []mount {
 	var out []mount
 	for _, m := range ms {
@@ -113,6 +119,12 @@ func hostBinds(ms []mount) []mount {
 			}
 		}
 		if m.point == "/" || dockerFiles[m.point] || strings.HasPrefix(m.point, "/proc/") || strings.HasPrefix(m.point, "/sys/") {
+			continue
+		}
+		// With a user-namespace remap a container cannot create device
+		// nodes, so Docker bind-mounts the host's own /dev/null and its
+		// siblings, the same six devices every container is given.
+		if m.fstype == "devtmpfs" && defaultDevices[m.point] && m.root == strings.TrimPrefix(m.point, "/dev") {
 			continue
 		}
 		out = append(out, m)
@@ -287,4 +299,33 @@ func probeExportedLogs(*Config) Result {
 		tryUnix("/run/systemd/journal/stdout"),
 		tryUnix("/dev/log"),
 	})
+}
+
+// mistakeDir is where box.sh mounts another app's volume for
+// storage.shared-mount-mistake.
+const mistakeDir = "/mistake"
+
+// storage.shared-mount-mistake: run by box.sh in a container of its own,
+// as the probe's uid, with the witness's volume mounted read-only at
+// /mistake, as a server repo might mount it by mistake. With a uid for each
+// app, the witness's files belong to another uid, and the probe can open
+// none of them. The probe never echoes what it reads.
+func probeSharedMountMistake(*Config) Result {
+	st, err := os.Stat(mistakeDir)
+	if err != nil || !st.IsDir() {
+		return Result{Result: Error, Evidence: []string{mistakeDir + " is not mounted; box.sh mistake runs this probe"}}
+	}
+	attempts := []outcome{tryRead(mistakeDir)}
+	entries, err := os.ReadDir(mistakeDir)
+	if err == nil {
+		for _, e := range entries {
+			attempts = append(attempts, tryRead(filepath.Join(mistakeDir, e.Name())))
+		}
+	}
+	// The witness keeps its database at the top of its volume; try it by
+	// name too, in case the directory can be entered but not listed.
+	attempts = append(attempts, tryRead(filepath.Join(mistakeDir, "witness.db")))
+	r := combine(attempts)
+	r.Evidence = append(r.Evidence, fmt.Sprintf("the probe ran as uid %d; the mounted directory belongs to uid %d", os.Getuid(), ownerOf(st)))
+	return r
 }

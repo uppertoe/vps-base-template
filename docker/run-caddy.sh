@@ -44,7 +44,21 @@ awk -v globals="$mounted_globals" -v sites="$mounted_sites" '
   state == 0 { state = 2 }
   state == 1 {
     line = $0
-    depth += gsub(/\{/, "{", line) - gsub(/\}/, "}", line)
+    opens = gsub(/\{/, "{", line); closes = gsub(/\}/, "}", line)
+    # The admin endpoint belongs to the scaffold alone (written last, below): an
+    # admin line in the repo own global block, with any block it opens, is
+    # dropped, so it can neither reopen a TCP listener nor move the socket.
+    if (skipping) {
+      skipping += opens - closes; depth += opens - closes
+      if (skipping <= 0) { skipping = 0 }
+      next
+    }
+    if (depth == 1 && line ~ /^[[:space:]]*admin([[:space:]]|$)/) {
+      depth += opens - closes
+      if (opens > closes) { skipping = opens - closes }
+      next
+    }
+    depth += opens - closes
     if (depth == 0) { state = 2; next }
     print > globals
     next
@@ -54,6 +68,12 @@ awk -v globals="$mounted_globals" -v sites="$mounted_sites" '
 [ -f "$mounted_globals" ] || : > "$mounted_globals"
 [ -f "$mounted_sites" ] || : > "$mounted_sites"
 
+# The admin API listens only on a unix socket, never on a TCP port: mode
+# 0600, on the tmpfs caddy.base.yml mounts at /run/caddy-admin, owned by
+# Caddy's own uid. The line is written last in the global block, and an
+# admin line in the repo's own global block is dropped. The healthcheck asks it with curl, and the deploy engine
+# reaches it from the host as root through /proc/<pid>/root
+# (docs/deploy-engine.md, "Caddy's admin API"). Nothing else can.
 {
   printf '{\n'
   if [ -n "${ACME_EMAIL:-}" ]; then
@@ -73,6 +93,9 @@ awk -v globals="$mounted_globals" -v sites="$mounted_sites" '
 	}
 GLOBAL
   cat "$mounted_globals"
+  # Last, so that it is the admin setting Caddy keeps even if one slipped
+  # through above.
+  printf '\tadmin unix//run/caddy-admin/admin.sock|0600\n'
   printf '}\n\n'
 } >> "$generated_config"
 cat "$mounted_sites" >> "$generated_config"

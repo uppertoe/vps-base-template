@@ -422,8 +422,15 @@ if remote "sudo test -e /etc/vps-scaffold/drill-box" >/dev/null 2>&1; then
   drill_box=true
   warn "This is a drill box (/etc/vps-scaffold/drill-box): the dead-man heartbeat, off-host log export and the deploy trigger are off on purpose (docs/09-recovery.md)"
   check_remote "Deadman heartbeat timer is off on the drill box" "! sudo systemctl is-active --quiet vps-deadman.timer"
+  check_remote "CloudWatch heartbeat timer is off on the drill box" "! sudo systemctl is-active --quiet vps-heartbeat.timer"
   check_remote "Off-host log export timer is off on the drill box" "! sudo systemctl is-active --quiet log-export.timer"
   check_remote "Deploy trigger is not subscribed on the drill box" "! sudo systemctl is-active --quiet deploy-trigger.service"
+elif remote "sudo test -e /etc/vps-scaffold/heartbeat.env" >/dev/null 2>&1; then
+  # The CloudWatch heartbeat (notify_heartbeat_cloudwatch) is this server's
+  # dead-man's switch; the last run's result shows whether AWS accepted it.
+  check_soft "CloudWatch heartbeat timer is active" "sudo systemctl is-active --quiet vps-heartbeat.timer"
+  check_soft "CloudWatch heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-heartbeat.timer"
+  check_soft "The last CloudWatch heartbeat was accepted" "[[ \$(sudo systemctl show -p Result --value vps-heartbeat.service) == success ]]"
 else
   check_soft "Deadman heartbeat timer is active" "sudo systemctl is-active --quiet vps-deadman.timer"
   check_soft "Deadman heartbeat timer is enabled" "sudo systemctl is-enabled --quiet vps-deadman.timer"
@@ -435,7 +442,7 @@ fi
 # (\x27 is GNU sed's single quote).
 deadman_host="$(remote "sudo sed -n 's#^DEADMAN_URL=\x27\\{0,1\\}[a-z]*://\\([^/?\x27]*\\).*#\\1#p' /etc/vps-scaffold/notify.env" 2>/dev/null | head -1 | sed -E 's/.*@//; /^\[/!s/:[0-9]+$//; s/^\[([^]]*)\].*/\1/' || true)"
 if [[ "$deadman_host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ || "$deadman_host" == *:*:* ]]; then
-  warn "Dead-man receiver is an IP address ($deadman_host): a monitor on a home or office line pages false outages when that line drops; a hosted receiver such as healthchecks.io is recommended (docs/03-provisioning-a-server.md, Step 10)"
+  warn "Dead-man receiver is an IP address ($deadman_host): a monitor on a home or office line pages false outages when that line drops; the CloudWatch heartbeat is recommended instead (docs/03-provisioning-a-server.md, Step 10)"
 elif [[ -n "$deadman_host" ]]; then
   pass "Dead-man receiver is a named host ($deadman_host)"
 fi
@@ -444,7 +451,7 @@ check_soft "Notify channel is configured (ntfy URL/token set)" "sudo grep -qE '^
 # A dead-man receiver on a home line pages false outages whenever the home
 # line drops. A bare IP address in DEADMAN_URL usually means one. Only the
 # verdict is printed: the URL itself may carry a check's secret.
-check_soft "The dead-man receiver is a named service, not a bare IP address (if it is a home server, move the check to a hosted receiver such as healthchecks.io and set notify_deadman_url)" \
+check_soft "The dead-man receiver is a named service, not a bare IP address (if it is a home server, move to the CloudWatch heartbeat, notify_heartbeat_cloudwatch, in docs/03 Step 10)" \
   "u=\$(sudo sed -n 's/^DEADMAN_URL=//p' /etc/vps-scaffold/notify.env 2>/dev/null | tr -d '\"'\"'\"); [[ -z \$u ]] && exit 0; h=\${u#*://}; h=\${h%%/*}; h=\${h##*@}; h=\${h%:*}; h=\${h#[}; h=\${h%]}; ! [[ \$h =~ ^[0-9.]+\$ || \$h == *:* ]]"
 check_soft "Notify self-test timer is active" "sudo systemctl is-active --quiet vps-notify-selftest.timer"
 if ! "$drill_box"; then

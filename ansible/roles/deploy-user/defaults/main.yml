@@ -133,7 +133,7 @@ deploy_secrets_sops_checksums:
 # age-keygen makes the server's own age key. It is the pinned, checksum-
 # verified release, not the Ubuntu archive's: Ubuntu 24.04 ships age 1.1.1,
 # and hybrid post-quantum keys (ML-KEM-768 with X25519, "age1pq1...") need
-# age 1.3.0 or later (docs/23, docs/24). sops reads hybrid keys from 3.12.0.
+# age 1.3.0 or later (docs/23, docs/post-quantum-plan.md). sops reads hybrid keys from 3.12.0.
 # The checksums are the release tarballs' (GitHub's asset digests for
 # age-vX.Y.Z-linux-<arch>.tar.gz). Check https://github.com/FiloSottile/age/releases.
 deploy_secrets_age_version: "1.3.2"
@@ -143,7 +143,7 @@ deploy_secrets_age_checksums:
     arm64: "sha256:6b8dc4333c53a5a57c9e5834e3a48f92605d7154014cd07269ff3327db5d37f4"
 # A NEW server key is a hybrid post-quantum key. An existing key is never
 # replaced: moving an existing server to a hybrid key is a re-key and a
-# rotation (docs/24). Set false only to make a classical X25519 key.
+# rotation (docs/post-quantum-plan.md). Set false only to make a classical X25519 key.
 deploy_secrets_age_pq: true
 
 # --- Release tree (docs/15-release-tree.md) ---------------------------------

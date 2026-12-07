@@ -35,7 +35,16 @@ if [ "$1 $2 $3" = "compose config --images" ]; then cat images.txt 2>/dev/null |
 # compose config --services lists the stack's services, for the pre-deploy
 # check's hold.
 if [ "$1 $2 $3" = "compose config --services" ]; then printf 'app\nauth\n'; exit 0; fi
-if [ "$1 $2" = "compose config" ]; then echo '{"services":{}}'; fi
+# compose config (JSON) shows one service, "app", with the release's image
+# and, when the release has a migration.txt, its declared migration.
+if [ "$1 $2" = "compose config" ]; then
+  img="$(head -n1 images.txt 2>/dev/null || echo app:1)"; mig="$(cat migration.txt 2>/dev/null || true)"
+  if [ -n "$mig" ]; then
+    printf '{"services":{"app":{"image":"%s","labels":{"vps-scaffold.deploy.migration":"%s"}}}}\n' "$img" "$mig"
+  else
+    printf '{"services":{"app":{"image":"%s"}}}\n' "$img"
+  fi
+fi
 exit 0
 EOF
 printf '#!/bin/sh\nexit 0\n' >/usr/local/sbin/vps-git-heal
@@ -296,6 +305,10 @@ case "$1" in
     if [[ ! -f "$d/.release" ]]; then
       mkdir -p "$d"; git --git-dir=$STATE/repo.git archive "$c" | tar -x -C "$d"
       printf 'commit=%s\nscaffold=%s\nexported=now\n' "$c" "$(cat /tmp/next-scaffold 2>/dev/null || echo none)" >"$d/.release"
+      # The release's own egress verifier, when a scenario supplies one.
+      if [[ -f /tmp/egress-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"; fi
+      if [[ -f /tmp/sync-check ]]; then mkdir -p "$d/scaffold/scripts/server" && cp /tmp/sync-check "$d/scaffold/scripts/server/check-generated-sync.sh"; fi
+      if [[ -f /tmp/uid-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/uid-verifier "$d/scaffold/docker/render-app-uids.py"; fi
     fi
     echo "$d" ;;
   switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
@@ -359,18 +372,48 @@ rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
 [[ "$(live)" == "$base" ]] || fail "--auto moved /opt/deploy while the commit was held"
 ok "--auto skips the held commit"
 
-# 14. Probes fail on a deploy that changed an image: no rollback, the deploy
-#     stays live and the alert says why. The new commit also clears the hold.
+# 14. Probes fail on a deploy that changed an image whose service does not
+#     declare whether its data stays readable: going back could harm the
+#     data, so the deploy stays live, the commit is held, and the alert says
+#     why and how to declare it.
 : >/tmp/notify.log
 echo app:2 >/srv/work/images.txt && commit "rt-image"
 imaged="$(tip)"; echo "$imaged" >/tmp/probes-fail
 if run >/tmp/out.log 2>&1; then fail "a failed probe exited 0"; fi
-[[ "$(live)" == "$imaged" ]] || fail "a deploy that changed an image was rolled back"
-[[ -z "$(/usr/local/sbin/vps-release held)" ]] || fail "the hold was not cleared by the new commit, or the deploy held it"
+[[ "$(live)" == "$imaged" ]] || fail "an undeclared image change was rolled back"
+[[ "$(/usr/local/sbin/vps-release held)" == "$imaged" ]] || fail "the live, failing commit is not held"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$imaged" ]] || fail "the live deploy was not recorded"
-grep -q 'outcome=The deploy is live and has not been rolled back, because it changed an image' /tmp/docker.log || fail "the alert does not give the image as the reason: $(cat /tmp/docker.log)"
+grep -q 'outcome=The deploy is live and has not been rolled back, because it changed the image of app, which does not declare whether its data stays readable' /tmp/docker.log || fail "the alert does not give the missing declaration as the reason: $(cat /tmp/docker.log)"
+grep -q 'declare vps-scaffold.deploy.migration: none (or compatible)' /tmp/docker.log || fail "the alert does not say how to declare it: $(cat /tmp/docker.log)"
 [[ ! -s /tmp/notify.log ]] || fail "the wrapper sent an alert of its own as well as the probes': $(cat /tmp/notify.log)"
-ok "probes fail after an image changed: not rolled back, and the alert says why"
+ok "probes fail after an undeclared image change: live, held, and the alert says why and how to declare"
+
+# 14a. The same with the migration declared incompatible: live, held, and the
+#      alert names the declaration.
+echo app:3 >/srv/work/images.txt && echo incompatible >/srv/work/migration.txt && commit "rt-incompatible"
+incompat="$(tip)"; echo "$incompat" >/tmp/probes-fail
+if run >/tmp/out.log 2>&1; then fail "a failed probe exited 0"; fi
+[[ "$(live)" == "$incompat" && "$(/usr/local/sbin/vps-release held)" == "$incompat" ]] || fail "an incompatible migration was rolled back or not held"
+grep -q 'which declares an incompatible migration' /tmp/docker.log || fail "the alert does not name the incompatible migration: $(cat /tmp/docker.log)"
+ok "probes fail after an image change declared incompatible: live, held, and the alert says why"
+
+# 14b. With the migration declared none, the failed image change is rolled
+#      back: the previous image serves again, the commit is held, one alert.
+echo app:4 >/srv/work/images.txt && echo none >/srv/work/migration.txt && commit "rt-none-base"
+echo -n >/tmp/probes-fail && rm -f /tmp/probes-fail
+run >/tmp/out.log 2>&1 || fail "the declared base did not deploy: $(cat /tmp/out.log)"
+nonebase="$(tip)"
+: >/tmp/notify.log
+echo app:5 >/srv/work/images.txt && commit "rt-none"
+nonebad="$(tip)"; echo "$nonebad" >/tmp/probes-fail
+if run >/tmp/out.log 2>&1; then fail "a rolled-back deploy exited 0"; fi
+[[ "$(live)" == "$nonebase" ]] || fail "a declared-safe image change was not rolled back: $(cat /tmp/out.log)"
+[[ "$(/usr/local/sbin/vps-release held)" == "$nonebad" ]] || fail "the failed commit is not held"
+grep -q "^notify: Deploy probes failed: rolled back to ${nonebase:0:7}$" /tmp/notify.log || fail "the rollback alert is missing: $(cat /tmp/notify.log)"
+grep -q 'every service whose image changed declares that the previous version can read its data' /tmp/notify.log || fail "the rollback alert does not say why it was safe: $(cat /tmp/notify.log)"
+[[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
+rm -f /tmp/probes-fail
+ok "probes fail after an image change declared none: rolled back, held, one alert"
 
 # 14b. The same for a deploy that changed a hook.
 printf '#!/bin/bash\necho hook-ran >>/tmp/hook.log\necho changed >/dev/null\n' >/srv/work/apps/x/deploy.sh
@@ -378,8 +421,9 @@ commit "rt-hook"
 hooked="$(tip)"; echo "$hooked" >/tmp/probes-fail
 if run >/tmp/out.log 2>&1; then fail "a failed probe exited 0"; fi
 [[ "$(live)" == "$hooked" ]] || fail "a deploy that changed a hook was rolled back"
+[[ "$(/usr/local/sbin/vps-release held)" == "$hooked" ]] || fail "a live deploy that changed a hook is not held"
 grep -q 'outcome=The deploy is live and has not been rolled back, because it changed an app deploy hook (apps/x/deploy.sh)' /tmp/docker.log || fail "the alert does not give the hook as the reason: $(cat /tmp/docker.log)"
-ok "probes fail after a hook changed: not rolled back, and the alert says why"
+ok "probes fail after a hook changed: live, held, and the alert says why"
 
 # 15. Probes fail with automatic rollback switched off: no rollback, and the
 #     alert says so.
@@ -447,24 +491,88 @@ grep -q 'scaffold moved .* status sentence for auto' /tmp/out.log || fail "the s
 scaffold_deploy person 3333333333333333333333333333333333333333
 grep -q '^notify: Host play due: scaffold moved to 3333333$' /tmp/notify.log || fail "a scaffold move that needs a person was not alerted: $(cat /tmp/notify.log)"
 grep -q 'status sentence for person' /tmp/notify.log || fail "the alert does not carry the status sentence: $(cat /tmp/notify.log)"
-for plan in disabled held failed missing; do
+for plan in disabled failed missing; do
   scaffold_deploy "$plan" "$(printf '%s' "$plan" | sha1sum | cut -c1-40)"
   grep -q '^notify: Host play due' /tmp/notify.log || fail "plan $plan did not alert: $(cat /tmp/notify.log)"
 done
+# A hold is a person's own decision: the deploy logs the move and does not alert.
+scaffold_deploy held 4444444444444444444444444444444444444444
+if grep -q '^notify:' /tmp/notify.log; then fail "a scaffold move while held sent an alert: $(cat /tmp/notify.log)"; fi
+grep -q 'scaffold moved .* status sentence for held' /tmp/out.log || fail "the scaffold move while held was not logged: $(cat /tmp/out.log)"
 # The weekly scaffold-drift check makes the same decision.
 mkdir -p /opt/deploy/scaffold
+mkdir -p /etc/vps; touch /etc/vps/host-auto-apply.hold
 for plan in auto current person held; do
   : >/tmp/notify.log; echo "$plan" >/tmp/host-plan
   bash /t/files/scaffold-drift-check >/tmp/out.log 2>&1 || fail "scaffold-drift-check failed: $(cat /tmp/out.log)"
   case "$plan" in
-    auto|current)
-      if grep -q '^notify: Host play due' /tmp/notify.log; then fail "the drift check alerted with plan $plan: $(cat /tmp/notify.log)"; fi
+    auto|current|held)
+      if grep -Eq '^notify: Host (play|apply)' /tmp/notify.log; then fail "the drift check alerted with plan $plan: $(cat /tmp/notify.log)"; fi
       grep -q '^scaffold-drift-check: scaffold .* applied' /tmp/out.log || fail "the drift check did not log the gap: $(cat /tmp/out.log)" ;;
     *) grep -q '^notify: Host play due' /tmp/notify.log || fail "the drift check did not alert with plan $plan: $(cat /tmp/notify.log)" ;;
   esac
 done
+# A hold older than two weeks is reminded, naming its age and how to lift it.
+touch -d '20 days ago' /etc/vps/host-auto-apply.hold
+: >/tmp/notify.log; echo held >/tmp/host-plan
+bash /t/files/scaffold-drift-check >/tmp/out.log 2>&1 || fail "scaffold-drift-check failed: $(cat /tmp/out.log)"
+grep -q '^notify: Host apply on hold for 20 days' /tmp/notify.log || fail "a 20-day hold was not reminded: $(cat /tmp/notify.log)"
+grep -q 'sudo rm /etc/vps/host-auto-apply.hold' /tmp/notify.log || fail "the hold reminder does not say how to lift it: $(cat /tmp/notify.log)"
+rm -f /etc/vps/host-auto-apply.hold
 rm -f /usr/local/sbin/vps-host-apply /tmp/host-plan /tmp/next-scaffold
-ok "a scaffold move alerts only when a person is needed, and is logged otherwise (deploy and weekly check)"
+ok "a scaffold move alerts only when a person is needed, and is logged otherwise, a fresh hold included (deploy and weekly check)"
+
+# The outbound-access gate (docs/04): the release's own verifier reads the
+# resolved stack before the switch. A refusal leaves the running release in
+# place, sends one alert and exits non-zero; a pass deploys as usual.
+: >/tmp/notify.log
+before="$(live)"
+cat >/tmp/egress-verifier <<'PY'
+import sys
+assert sys.argv[1] == "--verify"
+sys.stdin.read()
+print("ERROR: egress: notes: the network \"backend\" is not internal, so the service can reach the internet", file=sys.stderr)
+sys.exit(1)
+PY
+echo egress-bad >>/srv/work/docker-compose.yml && commit "rt-egress-bad"
+if run >/tmp/out.log 2>&1; then fail "a deploy the egress gate refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the egress gate did not keep the running release: $(cat /tmp/out.log)"
+if grep -q "^vps-release switch .*$(tip)" /tmp/docker.log; then fail "the release was switched despite the egress gate"; fi
+grep -q '^notify: Deploy refused: outbound access$' /tmp/notify.log || fail "the egress refusal was not alerted: $(cat /tmp/notify.log)"
+grep -q 'the network "backend" is not internal' /tmp/notify.log || fail "the alert does not carry the verifier's reason: $(cat /tmp/notify.log)"
+printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
+echo egress-good >>/srv/work/docker-compose.yml && commit "rt-egress-good"
+run >/tmp/out.log 2>&1 || fail "a deploy the egress gate passes failed: $(cat /tmp/out.log)"
+[[ "$(live)" == "$(tip)" ]] || fail "a deploy the egress gate passes is not live"
+# A committed .generated that a fresh render does not reproduce is refused
+# before the verifier runs, since the verifier trusts it.
+: >/tmp/notify.log
+before="$(live)"
+printf '#!/bin/bash\necho "ERROR: .generated/caddy is out of sync"; exit 1\n' >/tmp/sync-check
+echo sync-bad >>/srv/work/docker-compose.yml && commit "rt-sync-bad"
+if run >/tmp/out.log 2>&1; then fail "a release whose .generated does not match exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the render check did not keep the running release"
+grep -q '^notify: Deploy refused: rendered files$' /tmp/notify.log || fail "the render refusal was not alerted: $(cat /tmp/notify.log)"
+rm -f /tmp/egress-verifier /tmp/sync-check
+echo sync-good >>/srv/work/docker-compose.yml && commit "rt-sync-good"
+run >/tmp/out.log 2>&1 || fail "a deploy after the render refusal failed: $(cat /tmp/out.log)"
+ok "release tree: the egress gate and the render check refuse before the switch with one alert, and a pass deploys"
+
+# The volume-owner gate (docs/04, "A uid for each app"), the same way.
+: >/tmp/notify.log
+before="$(live)"
+printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
+printf 'import sys\nsys.stdin.read()\nprint("ERROR: app-uid: notes-uid-init: the volume \\"notes_data\\" sets name deploy_beta_data", file=sys.stderr)\nsys.exit(1)\n' >/tmp/uid-verifier
+grep -q -- '--images' /usr/local/sbin/vps-deploy || fail "the deploy does not ask the uid check to read the images"
+echo uid-bad >>/srv/work/docker-compose.yml && commit "rt-uid-bad"
+if run >/tmp/out.log 2>&1; then fail "a deploy the uid gate refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the uid gate did not keep the running release: $(cat /tmp/out.log)"
+grep -q '^notify: Deploy refused: volume owners$' /tmp/notify.log || fail "the uid refusal was not alerted: $(cat /tmp/notify.log)"
+grep -q 'deploy_beta_data' /tmp/notify.log || fail "the alert does not carry the verifier's reason: $(cat /tmp/notify.log)"
+rm -f /tmp/uid-verifier /tmp/egress-verifier
+echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
+run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
+ok "release tree: the volume-owner gate refuses before the switch with one alert"
 
 # 19. The deploy engine (docs/19). With deploy_engine: deployd on the release
 #     tree, the wrapper keeps its own preamble (here, the apt wait) and then

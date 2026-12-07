@@ -99,6 +99,11 @@ services:
     # never reaps them: on 2026-12-01 a timing loop left ssl_client zombies
     # until Caddy hit 253 of its 256 pids and went unhealthy.
     init: true
+    # Caddy shares a network with every app and, when outbound access is
+    # enforced, the internet through edge; it proxies requests and never
+    # routes packets between them.
+    sysctls:
+      net.ipv4.ip_forward: 0
     ports:
       - "80:80"
       - "443:443"
@@ -112,6 +117,10 @@ services:
       - caddy_logs:/var/log/caddy
     tmpfs:
       - /tmp
+      # The admin API's unix socket (run-caddy.sh). A tmpfs owned by Caddy's
+      # uid: nothing outside this container's mount namespace sees it, and it
+      # starts empty on every restart, so no stale socket is ever left.
+      - /run/caddy-admin:mode=0700,uid=65531,gid=65531
     environment:
       - DOMAIN=${DOMAIN}
       # Let's Encrypt contact (optional but recommended; enables expiry notices).
@@ -119,11 +128,11 @@ services:
       - ACME_EMAIL=${ACME_EMAIL:-}
     command: ["/bin/sh", "/usr/local/bin/run-caddy.sh"]
     healthcheck:
-      # Read the body to completion (-O /dev/null), don't --spider it: spider
-      # closes the socket after headers, before Caddy finishes streaming the
-      # /config/ JSON, so every probe logged a write "broken pipe" admin.api
-      # error. Same health semantics (exit 0 only on 200), no log spam.
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:2019/config/ || exit 1"]
+      # The admin API has no TCP listener, only the unix socket run-caddy.sh
+      # configures, so the probe uses the image's curl, which can speak to a
+      # socket (busybox wget cannot). It reads the whole /config/ answer and
+      # succeeds only on a 2xx, as the wget probe it replaces did.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--unix-socket", "/run/caddy-admin/admin.sock", "http://localhost/config/"]
       interval: 15s
       timeout: 5s
       retries: 3

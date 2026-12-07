@@ -5,6 +5,7 @@ any regression — wired into CI's Python checks.
 
 Run: python3 ansible/files/compose-audit/test_check_compose_hardening.py
 """
+import copy
 import importlib.util
 import os
 import sys
@@ -113,6 +114,57 @@ NET_CASES = [
         },
         {
             "cases": {"internal_network_isolated": False},
+        },
+    ),
+    (
+        "the egress proxy shares each app's own egress network with that app alone -> passes",
+        {
+            "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "rota": netc("rota", ["rota_proxy", "rota_egress"]),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress"], "nginx:1"),
+            "egress-rota": netc("egress-rota", ["egress_out", "rota_egress"], "nginx:1"),
+        },
+        {
+            "cases": {"internal_network_isolated": True},
+            "rota": {"internal_network_isolated": True},
+            "egress-cases": {"internal_network_isolated": True},
+        },
+    ),
+    (
+        "one app's egress proxy on another app's egress network -> internal isolation fails",
+        {
+            "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "rota": netc("rota", ["rota_proxy", "rota_egress"]),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress", "rota_egress"], "nginx:1"),
+        },
+        {
+            "rota": {"internal_network_isolated": False},
+        },
+    ),
+    (
+        "a service named like a proxy, with another image, is not exempt",
+        {
+            "caddy": netc("caddy", ["cases_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress"], "alpine:3"),
+        },
+        {
+            "cases": {"internal_network_isolated": False},
+        },
+    ),
+    (
+        "a second app on another app's egress network -> internal isolation fails",
+        {
+            "caddy": netc("caddy", ["cases_proxy", "rota_proxy"], "caddy:2"),
+            "cases": netc("cases", ["cases_proxy", "cases_egress"]),
+            "rota": netc("rota", ["rota_proxy", "cases_egress"]),
+            "egress-cases": netc("egress-cases", ["egress_out", "cases_egress"], "nginx:1"),
+        },
+        {
+            "cases": {"internal_network_isolated": False},
+            "rota": {"internal_network_isolated": False},
         },
     ),
     (
@@ -317,6 +369,90 @@ def main():
         print(f"[FAIL] static naming: {sorted(named)}")
     else:
         print("[OK] static naming: <project>-<service>-1, or the container_name")
+    # An enforced app's container must join internal networks alone.
+    enforced = {"Config": {"Labels": {"vps-scaffold.egress": "enforced"}}, "HostConfig": {"NetworkMode": "deploy_notes_proxy"},
+                "NetworkSettings": {"Networks": {"deploy_notes_proxy": {}, "deploy_backend": {}}}}
+    cases = [
+        ("all internal", {"deploy_notes_proxy": True, "deploy_backend": True}, None, True),
+        ("one network not internal", {"deploy_notes_proxy": True, "deploy_backend": False}, None, False),
+        ("a network not inspected", {"deploy_notes_proxy": True}, None, False),
+        ("network_mode service:caddy", {}, "service:caddy", False),
+        ("network_mode container:x", {}, "container:x", False),
+        ("network_mode host", {}, "host", False),
+        ("network_mode none", {}, "none", True),
+    ]
+    for label, internal, mode, want in cases:
+        c = copy.deepcopy(enforced)
+        if mode:
+            c["HostConfig"]["NetworkMode"] = mode
+            c["NetworkSettings"]["Networks"] = {}
+        got = cch.egress_internal(c, internal)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] egress_internal: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] egress_internal: {label}")
+
+    # Each volume of an app with a uid of its own is mounted by that app alone.
+    def vc(app, vols):
+        labels = {"vps-scaffold.app": app} if app else {}
+        return {"Config": {"Labels": labels}, "Mounts": [{"Type": "volume", "Name": v} for v in vols]}
+    for label, inspected, name, want in [
+        ("an app and its init share its volume", {"a": vc("alpha", ["alpha_data"]), "a-init": vc("alpha", ["alpha_data"])}, "a", True),
+        ("another app mounts it", {"a": vc("alpha", ["alpha_data"]), "b": vc("beta", ["alpha_data"])}, "a", False),
+        ("an unlabelled container mounts it", {"a": vc("alpha", ["alpha_data"]), "x": vc(None, ["alpha_data"])}, "a", False),
+        ("separate volumes", {"a": vc("alpha", ["alpha_data"]), "b": vc("beta", ["beta_data"])}, "a", True),
+    ]:
+        got = cch.volume_controls(inspected)[name]["volume_single_app"]
+        if got != want:
+            fails += 1
+            print(f"[FAIL] volume_single_app: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] volume_single_app: {label}")
+
+    # Review 2026-12-07, R3: a container's uid and app label agree with app-uids.tsv.
+    uids = {60578: "alpha", 60579: "beta"}
+    def uc(user, app=None, init=False):
+        labels = {"vps-scaffold.app": app} if app else {}
+        if init:
+            labels["vps-scaffold.audit"] = "init-volume-owner"
+        return {"Config": {"User": user, "Labels": labels}, "HostConfig": {"NetworkMode": "none" if init else "x"}}
+    for label, c, want in [
+        ("an app as its own uid, labelled", uc("60578:60578", "alpha"), True),
+        ("another app's uid with its label", uc("60579:60579", "beta"), True),
+        ("another app's uid, under its own label", uc("60579:60579", "alpha"), False),
+        ("another app's uid, with no label", uc("60579:60579"), False),
+        ("another app's label, as an unlisted uid", uc("65532:65532", "beta"), False),
+        ("an unlisted app, unlabelled", uc("10011:10011"), True),
+        ("an app's init, as root with its label", uc("0:0", "beta", init=True), True),
+        ("an init labelled for an app with no uid", uc("0:0", "gamma", init=True), False),
+    ]:
+        got = cch.uid_matches_app(c, uids)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] uid_matches_app: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] uid_matches_app: {label}")
+    # With app-users.yml, a service that copies another app's uid and label
+    # is still refused (the re-review's live case).
+    moved = {"alpha": "alpha", "beta": "beta", "beta-uid-init": "beta"}
+    def svc(c, name):
+        c["Config"]["Labels"]["com.docker.compose.service"] = name
+        return c
+    for label, c, want in [
+        ("the moved service", svc(uc("60579:60579", "beta"), "beta"), True),
+        ("its init", svc(uc("0:0", "beta", init=True), "beta-uid-init"), True),
+        ("a copy of uid and label", svc(uc("60579:60579", "beta"), "alpha-x"), False),
+        ("a copy of the uid alone", svc(uc("60579:60579"), "alpha-x"), False),
+        ("an unlisted app", svc(uc("10011:10011"), "ntfy"), True),
+    ]:
+        got = cch.uid_matches_app(c, uids, moved)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] uid_matches_app with app-users.yml: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] uid_matches_app with app-users.yml: {label}")
+
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),

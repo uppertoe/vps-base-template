@@ -288,7 +288,7 @@ mechanisms:
     lifetime: Keys live until replaced; ciphertexts stay in git history for ever.
     pq_status: vulnerable
     asd_target: below
-    replacement: Hybrid age recipients (mlkem768x25519), then re-encryption and rotation of every secret (docs/24).
+    replacement: Hybrid age recipients (mlkem768x25519), then re-encryption and rotation of every secret (docs/post-quantum-plan.md).
     blocker: Existing installs must re-key and rotate, because a copy of the repository taken today could be decrypted once a large quantum computer exists. This is the platform's main harvest-now, decrypt-later exposure.
     where:
       - ansible/roles/deploy-user/tasks/main.yml
@@ -391,7 +391,7 @@ mechanisms:
     lifetime: Each signer's key lives until removed from deploy_allowed_signers.
     pq_status: vulnerable
     asd_target: below
-    replacement: A dual signature, classical and post-quantum, both required (docs/24).
+    replacement: A dual signature, classical and post-quantum, both required (docs/post-quantum-plan.md).
     blocker: OpenSSH 10.6 can make ssh-mldsa44-ed25519 keys, but the box verifies with 9.6, and whether git's SSH signing works with that key type was not tested. ML-DSA-44 is below ASD's target. A forgery needs a quantum computer at the time of the attack.
     where:
       - ansible/roles/deploy-user/files/vps-release
@@ -426,7 +426,7 @@ mechanisms:
     lifetime: Each assertion lives 60 seconds; the signing key is rotated over three deployments (the gateway's key-management policy).
     pq_status: vulnerable
     asd_target: below
-    replacement: An ML-DSA-87 note in its own header (the gateway's identity contract version 2), with a per-app policy that names one algorithm and never falls back (docs/24).
+    replacement: An ML-DSA-87 note in its own header (the gateway's identity contract version 2), with a per-app policy that names one algorithm and never falls back (docs/post-quantum-plan.md).
     blocker: The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4. The gateway's half is in review (vps-scaffold-auth PR 190); the kit must read the second header and key file, accept up to 16 KiB for that note, and take an app's policy. Short lifetimes mean only a live forgery matters.
     where:
       - vps-app-kit:gateway/assertion.go

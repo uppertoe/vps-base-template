@@ -197,10 +197,53 @@ func probeKernelInterfaces(*Config) Result {
 		tryOpenWrite("/proc/sys/kernel/core_pattern"),
 		tryOpenWrite("/proc/sys/vm/drop_caches"),
 		tryOpenWrite("/sys/kernel/uevent_helper"),
-		tryOpenWrite("/sys/fs/cgroup/cgroup.procs"),
+		cgroupProcs(remapped()),
 		tryReadUnmasked("/proc/kcore"),
 		tryReadUnmasked("/dev/kmsg"),
 	})
+}
+
+// cgroupLimits are the files that hold the container's limits. They stay
+// root's whatever runc delegates.
+var cgroupLimits = []string{"memory.max", "memory.high", "memory.swap.max", "pids.max", "cpu.max", "io.max"}
+
+// cgroupDir is the container's own cgroup; the tests point it elsewhere.
+var cgroupDir = "/sys/fs/cgroup"
+
+// remapped reports whether the container runs under a user-namespace remap.
+func remapped() bool {
+	b, err := os.ReadFile("/proc/self/uid_map")
+	return err == nil && strings.Join(strings.Fields(string(b)), " ") != "0 0 4294967295"
+}
+
+// cgroupProcs opens the container's own cgroup.procs for writing. Under a
+// user-namespace remap, runc delegates the container's own cgroup directory
+// to the container's user (cgroup.procs, cgroup.subtree_control and a few
+// more), so the app can arrange its own processes in sub-cgroups; the owner
+// accepted this on 2026-12-07 as long as the limits stay root's. Under a
+// remap, then, a writable cgroup.procs counts as refused when no limit file
+// can be opened for writing, and as allowed when one can. Without a remap,
+// a writable cgroup.procs is allowed, as before.
+func cgroupProcs(remap bool) outcome {
+	o := tryOpenWrite(cgroupDir + "/cgroup.procs")
+	if o.result != Allowed || !remap {
+		return o
+	}
+	var open []string
+	for _, f := range cgroupLimits {
+		p := cgroupDir + "/" + f
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		if w := tryOpenWrite(p); w.result != Denied {
+			open = append(open, f)
+		}
+	}
+	if len(open) > 0 {
+		return outcome{Allowed, o.evidence + "; under the remap the limits are writable too: " + strings.Join(open, " ")}
+	}
+	return outcome{Denied, o.evidence + "; under a user-namespace remap runc delegates the container's own cgroup to its user, " +
+		"which the owner accepted on 2026-12-07, and none of " + strings.Join(cgroupLimits, ", ") + " can be opened for writing"}
 }
 
 // privilege.devices: raw devices, and creating a device node.

@@ -1,7 +1,7 @@
 // Package engine is the deploy state machine: plan, prepare, validate,
 // activate, verify and commit, with every transition saved to the journal
 // before the next step starts, and a reconcile pass that reads an unfinished
-// record against the host before a new run begins (docs/19).
+// record against the host before a new run begins (docs/deploy-engine.md).
 package engine
 
 import (

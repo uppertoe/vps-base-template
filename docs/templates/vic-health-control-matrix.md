@@ -27,7 +27,7 @@ playbooks) or `CI`.
 | 14 | Restore tested with RPO/RTO recorded | 4.1 | 1810+ | backups | E11.180 / Std 7 | ⟨⟩ | `restore-drill.timer` | `/var/lib/backup-drill/latest.txt` | ✅ |
 | 15 | Backup history protected from on-box credential compromise | 4.1 | 1814 | backups | E11.180 | ⟨⟩ | S3 Object Lock + prefix-scoped IAM | bucket policy capture | ✅ |
 | 16 | Encryption at rest (swap ✅ random-key; data volumes/disk pending) | 4.1 | crypto ch. | — | E11.140 | ⟨⟩ | an encrypted swap file behind a zram device (`common` role) | `swapon --show`, `lsblk`/crypttab capture | ⚠️ B1.2–3 (next provision) |
-| 17 | Host-down alerting (external dead-man's switch) | — | — | — | Std 7 | ⟨⟩ | `vps-deadman.timer` — required by provisioning (explicit opt-out only) | monitor history export | ✅ |
+| 17 | Host-down alerting (external dead-man's switch) | — | — | — | Std 7 | ⟨⟩ | `vps-heartbeat.timer` (CloudWatch alarm through ntfy.sh) or `vps-deadman.timer` — required by provisioning (explicit opt-out only) | `commissioning/evidence/heartbeat.json`, or the monitor's history export | ✅ |
 | 18 | Web/DB tier separation + per-app proxy-network exclusivity | 4.1 | 1269–1271 | — | E11.130 | ⟨⟩ | generated per-app networks + compose-audit gates | `reports/compose-audit-*` | ✅ |
 | 19 | Asset register with BILs | — | — | — | Std 2 | ⟨⟩ | [information-asset-register.md](information-asset-register.md) | the register | ➖ per instance |
 | 20 | Hosting jurisdiction documented with HPP 9 ground | 9 | — | — | Std 8 | ⟨⟩ | [hosting-jurisdiction-record.md](hosting-jurisdiction-record.md) | the record | ➖ per instance |

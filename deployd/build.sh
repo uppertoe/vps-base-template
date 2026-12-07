@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible build of vps-deployd (docs/19-deploy-engine.md, "Shipping the
+# Reproducible build of vps-deployd (docs/deploy-engine.md, "Shipping the
 # binary"). The toolchain is a pinned Go image, the build has no cgo, no
 # paths, no VCS stamp and no build ID, and the module has no dependencies
 # outside the standard library, so the same source gives the same bytes on

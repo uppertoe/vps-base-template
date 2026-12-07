@@ -15,7 +15,7 @@ On the laptop, `bash scripts/setup.sh age-keys` creates a hybrid owner key
 when there is none (and, with `--recovery`, a hybrid recovery key), and
 `setup.sh` now asks for age 1.3.0 and sops 3.12.0 or later. Moving an
 existing server to hybrid keys is a re-key and a rotation, described in
-docs/24; nothing does it automatically.
+docs/post-quantum-plan.md; nothing does it automatically.
 
 A hybrid secret key starts `AGE-SECRET-KEY-PQ-1`, which gitleaks' built-in
 rule does not match. The scaffold's `.gitleaks.toml` now has a rule for it;

@@ -87,7 +87,7 @@ type Step struct {
 }
 
 // Relay is the progress of one blue/green service through its relay
-// (docs/19, "Blue/green"). Each flag is set once the step has happened, so
+// (docs/deploy-engine.md, "Blue/green"). Each flag is set once the step has happened, so
 // reconcile knows what is running and where Caddy may be sending traffic.
 type Relay struct {
 	Service   string `json:"service"`

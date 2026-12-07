@@ -175,6 +175,17 @@ done
 echo "Validating standard compose config"
 "${BASE_COMPOSE[@]}" config >/dev/null
 
+# Outbound access (docs/04): the renderer reads compose files line by line,
+# so the resolved stack is checked as well; a service of an enforced app on a
+# network that is not internal, on the default network, with network_mode or
+# with a named network fails here, as vps-deploy refuses it on the server.
+echo "Checking outbound access against the resolved stack"
+"${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/docker/render-egress.py --verify .
+# A uid for each app (docs/04): each volume-owner init reaches only its own
+# app's plain named volumes.
+echo "Checking the volume-owner inits against the resolved stack"
+"${BASE_COMPOSE[@]}" config --format json | python3 -I scaffold/docker/render-app-uids.py --verify .
+
 echo "Starting caddy with production config"
 "${BASE_COMPOSE[@]}" up -d caddy >/dev/null
 wait_for_caddy
@@ -224,7 +235,8 @@ echo "Checking CIS Docker section 5 controls declared in the compose files"
 "${BASE_COMPOSE[@]}" config --format json > /tmp/ci-smoke-config-static.json
 python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
   --compose-config /tmp/ci-smoke-config-static.json \
-  --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json
+  --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json \
+  --app-services .generated/caddy/app-services.tsv
 
 # --- Database upgrade rehearsal (state-transition rigour) --------------------
 # A db-image bump must prove the NEW image starts on data the OLD image wrote
@@ -378,4 +390,5 @@ fi
 
 echo "Verifying CIS Docker section 5 runtime controls on the running stack"
 python3 scaffold/ansible/files/compose-audit/check-compose-hardening.py \
-  --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json
+  --compose-project "$COMPOSE_PROJECT" --exceptions /tmp/ci-audit-exceptions.json \
+  --app-services .generated/caddy/app-services.tsv

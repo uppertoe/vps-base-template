@@ -15,7 +15,17 @@ stops at those and asks.
 bash scripts/setup.sh            # the checklist; exits 0 when everything is in place
 bash scripts/setup.sh signing    # SSH commit signing for this repo (you type a passphrase)
 bash scripts/setup.sh gateway-keys   # the sign-in gateway's two keys, generated unseen into SOPS
+bash scripts/setup.sh --json     # the same checklist as one JSON object, for an assistant
 ```
+
+An assistant reads `--json` rather than the printed checklist. Each step has
+an `id`, a `state` of `done`, `todo` or `blocked-on-human`, the messages
+that say what is `missing`, a `remediation` with the exact `command` where
+the step has one and the `doc` that explains it, and `human` with `why` when
+a person must act. `next` names the first step that is not done, and the
+exit status is the checklist's: 0 when every step is done, 3 while one is
+pending. An assistant does the `todo` steps and stops at a
+`blocked-on-human` step to ask the person, giving them the `why`.
 
 The order is deliberate. Commit signing comes first, because every commit to
 the server repo should be signed and the server can be told to refuse one
@@ -473,17 +483,48 @@ without showing it. By hand, mint it with
 it on the host line.
 
 Every other alert comes from the box, so a dead box is silent without a
-dead-man's switch: a heartbeat the box sends every few minutes to a monitor
-elsewhere, which alarms when the heartbeats stop. Use a hosted monitor: a
-check at healthchecks.io (the free tier is enough) with a period of 5 minutes
-and a grace of 15, alerting by email or phone, never through this server's
-ntfy. Put its ping URL in the inventory as `notify_deadman_url`. A monitor
-on a home or office line pages a false outage whenever that line drops, and
-the smoke test warns when the URL is an IP address. Then apply:
+dead-man's switch: a heartbeat the box sends every five minutes to a monitor
+elsewhere, which alarms when the heartbeats stop. The recommended monitor is
+a CloudWatch alarm in the organisation's AWS account, which posts to an
+ntfy.sh topic through SNS. It costs nothing inside AWS's free tier, and it
+does not depend on the server's own ntfy.
+
+After `aws login`, run this from the server repo, with the server's name as
+the inventory names the host:
+
+```bash
+python3 scripts/heartbeat-setup.py setup --server myserver
+python3 scripts/heartbeat-setup.py qr
+```
+
+`setup` makes a new ntfy.sh topic and keeps its address in
+`secrets/recovery.sops` as `HEARTBEAT_NTFY_URL`. It then deploys
+`cloudformation/heartbeat.yaml` (an IAM user that can put the heartbeat
+metric and nothing else, the SNS topic and the alarm), writes the user's
+access key into `secrets/host/vars.env.sops` without showing it, confirms
+the ntfy.sh subscription, and sends a test alarm to prove the path. The
+result is recorded in `commissioning/evidence/heartbeat.json`. `qr` shows
+the topic as a QR code: each person who should be paged when the server is
+down scans it in the ntfy app. The address is the only key to the topic, so
+keep it in the vault and nowhere else.
+
+Then set `notify_heartbeat_cloudwatch: true` on the host in the inventory,
+commit the secrets and the evidence, and apply. The alarm stays raised until
+the first heartbeat arrives, and a recovery message then follows. If the
+inventory names the host differently from `--server`, set
+`notify_heartbeat_server` to the name the stack was made with.
 
 ```bash
 ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
 ```
+
+An estate that already runs its own monitor, such as a self-hosted Gatus or
+Uptime Kuma, can set its ping URL as `notify_deadman_url` instead
+(`roles/notify/defaults/main.yml` gives the forms). That monitor must alert
+by email or phone, never through this server's ntfy, and it must stay up
+when this server's network does not: a monitor on a home or office line
+pages a false outage whenever that line drops, and the smoke test warns
+when the URL is an IP address.
 
 ## Step 11 — Auth tier (if any app needs a login wall)
 

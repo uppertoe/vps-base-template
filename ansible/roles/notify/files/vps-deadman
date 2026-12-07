@@ -10,7 +10,7 @@
 #   - DEADMAN_TOKEN set   → POST with "Authorization: Bearer <token>"
 #     (Gatus external endpoint: .../api/v1/endpoints/<group>_<name>/external?success=true)
 #   - DEADMAN_TOKEN empty → plain GET
-#     (Healthchecks / Uptime Kuma push URLs, which embed their token in the URL)
+#     (Uptime Kuma push URLs, which embed their token in the URL)
 set -u
 
 # A drill box holds production's settings, so it must not act on them

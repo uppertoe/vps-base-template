@@ -2,7 +2,7 @@
 
 // vps-deployd runs one deploy and exits. It is not a daemon: the root-owned
 // vps-deploy wrapper starts it, under the heavy-operation lock, when the
-// server has deploy_engine: deployd (docs/19-deploy-engine.md).
+// server has deploy_engine: deployd (docs/deploy-engine.md).
 //
 //	vps-deployd [deploy] [--auto] [--rollback] [--allow-rewind]
 //	vps-deployd plan        prepare the tip and print the plan; change nothing else

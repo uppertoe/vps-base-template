@@ -118,6 +118,14 @@ jobs:
           python3 scripts/tests/test_check_dry_run_traps.py
           python3 scripts/check-dry-run-traps.py
 
+      # New docs are named by topic, never by the next number, so two pull
+      # requests cannot claim the same number (docs/maintainers/parallel-agents.md).
+      - name: Docs are named by topic
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_doc_names.py
+          python3 scripts/check-doc-names.py
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and
@@ -133,7 +141,9 @@ jobs:
           python3 scripts/tests/test_register_app.py
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
+          python3 scripts/tests/test_check_ownership.py
           bash scripts/tests/test-drill-box-guards.sh
+          bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
@@ -146,6 +156,22 @@ jobs:
       # shapes in use) and the route lint fixtures.
       - name: Renderer checks
         run: bash docker/tests/test-render-caddy-routes.sh
+
+      # The outbound allow-list (render-egress.py): markers, internal
+      # networks, the proxy's configuration and the kept subnets.
+      - name: Egress renderer tests
+        run: python3 docker/tests/test_render_egress.py
+
+      # The renderer and the deploy checks against the shapes of the
+      # production server repos (names made generic), so that a check that
+      # would refuse a production server's deploys fails here first.
+      - name: Production server shapes
+        run: bash docker/tests/test-server-shapes.sh
+
+      # A uid for each app (render-app-uids.py): markers, the kept uids and
+      # the volume-owner init.
+      - name: App uid renderer tests
+        run: python3 docker/tests/test_render_app_uids.py
 
       # The signed-out route check against the app-roles manifest, with a
       # stub curl: bash and awk only.
@@ -162,6 +188,10 @@ jobs:
       # fails in CI instead of stopping Caddy on the box.
       - name: Caddy adapt check tests
         run: bash docker/tests/test-check-caddy-adapt.sh
+      # run-caddy.sh keeps the admin API on its unix socket whatever the
+      # server repo's own global block says.
+      - name: Caddy admin socket tests
+        run: bash docker/tests/test-run-caddy-admin.sh
 
       # The shared-files drift check's Renovate rules (managed workflows in
       # ignorePaths, no age requirement on digest updates), and the scaffold's
@@ -266,6 +296,11 @@ jobs:
       # the secrets checks, which install the sops and age it requires.
       - name: Provision preflight tests
         run: bash docker/tests/test-provision-preflight.sh
+
+      # setup.sh --json: one object an assistant reads, each step's state,
+      # what is missing, the remediation, and whether a person must act.
+      - name: Setup status JSON tests
+        run: bash docker/tests/test-setup-json.sh
 
       # restore.sh refuses to start without --drill or --real; a drill works
       # on its own branch and leaves main alone (docs/09).
@@ -372,6 +407,21 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
 
+      # The dead-man heartbeat (docs/03, Step 10): the stack template, with
+      # the subscription's ntfy templates rendered against sample messages;
+      # vps-heartbeat's signature, checked against AWS's SigV4 test vector and
+      # a local stand-in for CloudWatch; and heartbeat-setup.py, run against
+      # stand-ins for aws, sops, set-app-secret.sh and ntfy.sh.
+      - name: Heartbeat tests
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 cloudformation/tests/test_heartbeat_template.py
+          python3 ansible/roles/notify/files/test_vps_heartbeat.py
+          python3 scripts/tests/test_heartbeat_setup.py
+          python3 cloudformation/tests/test_heartbeat_template_review.py
+          python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
+
       - name: Playbook syntax checks
         run: |
           ansible-galaxy collection install -r ansible/requirements.yml >/dev/null
@@ -427,7 +477,7 @@ jobs:
 
   deploy-engine:
     name: Deploy Engine
-    # vps-deployd (docs/19): formatting, vet, the unit tests and the crash
+    # vps-deployd (docs/deploy-engine.md): formatting, vet, the unit tests and the crash
     # tests (each kills a real process at every durable step), all with the
     # pinned toolchain; then the reproducible build of both architectures,
     # which must match the committed deployd/SHA256SUMS byte for byte.

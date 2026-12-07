@@ -6,7 +6,7 @@ Caddy's admin API listened on TCP `127.0.0.1:2019` inside its container.
 It now listens only on a unix socket, `/run/caddy-admin/admin.sock`, mode
 0600, on a tmpfs inside the Caddy container that only Caddy's uid can use.
 No TCP listener remains. The healthcheck asks the socket with the image's
-curl. The deploy engine (docs/19) uses the socket to move an app's traffic
+curl. The deploy engine (docs/deploy-engine.md) uses the socket to move an app's traffic
 between two containers through a validated graceful reload; nothing else
 calls the API.
 

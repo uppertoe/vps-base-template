@@ -12,7 +12,7 @@ import (
 	"github.com/uppertoe/vps-base-template/deployd/internal/plan"
 )
 
-// The blue/green relay (docs/19, "Blue/green"). Compose stays the only
+// The blue/green relay (docs/deploy-engine.md, "Blue/green"). Compose stays the only
 // owner of the long-lived container, so the new version reaches it in two
 // hops: a candidate takes the traffic while compose recreates the service,
 // then the service takes it back and the candidate drains and stops.

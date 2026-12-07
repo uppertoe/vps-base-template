@@ -477,7 +477,7 @@ jobs:
 
   deploy-engine:
     name: Deploy Engine
-    # vps-deployd (docs/19): formatting, vet, the unit tests and the crash
+    # vps-deployd (docs/deploy-engine.md): formatting, vet, the unit tests and the crash
     # tests (each kills a real process at every durable step), all with the
     # pinned toolchain; then the reproducible build of both architectures,
     # which must match the committed deployd/SHA256SUMS byte for byte.

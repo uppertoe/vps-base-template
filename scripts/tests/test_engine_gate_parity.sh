@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every gate the shell deploy wrapper runs must also run in the deploy engine
-# (docs/19, "Admission and the per-app gates"): a server that opts into
+# (docs/deploy-engine.md, "Admission and the per-app gates"): a server that opts into
 # vps-deployd must not lose a check the shell would have made. Each row pairs
 # what the wrapper calls with where the engine calls the same helper. A row
 # whose shell side is absent (its pull request not merged yet) is skipped.

@@ -136,14 +136,22 @@ cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
 echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
 echo "---" > "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"
-note() { printf '%s' "$H" > "$scaf/UPGRADING.md"; for e in "$@"; do printf '%s\n\n' "$e" >> "$scaf/UPGRADING.md"; done; }
+# The upgrade notes: note_old writes the single UPGRADING.md the scaffold had
+# until December 2026; note writes one file per note in upgrading.d/.
+note_old() { printf '%s' "$H" > "$scaf/UPGRADING.md"; for e in "$@"; do printf '%s\n\n' "$e" >> "$scaf/UPGRADING.md"; done; }
+note() {
+  printf '# U\n\nThe notes are in upgrading.d/.\n' > "$scaf/UPGRADING.md"
+  rm -rf "$scaf/upgrading.d"; mkdir -p "$scaf/upgrading.d"
+  for e in "$@"; do printf '%s\n' "$e" > "$scaf/upgrading.d/${e:3:10}-note.md"; done
+}
 N1=$'## 2026-01-01 — One\n\nAuto-apply: yes'
 N2=$'## 2026-01-02 — Two\n\nAuto-apply: yes'
 N3=$'## 2026-01-03 — Three\n\nAuto-apply: no — rotate the widget key'
 N4=$'## 2026-01-04 — Four\n\nAuto-apply: yes'
-note "$N1"; c1="$(commit "$scaf" c1)"
-echo "# c2" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N2" "$N1"; c2="$(commit "$scaf" c2)"
-note "$N3" "$N2" "$N1"; c3="$(commit "$scaf" c3)"
+# c1 and c2 are in the old layout; a server that applied c2 has done N3.
+note_old "$N1"; c1="$(commit "$scaf" c1)"
+echo "# c2" >> "$scaf/ansible/roles/x/tasks/main.yml"; note_old "$N3" "$N1"; c2="$(commit "$scaf" c2)"
+echo "# c3" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N3" "$N2" "$N1"; c3="$(commit "$scaf" c3)"
 echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"; c4="$(commit "$scaf" c4)"
 echo "# ssh" >> "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"; note "$N4" "$N3" "$N2" "$N1"; c5="$(commit "$scaf" c5)"
 rm -rf /var/lib/vps-deploy/scaffold.git /var/lib/vps-deploy/repo.git; mkdir -p /var/lib/vps-deploy
@@ -176,12 +184,14 @@ plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
 reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/host-auto-apply.hold; }
 journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -q -- "$1"; }
 
-# 1. A classified-yes change: check run, real run, records both commits.
-reset; release_for "$c2" "$r2"; applied "$c1" "$r1"
+# 1. A classified-yes change: check run, real run, records both commits. The
+#    applied scaffold is in the old layout and has done N3, so N3 is not
+#    asked again.
+reset; release_for "$c3" "$r2"; applied "$c2" "$r1"
 [[ "$($HA --status)" == *"apply the host layer itself in the test window"* ]] && ok || bad "status before an automatic apply: $($HA --status)"
 [[ "$($HA --plan)" == auto ]] && ok || bad "plan before an automatic apply: $($HA --plan)"
 run
-[[ "$(cat /var/lib/vps-site-applied)" == "$c2" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && ok || bad "the applied commits were not recorded"
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && ok || bad "the applied commits were not recorded"
 [[ "$(plays)" -eq 2 ]] && grep -q -- '--check' "$PLAYLOG" && ok || bad "expected a check run and a real run"
 grep -q -- '-c local' "$PLAYLOG" && grep -q -- '-l myserver' "$PLAYLOG" && ok || bad "the play was not run locally for the inventory host"
 grep -q "Host layer applied" "$NOTES" && ok || bad "no 'applied' notice"
@@ -196,8 +206,9 @@ reset; run
 [[ ! -s "$NOTES" && ! -s "$PLAYLOG" ]] && ok || bad "a current host should be quiet"
 [[ "$($HA --plan)" == current ]] && ok || bad "plan on a current host: $($HA --plan)"
 
-# 3. An Auto-apply: no entry: one alert naming the action, no play, no repeat.
-reset; release_for "$c3" "$r2"; applied "$c2" "$r2"
+# 3. An Auto-apply: no note: one alert naming the action, no play, no repeat.
+#    The applied scaffold is in the old layout and lacks N3.
+reset; release_for "$c3" "$r2"; applied "$c1" "$r2"
 run; run
 grep -q "Host play needs you" "$NOTES" && grep -q "rotate the widget key" "$NOTES" && ok || bad "no 'needs you' alert naming the action"
 [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && ok || bad "the 'needs you' alert was repeated for the same scaffold"
@@ -211,22 +222,23 @@ reset; release_for "$c4" "$r2"; applied "$c3" "$r2"
 # 5. A listed path (SSH) needs a person whatever the notes say.
 reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
 [[ "$($HA --status)" == *"SSH daemon settings"* ]] && ok || bad "an SSH change should need a person: $($HA --status)"
+[[ "$($HA --status)" != *"rotate the widget key"* ]] && ok || bad "a note the applied scaffold has was asked again"
 
 # 6. A changed inventory needs a person; --notes-done applies it.
-reset; release_for "$c2" "$r3"; applied "$c1" "$r2"
+reset; release_for "$c3" "$r3"; applied "$c2" "$r2"
 [[ "$($HA --status)" == *"inventory or the host secrets changed"* ]] && ok || bad "an inventory change should need a person: $($HA --status)"
 run --notes-done
 [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" ]] && ok || bad "--notes-done did not apply"
 
 # 7. A hold stops even a --notes-done run.
-reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/host-auto-apply.hold
+reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/host-auto-apply.hold
 [[ "$($HA --plan)" == held ]] && ok || bad "plan while held: $($HA --plan)"
 run --notes-done
 [[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran despite the hold"
 
 # 8. A failure: one alert with the task and message, never the secret; two
 #    more nights, then quiet until --retry.
-reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/stub-fail
+reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/stub-fail
 run
 grep -q "Host play failed" "$NOTES" && grep -q "demo task: token <secret> refused" "$NOTES" && ok || bad "the failure alert lacks the task and its message"
 grep -q "s3cretvalue" "$NOTES" && bad "the failure alert carried the secret value" || ok
@@ -236,17 +248,17 @@ run; run; : > "$PLAYLOG"; run
 [[ "$($HA --status)" == *"stopped trying"* ]] && ok || bad "status after giving up: $($HA --status)"
 rm -f /etc/vps/stub-fail
 run --retry
-[[ "$(cat /var/lib/vps-site-applied)" == "$c2" ]] && ok || bad "--retry did not apply"
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "--retry did not apply"
 
 # 9. Another play holds the lock: the apply waits for the next window.
-reset; release_for "$c2" "$r2"; applied "$c1" "$r2"
+reset; release_for "$c3" "$r2"; applied "$c2" "$r2"
 tok="$(/usr/local/sbin/vps-site-lock acquire --owner "a laptop play")"
 run
 [[ ! -s "$PLAYLOG" ]] && ok || bad "the apply did not yield to a held lock"
 /usr/local/sbin/vps-site-lock release --token "${tok#acquired }" >/dev/null
 
 # 10. Something that answered before the play and not after: an urgent alert.
-reset; release_for "$c2" "$r2"; applied "$c1" "$r2"; touch /etc/vps/stub-break
+reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/stub-break
 (cd /tmp && exec python3 -m http.server 80 --bind 127.0.0.1 >/dev/null 2>&1) &
 for _ in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1/ && break; sleep 0.1; done
 run

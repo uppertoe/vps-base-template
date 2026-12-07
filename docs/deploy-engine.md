@@ -96,7 +96,13 @@ moved. `auto-deploy` acts on these two files only while `deploy_engine` is
 `deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
 live release differs from the last deployed commit, once for each such
 pair of commits, so a fault that recurs sends one alert rather than one an
-hour. When the tip is held after a rollback, that run
+hour; a deploy that records its commit clears that record. The engine's
+record and marker have no such limit, by design: while either remains,
+every run of `auto-deploy` retries the deploy, and each failed retry sends
+an alert. If the deploy that would finish the interruption keeps failing
+(for example, because GitHub cannot be reached), the alerts continue on
+every tick until it succeeds or a person runs `sudo vps-deployd status` and
+deals with the cause. When the tip is held after a rollback, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.

@@ -32,6 +32,17 @@ const (
 	ExitAppHeld = 4
 	// ExitAttention: a person must look before another deploy can start.
 	ExitAttention = 5
+	// ExitLiveChecksFailed: the deploy is live, its local probes passed, a
+	// later check failed, and that has been alerted. auto-deploy reads it as
+	// it reads 4, so the one alert is the only one. A live deploy whose local
+	// probes failed is an outage and exits 1.
+	ExitLiveChecksFailed = 6
+	// ExitRolledBack: a check after the deploy failed, the previous release
+	// is live again, its probes passed, its hold and last-deployed record
+	// were written and any recreate succeeded, and that has been alerted.
+	// auto-deploy reads it as it reads 4 and 6. Any other rollback exits 1
+	// or 5.
+	ExitRolledBack = 7
 )
 
 // Config is the server's deploy settings (release.env), with test overrides.
@@ -922,9 +933,18 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 
 // ---- verify --------------------------------------------------------------
 
-type layerFailure struct{ layers []string }
+type layerFailure struct {
+	layers  []string
+	saveErr error // the journal could not record the results
+}
 
-func (l *layerFailure) Error() string { return strings.Join(l.layers, "; ") }
+func (l *layerFailure) Error() string {
+	msg := strings.Join(l.layers, "; ")
+	if l.saveErr != nil {
+		msg += fmt.Sprintf(" (and the journal could not record these results: %v)", l.saveErr)
+	}
+	return msg
+}
 
 func (e *Engine) doVerify() error {
 	r := e.rec
@@ -1046,6 +1066,12 @@ func (e *Engine) doVerify() error {
 	record("negative", strings.Join(neg, "; "), negOK)
 	r.Verifying = res
 	if err := e.save("verified"); err != nil {
+		// The checks' results stand even when the journal cannot record
+		// them: a failed layer is still reported as one, so the decision
+		// after it is made on what failed, with the save error beside it.
+		if len(failed) > 0 {
+			return &layerFailure{layers: failed, saveErr: err}
+		}
 		return err
 	}
 	if len(failed) > 0 {
@@ -1078,8 +1104,13 @@ func (e *Engine) relayReleases() map[string]string {
 func (e *Engine) afterFailedVerify(verr error) error {
 	r, w, p := e.rec, e.W, e.loadPlan()
 	why := verr.Error()
-	localFailed := false
-	if lf, ok := verr.(*layerFailure); ok {
+	// Fail closed: the local probes count as passed only when the error is a
+	// layer failure that names no local layer. Any other error (the journal
+	// could not be saved, say) is treated as though they failed.
+	localFailed := true
+	lf, isLayer := verr.(*layerFailure)
+	if isLayer {
+		localFailed = false
 		for _, l := range lf.layers {
 			if strings.HasPrefix(l, "local:") {
 				localFailed = true
@@ -1091,6 +1122,10 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		prev, _ = w.Releases.Previous()
 	}
 	switch {
+	case !isLayer:
+		// Not known which checks failed: nothing is rolled back, and the run
+		// fails so that auto-deploy alerts as well.
+		outcome = "The deploy is live and has not been rolled back, because the results of the checks after it could not be recorded, so which checks failed is not known. Check the deploy log and sudo vps-deployd status, then choose between sudo vps-deploy --rollback and a fix forward."
 	case !localFailed:
 		// Only the local probes, which say whether the sites answer through
 		// Caddy as their access rules declare, roll a deploy back. The other
@@ -1158,7 +1193,14 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	if outcome != "" {
 		w.Host.Notify("Deploy checks failed", fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s", why, outcome), "high", "warning")
 		e.housekeeping()
-		return stop(ExitFailed, journal.Failed, "verification failed (%s). %s", why, outcome)
+		// 6 only when the local probes passed: the sites answer as declared,
+		// and a later layer failed. A live deploy whose local probes failed
+		// is an outage, so the run fails and auto-deploy alerts as well.
+		code := ExitLiveChecksFailed
+		if localFailed {
+			code = ExitFailed
+		}
+		return stop(code, journal.Failed, "verification failed (%s). %s", why, outcome)
 	}
 	prevHead := w.Releases.Field(prev, "commit")
 	e.logf("verification failed, and the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release %s.", short(prevHead))
@@ -1169,8 +1211,13 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	_ = e.J.Note(r, "rollback-switched", prev)
 	e.crash("rollback-switched")
 	holdNote := ""
+	// A clean rollback exits 7, which auto-deploy reads as already alerted.
+	// Anything that goes wrong on the way back makes it 1, so the unit fails
+	// and alerts as well.
+	code := ExitRolledBack
 	if err := w.Releases.Hold(r.NewHead); err != nil {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
+		code = ExitFailed
 	}
 	// A service a gate held back still runs the container it had before this
 	// deploy, which is the previous release's: the rollback leaves it alone,
@@ -1185,21 +1232,30 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	}
 	// The services whose mounted files differ between the two releases are
 	// recreated, as a forward deploy would.
+	trouble := ""
 	if svcs := e.withoutHeld(e.mountedChanged(r.NewHead, prevHead, r.NewScaffold, w.Releases.Field(prev, "scaffold"))); len(svcs) > 0 {
-		_ = w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true, NoDeps: len(r.HeldServices) > 0})
+		if err := w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true, NoDeps: len(r.HeldServices) > 0}); err != nil {
+			trouble += fmt.Sprintf(" Recreating %s, whose mounted files differ, failed: %v.", strings.Join(svcs, " "), err)
+			code = ExitFailed
+		}
 	}
-	_ = w.Releases.RecordDeployed(prevHead)
+	if err := w.Releases.RecordDeployed(prevHead); err != nil {
+		trouble += fmt.Sprintf(" The rollback could not be recorded as the last deployed commit: %v.", err)
+		code = ExitFailed
+	}
 	if err := e.J.ClearConverge(); err != nil {
 		e.logf("cannot clear the bring-up marker: %v", err)
 	}
 	result := fmt.Sprintf("The previous release %s is live again and its probes passed.", short(prevHead))
 	if hosts, err := w.Prober.LocalProbes(e.C.Link); err != nil || len(hosts) > 0 {
 		result = fmt.Sprintf("The previous release %s is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer.", short(prevHead))
+		// Not a clean rollback: the run fails, so auto-deploy alerts as well.
+		code = ExitFailed
 	}
-	w.Host.Notify("Deploy checks failed: rolled back to "+short(prevHead), fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", why, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote), "high", "warning")
+	w.Host.Notify("Deploy checks failed: rolled back to "+short(prevHead), fmt.Sprintf("After the containers came up, these checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s and brought it up again. %s\n\nAutomatic deploys skip %s until a new commit reaches the branch. To deploy %s again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.%s", why, short(r.NewHead), e.C.Link, short(prevHead), result, short(r.NewHead), short(r.NewHead), holdNote+trouble), "high", "warning")
 	r.NewScaffold = w.Releases.Field(prev, "scaffold")
 	e.housekeeping()
-	return stop(ExitFailed, journal.RolledBack, "the checks failed and the previous release %s is live again.", short(prevHead))
+	return stop(code, journal.RolledBack, "the checks failed and the previous release %s is live again.", short(prevHead))
 }
 
 func (e *Engine) mountedChanged(from, to, fromScaffold, toScaffold string) []string {

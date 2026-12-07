@@ -35,7 +35,7 @@ func TestItem21DeclaredSafeImageChangeRollsBack(t *testing.T) {
 	setMigration(r, "api", "none")
 	r.h.S.Fail["probes:"+fake.Dir(B)] = true
 	r.h.Save()
-	if code := r.run("deploy"); code != engine.ExitFailed {
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	s := r.h.S
@@ -154,7 +154,7 @@ func TestRollbackLeavesAHeldServiceAlone(t *testing.T) {
 	delete(r.h.S.Containers, "deploy-api-1")
 	r.h.Save()
 	nlog := len(r.h.S.Log)
-	if code := r.run("deploy"); code != engine.ExitFailed {
+	if code := r.run("deploy"); code != engine.ExitRolledBack {
 		t.Fatalf("exit %d\n%s", code, r.out)
 	}
 	if r.last().State != journal.RolledBack || r.h.S.Link != fake.Dir(A) {

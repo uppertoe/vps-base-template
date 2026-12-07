@@ -62,6 +62,16 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   held_note=""
   [[ $rc -eq 4 ]] && held_note="
 A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
+  # 6 (the deploy engine): the deploy is live, but a check after it failed and
+  # it was not rolled back. vps-deployd has sent that alert, so the unit does
+  # not fail into a second one; the changes are announced below.
+  [[ $rc -eq 6 ]] && held_note="
+A check after the deploy failed, and the deploy is live, as the earlier alert says." && rc=0
+  # 7 (the deploy engine): a check after the deploy failed, and the previous
+  # release is live again and passed its probes. vps-deployd has sent that
+  # alert. A rollback that failed exits 1 or 5 and fails the unit as before.
+  [[ $rc -eq 7 ]] && held_note="
+A check after the deploy failed, and the previous release is live again, as the earlier alert says." && rc=0
   [[ $rc -eq 0 ]] || exit "$rc"
   # Nothing new reached the branch: this run finished an interrupted deploy.
   [[ "$local_head" == "$remote_head" ]] && exit 0

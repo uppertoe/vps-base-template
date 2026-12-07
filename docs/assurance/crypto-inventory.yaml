@@ -297,13 +297,13 @@ mechanisms:
     verified: dpkg-query on RCH reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1.
 
   - id: sops-age-hybrid
-    name: SOPS data key wrapped to hybrid age keys (keys made with age-keygen -pq)
+    name: SOPS data key wrapped to hybrid age keys (new installs)
     component: scaffold
     exposure: rest
     purpose: As above, for servers and laptops whose keys were made with age-keygen -pq.
     algorithm: age mlkem768x25519 recipients (HPKE with the X-Wing style hybrid of ML-KEM-768 and X25519); payload sealed with ChaCha20-Poly1305 under a 128-bit file key.
     key_size: ML-KEM-768 with X25519; 128-bit file key
-    library: age-keygen 1.3.0 or later (age-keygen -pq); sops 3.12.0 or later.
+    library: age 1.3.2 release, checksum-pinned, makes the server key (deploy-user role); setup.sh age-keys makes the owner and recovery keys with the laptop's age 1.3.0 or later; sops 3.12.0 or later reads them.
     lifetime: As above.
     pq_status: hybrid
     asd_target: below
@@ -311,8 +311,10 @@ mechanisms:
     blocker: age defines only the ML-KEM-768 hybrid, its file key is 128 bits by specification, and ASD does not list ChaCha20. A file encrypted to both a hybrid and a classical recipient is only as strong as the classical one, so every recipient must be hybrid before the gain is real.
     where:
       - ansible/roles/deploy-user/tasks/main.yml
+      - ansible/roles/deploy-user/defaults/main.yml
+      - scripts/server/setup.sh
       - docs/13-secrets.md
-    verified: age v1.3.0 release notes (post-quantum recipients age1pq1, age-keygen -pq) and sops CHANGELOG 3.12.0 (support hybrid post-quantum identities, getsops/sops#2033); a local round trip with age 1.3.2 and sops 3.13.3, 2026-12-07.
+    verified: test_vps_secrets_render.py round-trips a file encrypted to a hybrid server key and a classical owner key through sops and the render step, and test-restore-rekey.sh re-keys a repository to a hybrid server key, both in CI with the pinned age. age v1.3.0 release notes (post-quantum recipients age1pq1, age-keygen -pq) and sops CHANGELOG 3.12.0 (support hybrid post-quantum identities, getsops/sops#2033); a local round trip with age 1.3.2 and sops 3.13.3, 2026-12-07.
     unverified: The 128-bit file key is stated from the age specification (c2sp.org/age) and was not re-read for this entry.
 
   - id: restic-repo

@@ -14,6 +14,7 @@ import importlib.machinery
 import importlib.util
 import os
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -764,6 +765,16 @@ class RegistryLoginTests(Base):
         self.assertFalse(os.path.exists(self.config))
 
 
+def age_keygen_has_pq():
+    """age-keygen 1.3.0 and later make hybrid post-quantum keys (-pq)."""
+    try:
+        out = subprocess.run(["age-keygen", "--version"], capture_output=True, text=True).stdout
+    except OSError:
+        return False
+    m = re.match(r"v?(\d+)\.(\d+)", out.strip())
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 3)
+
+
 class RealSopsTests(Base):
     def test_round_trip_with_real_encryption(self):
         os.unlink(self.key)  # replace the stand-in key with a real one
@@ -784,6 +795,37 @@ class RealSopsTests(Base):
         argv = ["--repo", self.repo, "--sops", shutil.which("sops"), "--key", self.key, "--owner", ME]
         self.assertEqual(render.main(argv), 0)
         self.assertEqual(self.read("apps/planka/.env"), "SECRET_KEY=s3cret\nDB_PASSWORD=p4ss\n")
+
+    @unittest.skipUnless(os.environ.get("CI") or age_keygen_has_pq(),
+                         "age-keygen older than 1.3.0 (no -pq); CI always runs this")
+    def test_round_trip_with_a_hybrid_post_quantum_key(self):
+        # A new server's key is a hybrid ML-KEM-768 + X25519 key (age-keygen
+        # -pq); sops 3.12.0 and later encrypt to it and the render step
+        # decrypts with it. A file also encrypted to a classical owner key
+        # still decrypts with the hybrid server key.
+        os.unlink(self.key)
+        subprocess.run(["age-keygen", "-pq", "-o", self.key], check=True, capture_output=True)
+        pub = subprocess.run(["age-keygen", "-y", self.key], check=True, capture_output=True, text=True).stdout.strip()
+        self.assertTrue(pub.startswith("age1pq1"), pub[:12])
+        owner = os.path.join(self.tmp, "owner.txt")
+        subprocess.run(["age-keygen", "-o", owner], check=True, capture_output=True)
+        owner_pub = subprocess.run(["age-keygen", "-y", owner], check=True, capture_output=True, text=True).stdout.strip()
+        plain = os.path.join(self.tmp, "plain.env")
+        with open(plain, "w") as f:
+            f.write("SECRET_KEY=s3cret\n")
+        enc = subprocess.run(
+            ["sops", "--encrypt", "--age", f"{pub},{owner_pub}", "--input-type", "dotenv", "--output-type", "dotenv", plain],
+            check=True, capture_output=True,
+        ).stdout
+        self.assertNotIn(b"s3cret", enc)
+        self.assertIn(b"age1pq1", enc)
+        path = os.path.join(self.repo, "secrets", "apps", "planka", ".env.sops")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "wb") as f:
+            f.write(enc)
+        argv = ["--repo", self.repo, "--sops", shutil.which("sops"), "--key", self.key, "--owner", ME]
+        self.assertEqual(render.main(argv), 0)
+        self.assertEqual(self.read("apps/planka/.env"), "SECRET_KEY=s3cret\n")
 
     def test_a_whole_file_round_trips_with_real_encryption(self):
         os.unlink(self.key)

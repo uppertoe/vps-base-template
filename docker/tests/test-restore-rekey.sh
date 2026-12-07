@@ -10,7 +10,7 @@
 # the type from the .sops extension. These checks cover a rebuild (the old
 # server key replaced on every server rule), a new repo (a placeholder, or the
 # owner and recovery keys only), a re-run, and a rule set the script must
-# refuse. Needs sops and age-keygen.
+# refuse. Needs sops 3.12.0 or later and age-keygen 1.3.0 or later.
 # ok/bad report and never fail, so A && ok || bad is intended (SC2015). The
 # subshells source orchestrate.sh in the repo folder (SC2030, SC2031), and
 # --filename-override names the output only to pick its rule (SC2094).
@@ -24,8 +24,13 @@ bad() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# The new server key is a hybrid post-quantum key, as bootstrap now makes
+# (age-keygen -pq, age 1.3.0 or later); the owner, recovery and old server
+# keys are classical, as on a server built before that. sops-server-key.py
+# must tell the two apart and replace one with the other.
 for k in owner recovery old new; do
-  age-keygen -o "$work/$k.txt" 2>/dev/null
+  if [[ "$k" == new ]]; then age-keygen -pq -o "$work/$k.txt" 2>/dev/null
+  else age-keygen -o "$work/$k.txt" 2>/dev/null; fi
   printf -v "${k}_pub" '%s' "$(sed -n 's/^# public key: //p' "$work/$k.txt")"
 done
 # shellcheck disable=SC2154  # set by printf -v above

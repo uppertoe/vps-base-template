@@ -65,8 +65,10 @@ The largest exposure is the servers' secrets. Each server repository keeps its
 secrets in git, encrypted with SOPS to age keys. Servers built before hybrid
 age keys use classical X25519 recipients, and the ciphertexts stay in git
 history for ever, so a copy of a repository taken today could be decrypted once
-a large quantum computer exists. Hybrid age keys protect secrets encrypted to
-them from now on; secrets already in git history stay exposed until every
+a large quantum computer exists. New installs make hybrid age keys for the
+server, the owner and the recovery key (`setup.sh age-keys`, and the
+deploy-user role for the server), which protect secrets encrypted to them from
+now on; secrets already in git history stay exposed until every
 secret is re-keyed and rotated, which
 [24-post-quantum-plan.md](24-post-quantum-plan.md) describes.
 
@@ -267,7 +269,7 @@ the entry names.
 | Where | `ansible/roles/deploy-user/tasks/main.yml`<br>`scripts/server/sops-server-key.py`<br>`docs/13-secrets.md` |
 | Component | scaffold (`sops-age-classic`) |
 
-#### SOPS data key wrapped to hybrid age keys (keys made with age-keygen -pq)
+#### SOPS data key wrapped to hybrid age keys (new installs)
 
 | | |
 |---|---|
@@ -275,13 +277,13 @@ the entry names.
 | Purpose | As above, for servers and laptops whose keys were made with age-keygen -pq. |
 | Algorithm | age mlkem768x25519 recipients (HPKE with the X-Wing style hybrid of ML-KEM-768 and X25519); payload sealed with ChaCha20-Poly1305 under a 128-bit file key. |
 | Key or output size | ML-KEM-768 with X25519; 128-bit file key |
-| Library and version | age-keygen 1.3.0 or later (age-keygen -pq); sops 3.12.0 or later. |
+| Library and version | age 1.3.2 release, checksum-pinned, makes the server key (deploy-user role); setup.sh age-keys makes the owner and recovery keys with the laptop's age 1.3.0 or later; sops 3.12.0 or later reads them. |
 | Lifetime and rotation | As above. |
 | Replacement | An ML-KEM-1024 recipient type, and a 256-bit file key, if age adds them. |
 | Blocker | age defines only the ML-KEM-768 hybrid, its file key is 128 bits by specification, and ASD does not list ChaCha20. A file encrypted to both a hybrid and a classical recipient is only as strong as the classical one, so every recipient must be hybrid before the gain is real. |
-| Verified | age v1.3.0 release notes (post-quantum recipients age1pq1, age-keygen -pq) and sops CHANGELOG 3.12.0 (support hybrid post-quantum identities, getsops/sops#2033); a local round trip with age 1.3.2 and sops 3.13.3, 2026-12-07. |
+| Verified | test_vps_secrets_render.py round-trips a file encrypted to a hybrid server key and a classical owner key through sops and the render step, and test-restore-rekey.sh re-keys a repository to a hybrid server key, both in CI with the pinned age. age v1.3.0 release notes (post-quantum recipients age1pq1, age-keygen -pq) and sops CHANGELOG 3.12.0 (support hybrid post-quantum identities, getsops/sops#2033); a local round trip with age 1.3.2 and sops 3.13.3, 2026-12-07. |
 | Not verified | The 128-bit file key is stated from the age specification (c2sp.org/age) and was not re-read for this entry. |
-| Where | `ansible/roles/deploy-user/tasks/main.yml`<br>`docs/13-secrets.md` |
+| Where | `ansible/roles/deploy-user/tasks/main.yml`<br>`ansible/roles/deploy-user/defaults/main.yml`<br>`scripts/server/setup.sh`<br>`docs/13-secrets.md` |
 | Component | scaffold (`sops-age-hybrid`) |
 
 #### Gateway sealing of TOTP secrets and card codes

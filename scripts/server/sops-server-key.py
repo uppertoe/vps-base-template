@@ -24,7 +24,11 @@ unchanged. The exit status is 0 either way; the caller reads the word.
 import re
 import sys
 
-KEY = re.compile(r"age1[0-9a-z]{58}")
+# An age public key: a hybrid post-quantum key (age1pq1..., about 1,960
+# characters) or a classical X25519 key (62 characters). The hybrid form is
+# tried first, and a classical match must end where the key ends, so the
+# first 62 characters of a hybrid key are never read as a classical one.
+KEY = re.compile(r"age1pq1[02-9ac-hj-np-z]{1000,}|age1[02-9ac-hj-np-z]{58}(?![0-9a-z])")
 RULE = re.compile(r"(?m)^\s*-\s+path_regex:")
 PLACEHOLDER = "<server public key>"
 

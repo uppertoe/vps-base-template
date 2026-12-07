@@ -36,6 +36,8 @@ rm -rf "$tmp/r"; mkdir -p "$tmp/r"; expect 0 "no ansible/inventory.yml" "a repo 
 repo; add_host_var 'notify_deadman_token: abc'; expect 1 "looks like a secret" "a secret-shaped name is refused"
 fake_key="AKIA""ABCDEFGHIJKLMNOP"  # built here, so no key-shaped literal sits in the repo
 repo; add_host_var "x: \"$fake_key\""; expect 1 "AWS access key" "a secret-shaped value is refused"
+fake_pq="AGE-SECRET-KEY-""PQ-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+repo; add_host_var "y: \"$fake_pq\""; expect 1 "an age secret key" "a hybrid post-quantum age identity is refused"
 repo; add_host_var "x: \"{{ lookup('pipe', 'id') }}\""; expect 1 "template or lookup" "a lookup is refused"
 repo; add_host_var 'y: !unsafe "x"'; expect 1 "not readable YAML" "a YAML tag is refused"
 repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; expect 1 "notify_deadman_url" "a missing required variable is refused"

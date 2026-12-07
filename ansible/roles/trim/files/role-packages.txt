@@ -2,7 +2,6 @@
 # installs. The trim role protects these and their dependency closure.
 # Do not edit by hand; run the script after changing an apt task.
 acl
-age
 aide
 aide-common
 apparmor-utils

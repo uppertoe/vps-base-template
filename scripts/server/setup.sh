@@ -14,6 +14,11 @@
 #                                         generate the sign-in gateway's SESSION_SECRET
 #                                         and DATA_ENCRYPTION_KEY into SOPS, unseen;
 #                                         a key already set is left unchanged
+#   bash scripts/setup.sh age-keys [--recovery]
+#                                         create this laptop's owner age key as a hybrid
+#                                         post-quantum key, unless one exists; with
+#                                         --recovery, also a new recovery key in a
+#                                         temporary folder, for the password manager
 #
 # Exit status: 0 all done, 3 a step is pending, 2 usage.
 # See docs/03-provisioning-a-server.md.
@@ -111,8 +116,60 @@ do_gateway_keys() {
   info "Commit $f signed and push. The next deploy gives the keys to the gateway."
 }
 
+# --- setup.sh age-keys -------------------------------------------------------
+# The owner and recovery keys are age keys, the same for every server
+# (docs/13-secrets.md). New keys are hybrid post-quantum keys: ML-KEM-768
+# with X25519, written age1pq1... (age 1.3.0 or later, read by sops 3.12.0 or
+# later). An owner key that already exists, hybrid or classical, is never
+# replaced: replacing it is a re-key of every server repo (docs/24). The
+# recovery key is made only on request, in a fresh temporary folder, because
+# it belongs in the password manager and nowhere on this laptop.
+age_keygen_has_pq() {
+  local v
+  v="$(age-keygen --version 2>/dev/null || true)"
+  [[ "$v" =~ ^v?([0-9]+)\.([0-9]+) ]] || return 1
+  (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 3) ))
+}
+
+do_age_keys() {
+  local recovery=0 kf dir pub
+  while (($#)); do
+    case "$1" in
+      --recovery) recovery=1 ;;
+      *) die "age-keys: unknown argument $1" ;;
+    esac
+    shift
+  done
+  command -v age-keygen >/dev/null || die "age-keys: age is not installed (macOS: brew install sops age)."
+  age_keygen_has_pq || die "age-keys: age-keygen $(age-keygen --version 2>/dev/null || echo '(unknown version)') cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
+  kf="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
+  if [[ -f "$kf" ]]; then
+    pub="$(age-keygen -y "$kf" 2>/dev/null | head -1 || true)"
+    if [[ "$pub" == age1pq1* ]]; then
+      ok "the owner key in $kf is a hybrid post-quantum key and has been left unchanged"
+    else
+      ok "the owner key in $kf has been left unchanged"
+      warn "it is a classical X25519 key; moving to a hybrid key means re-keying every server repo that names it (scaffold/docs/24-post-quantum-plan.md)"
+    fi
+  else
+    mkdir -p "$(dirname "$kf")"
+    (umask 077 && age-keygen -pq -o "$kf" 2>/dev/null) || die "age-keys: age-keygen could not write $kf"
+    ok "a hybrid post-quantum owner key has been written to $kf"
+    [[ -n "${SOPS_AGE_KEY_FILE:-}" ]] || info "Set SOPS_AGE_KEY_FILE=$kf in your shell profile."
+  fi
+  info "The owner public key, for .sops.yaml: $(age-keygen -y "$kf" | cut -c1-24)… (age-keygen -y $kf prints it in full)"
+  if ((recovery)); then
+    dir="$(mktemp -d)"
+    (umask 077 && age-keygen -pq -o "$dir/recovery-key.txt" 2>/dev/null) || die "age-keys: age-keygen could not write the recovery key"
+    ok "a hybrid post-quantum recovery key has been written to $dir/recovery-key.txt"
+    info "Store the whole file in the password manager, put its public key in .sops.yaml, then delete the folder: rm -r $dir"
+    info "The recovery public key: age-keygen -y $dir/recovery-key.txt"
+  fi
+}
+
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
+  age-keys) shift; do_age_keys "$@"; exit 0 ;;
   signing) shift; do_signing "$@"; exit 0 ;;
   seal-inventory)
     require_inventory
@@ -149,6 +206,16 @@ check_tools() {
     command -v "$c" >/dev/null 2>&1 || missing+=("$c")
   done
   ((${#missing[@]} == 0)) || gate_fail "install ${missing[*]} (macOS: brew install ansible sops age). See docs/01-prerequisites.md."
+  if command -v age-keygen >/dev/null 2>&1 && ! age_keygen_has_pq; then
+    gate_fail "age-keygen $(age-keygen --version 2>/dev/null) cannot make hybrid post-quantum keys; install age 1.3.0 or later (macOS: brew upgrade age)."
+  fi
+  if command -v sops >/dev/null 2>&1; then
+    local sv
+    sv="$(sops --version --disable-version-check 2>/dev/null | sed -n 's/^sops \([0-9]*\.[0-9]*\).*/\1/p' | head -1)"
+    if [[ "$sv" =~ ^([0-9]+)\.([0-9]+)$ ]] && (( BASH_REMATCH[1] < 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] < 12) )); then
+      gate_fail "sops $sv cannot read hybrid post-quantum age keys; install sops 3.12.0 or later (macOS: brew upgrade sops)."
+    fi
+  fi
   python3 -c 'import boto3' 2>/dev/null || info "boto3 is not installed; the AWS steps need it (pip install boto3)"
   command -v gh >/dev/null 2>&1 || info "the GitHub CLI (gh) is optional; it can register the server's deploy key"
 }

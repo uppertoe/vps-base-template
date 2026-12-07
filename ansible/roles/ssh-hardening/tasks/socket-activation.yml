@@ -69,6 +69,7 @@
       reboot the server (ssh.service is enabled and the socket disabled), then
       run the play again.
   when:
+    - not ansible_check_mode
     - ssh_socket_switch.rc | default(0) == 3
     - ansible_connection | default('ssh') not in ['ssh', 'smart', 'paramiko']
 
@@ -78,6 +79,7 @@
     reboot_timeout: 900
     post_reboot_delay: 10
   when:
+    - not ansible_check_mode
     - ssh_socket_switch.rc | default(0) == 3
     - ansible_connection | default('ssh') in ['ssh', 'smart', 'paramiko']
 
@@ -87,5 +89,6 @@
   changed_when: false
   failed_when: ssh_after_reboot.stdout != 'active'
   when:
+    - not ansible_check_mode
     - ssh_socket_switch.rc | default(0) == 3
     - ansible_connection | default('ssh') in ['ssh', 'smart', 'paramiko']

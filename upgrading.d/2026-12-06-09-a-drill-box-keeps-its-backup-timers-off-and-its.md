@@ -1,6 +1,11 @@
 ## 2026-12-06 — A drill box keeps its backup timers off and its containers offline
 
-Auto-apply: no — run the site play by hand and confirm the container egress rules afterwards (the firewall role changed)
+Auto-apply: verified — live-state firewall
+
+Reclassified on 2026-12-07; it said "no — run the site play by hand and
+confirm the container egress rules afterwards (the firewall role changed)".
+The host transaction now makes the access checks, and live-state's firewall
+check confirms that containers cannot reach the host.
 
 The 2026-12-06 rebuild drill found that a rebuilt box, before cutover, would
 back up to and prune production's restic repository, and that nothing stopped

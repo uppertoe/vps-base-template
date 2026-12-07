@@ -1,0 +1,365 @@
+#!/usr/bin/python3 -I
+"""vps-host-txn-authority: what the server lets people do, for vps-host-txn.
+
+Installed beside vps-host-txn (root, 0755) and copied into each transaction
+with it (docs/12, "What widens access").
+
+    vps-host-txn-authority fingerprint --admin USER --deploy USER
+        Print one line per grant, sorted. The lines cover:
+          sshd CTX KEY VALUE   every value `sshd -T` prints, for no context
+                               and for each sign-in account (root, admin,
+                               deploy, every AllowUsers name, every account
+                               with a login shell) from a loopback and a
+                               non-local address, so a Match block that
+                               applies to any of them is seen
+          sshd-match HASH      each Match section of sshd_config and the
+                               files it includes, normalised
+          ufw-allow RULE       UFW's allow and limit rules
+          rules-accept FILE LINE  each ACCEPT rule in /etc/ufw/*.rules
+          ipt-accept CHAIN RULE   each ACCEPT rule loaded in ufw's before
+                               and after input chains (IPv4 and IPv6)
+          sudoers FILE HASH    each sudoers file
+          group-member G U     members of the privileged groups, by the
+                               group file and by primary group
+          login-shell U, usable-password U STATE
+          key U HASH           each authorized key, from every file sshd's
+                               AuthorizedKeysFile names for each account
+          listen tcp ADDR      each TCP listener on an address other than
+                               loopback
+          docker-socket ...    docker.socket's mode, group and listeners, and
+                               the drop-ins of docker.socket and docker.service
+          polkit PATH HASH     polkit's rules and actions
+          pam-grant FILE LINE  pam_group, pam_permit, pam_rootok and pam_wheel
+                               lines in /etc/pam.d, and group.conf's hash
+    vps-host-txn-authority keypaths --admin USER --deploy USER
+        Print every authorized-keys path sshd could read for any account,
+        whether it exists or not, for the transaction's snapshot.
+    vps-host-txn-authority widening BEFORE AFTER [--allow FILE]
+        Print the lines of AFTER that widen access compared with BEFORE, one
+        per line; with --allow, leave out the lines a person approved.
+
+Only the standard library is used; nothing is passed to a shell.
+"""
+import glob
+import hashlib
+import os
+import pwd
+import grp
+import re
+import subprocess
+import sys
+
+PRIV_GROUPS = ["root", "sudo", "admin", "wheel", "docker", "adm", "shadow", "disk", "lxd", "systemd-journal"]
+ADDRS = ["192.0.2.1", "127.0.0.1"]
+
+
+def run(argv, timeout=20):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def read_bytes(p):
+    try:
+        with open(p, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def sshd_t(ctx):
+    out = run(["sshd", "-T"] + (["-C", ctx] if ctx else []))
+    return out
+
+
+def accounts(admin, deploy):
+    names = {"root", admin, deploy}
+    for p in pwd.getpwall():
+        if not p.pw_shell.endswith(("nologin", "false", "sync")) and p.pw_shell:
+            names.add(p.pw_name)
+    base = sshd_t("") or ""
+    for line in base.splitlines():
+        k, _, v = line.partition(" ")
+        if k == "allowusers":
+            names.add(v.split("@", 1)[0])
+    return sorted(n for n in names if n)
+
+
+def contexts(admin, deploy):
+    out = [""]
+    for u in accounts(admin, deploy):
+        for a in ADDRS:
+            out.append(f"user={u},host=probe.invalid,addr={a}")
+    return out
+
+
+def match_sections():
+    """The Match sections of sshd_config and the files it includes."""
+    files, seen = [], set()
+
+    def visit(path):
+        for p in sorted(glob.glob(path)):
+            if p in seen:
+                continue
+            seen.add(p)
+            files.append(p)
+            data = read_bytes(p) or b""
+            for line in data.decode("utf-8", "replace").splitlines():
+                m = re.match(r"^\s*include\s+(.+)$", line, re.I)
+                if m:
+                    for inc in m.group(1).split():
+                        visit(inc if inc.startswith("/") else os.path.join("/etc/ssh", inc))
+    visit("/etc/ssh/sshd_config")
+    out = []
+    for p in files:
+        block, inblock = [], False
+        for raw in (read_bytes(p) or b"").decode("utf-8", "replace").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if re.match(r"^match\s", line, re.I):
+                if block:
+                    out.append("\n".join(block))
+                block, inblock = [" ".join(line.lower().split())], True
+            elif inblock:
+                block.append(" ".join(line.split()))
+        if block:
+            out.append("\n".join(block))
+    return sorted(sha(b.encode()) for b in out)
+
+
+def expand(pattern, user):
+    p = pattern.replace("%%", "\0").replace("%h", user.pw_dir).replace("%u", user.pw_name).replace("%U", str(user.pw_uid))
+    p = p.replace("\0", "%")
+    return p if p.startswith("/") else os.path.join(user.pw_dir, p)
+
+
+def keypaths(admin, deploy):
+    pats = {".ssh/authorized_keys", ".ssh/authorized_keys2"}
+    for ctx in contexts(admin, deploy):
+        for line in (sshd_t(ctx) or "").splitlines():
+            k, _, v = line.partition(" ")
+            if k == "authorizedkeysfile":
+                pats.update(v.split())
+    users = {u.pw_name: u for u in pwd.getpwall()}
+    names = set(accounts(admin, deploy)) | {u.pw_name for u in pwd.getpwall()
+                                            if os.path.isdir(os.path.join(u.pw_dir, ".ssh"))}
+    out = set()
+    for n in names:
+        if n in users and users[n].pw_dir not in ("", "/nonexistent"):
+            for pat in pats:
+                if pat == "none":
+                    continue
+                out.add(expand(pat, users[n]))
+    return sorted(out)
+
+
+def fingerprint(admin, deploy):
+    lines = set()
+    for ctx in contexts(admin, deploy):
+        out = sshd_t(ctx)
+        label = "all" if not ctx else ctx.split(",host=")[0] + "," + ctx.split(",addr=")[1]
+        if out is None:
+            lines.add(f"sshd {label} unreadable")
+            continue
+        for line in out.splitlines():
+            k, _, v = line.partition(" ")
+            for val in (v.split(",") if k in LISTY_COMMA else [v]):
+                lines.add(f"sshd {label} {k} {val}")
+    for h in match_sections():
+        lines.add(f"sshd-match {h}")
+    st = run(["ufw", "status"]) or ""
+    seen = False
+    for line in st.splitlines():
+        if line.startswith("--"):
+            seen = True
+            continue
+        if seen and re.search(r" (ALLOW|LIMIT)( IN| FWD)? ", line):
+            lines.add("ufw-allow " + " ".join(line.split()))
+    for p in sorted(glob.glob("/etc/ufw/*.rules")):
+        for raw in (read_bytes(p) or b"").decode("utf-8", "replace").splitlines():
+            line = " ".join(raw.split("#", 1)[0].split())
+            if "-j ACCEPT" in line or "-j ufw-user-limit-accept" in line:
+                lines.add(f"rules-accept {os.path.basename(p)} {line}")
+    for tool, chains in (("iptables", ["ufw-before-input", "ufw-after-input", "ufw-user-input", "INPUT"]),
+                         ("ip6tables", ["ufw6-before-input", "ufw6-after-input", "ufw6-user-input", "INPUT"])):
+        for c in chains:
+            for line in (run([tool, "-S", c]) or "").splitlines():
+                if "-j ACCEPT" in line:
+                    lines.add(f"ipt-accept {tool} {' '.join(line.split())}")
+    for p in sorted(glob.glob("/etc/sudoers") + glob.glob("/etc/sudoers.d/*")):
+        if os.path.isfile(p):
+            lines.add(f"sudoers {p} {sha(read_bytes(p) or b'')}")
+    gids = {}
+    for g in PRIV_GROUPS:
+        try:
+            e = grp.getgrnam(g)
+        except KeyError:
+            continue
+        gids[e.gr_gid] = g
+        for m in e.gr_mem:
+            lines.add(f"group-member {g} {m}")
+    for p in pwd.getpwall():
+        if p.pw_gid in gids and p.pw_name != gids[p.pw_gid]:
+            lines.add(f"group-member {gids[p.pw_gid]} {p.pw_name}")
+        if p.pw_shell and not p.pw_shell.endswith(("nologin", "false", "sync")):
+            lines.add(f"login-shell {p.pw_name}")
+    for line in (run(["passwd", "-Sa"]) or "").splitlines():
+        f = line.split()
+        if len(f) >= 2 and f[1] in ("P", "NP"):
+            lines.add(f"usable-password {f[0]} {f[1]}")
+    for kp in keypaths(admin, deploy):
+        data = read_bytes(kp)
+        if data is None:
+            continue
+        try:
+            owner = pwd.getpwuid(os.stat(kp).st_uid).pw_name
+        except (KeyError, OSError):
+            owner = "unknown"
+        for raw in data.decode("utf-8", "replace").splitlines():
+            if raw.strip() and not raw.lstrip().startswith("#"):
+                lines.add(f"key {owner} {kp} {sha(raw.strip().encode())}")
+    for line in (run(["ss", "-H", "-ltn"]) or "").splitlines():
+        f = line.split()
+        if len(f) >= 4 and not re.match(r"^(127\.|\[::1\]|::1|\[::ffff:127\.)", f[3]):
+            lines.add(f"listen tcp {f[3]}")
+    for d in ("/etc/systemd/system/docker.socket.d", "/etc/systemd/system/docker.service.d",
+              "/run/systemd/system/docker.socket.d"):
+        for p in sorted(glob.glob(d + "/*")):
+            lines.add(f"docker-dropin {p} {sha(read_bytes(p) or b'')}")
+    ds = run(["systemctl", "show", "docker.socket", "-p", "SocketMode,SocketGroup,Listen"])
+    if ds:
+        for line in ds.splitlines():
+            if line.strip():
+                lines.add(f"docker-socket {line.strip()}")
+    for d in ("/etc/polkit-1/rules.d", "/usr/share/polkit-1/rules.d", "/etc/polkit-1/localauthority",
+              "/var/lib/polkit-1/localauthority", "/usr/share/polkit-1/actions"):
+        for root, _, names in os.walk(d):
+            for n in sorted(names):
+                p = os.path.join(root, n)
+                lines.add(f"polkit {p} {sha(read_bytes(p) or b'')}")
+    for p in sorted(glob.glob("/etc/pam.d/*")):
+        for raw in (read_bytes(p) or b"").decode("utf-8", "replace").splitlines():
+            line = " ".join(raw.split("#", 1)[0].split())
+            if re.search(r"pam_(group|permit|rootok|wheel)\.so", line):
+                lines.add(f"pam-grant {os.path.basename(p)} {line}")
+    gc = read_bytes("/etc/security/group.conf")
+    if gc is not None:
+        body = "\n".join(l for l in gc.decode("utf-8", "replace").splitlines() if l.strip() and not l.lstrip().startswith("#"))
+        lines.add(f"pam-grant group.conf {sha(body.encode())}")
+    print("\n".join(sorted(lines)))
+
+
+# sshd keys whose value is a comma-separated list.
+LISTY_COMMA = {"ciphers", "macs", "kexalgorithms", "hostkeyalgorithms", "pubkeyacceptedalgorithms",
+               "hostbasedacceptedalgorithms", "casignaturealgorithms", "pubkeyacceptedkeytypes",
+               "hostbasedacceptedkeytypes", "requiredrsasize"}
+# Keys whose values only ever narrow access by being added (removing one widens).
+NARROW_BY_ADDING = {"denyusers", "denygroups", "disableforwarding"}
+# Yes/no keys where "no" is the narrow value.
+YESNO = {"passwordauthentication", "kbdinteractiveauthentication", "challengeresponseauthentication",
+         "permitemptypasswords", "hostbasedauthentication", "permituserenvironment", "gatewayports",
+         "permittunnel", "x11forwarding", "allowtcpforwarding", "allowstreamlocalforwarding",
+         "allowagentforwarding", "gssapiauthentication", "kerberosauthentication", "ignorerhosts",
+         "pubkeyauthentication", "usepam", "strictmodes"}
+# For these yes/no keys, "yes" is the narrow value.
+YES_IS_NARROW = {"ignorerhosts", "strictmodes", "usepam", "pubkeyauthentication"}
+ORDER = {"permitrootlogin": ["no", "forced-commands-only", "prohibit-password", "without-password", "yes"]}
+# Numeric keys where a higher number widens access.
+HIGHER_WIDENS = {"maxauthtries", "maxsessions", "logingracetime"}
+
+
+def widening(before_path, after_path, allow_path=None):
+    before = set(open(before_path).read().splitlines())
+    after = open(after_path).read().splitlines()
+    allowed = set()
+    if allow_path and os.path.exists(allow_path):
+        allowed = set(l for l in open(allow_path).read().splitlines() if l)
+
+    def sshd(lines):
+        m = {}
+        for l in lines:
+            p = l.split(" ", 3)
+            if p[0] == "sshd" and len(p) == 4:
+                m.setdefault((p[1], p[2]), set()).add(p[3])
+        return m
+    bm, am = sshd(before), sshd(after)
+    out = []
+    for (ctx, key) in sorted(set(bm) | set(am)):
+        old, new = bm.get((ctx, key), set()), am.get((ctx, key), set())
+        if old == new:
+            continue
+        added, removed = new - old, old - new
+        desc = f"sshd {ctx} {key} {' '.join(sorted(old)) or '(none)'} -> {' '.join(sorted(new)) or '(none)'}"
+        if key in ("allowusers", "allowgroups"):
+            if added or (old and not new):
+                out.append(desc)
+        elif key in NARROW_BY_ADDING:
+            if removed:
+                out.append(desc)
+        elif key in ORDER and len(old) == len(new) == 1 and next(iter(old)) in ORDER[key] and next(iter(new)) in ORDER[key]:
+            if ORDER[key].index(next(iter(new))) > ORDER[key].index(next(iter(old))):
+                out.append(desc)
+        elif key in YESNO and len(new) == 1:
+            narrow = "yes" if key in YES_IS_NARROW else "no"
+            if next(iter(new)) != narrow:
+                out.append(desc)
+        elif key in HIGHER_WIDENS and len(old) == len(new) == 1:
+            try:
+                if int(re.sub(r"\D.*", "", next(iter(new)))) > int(re.sub(r"\D.*", "", next(iter(old)))):
+                    out.append(desc)
+            except ValueError:
+                out.append(desc)
+        elif key in LISTY_COMMA:
+            if added:
+                out.append(desc)
+        else:
+            # Any other change, a new Port or ListenAddress among them,
+            # counts as widening: fail closed.
+            out.append(desc)
+    for l in after:
+        if l.startswith("sshd "):
+            continue
+        if l not in before:
+            out.append(l)
+    # A Match section that changes or goes can widen access as well.
+    for l in before:
+        if l.startswith("sshd-match ") and l not in after:
+            out.append(f"{l} (removed)")
+    print("\n".join(x for x in out if x not in allowed))
+
+
+def main(argv):
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, rest = argv[0], argv[1:]
+    opts = {}
+    it = iter(rest)
+    pos = []
+    for a in it:
+        if a in ("--admin", "--deploy", "--allow"):
+            opts[a[2:]] = next(it, "")
+        else:
+            pos.append(a)
+    if cmd == "fingerprint":
+        fingerprint(opts.get("admin", "admin"), opts.get("deploy", "deploy"))
+        return 0
+    if cmd == "keypaths":
+        print("\n".join(keypaths(opts.get("admin", "admin"), opts.get("deploy", "deploy"))))
+        return 0
+    if cmd == "widening" and len(pos) == 2:
+        widening(pos[0], pos[1], opts.get("allow"))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

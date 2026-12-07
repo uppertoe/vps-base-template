@@ -126,7 +126,17 @@ ssh_host_key_files:
 # Only the deploy and admin identities may connect via SSH
 # (admin = break-glass operator, created by the deploy-user role; in
 # restricted mode it is also the identity the site plays run as).
-ssh_allow_users: "{{ deploy_user }} {{ deploy_admin_user | default('admin') }}"
+# sshd reads authorized keys from this one file only (not authorized_keys2), so
+# the host transaction's fingerprint and snapshot see every key (docs/12).
+ssh_authorized_keys_file: .ssh/authorized_keys
+
+# vps-witness is the pull witness's one-command account (docs/12, "The
+# external witness"), present only when the server has one.
+ssh_allow_users: >-
+  {{ deploy_user }} {{ deploy_admin_user | default('admin') }}{{
+  ' vps-witness' if ((host_transaction_external_check | default('')) == 'pull'
+                     and (host_transaction_witness_public_key | default('') | length) > 0
+                     and (host_transaction_witness_from | default([]) | length) > 0) else '' }}
 
 # deploy_restricted_mode (docs/05-access-model.md) is DELIBERATELY not set
 # here either. Its default of false lives in the deploy-user and docker role
@@ -146,6 +156,13 @@ os_auth_pw_remember: 24
 os_security_auto_logout: 900
 os_auth_pam_passwdqc_enable: false
 os_auditd_enabled: true
+# vps-pamprobe is the host transaction's PAM probe (docs/12): a system
+# account with no shell and no login, whose password the probe must be able
+# to check. devsec locks every system account's password, which made the
+# right password fail the probe on the first fresh build (2026-12-07), so it
+# is left out of that lock, as devsec's own defaults leave out vagrant and
+# kitchen.
+os_ignore_users: [vagrant, kitchen, vps-pamprobe]
 lock_root_password: true
 
 # Enable this per server when workloads such as Redis require

@@ -1,6 +1,11 @@
 ## 2026-12-06 — The CIS rule map, and a tailoring file generated from it
 
-Auto-apply: no — run the site play; it changes nothing on the server, but the hardening roles' task files are on the needs-person list
+Auto-apply: yes
+
+Reclassified on 2026-12-07; it said "no — run the site play; it changes
+nothing on the server, but the hardening roles' task files are on the
+needs-person list". The play changes nothing on a server, and the hardening
+roles are now on the transaction's list.
 
 `ansible/cis/rule-map.tsv` now records how the scaffold answers each of the
 510 rules in the CIS Level 2 Server profile: implemented by a role, met by

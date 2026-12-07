@@ -1,0 +1,1397 @@
+#!/usr/bin/env bash
+# vps-host-txn — run a host change as a transaction with a timed rollback.
+#
+# Installed as /usr/local/sbin/vps-host-txn (root, 0755) by the host-apply
+# role. vps-host-apply wraps its real site play in one transaction, so that a
+# change to SSH, PAM, the firewall, sysctl or Docker's daemon that cuts off
+# access is undone by the server itself, and a change that widens access waits
+# for a person (docs/12-applying-scaffold-updates.md, "The host transaction").
+#
+#   vps-host-txn begin --scaffold SHA --seconds N [--baseline FILE]
+#                      [--require-witness] [--allow-widening]
+#       Save the files a lockout can come from (the groups below) to a
+#       root-only snapshot with its checksum, record what the server lets
+#       people do (the authority fingerprint) and the running sysctl values,
+#       copy this tool and its settings into the transaction, and arm a
+#       rollback timer that fires after N seconds unless the transaction is
+#       committed. FILE is the output of "verify" before the change. Prints the
+#       transaction's id and the tool copy that later calls must use.
+#   vps-host-txn rearm --seconds N
+#   vps-host-txn verify [--preflight] [--live-state NAMES]
+#       Print one "PASS|FAIL|SKIP name: detail" line per check, then
+#       "END <count>". Exit 1 when any check fails.
+#   vps-host-txn judge --after FILE [--baseline FILE] [--live-state NAMES]
+#                      [--require-witness] [--preflight]
+#       Read verify output and print the problems, comma-separated; exit 1
+#       when there are any. A missing check counts as failed, output without
+#       its END line counts as failed, the access checks must pass, the other
+#       checks must not stop passing, and a live-state check that was asked
+#       for must pass.
+#   vps-host-txn commit
+#   vps-host-txn hold-for-reboot [--live-state NAMES]
+#       Keep the transaction open across the reboot an upgrade note asks for:
+#       the timer is disarmed, vps-host-txn-reboot.timer reboots in the reboot
+#       window, and after the boot postboot commits on passing checks or rolls
+#       back on failing ones.
+#   vps-host-txn rollback --reason TEXT [--stop-apply] [--after FILE]
+#       Restore the snapshot, put back the sysctl values, reload what changed,
+#       check again and alert. If the restore cannot complete, the
+#       transaction stays open and the rollback runs again in five minutes.
+#       With --after (the failed checks that caused the rollback), a restored
+#       state that fails more access checks than the play's is replaced by
+#       the play's state again.
+#   vps-host-txn boot-restore      (vps-host-txn-boot*.service)
+#   vps-host-txn postboot          (vps-host-txn-postboot.service)
+#   vps-host-txn reboot-if-due     (vps-host-txn-reboot.service)
+#   vps-host-txn authority         print the authority fingerprint
+#   vps-host-txn setup             create the PAM probe account (the role)
+#   vps-host-txn status
+#
+# The external witness (HOST_APPLY_EXTERNAL_CHECK): a root-owned executable,
+# in root-owned directories, run as
+#   CHECK --phase P --address ADDR --port PORT --since EPOCH
+# within 300 seconds. Exit 0 means it reached SSH from outside after EPOCH
+# (PASS external), exit 1 that it could not (FAIL external), anything else
+# that it has no verdict (SKIP external). docs/12, "The external witness".
+set -euo pipefail
+umask 077
+
+BASE=/var/lib/vps-host-txn
+ACTIVE="$BASE/active"
+PENDING_ALERT="$BASE/pending-alert"
+REBOOT_DUE="$BASE/reboot-due"
+KEYDIR=/etc/vps-scaffold/host-txn
+PROBE_KEY="$KEYDIR/probe_ed25519"
+PAMPROBE_PW="$KEYDIR/pamprobe.pw"
+PAMPROBE_USER=vps-pamprobe
+NOTIFY=/usr/local/bin/vps-notify
+HA_STATE=/var/lib/vps-host-apply
+ROLLBACK_TIMER=vps-host-txn-rollback.timer
+ROLLBACK_SERVICE=vps-host-txn-rollback.service
+INSTALLED=/usr/local/sbin/vps-host-txn
+# Free space under /var/lib that begin needs before it saves anything.
+MIN_FREE_MB="${VPS_HOST_TXN_MIN_FREE_MB:-1024}"
+# The saved archives are compressed: zstd where it is installed (the role
+# installs it), gzip otherwise. tar recognises either when it reads them.
+if command -v zstd >/dev/null 2>&1; then TAR_COMP=(--use-compress-program "zstd -q -3 -T0")
+else TAR_COMP=(--use-compress-program "gzip -3"); fi
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+# The authority helper beside this tool (its copy, inside a transaction).
+AUTH="$(dirname "$SELF")/vps-host-txn-authority"
+[[ -x "$AUTH" ]] || AUTH=/usr/local/sbin/vps-host-txn-authority
+# The copy inside a transaction reads the settings it was begun with, so a
+# play that rewrites the installed tool or its settings cannot change how its
+# own transaction is judged or rolled back.
+if [[ "$SELF" =~ ^$BASE/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/vps-host-txn$ ]]; then
+  CONF="$(dirname "$SELF")/host-apply.env"
+else
+  CONF=/etc/vps-scaffold/host-apply.env
+fi
+
+# The access checks: each must print PASS, before the change and after it.
+ACCESS_CHECKS="sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot"
+
+# What a transaction snapshots, by group. Directories are restored whole: a
+# file the play added is removed again, and a path that did not exist before
+# is removed. A group whose files differ is reloaded after a restore.
+# shellcheck disable=SC2034  # read through group_paths' nameref
+SNAPSHOT_GROUPS=(ssh pam sudo accounts login firewall sysctl docker boot audit polkit guards keys txn records)
+# shellcheck disable=SC2034
+paths_ssh=(/etc/ssh /etc/default/ssh /etc/systemd/system/ssh.service.d /etc/systemd/system/ssh.socket.d
+  /etc/systemd/system/ssh.socket /etc/systemd/system/ssh.service
+  /etc/systemd/system/sockets.target.wants/ssh.socket /etc/systemd/system/multi-user.target.wants/ssh.service
+  /etc/hosts.allow /etc/hosts.deny)
+# shellcheck disable=SC2034
+paths_pam=(/etc/pam.d /etc/security /etc/login.defs /etc/nsswitch.conf /usr/share/pam-configs /var/lib/pam)
+# shellcheck disable=SC2034
+paths_sudo=(/etc/sudoers /etc/sudoers.d)
+# shellcheck disable=SC2034
+paths_accounts=(/etc/passwd /etc/shadow /etc/group /etc/gshadow "$PAMPROBE_PW")
+# shellcheck disable=SC2034
+paths_login=(/etc/profile /etc/profile.d /etc/bash.bashrc /etc/issue /etc/issue.net /etc/motd)
+# shellcheck disable=SC2034
+paths_firewall=(/etc/ufw /etc/default/ufw /etc/nftables.conf
+  /usr/local/sbin/vps-scaffold-docker-firewall /etc/systemd/system/vps-scaffold-docker-firewall.service
+  /etc/systemd/system/multi-user.target.wants/ufw.service)
+# shellcheck disable=SC2034
+paths_sysctl=(/etc/sysctl.conf /etc/sysctl.d)
+# shellcheck disable=SC2034
+paths_docker=(/etc/docker/daemon.json /etc/systemd/system/docker.service.d /etc/systemd/system/docker.socket.d
+  /etc/systemd/system/docker.socket /etc/systemd/system/multi-user.target.wants/docker.service)
+# shellcheck disable=SC2034
+paths_polkit=(/etc/polkit-1)
+# What the play manages beside access: fail2ban's jails (the on-box play drops
+# the laptop's address from ignoreip), the AppArmor profiles (aa-enforce),
+# and the time zone. Saved so that --strict's origin check covers them.
+# shellcheck disable=SC2034
+paths_guards=(/etc/fail2ban /etc/apparmor.d /etc/timezone /etc/localtime)
+# shellcheck disable=SC2034
+paths_boot=(/etc/fstab /etc/crypttab /etc/modprobe.d /etc/default/grub /etc/default/grub.d)
+# shellcheck disable=SC2034
+paths_audit=(/etc/audit/rules.d /etc/audit/auditd.conf)
+paths_keys=(/root/.ssh/authorized_keys)   # and every account's, below
+# shellcheck disable=SC2034
+paths_txn=("$INSTALLED" /usr/local/sbin/vps-host-txn-authority /usr/local/sbin/vps-host-apply /usr/local/sbin/vps-txn-witness-pull
+  /usr/local/sbin/vps-txn-witness-gatus /etc/vps-scaffold/host-apply.env
+  /etc/systemd/system/vps-host-txn-boot.service /etc/systemd/system/vps-host-txn-boot-late.service
+  /etc/systemd/system/vps-host-txn-postboot.service /etc/systemd/system/vps-host-txn-reboot.service
+  /etc/systemd/system/vps-host-txn-reboot.timer
+  /etc/systemd/system/local-fs-pre.target.wants/vps-host-txn-boot.service
+  /etc/systemd/system/sysinit.target.wants/vps-host-txn-boot-late.service
+  /etc/systemd/system/multi-user.target.wants/vps-host-txn-postboot.service
+  /etc/systemd/system/apt-daily-upgrade.service.d/host-txn.conf)
+# shellcheck disable=SC2034
+paths_records=(/var/lib/vps-site-applied /var/lib/vps-site-applied-repo)
+
+die() { echo "vps-host-txn: $*" >&2; exit 1; }
+[[ "$(id -u)" -eq 0 ]] || die "must run as root"
+install -d -m 0700 "$BASE"
+
+setting() {
+  local v
+  v="$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1)"
+  printf '%s' "${v:-$2}"
+}
+ADMIN_USER="$(setting HOST_APPLY_ADMIN_USER admin)"
+DEPLOY_USER="$(setting HOST_APPLY_DEPLOY_USER deploy)"
+EXTERNAL_CHECK="$(setting HOST_APPLY_EXTERNAL_CHECK '')"
+VERIFY_PHASE="${VPS_HOST_TXN_PHASE:-after}"
+[[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || die "$CONF names a malformed account"
+# Every authorized-keys file sshd could read for any account, whether it
+# exists or not, so a rollback removes one the play added.
+key_paths() {
+  if [[ -x "$AUTH" ]]; then "$AUTH" keypaths --admin "$ADMIN_USER" --deploy "$DEPLOY_USER" 2>/dev/null || true; fi
+  local u
+  for u in "$ADMIN_USER" "$DEPLOY_USER" root; do
+    h="$(getent passwd "$u" | cut -d: -f6 || true)"
+    if [[ -n "$h" ]]; then echo "$h/.ssh/authorized_keys"; echo "$h/.ssh/authorized_keys2"; fi
+  done
+}
+# An open transaction keeps the list it was begun with, so its digests and
+# its restore read the same paths.
+_open_id="$(sed -n 's/^id=//p' "$BASE/active" 2>/dev/null | head -1 || true)"
+if [[ "$_open_id" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ && -r "$BASE/$_open_id/keypaths" ]]; then
+  mapfile -t paths_keys < "$BASE/$_open_id/keypaths"
+else
+  mapfile -t paths_keys < <({ printf '%s\n' "${paths_keys[@]}"; key_paths; } | awk 'NF && !seen[$0]++')
+fi
+
+notify() { if [[ -x "$NOTIFY" ]]; then "$NOTIFY" "$@" || true; fi; }
+# Under systemd the unit's output is the journal already; elsewhere, log too.
+log() {
+  echo "vps-host-txn: $*"
+  [[ -n "${INVOCATION_ID:-}" ]] || logger -t vps-host-txn -- "$*" 2>/dev/null || true
+}
+group_paths() { local -n g="paths_$1"; printf '%s\n' "${g[@]}"; }
+
+# A digest of a group's files: names, types, modes, owners, link targets and
+# contents. Equal digests mean nothing in the group changed.
+digest() {
+  local p
+  while IFS= read -r p; do
+    [[ -z "$p" ]] && continue
+    if [[ -e "$p" || -L "$p" ]]; then
+      find "$p" -xdev -printf '%p %y %m %u %g %l\n' 2>/dev/null | LC_ALL=C sort
+      find "$p" -xdev -type f -print0 2>/dev/null | LC_ALL=C sort -z | xargs -0 -r sha256sum
+    else
+      printf '%s absent\n' "$p"
+    fi
+  done < <(group_paths "$1") | sha256sum | cut -d' ' -f1
+}
+
+active_field() { sed -n "s/^$1=//p" "$ACTIVE" 2>/dev/null | head -1; }
+read_active() {
+  [[ -f "$ACTIVE" && ! -L "$ACTIVE" ]] || return 1
+  txn_id="$(active_field id)"
+  txn_scaffold="$(active_field scaffold)"
+  txn_started="$(active_field started)"
+  txn_sha="$(active_field snapshot_sha256)"
+  txn_phase="$(active_field phase)"; txn_phase="${txn_phase:-open}"
+  txn_witness="$(active_field require_witness)"
+  txn_strict="$(active_field strict)"
+  txn_attempts="$(active_field reboot_attempts)"; txn_attempts="${txn_attempts:-0}"
+  txn_live="$(active_field live_state)"
+  [[ "$txn_id" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]] || return 1
+  txn_dir="$BASE/$txn_id"
+  txn_tool="$txn_dir/vps-host-txn"
+  [[ -d "$txn_dir" ]]
+}
+set_active_field() {   # set_active_field KEY VALUE
+  local tmp="$ACTIVE.tmp"
+  { grep -v "^$1=" "$ACTIVE"; printf '%s=%s\n' "$1" "$2"; } > "$tmp"
+  sync; mv -f "$tmp" "$ACTIVE"; sync
+}
+
+arm() {   # arm SECONDS [REASON]
+  local secs="$1" why="${2:-the host transaction was not committed within its time limit}" tool="$INSTALLED"
+  read_active && [[ -x "$txn_tool" ]] && tool="$txn_tool"
+  systemctl stop "$ROLLBACK_TIMER" >/dev/null 2>&1 || true
+  systemctl reset-failed "$ROLLBACK_SERVICE" "$ROLLBACK_TIMER" >/dev/null 2>&1 || true
+  systemd-run --quiet --unit=vps-host-txn-rollback --on-active="${secs}s" --timer-property=AccuracySec=10s \
+    --description="Roll back the open host transaction" \
+    -- "$tool" rollback --reason "$why" --stop-apply || return 1
+  date -u -d "@$(( $(date +%s) + secs ))" '+%Y-%m-%d %H:%M:%S UTC' > "$BASE/deadline"
+}
+disarm() {
+  systemctl stop "$ROLLBACK_TIMER" >/dev/null 2>&1 || true
+  systemctl reset-failed "$ROLLBACK_SERVICE" "$ROLLBACK_TIMER" >/dev/null 2>&1 || true
+  rm -f "$BASE/deadline"
+}
+
+# --- The authority fingerprint ---------------------------------------------------
+# What the server lets people do, from vps-host-txn-authority (docs/12, "What
+# widens access"). A change that adds to it widens access, which a person
+# approves.
+cmd_authority() {
+  [[ -x "$AUTH" ]] || { echo "authority-helper missing"; return 1; }
+  "$AUTH" fingerprint --admin "$ADMIN_USER" --deploy "$DEPLOY_USER"
+}
+widening() {   # widening BEFORE AFTER [ALLOW]
+  [[ -x "$AUTH" ]] || { echo "the authority helper is missing"; return 0; }
+  "$AUTH" widening "$1" "$2" ${3:+--allow "$3"}
+}
+
+# --- The checks ------------------------------------------------------------------
+nresults=0
+vfailed=0
+out_line() { printf '%s %s: %s\n' "$1" "$2" "$3"; nresults=$((nresults + 1)); if [[ "$1" == FAIL ]]; then vfailed=1; fi; return 0; }
+out_pass() { out_line PASS "$1" "$2"; }
+out_fail() { out_line FAIL "$1" "$2"; }
+out_skip() { out_line SKIP "$1" "$2"; }
+
+ssh_port() {
+  local p
+  p="$(timeout 10 sshd -T 2>/dev/null | awk '$1 == "port" { print $2; exit }')"
+  [[ "$p" =~ ^[0-9]+$ ]] && echo "$p" || echo 22
+}
+own_address() {
+  ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1
+}
+
+check_ssh_login() {
+  local addr port kh rc=0 err f try
+  addr="$(own_address)"; port="$(ssh_port)"
+  [[ -n "$addr" ]] || { out_fail ssh-login "this box has no IPv4 address on its default route"; return; }
+  [[ -r "$PROBE_KEY" ]] || { out_fail ssh-login "the probe key $PROBE_KEY is missing (the deploy-user role installs it)"; return; }
+  kh="$(mktemp 2>/dev/null)" || { out_fail ssh-login "no temporary file for the host keys"; return; }
+  for f in /etc/ssh/ssh_host_*_key.pub; do
+    [[ -r "$f" ]] && printf '[%s]:%s %s\n%s %s\n' "$addr" "$port" "$(cut -d' ' -f1,2 "$f")" "$addr" "$(cut -d' ' -f1,2 "$f")" >> "$kh"
+  done
+  # Two tries, ten seconds apart, so a reload in progress is not a failure.
+  for try in 1 2; do
+    rc=0
+    err="$(timeout 40 ssh -n -F /dev/null -i "$PROBE_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+      -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$kh" -o GlobalKnownHostsFile=/dev/null \
+      -o ConnectTimeout=15 -o ConnectionAttempts=1 -o LogLevel=ERROR -o ControlPath=none -p "$port" \
+      "$ADMIN_USER@$addr" true 2>&1 >/dev/null)" || rc=$?
+    (( rc == 0 )) && break
+    (( try == 1 )) && sleep "${VPS_HOST_TXN_RETRY_SEC:-10}"
+  done
+  rm -f "$kh"
+  if (( rc == 0 )); then out_pass ssh-login "a new SSH login as $ADMIN_USER to $addr:$port succeeds"
+  else out_fail ssh-login "a new SSH login as $ADMIN_USER to $addr:$port fails (exit $rc: $(printf '%s' "$err" | tr '\n' ' ' | head -c 160))"; fi
+}
+
+# The probe account's password stays locked (CIS 5.4.2.8: no usable password
+# without a shell), and is unlocked only for the seconds the check takes.
+set_probe_password() {
+  local pw hash
+  pw="$(head -c 24 /dev/urandom | base64 | tr -d '/+=' | head -c 32)"
+  # Set as a hash (chpasswd -e), so the password-quality rules, which are for
+  # people choosing passwords, do not refuse a random machine one.
+  hash="$(printf '%s' "$pw" | openssl passwd -6 -stdin)" || return 1
+  # shellcheck disable=SC2016  # a literal $6$ prefix
+  [[ "$hash" == '$6$'* ]] || return 1
+  printf '%s:%s\n' "$PAMPROBE_USER" "$hash" | chpasswd -e || return 1
+  usermod -L "$PAMPROBE_USER" >/dev/null 2>&1 || return 1
+  chage -M 365 -m 0 -I -1 "$PAMPROBE_USER" 2>/dev/null || true
+  install -d -m 0700 "$KEYDIR"
+  printf '%s\n' "$pw" > "$PAMPROBE_PW.tmp" && chmod 0600 "$PAMPROBE_PW.tmp" && mv -f "$PAMPROBE_PW.tmp" "$PAMPROBE_PW"
+}
+
+check_pam() {
+  local pw bad r_login=no r_sudo=no r_cron=no r_wrong=no
+  if ! command -v pamtester >/dev/null || ! getent passwd "$PAMPROBE_USER" >/dev/null; then
+    out_fail pam-accept "the PAM probe is not installed (pamtester and $PAMPROBE_USER)"
+    out_fail pam-refuse "the PAM probe is not installed (pamtester and $PAMPROBE_USER)"
+    return
+  fi
+  # A password older than 90 days is replaced, so it never reaches the
+  # 365-day limit even when no play runs for a year.
+  if [[ ! -s "$PAMPROBE_PW" || -n "$(find "$PAMPROBE_PW" -mtime +90 2>/dev/null)" ]]; then set_probe_password || true; fi
+  if [[ ! -r "$PAMPROBE_PW" ]]; then
+    out_fail pam-accept "the probe account's password file is missing"; out_fail pam-refuse "the probe account's password file is missing"; return
+  fi
+  pw="$(cat "$PAMPROBE_PW")"
+  bad="wrong-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  faillock --user "$PAMPROBE_USER" --reset >/dev/null 2>&1 || true
+  # If this is stopped part-way, the password is locked again on the way out.
+  trap 'usermod -L "$PAMPROBE_USER" >/dev/null 2>&1' EXIT
+  trap 'exit 143' TERM INT
+  usermod -U "$PAMPROBE_USER" >/dev/null 2>&1 || true
+  # The console login stack with its session, sudo's auth and account stacks,
+  # and cron's account and session stacks with credentials set (the 2026-12
+  # faillock fault refused cron's credentials).
+  printf '%s\n' "$pw" | timeout 20 pamtester login "$PAMPROBE_USER" authenticate open_session close_session >/dev/null 2>&1 && r_login=yes
+  printf '%s\n' "$pw" | timeout 20 pamtester sudo "$PAMPROBE_USER" authenticate acct_mgmt >/dev/null 2>&1 && r_sudo=yes
+  timeout 20 pamtester cron "$PAMPROBE_USER" acct_mgmt "setcred(PAM_ESTABLISH_CRED)" open_session close_session >/dev/null 2>&1 && r_cron=yes
+  printf '%s\n' "$bad" | timeout 20 pamtester login "$PAMPROBE_USER" authenticate >/dev/null 2>&1 || r_wrong=yes
+  usermod -L "$PAMPROBE_USER" >/dev/null 2>&1 || true
+  trap - EXIT TERM INT
+  faillock --user "$PAMPROBE_USER" --reset >/dev/null 2>&1 || true
+  if [[ "$r_login/$r_sudo/$r_cron" == yes/yes/yes ]]; then out_pass pam-accept "the right password opens a login session and passes sudo, and cron's stack sets credentials"
+  else out_fail pam-accept "the right password: login=$r_login sudo=$r_sudo cron=$r_cron"; fi
+  if [[ "$r_wrong" == yes ]]; then out_pass pam-refuse "a wrong password is refused"
+  else out_fail pam-refuse "a wrong password was accepted"; fi
+}
+
+check_ufw() {
+  local port st first
+  port="$(ssh_port)"
+  st="$(timeout 20 ufw status 2>/dev/null)" || { out_fail firewall-ssh "ufw status failed"; return; }
+  grep -q '^Status: active' <<<"$st" || { out_fail firewall-ssh "UFW is not active"; return; }
+  # The first rule that names the SSH port decides: it must allow or limit.
+  first="$(awk -v p="$port" 'f && ($1 == p "/tcp" || $1 == p || $1 == "OpenSSH") { print; exit } /^--/ { f = 1 }' <<<"$st")"
+  if [[ "$first" =~ (ALLOW|LIMIT) ]]; then
+    if timeout 10 iptables -S ufw-user-input 2>/dev/null | grep -E -- "--dport $port .*-j (ACCEPT|ufw-user-limit-accept)" >/dev/null; then
+      out_pass firewall-ssh "UFW is active and port $port/tcp is allowed, in its rules and in the loaded chain"
+    else
+      out_fail firewall-ssh "UFW's rules allow $port/tcp, but the loaded ufw-user-input chain does not"
+    fi
+  else
+    out_fail firewall-ssh "UFW does not allow $port/tcp first (${first:-no rule names it})"
+  fi
+}
+
+# Whether the units SSH, the firewall and Docker need start at the next boot,
+# whether fstab parses, and whether the boot-time restore is still in place.
+unit_enabled() { [[ "$(systemctl is-enabled "$1" 2>/dev/null)" =~ ^(enabled|enabled-runtime|static|indirect|alias)$ ]]; }
+check_boot() {
+  local s_svc s_sock
+  s_svc="$(systemctl is-enabled ssh.service 2>/dev/null || true)"; s_sock="$(systemctl is-enabled ssh.socket 2>/dev/null || true)"
+  if [[ "$s_svc" == enabled || "$s_sock" == enabled ]]; then
+    out_pass ssh-boot "SSH starts at boot (ssh.service: $s_svc, ssh.socket: $s_sock)"
+  else
+    out_fail ssh-boot "SSH would not start at the next boot (ssh.service: ${s_svc:-unknown}, ssh.socket: ${s_sock:-unknown})"
+  fi
+  if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null && unit_enabled ufw.service; then
+    out_pass firewall-boot "UFW starts at boot"
+  else
+    out_fail firewall-boot "UFW would not start at the next boot"
+  fi
+  if ! command -v docker >/dev/null; then out_skip docker-boot "Docker is not installed"
+  elif unit_enabled docker.service; then out_pass docker-boot "Docker starts at boot"
+  else out_fail docker-boot "Docker would not start at the next boot"; fi
+  if timeout 30 findmnt --verify --tab-file /etc/fstab >/dev/null 2>&1; then out_pass boot-mounts "findmnt --verify passes for /etc/fstab"
+  else out_fail boot-mounts "findmnt --verify reports a problem in /etc/fstab"; fi
+  if unit_enabled vps-host-txn-boot.service && systemctl cat vps-host-txn-boot.service 2>/dev/null | grep '^ExecStart=.*boot-restore' >/dev/null; then
+    out_pass txn-boot "the boot-time restore is installed and enabled"
+  else
+    out_fail txn-boot "vps-host-txn-boot.service is missing, disabled or changed"
+  fi
+}
+
+check_no_widening() {
+  local now wide all
+  if ! read_active || [[ ! -f "$txn_dir/authority.txt" ]]; then
+    out_pass no-widening "no open transaction to compare with"; return
+  fi
+  now="$(mktemp 2>/dev/null)" || { out_fail no-widening "no temporary file"; return; }
+  if ! cmd_authority > "$now" 2>/dev/null; then
+    rm -f "$now"; out_fail no-widening "the authority fingerprint could not be taken"; return
+  fi
+  cp "$now" "$txn_dir/authority-after.txt" 2>/dev/null || true
+  all="$(widening "$txn_dir/authority.txt" "$now" 2>&1)" || all="the comparison failed: $all"
+  printf '%s\n' "$all" | sed '/^$/d' > "$txn_dir/widening.txt"
+  if [[ -f "$txn_dir/allowed.txt" ]]; then
+    wide="$(widening "$txn_dir/authority.txt" "$now" "$txn_dir/allowed.txt" 2>&1)" || wide="the comparison failed: $wide"
+  else
+    wide="$all"
+  fi
+  rm -f "$now"
+  if [[ -z "$wide" && -z "$all" ]]; then out_pass no-widening "nothing the server lets people do has widened"
+  elif [[ -z "$wide" ]]; then out_pass no-widening "widened only as a person approved: $(printf '%s' "$all" | paste -sd';' - | head -c 300)"
+  else out_fail no-widening "widens access, which needs a person: $(printf '%s' "$wide" | paste -sd';' - | head -c 300)"; fi
+}
+
+# Every configuration file the origin check watches, with what identifies a
+# change to it.
+config_manifest() {
+  # Only the directories that exist: a fresh server has no
+  # /usr/local/lib/systemd, and find's non-zero exit for a missing directory
+  # killed begin silently under pipefail (drill, 2026-12-07). A directory the
+  # play creates still shows in the later manifest as new files. A file that
+  # vanishes mid-walk also makes find exit non-zero; its absence then shows as
+  # a change, which refuses rather than passes.
+  local d roots=()
+  for d in /etc /usr/local/sbin /usr/local/bin /usr/local/lib/systemd /usr/lib/systemd/system /usr/share/polkit-1; do
+    [[ -d "$d" ]] && roots+=("$d")
+  done
+  # Contents, not times: a task that rewrites a file with the same contents
+  # (aa-enforce rewrites every AppArmor profile on each run) changes nothing.
+  python3 -I - "${roots[@]}" <<'PY' | LC_ALL=C sort
+import hashlib, os, stat, sys
+def entry(p):
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode):
+        what = "l " + os.readlink(p)
+    elif stat.S_ISREG(st.st_mode):
+        h = hashlib.sha256()
+        try:
+            with open(p, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            what = "f " + h.hexdigest()
+        except OSError:
+            what = "f unreadable"
+    else:
+        return None
+    return f"{p}\t{stat.S_IMODE(st.st_mode):o}\t{st.st_uid}\t{st.st_gid}\t{what}"
+for root in sys.argv[1:]:
+    dev = os.lstat(root).st_dev
+    for d, dirs, files in os.walk(root, onerror=lambda e: None):
+        dirs[:] = [x for x in dirs if os.lstat(os.path.join(d, x)).st_dev == dev]
+        for n in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+            try:
+                e = entry(os.path.join(d, n))
+            except OSError:
+                continue
+            if e:
+                print(e)
+PY
+}
+
+# The configuration files that differ from manifest-before.txt, outside the
+# transaction's saved files: origin_diff AFTER_MANIFEST [APPROVED]. With
+# APPROVED (allowed.txt), the paths a person approved ("origin PATH" lines)
+# are left out.
+origin_diff() {
+  python3 -I - "$txn_dir/manifest-before.txt" "$1" "$txn_dir/existed" "${2:-}" <<'PY'
+import os, sys
+def load(p):
+    m = {}
+    for l in open(p, encoding="utf-8", errors="replace"):
+        f = l.rstrip("\n").split("\t", 1)
+        if f[0]:
+            m[f[0]] = f[1] if len(f) > 1 else ""
+    return m
+b, a = load(sys.argv[1]), load(sys.argv[2])
+covered = [l.rstrip("\n").split("\t")[1] for l in open(sys.argv[3]) if "\t" in l]
+approved = set()
+if sys.argv[4] and os.path.exists(sys.argv[4]):
+    approved = {l[len("origin "):].rstrip("\n") for l in open(sys.argv[4], encoding="utf-8", errors="replace")
+                if l.startswith("origin ")}
+churn = ("/etc/ld.so.cache", "/etc/.pwd.lock", "/etc/mtab", "/etc/subuid-", "/etc/subgid-")
+changed = sorted(p for p in set(a) | set(b) if a.get(p) != b.get(p))
+out = []
+for p in changed:
+    if p.startswith(churn) or p.endswith(".vps-txn-old") or "/.vps-txn-" in p:
+        continue
+    if p.endswith("-") and p[:-1] in ("/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow"):
+        continue
+    if any(p == c or p.startswith(c.rstrip("/") + "/") for c in covered):
+        continue
+    if p in approved:
+        continue
+    out.append(p)
+print("\n".join(out))
+PY
+}
+
+# With --strict: the play changed no configuration file outside the files the
+# transaction saved, except those a person approved, so a widening cannot sit
+# where the comparison does not look.
+check_origin() {
+  local after out all
+  if ! read_active || [[ "$txn_strict" != 1 || ! -f "$txn_dir/manifest-before.txt" ]]; then
+    out_pass origin "not asked for"; return
+  fi
+  after="$(mktemp 2>/dev/null)" || { out_fail origin "no temporary file"; return; }
+  config_manifest > "$after"
+  all="$(origin_diff "$after")" || all="the comparison failed"
+  if [[ -f "$txn_dir/allowed.txt" ]]; then
+    out="$(origin_diff "$after" "$txn_dir/allowed.txt")" || out="the comparison failed"
+  else
+    out="$all"
+  fi
+  rm -f "$after"
+  # Every changed path is recorded, so a refusal's approval names them all.
+  printf '%s\n' "$all" | sed '/^$/d' > "$txn_dir/origin.txt"
+  if [[ -z "$out" && -z "$all" ]]; then out_pass origin "the play changed no configuration file outside the transaction's saved files"
+  elif [[ -z "$out" ]]; then out_pass origin "changed outside the saved files only as a person approved: $(printf '%s' "$all" | paste -sd' ' - | head -c 300)"
+  else out_fail origin "changed outside the transaction's saved files, which needs a person: $(printf '%s' "$out" | paste -sd' ' - | head -c 300)"; fi
+}
+
+# With --strict, a rollback also puts back the configuration files outside the
+# saved groups, from origin.tar: a file that existed comes back as it was, and
+# a file the play added is removed. The play's copies go to origin-play.tar
+# first, so that a rollback which keeps the play's state can put them back.
+# origin_restored names the files put back; origin_left names any that still
+# differ afterwards.
+# --- Packages ---------------------------------------------------------------------
+# dpkg owns some of the files the transaction saves (conffiles under /etc,
+# unit files under /usr/lib/systemd/system). If the play installs or upgrades
+# a package, putting back or removing those files one by one leaves dpkg
+# believing they are still as the package left them, and a later install
+# does not restore them. So a rollback never deletes or overwrites a file of
+# a package whose state or version changed during the transaction: a package
+# the play newly installed is purged (at runtime) as a whole, and the files
+# of any other changed package are left as the play left them, and named.
+package_list() {
+  if command -v dpkg-query >/dev/null 2>&1; then
+    dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' 2>/dev/null | LC_ALL=C sort
+  fi
+}
+
+# package_changes: compare packages-before.txt with now; writes
+# packages-changed.txt ("new|changed|removed PKG BEFORE -> NOW" lines) and
+# sets pkg_new, pkg_changed and pkg_removed (space-separated names).
+pkg_new=""; pkg_changed=""; pkg_removed=""
+package_changes() {
+  pkg_new=""; pkg_changed=""; pkg_removed=""
+  [[ -f "$txn_dir/packages-before.txt" ]] || return 0
+  package_list > "$txn_dir/packages-now.txt"
+  python3 -I - "$txn_dir/packages-before.txt" "$txn_dir/packages-now.txt" > "$txn_dir/packages-changed.txt" <<'PY' || return 0
+import sys
+def load(p):
+    m = {}
+    for l in open(p, encoding="utf-8", errors="replace"):
+        f = l.rstrip("\n").split("\t")
+        if len(f) == 3 and f[0]:
+            m[f[0]] = (f[1], f[2].strip())
+    return m
+b, a = load(sys.argv[1]), load(sys.argv[2])
+for pkg in sorted(set(a) | set(b)):
+    was, now = b.get(pkg), a.get(pkg)
+    if was == now:
+        continue
+    was_in = was is not None and was[1][1:2] not in ("n", "c")
+    now_in = now is not None and now[1][1:2] not in ("n", "c")
+    if now_in and not was_in:
+        kind = "new"
+    elif was_in and not now_in:
+        kind = "removed"
+    else:
+        kind = "changed"
+    fmt = lambda st: f"{st[0]}({st[1]})" if st else "absent"
+    print(f"{kind}\t{pkg}\t{fmt(was)} -> {fmt(now)}")
+PY
+  pkg_new="$(awk -F'\t' '$1 == "new" { print $2 }' "$txn_dir/packages-changed.txt" | paste -sd' ' -)"
+  pkg_changed="$(awk -F'\t' '$1 == "changed" { print $2 }' "$txn_dir/packages-changed.txt" | paste -sd' ' -)"
+  pkg_removed="$(awk -F'\t' '$1 == "removed" { print $2 }' "$txn_dir/packages-changed.txt" | paste -sd' ' -)"
+}
+
+# purge_new_packages: at runtime, purge the packages the play newly installed,
+# so that dpkg and the files agree. Sets pkg_purged and pkg_unpurged.
+pkg_purged=""; pkg_unpurged=""
+purge_new_packages() {
+  local pkg
+  pkg_purged=""; pkg_unpurged=""
+  [[ -n "$pkg_new" ]] || return 0
+  # shellcheck disable=SC2086
+  if DEBIAN_FRONTEND=noninteractive timeout 900 apt-get purge -y -q $pkg_new >"$txn_dir/purge.log" 2>&1; then :; fi
+  for pkg in $pkg_new; do
+    if dpkg-query -W -f='${db:Status-Abbrev}' "$pkg" 2>/dev/null | grep -q '^.[ic]'; then
+      pkg_unpurged="${pkg_unpurged:+$pkg_unpurged }$pkg"
+    else
+      pkg_purged="${pkg_purged:+$pkg_purged }$pkg"
+    fi
+  done
+}
+
+# protect_packages LIST: the files of these packages under the saved groups
+# and the origin roots go to pkg-protected.txt and their current copies to
+# pkg-keep.tar, so the restore can leave them as the play left them.
+protect_packages() {
+  local pkg
+  : > "$txn_dir/pkg-protected.txt"
+  rm -f "$txn_dir/pkg-keep.tar"
+  [[ -n "${1:-}" ]] || return 0
+  for pkg in $1; do dpkg -L "$pkg" 2>/dev/null || true; done \
+    | while IFS= read -r p; do
+        [[ -f "$p" || -L "$p" ]] || continue
+        case "$p" in
+          /etc/*|/usr/local/*|/usr/lib/systemd/system/*|/usr/share/polkit-1/*|/usr/share/pam-configs/*|/root/*|/home/*) echo "$p" ;;
+        esac
+      done | LC_ALL=C sort -u > "$txn_dir/pkg-protected.txt"
+  if [[ -s "$txn_dir/pkg-protected.txt" ]]; then
+    sed 's|^/||' "$txn_dir/pkg-protected.txt" \
+      | tar -C / --acls --xattrs --numeric-owner --no-recursion --verbatim-files-from "${TAR_COMP[@]}" -cpf "$txn_dir/pkg-keep.tar" -T - 2>/dev/null || true
+  fi
+}
+
+# Put the protected files back as the play left them, after the restore.
+unprotect_packages() {
+  [[ -s "$txn_dir/pkg-keep.tar" ]] || return 0
+  tar -C / --acls --xattrs --numeric-owner -xpf "$txn_dir/pkg-keep.tar" 2>/dev/null || true
+}
+
+# One sentence or two for the alert about packages.
+package_note() {
+  local n=""
+  [[ -n "$pkg_purged" ]] && n="$n The play had installed these packages, and the rollback removed them: $pkg_purged."
+  [[ -n "$pkg_unpurged" ]] && n="$n The play installed these packages, and they could not be removed, so their files were left as the play left them: $pkg_unpurged."
+  [[ -n "$pkg_changed" ]] && n="$n The play upgraded or changed these packages, and their files were left as the play left them, so a person needs to check them: $pkg_changed."
+  [[ -n "$pkg_removed" ]] && n="$n The play removed these packages, which the rollback did not reinstall: $pkg_removed."
+  printf '%s' "$n"
+}
+
+origin_restored=""; origin_left=""
+restore_origin() {
+  local after p
+  local -a changed=() back=() gone=() now=()
+  origin_restored=""; origin_left=""
+  [[ "$txn_strict" == 1 && -f "$txn_dir/manifest-before.txt" && -f "$txn_dir/origin.tar" ]] || return 0
+  after="$(mktemp)" || return 1
+  config_manifest > "$after"
+  mapfile -t changed < <(origin_diff "$after" | sed '/^$/d' \
+    | if [[ -s "$txn_dir/pkg-protected.txt" ]]; then grep -vxFf "$txn_dir/pkg-protected.txt" || true; else cat; fi)
+  if (( ${#changed[@]} == 0 )); then rm -f "$after"; return 0; fi
+  printf '%s\n' "${changed[@]}" > "$txn_dir/origin-changed.txt"
+  for p in "${changed[@]}"; do
+    if [[ -e "$p" || -L "$p" ]]; then now+=("${p#/}"); fi
+    if awk -F'\t' -v p="$p" '$1 == p { found = 1 } END { exit !found }' "$txn_dir/manifest-before.txt"; then back+=("${p#/}")
+    else gone+=("$p"); fi
+  done
+  rm -f "$txn_dir/origin-play.tar"
+  if (( ${#now[@]} )); then
+    printf '%s\n' "${now[@]}" | tar -C / --acls --xattrs --numeric-owner --no-recursion --verbatim-files-from "${TAR_COMP[@]}" -cpf "$txn_dir/origin-play.tar" -T - 2>/dev/null || true
+  fi
+  if (( ${#back[@]} )); then
+    printf '%s\n' "${back[@]}" | tar -C / --acls --xattrs --numeric-owner --verbatim-files-from -xpf "$txn_dir/origin.tar" -T - 2>/dev/null || true
+  fi
+  for p in "${gone[@]}"; do rm -f -- "$p" || true; done
+  config_manifest > "$after"
+  origin_left="$(origin_diff "$after" | sed '/^$/d' \
+    | if [[ -s "$txn_dir/pkg-protected.txt" ]]; then grep -vxFf "$txn_dir/pkg-protected.txt" || true; else cat; fi | paste -sd' ' -)"
+  rm -f "$after"
+  origin_restored="$(printf '%s\n' "${changed[@]}" | paste -sd' ' -)"
+  printf '%s\n' "$origin_left" | sed '/^$/d' > "$txn_dir/origin-left.txt"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  return 0
+}
+
+# Undo restore_origin: put back the play's copies of the changed files.
+unrestore_origin() {
+  local p
+  [[ -s "$txn_dir/origin-changed.txt" ]] || return 0
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    if tar -tf "$txn_dir/origin-play.tar" -- "${p#/}" >/dev/null 2>&1; then
+      tar -C / --acls --xattrs --numeric-owner -xpf "$txn_dir/origin-play.tar" -- "${p#/}" 2>/dev/null || true
+    else
+      rm -f -- "$p" || true
+    fi
+  done < "$txn_dir/origin-changed.txt"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+}
+
+check_containers() {
+  local bad n
+  if ! command -v docker >/dev/null || ! timeout 30 docker info >/dev/null 2>&1; then
+    out_fail docker "Docker does not answer"; out_skip containers "Docker does not answer"; return
+  fi
+  out_pass docker "Docker answers"
+  n="$(timeout 30 docker ps -aq 2>/dev/null | wc -l)"
+  bad="$( { timeout 30 docker ps --filter health=unhealthy --format '{{.Names}}'
+            timeout 30 docker ps -a --filter status=restarting --format '{{.Names}}'
+            timeout 30 docker ps -a --filter status=exited --format '{{.Names}}' | while read -r c; do
+              [[ "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)" =~ ^(always|unless-stopped)$ ]] && echo "$c"
+            done; } 2>/dev/null | LC_ALL=C sort -u | paste -sd, -)"
+  if [[ -z "$bad" ]]; then out_pass containers "all $n container(s) that should run are running and none is unhealthy"
+  else out_fail containers "not running or unhealthy: $bad"; fi
+}
+
+check_external() {
+  local rc=0 out since real d
+  if [[ -z "$EXTERNAL_CHECK" ]]; then
+    out_skip external "unverified, no external witness is configured"; return
+  fi
+  real="$(readlink -f "$EXTERNAL_CHECK" 2>/dev/null || true)"
+  if [[ ! "$EXTERNAL_CHECK" =~ ^/[A-Za-z0-9/._-]+$ || -z "$real" || ! -x "$real" || "$(stat -c %u "$real")" != 0 \
+        || -n "$(find "$real" -perm /022 2>/dev/null)" ]]; then
+    out_skip external "unverified, the witness $EXTERNAL_CHECK is not a root-owned executable"; return
+  fi
+  d="$(dirname "$real")"
+  while :; do
+    if [[ "$(stat -c %u "$d")" != 0 || -n "$(find "$d" -maxdepth 0 -perm /022 2>/dev/null)" ]]; then
+      out_skip external "unverified, the witness sits under $d, which is not root-owned or is writable by others"; return
+    fi
+    [[ "$d" == / ]] && break
+    d="$(dirname "$d")"
+  done
+  since="$(date +%s)"
+  out="$(timeout 300 "$real" --phase "$VERIFY_PHASE" --address "$(own_address)" --port "$(ssh_port)" \
+    --since "$since" 2>&1 | tail -n 1 | tr -cd '[:print:]' | head -c 200)" || rc=$?
+  case "$rc" in
+    0) out_pass external "the witness reached SSH from outside${out:+ ($out)}" ;;
+    1) out_fail external "the witness could not reach SSH from outside${out:+ ($out)}" ;;
+    *) out_skip external "unverified, the witness gave no verdict (exit $rc${out:+: $out})" ;;
+  esac
+}
+
+cmd_verify() {
+  local ls_names="" release code lsout name line
+  while (( $# )); do
+    case "$1" in
+      --preflight) VERIFY_PHASE=before; shift ;;
+      --live-state) ls_names="$2"; shift 2 ;;
+      *) die "verify: unknown argument $1" ;;
+    esac
+  done
+  # For test_vps_host_txn.sh only: a script that prints the checks' output.
+  if [[ -n "${VPS_HOST_TXN_TEST_VERIFY:-}" && -x "${VPS_HOST_TXN_TEST_VERIFY}" ]]; then
+    "$VPS_HOST_TXN_TEST_VERIFY" "$VERIFY_PHASE"; return
+  fi
+  vfailed=0; nresults=0
+  if timeout 20 sshd -t >/dev/null 2>&1; then out_pass sshd-config "sshd -t passes"; else out_fail sshd-config "sshd -t fails"; fi
+  if systemctl is-active --quiet ssh.service || systemctl is-active --quiet ssh.socket; then out_pass ssh-unit "SSH is running"
+  else out_fail ssh-unit "neither ssh.service nor ssh.socket is active"; fi
+  check_ssh_login
+  if timeout 20 runuser -u "$ADMIN_USER" -- sudo -n true >/dev/null 2>&1; then out_pass admin-sudo "sudo -n works for $ADMIN_USER"
+  else out_fail admin-sudo "sudo -n is refused for $ADMIN_USER"; fi
+  check_pam
+  check_ufw
+  check_boot
+  check_no_widening
+  check_origin
+  check_containers
+  code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)"
+  if [[ "$code" =~ ^[1-4][0-9][0-9]$ ]]; then out_pass caddy "Caddy answers on 127.0.0.1 ($code)"
+  else out_fail caddy "Caddy does not answer properly on 127.0.0.1:80 (${code:-no answer})"; fi
+  check_external
+  if [[ -n "$ls_names" ]]; then
+    [[ "$ls_names" =~ ^[a-z0-9,-]+$ ]] || die "--live-state takes check names separated by commas"
+    release="$(readlink -f /opt/deploy 2>/dev/null || true)"
+    if [[ -r "$release/scaffold/scripts/cis/live-state.sh" ]]; then
+      lsout="$(timeout 300 bash "$release/scaffold/scripts/cis/live-state.sh" --only "$ls_names" 2>&1)" || true
+      while IFS= read -r line; do
+        [[ "$line" =~ ^(PASS|FAIL)\ ([a-z0-9-]+):\ (.*)$ ]] || continue
+        out_line "${BASH_REMATCH[1]}" "live-state-${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+      done <<<"$lsout"
+    else
+      for name in ${ls_names//,/ }; do out_fail "live-state-$name" "the deployed scaffold has no scripts/cis/live-state.sh"; done
+    fi
+  fi
+  echo "END $nresults"
+  return "$vfailed"
+}
+
+# Problems in verify output: printed comma-separated, exit 1 when any.
+cmd_judge() {
+  local after="" base="" ls_names="" witness=0 preflight=0 probs
+  while (( $# )); do
+    case "$1" in
+      --after) after="$2"; shift 2 ;;
+      --baseline) base="$2"; shift 2 ;;
+      --live-state) ls_names="$2"; shift 2 ;;
+      --require-witness) witness=1; shift ;;
+      --preflight) preflight=1; shift ;;
+      *) die "judge: unknown argument $1" ;;
+    esac
+  done
+  if [[ ! -r "$after" ]]; then echo "no-output"; return 1; fi
+  [[ -n "$base" && -r "$base" ]] || base=/dev/null
+  probs="$(awk -v access=" $ACCESS_CHECKS " -v ls=",$ls_names," -v witness="$witness" -v pre="$preflight" '
+    FILENAME == basef { if ($1 == "PASS") { n = $2; sub(/:$/, "", n); before[n] = 1 }; next }
+    /^(PASS|FAIL|SKIP) [a-z0-9-]+: / { n = $2; sub(/:$/, "", n); st[n] = $1; cnt[n]++; lines++; next }
+    /^END [0-9]+$/ { endn = $2; ended++; next }
+    END {
+      if (ended != 1 || endn + 0 != lines) print "incomplete-output"
+      na = split(access, A, " ")
+      for (i = 1; i <= na; i++) { a = A[i]; if (a == "") continue
+        if (pre && a == "no-widening") continue
+        if (!(a in st)) print "missing-" a; else if (st[a] != "PASS") print a }
+      if (cnt["external"] != 1) print "missing-external"
+      else if (st["external"] == "FAIL") print "external"
+      else if (witness && st["external"] != "PASS") print "external-unverified"
+      for (n in cnt) if (cnt[n] > 1) print "duplicate-" n
+      for (n in st) {
+        if (n ~ /^live-state-/) { if (st[n] == "FAIL") print n; continue }
+        if (index(access, " " n " ") || n == "external") continue
+        if (st[n] == "FAIL" && (n in before)) print n
+      }
+      m = split(ls, L, ",")
+      for (i = 1; i <= m; i++) { if (L[i] == "") continue
+        if (st["live-state-" L[i]] != "PASS") print "missing-live-state-" L[i] }
+    }' basef="$base" "$base" "$after" | LC_ALL=C sort -u | paste -sd, -)"
+  printf '%s\n' "$probs"
+  [[ -z "$probs" ]]
+}
+
+# --- Begin, commit, hold -----------------------------------------------------------
+cmd_begin() {
+  local scaffold="" secs="" baseline="" witness=0 allow="" strict=0 g p id sum dir
+  while (( $# )); do
+    case "$1" in
+      --scaffold) scaffold="$2"; shift 2 ;;
+      --seconds) secs="$2"; shift 2 ;;
+      --baseline) baseline="$2"; shift 2 ;;
+      --require-witness) witness=1; shift ;;
+      --allow-widening) allow="$2"; shift 2 ;;
+      --strict) strict=1; shift ;;
+      *) die "begin: unknown argument $1" ;;
+    esac
+  done
+  [[ -z "$allow" || -r "$allow" ]] || die "--allow-widening names no readable file"
+  [[ "$scaffold" =~ ^[0-9a-f]{40}$ && "$secs" =~ ^[0-9]+$ ]] || die "begin needs --scaffold SHA and --seconds N"
+  if read_active; then die "a transaction is already open ($txn_id); commit or roll it back first"; fi
+  # Keep the three newest closed transactions for a person to compare with;
+  # older ones go first, so that their space counts below.
+  find "$BASE" -mindepth 1 -maxdepth 1 -type d -name '2*' -printf '%f\n' | LC_ALL=C sort -r | tail -n +4 \
+    | while IFS= read -r old; do rm -rf -- "${BASE:?}/$old"; done
+  # Refuse rather than save half a snapshot.
+  local free_mb
+  free_mb="$(df -Pm "$BASE" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] || die "the free space under $BASE could not be read, so no transaction was opened"
+  (( free_mb >= MIN_FREE_MB )) \
+    || die "only ${free_mb} MB is free under $BASE, and a transaction needs ${MIN_FREE_MB} MB before it saves anything, so no transaction was opened"
+  id="$(date -u +%Y%m%dT%H%M%SZ)-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  dir="$BASE/$id"
+  install -d -m 0700 "$dir"
+  # This tool and its settings, as they are now: the rollback, the timer and
+  # the boot-time restore use these copies, whatever the play installs.
+  install -m 0700 "$SELF" "$dir/vps-host-txn" || die "the tool could not be copied"
+  install -m 0700 "$AUTH" "$dir/vps-host-txn-authority" || die "the authority helper could not be copied"
+  if [[ -f "$CONF" ]]; then install -m 0600 "$CONF" "$dir/host-apply.env"; fi
+  # The witness too, so the play cannot change how its own change is judged.
+  if [[ -n "$EXTERNAL_CHECK" && -x "$(readlink -f "$EXTERNAL_CHECK")" ]]; then
+    install -m 0700 "$(readlink -f "$EXTERNAL_CHECK")" "$dir/witness" && \
+      sed -i "s|^HOST_APPLY_EXTERNAL_CHECK=.*|HOST_APPLY_EXTERNAL_CHECK=$dir/witness|" "$dir/host-apply.env"
+  fi
+  printf '%s\n' "${paths_keys[@]}" > "$dir/keypaths"
+  if [[ -n "$allow" ]]; then cp "$allow" "$dir/allowed.txt"; fi
+  # With --strict, every configuration file outside the snapshot is listed,
+  # so a change outside it shows (the origin check).
+  if (( strict )); then
+    config_manifest > "$dir/manifest-before.txt"
+    # The files themselves too, so that a rollback can put back what the
+    # origin check finds changed; but not the large binaries under
+    # /usr/local (buildkitd and containerd run to 50-75 MB each): the
+    # manifest keeps their hashes, so a change to one still fails origin,
+    # and the rollback names it as a file it could not put back.
+    cut -f1 "$dir/manifest-before.txt" | python3 -I -c '
+import os, sys
+for l in sys.stdin:
+    p = l.rstrip("\n")
+    if p.startswith(("/usr/local/bin/", "/usr/local/sbin/")) and not os.path.islink(p):
+        try:
+            if os.path.getsize(p) > 4 * 1024 * 1024:
+                continue
+        except OSError:
+            pass
+    print(p[1:])
+' \
+      | tar -C / --acls --xattrs --numeric-owner --no-recursion --verbatim-files-from "${TAR_COMP[@]}" -cpf "$dir/origin.tar" -T - \
+      || die "the configuration files could not be saved"
+    tar -tf "$dir/origin.tar" >/dev/null || die "the saved configuration files cannot be read back"
+  fi
+  if [[ -n "$baseline" && -f "$baseline" ]]; then cp "$baseline" "$dir/baseline.txt"
+  else cmd_verify > "$dir/baseline.txt" 2>&1 || true; fi
+  cmd_authority > "$dir/authority.txt" 2>/dev/null || die "the authority fingerprint could not be taken"
+  sysctl -a 2>/dev/null > "$dir/sysctl.txt" || true
+  package_list > "$dir/packages-before.txt"
+  : > "$dir/existed"; : > "$dir/digests"
+  for g in "${SNAPSHOT_GROUPS[@]}"; do
+    while IFS= read -r p; do
+      [[ -z "$p" ]] && continue
+      if [[ -e "$p" || -L "$p" ]]; then printf '%s\t%s\n' "$g" "$p" >> "$dir/existed"
+      else printf '%s\t%s\tabsent\n' "$g" "$p" >> "$dir/existed"; fi
+    done < <(group_paths "$g")
+    printf '%s %s\n' "$g" "$(digest "$g")" >> "$dir/digests"
+  done
+  awk -F'\t' 'NF == 2 { sub(/^\//, "", $2); print $2 }' "$dir/existed" > "$dir/list"
+  tar -C / --acls --xattrs --numeric-owner "${TAR_COMP[@]}" -cpf "$dir/snapshot.tar" -T "$dir/list" || die "the snapshot could not be written"
+  tar -tf "$dir/snapshot.tar" >/dev/null || die "the snapshot cannot be read back"
+  sum="$(sha256sum "$dir/snapshot.tar" | cut -d' ' -f1)"
+  printf 'id=%s\nscaffold=%s\nstarted=%s\nsnapshot_sha256=%s\nphase=open\nrequire_witness=%s\nstrict=%s\n' \
+    "$id" "$scaffold" "$(date +%s)" "$sum" "$witness" "$strict" > "$ACTIVE.tmp"
+  sync; mv -f "$ACTIVE.tmp" "$ACTIVE"; sync
+  read_active || die "the transaction could not be recorded"
+  arm "$secs" || { rm -f "$ACTIVE"; die "the rollback timer could not be armed"; }
+  log "opened transaction $id for scaffold ${scaffold:0:7}; rollback in ${secs}s unless committed" >&2
+  printf '%s %s\n' "$id" "$dir/vps-host-txn"
+}
+
+cmd_rearm() {
+  local secs=""
+  if [[ "${1:-}" == --seconds && "${2:-}" =~ ^[0-9]+$ ]]; then secs="$2"; else die "rearm needs --seconds N"; fi
+  read_active || die "no transaction is open"
+  arm "$secs" || die "the rollback timer could not be armed"
+  log "transaction $txn_id: rollback moved to ${secs}s from now"
+}
+
+cmd_commit() {
+  read_active || die "no transaction is open"
+  disarm
+  rm -f "$ACTIVE"; sync
+  [[ ! -e "$ACTIVE" ]] || die "the transaction could not be closed"
+  rm -f "$REBOOT_DUE"
+  log "committed transaction $txn_id"
+}
+
+cmd_hold_for_reboot() {
+  local names=""
+  if [[ "${1:-}" == --live-state ]]; then names="${2:-}"; fi
+  [[ -z "$names" || "$names" =~ ^[a-z0-9,-]+$ ]] || die "--live-state takes check names separated by commas"
+  read_active || die "no transaction is open"
+  set_active_field live_state "$names"
+  set_active_field phase await-reboot
+  disarm
+  printf 'scaffold=%s\nlive_state=%s\n' "$txn_scaffold" "$names" > "$REBOOT_DUE"
+  log "transaction $txn_id stays open until the planned reboot${names:+, then live-state $names}"
+}
+
+# --- Restore -----------------------------------------------------------------------
+# restore_from TAR EXISTED DIGESTS STAGE puts back every path of each group
+# whose files differ from DIGESTS, and sets restored_groups. It returns 1 when
+# a step fails, with the path that failed put back as the play left it.
+restored_groups=""
+restore_from() {
+  local tar="$1" existed="$2" digests="$3" stage="$4" g gg p rest rel old new
+  local -a changed=()
+  local -A before=()
+  while read -r g rest; do before[$g]="$rest"; done < "$digests"
+  for g in "${SNAPSHOT_GROUPS[@]}"; do
+    [[ "$(digest "$g")" == "${before[$g]:-}" ]] || changed+=("$g")
+  done
+  restored_groups="${changed[*]}"
+  (( ${#changed[@]} )) || return 0
+  rm -rf -- "$stage"
+  install -d -m 0700 "$stage" || return 1
+  if ! tar -C "$stage" --acls --xattrs --numeric-owner -xpf "$tar"; then rm -rf -- "$stage"; return 1; fi
+  for g in "${changed[@]}"; do
+    while IFS=$'\t' read -r gg p rest; do
+      [[ "$gg" == "$g" ]] || continue
+      rel="${p#/}"; old="$p.vps-txn-old"; new="$stage/$rel"
+      if [[ "$g" == accounts && "$rest" != absent && "$p" =~ ^/etc/(passwd|shadow|group|gshadow)$ ]]; then
+        if ! merge_account_file "$new" "$p"; then rm -rf -- "$stage"; return 1; fi
+        continue
+      fi
+      if [[ "$rest" == absent ]]; then
+        if ! rm -rf --one-file-system -- "$p"; then rm -rf -- "$stage"; return 1; fi
+        continue
+      fi
+      if [[ ! -e "$new" && ! -L "$new" ]]; then log "the snapshot holds no $p"; rm -rf -- "$stage"; return 1; fi
+      rm -rf --one-file-system -- "$old" || true
+      if [[ -e "$p" || -L "$p" ]]; then
+        if ! mv -T -- "$p" "$old"; then rm -rf -- "$stage"; return 1; fi
+      fi
+      mkdir -p -- "$(dirname "$p")" || true
+      if ! mv -T -- "$new" "$p"; then
+        # Put the play's copy back where it was, and stop.
+        if [[ -e "$old" || -L "$old" ]]; then mv -T -- "$old" "$p" || true; fi
+        rm -rf -- "$stage"; return 1
+      fi
+      rm -rf --one-file-system -- "$old" || true
+    done < "$existed"
+  done
+  rm -rf -- "$stage"
+  return 0
+}
+
+# The account files are merged rather than replaced: every entry comes back as
+# it was before the play, and an entry the play added is removed, except a
+# new system account (UID below 1000 and no login shell) that a package made
+# for its own daemon.
+merge_account_file() {   # merge_account_file SNAPSHOT_COPY TARGET
+  local src="$1" dst="$2" tmp
+  tmp="$(mktemp "$dst.vps-txn-XXXXXX")" || return 1
+  if ! python3 -I - "$src" "$dst" "$tmp" <<'PY'
+import sys
+src, dst, out = sys.argv[1:4]
+def rows(p):
+    with open(p, encoding="utf-8", errors="surrogateescape") as f:
+        return [l.rstrip("\n") for l in f if l.strip()]
+old = rows(src); cur = rows(dst)
+old_names = {l.split(":", 1)[0] for l in old}
+system = set()
+for l in rows("/etc/passwd"):
+    p = l.split(":")
+    if len(p) >= 7 and p[2].isdigit() and int(p[2]) < 1000 and p[6].endswith(("nologin", "false")):
+        system.add(p[0])
+# A new system group (GID below 1000), such as one a package made for its
+# daemon, is kept too; its members are as the package left them.
+for l in rows("/etc/group"):
+    p = l.split(":")
+    if len(p) >= 3 and p[2].isdigit() and int(p[2]) < 1000:
+        system.add(p[0])
+keep = [l for l in cur if l.split(":", 1)[0] not in old_names and l.split(":", 1)[0] in system]
+with open(out, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write("\n".join(old + keep) + "\n")
+PY
+  then rm -f "$tmp"; return 1; fi
+  chown --reference="$src" "$tmp" && chmod --reference="$src" "$tmp" && mv -f -- "$tmp" "$dst"
+}
+
+# Bring the running services in line with the restored files.
+reload_groups() {
+  local g
+  systemctl daemon-reload || true
+  for g in "$@"; do
+    case "$g" in
+      ssh)
+        if systemctl is-enabled --quiet ssh.socket 2>/dev/null && ! systemctl is-active --quiet ssh.service; then
+          systemctl restart ssh.socket || true
+        fi
+        if systemctl is-active --quiet ssh.service; then systemctl reload-or-restart ssh.service || systemctl restart ssh.service || true
+        elif ! systemctl is-active --quiet ssh.socket; then systemctl start ssh.service || true; fi ;;
+      firewall)
+        if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then
+          if ufw status 2>/dev/null | grep '^Status: active' >/dev/null; then ufw reload >/dev/null || true
+          else ufw --force enable >/dev/null || true; fi
+        fi
+        if systemctl is-enabled --quiet vps-scaffold-docker-firewall.service 2>/dev/null; then
+          systemctl restart vps-scaffold-docker-firewall.service || true
+        fi ;;
+      sysctl) sysctl --system >/dev/null 2>&1 || true ;;
+      docker) systemctl restart docker.service || true ;;
+      guards)
+        if systemctl is-active --quiet fail2ban.service; then systemctl reload-or-restart fail2ban.service || true; fi
+        if systemctl is-active --quiet apparmor.service; then systemctl reload apparmor.service || true; fi ;;
+      boot) if command -v update-grub >/dev/null; then update-grub >/dev/null 2>&1 || true; fi ;;
+    esac
+  done
+}
+
+# Put back each sysctl value that a sysctl file before or after the play names
+# and that now differs from its value at begin: removing a file the play added
+# does not undo the value it set.
+restore_sysctl_runtime() {   # restore_sysctl_runtime DIR
+  local dir="$1" key want now
+  [[ -s "$dir/sysctl.txt" ]] || return 0
+  { grep -rhoE '^[[:space:]]*-?[a-z0-9_.-]+[[:space:]]*=' /etc/sysctl.conf /etc/sysctl.d 2>/dev/null || true
+    [[ -f "$dir/play-sysctl-keys" ]] && cat "$dir/play-sysctl-keys"
+  } | sed 's/[[:space:]=]//g; s/^-//' | LC_ALL=C sort -u | while IFS= read -r key; do
+    [[ -n "$key" ]] || continue
+    want="$(awk -v k="$key" -F' = ' '$1 == k { print $2; exit }' "$dir/sysctl.txt")"
+    [[ -n "$want" ]] || continue
+    now="$(sysctl -n "$key" 2>/dev/null | tr '\t' ' ')"
+    [[ "$now" == "$want" ]] || sysctl -qw "$key=$want" 2>/dev/null || true
+  done
+}
+
+# Count the rolled-back apply as a failed night for vps-host-apply.
+record_failure() {
+  local sha="$1" f_sha="" f_count=0 f_transient=0
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  install -d -m 0700 "$HA_STATE"
+  if [[ -f "$HA_STATE/last-failed" ]]; then read -r f_sha f_count f_transient < "$HA_STATE/last-failed" || true; fi
+  if [[ "$f_sha" != "$sha" || ! "$f_count" =~ ^[0-9]+$ || ! "$f_transient" =~ ^[0-9]+$ ]]; then f_count=0; f_transient=0; fi
+  printf '%s %s %s\n' "$sha" "$((f_count + 1))" "$f_transient" > "$HA_STATE/last-failed"
+  printf '%s\n' "$sha" > "$HA_STATE/rolled-back"
+}
+
+count_access_failures() {   # count_access_failures VERIFY_FILE
+  local p
+  p="$(cmd_judge --after "$1" 2>/dev/null || true)"
+  if [[ -z "$p" ]]; then echo 0; return; fi
+  tr ',' '\n' <<<"$p" | grep -cvE '^(external|external-unverified)$' || true
+}
+
+cmd_rollback() {
+  local reason="" stop_apply=0 after_file="" what vout bad vfile restored kept_play=0 g
+  while (( $# )); do
+    case "$1" in
+      --reason) reason="$2"; shift 2 ;;
+      --stop-apply) stop_apply=1; shift ;;
+      --after) after_file="$2"; shift 2 ;;
+      *) die "rollback: unknown argument $1" ;;
+    esac
+  done
+  read_active || { log "rollback asked for, but no transaction is open"; return 0; }
+  log "rolling back transaction $txn_id: $reason"
+  if (( stop_apply )); then
+    # The play runs in units bound to the service; stopping it stops them.
+    systemctl stop vps-host-apply.service >/dev/null 2>&1 || true
+    if /usr/local/sbin/vps-site-lock status 2>/dev/null | grep 'vps-host-apply' >/dev/null; then
+      /usr/local/sbin/vps-site-lock release --force >/dev/null 2>&1 || true
+    fi
+  fi
+  if [[ "$(sha256sum "$txn_dir/snapshot.tar" 2>/dev/null | cut -d' ' -f1)" != "$txn_sha" ]]; then
+    disarm
+    notify "Host rollback refused: snapshot damaged" \
+"vps-host-txn could not roll back transaction $txn_id ($reason): its snapshot no longer matches the checksum taken at the start, so nothing was restored and the transaction stays open. The change stays as the play left it. Check access from a session you already have open or the provider's console, and compare $txn_dir by hand." \
+      urgent rotating_light
+    log "the snapshot of $txn_id does not match its checksum; nothing restored"
+    return 1
+  fi
+  # The play's state, kept in case the restored one turns out worse.
+  tar -C / --acls --xattrs --numeric-owner "${TAR_COMP[@]}" -cpf "$txn_dir/play-state.tar" -T "$txn_dir/list" 2>/dev/null || true
+  { grep -rhoE '^[[:space:]]*-?[a-z0-9_.-]+[[:space:]]*=' /etc/sysctl.conf /etc/sysctl.d 2>/dev/null || true; } > "$txn_dir/play-sysctl-keys"
+  : > "$txn_dir/digests-play"
+  for g in "${SNAPSHOT_GROUPS[@]}"; do printf '%s %s\n' "$g" "$(digest "$g")" >> "$txn_dir/digests-play"; done
+  package_changes
+  purge_new_packages
+  protect_packages "$pkg_changed $pkg_unpurged"
+  if ! restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id"; then
+    # The transaction stays open; the rollback runs again shortly, and the
+    # boot-time restore also covers it.
+    arm 300 "an earlier rollback of this transaction could not complete" || true
+    notify "Host rollback could not complete; retrying" \
+"vps-host-txn could not restore every file of transaction $txn_id ($reason). The path it was changing is as the play left it, the transaction stays open, and the rollback runs again in five minutes and at the next boot. Check the disk space and $txn_dir (root only)." \
+      urgent rotating_light
+    log "the restore of $txn_id did not complete; retrying in 300s"
+    return 1
+  fi
+  restored="$restored_groups"
+  disarm
+  restore_origin || true
+  unprotect_packages
+  # shellcheck disable=SC2086
+  reload_groups $restored
+  restore_sysctl_runtime "$txn_dir"
+  rm -f "$ACTIVE" "$REBOOT_DUE"; sync
+  record_failure "$txn_scaffold"
+  vout="$(VERIFY_PHASE=rollback; cmd_verify 2>&1)" || true
+  vfile="$txn_dir/verify-after-rollback.txt"
+  printf '%s\n' "$vout" > "$vfile"
+  printf '%s\n' "$reason" > "$txn_dir/rolled-back"
+  bad="$(cmd_judge --after "$vfile" --baseline "$txn_dir/baseline.txt" 2>/dev/null || true)"
+  # If the play's state passed more access checks than the restored one, the
+  # restore made things worse (old configuration against new packages): put
+  # the play's state back, and say so.
+  # A play state that widened access or changed files outside the snapshot is
+  # never put back, however the restored state fares.
+  if [[ -n "$bad" && -n "$after_file" && -r "$after_file" && -f "$txn_dir/play-state.tar" ]] \
+     && ! grep -qE '^FAIL (no-widening|origin):' "$after_file" && [[ "$reason" != *"widens access"* ]] \
+     && (( $(count_access_failures "$after_file") < $(count_access_failures "$vfile") )); then
+    if restore_from "$txn_dir/play-state.tar" "$txn_dir/existed" "$txn_dir/digests-play" "/.vps-txn-stage-$txn_id-play"; then
+      unrestore_origin
+      origin_restored=""; origin_left=""
+      # shellcheck disable=SC2086
+      reload_groups $restored_groups
+      kept_play=1
+      vout="$(VERIFY_PHASE=rollback; cmd_verify 2>&1)" || true
+      printf '%s\n' "$vout" > "$vfile"
+      bad="$(cmd_judge --after "$vfile" --baseline "$txn_dir/baseline.txt" 2>/dev/null || true)"
+    elif restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id-again"; then
+      # The play's state could not be put back whole; stay with the saved one,
+      # never a mixture of the two.
+      # shellcheck disable=SC2086
+      reload_groups $restored_groups
+    fi
+  fi
+  what="$(printf '%s' "$restored" | tr ' ' ',')"
+  local origin_note=""
+  if [[ -n "$origin_restored" ]]; then
+    origin_note=" It also put back the configuration files the play changed outside those groups ($(printf '%s' "$origin_restored" | head -c 300))."
+  fi
+  if [[ -n "$origin_left" ]]; then
+    origin_note="$origin_note These files still differ from before the play, and a person needs to check them: $(printf '%s' "$origin_left" | head -c 300)."
+  fi
+  origin_note="$origin_note$(package_note)"
+  if [[ "$reason" == *"widens access"* || "$reason" == *"outside the transaction"* ]]; then
+    # The widening lines are what a person approves with --notes-done; nothing
+    # else that widens is approved with them.
+    install -d -m 0700 "$HA_STATE"
+    printf '%s %s\n' "$txn_scaffold" "$reason" > "$HA_STATE/needs-person"
+    { if [[ -s "$txn_dir/widening.txt" ]]; then cat "$txn_dir/widening.txt"; fi
+      if [[ -s "$txn_dir/origin.txt" ]]; then sed 's/^/origin /' "$txn_dir/origin.txt"; fi; } > "$HA_STATE/needs-person.lines"
+  fi
+  if (( kept_play )); then
+    notify "Host rollback made things worse; kept the play's state" \
+"vps-host-apply's change for scaffold ${txn_scaffold:0:7} failed its checks ($reason), and the files saved before the play failed more of them, so the server put the play's files back. These checks fail now: ${bad:-none}. Check from a session you already have open or the provider's console. The snapshot and the check results are in $txn_dir (root only)." \
+      urgent rotating_light
+  elif [[ -z "$bad" ]]; then
+    local next="The host layer stays at the scaffold it had; the apply tries again on its own, nightly at first and then weekly."
+    [[ "$reason" == *"widens access"* ]] && next="The change widens access, so the apply waits for a person: once someone has reviewed it, sudo vps-host-apply --notes-done applies it."
+    notify "Host change rolled back" \
+"vps-host-apply's change for scaffold ${txn_scaffold:0:7} was undone, because $reason. The server restored the files it saved before the play (${what:-nothing differed}), reloaded what they belong to, and every check that passed before the play passes again.$origin_note $next The snapshot and the check results are in $txn_dir (root only)." \
+      urgent rotating_light
+  else
+    notify "Host rollback did not restore access" \
+"vps-host-apply's change for scaffold ${txn_scaffold:0:7} was undone, because $reason, but these checks still fail after the restore: $bad.$origin_note
+$(grep '^FAIL' <<<"$vout" | head -8)
+Check from a session you already have open, or from the provider's console. The snapshot is in $txn_dir (root only)." \
+      urgent rotating_light
+  fi
+  log "rolled back transaction $txn_id (groups restored: ${what:-none}${origin_restored:+; files outside them: $origin_restored}${origin_left:+; still changed: $origin_left}${pkg_purged:+; packages purged: $pkg_purged}${pkg_changed:+; packages left as the play left them: $pkg_changed}); checks after: $([[ -n "$bad" ]] && echo "FAIL $bad" || echo pass)"
+  return 0
+}
+
+# Early in boot, before SSH, UFW, Docker and the local mounts start: restore an
+# open transaction. A transaction held for a planned reboot is left for
+# postboot to judge.
+cmd_boot_restore() {
+  read_active || exit 0
+  if [[ "$txn_phase" == await-reboot ]]; then
+    set_active_field phase rebooted
+    log "transaction $txn_id was held for this reboot; postboot will judge it"
+    exit 0
+  fi
+  [[ "$txn_phase" == rebooted ]] && exit 0
+  log "an open transaction ($txn_id) was found at boot; restoring its snapshot"
+  if [[ "$(sha256sum "$txn_dir/snapshot.tar" 2>/dev/null | cut -d' ' -f1)" != "$txn_sha" ]]; then
+    printf 'damaged %s %s -\n' "$txn_id" "$txn_scaffold" > "$PENDING_ALERT"; exit 1
+  fi
+  # No purge this early in boot: every package the play installed or
+  # changed keeps its files, and the alert names it.
+  package_changes
+  pkg_unpurged="$pkg_new"
+  protect_packages "$pkg_changed $pkg_new"
+  if ! restore_from "$txn_dir/snapshot.tar" "$txn_dir/existed" "$txn_dir/digests" "/.vps-txn-stage-$txn_id"; then
+    printf 'restore-failed %s %s -\n' "$txn_id" "$txn_scaffold" > "$PENDING_ALERT"; exit 1
+  fi
+  restore_origin || true
+  unprotect_packages
+  package_note > "$txn_dir/package-note.txt"
+  # The restored fstab, units and sysctl files are the ones this boot uses.
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if grep -qw sysctl <<<"$restored_groups"; then sysctl --system >/dev/null 2>&1 || true; fi
+  if grep -qw boot <<<"$restored_groups" && command -v update-grub >/dev/null; then update-grub >/dev/null 2>&1 || true; fi
+  rm -f "$ACTIVE" "$BASE/deadline" "$REBOOT_DUE"
+  record_failure "$txn_scaffold"
+  printf 'the server restarted while the host transaction for scaffold %s was open\n' "${txn_scaffold:0:7}" > "$txn_dir/rolled-back"
+  printf 'restored %s %s %s\n' "$txn_id" "$txn_scaffold" "$(printf '%s' "$restored_groups" | tr ' ' ',')" > "$PENDING_ALERT"
+  sync
+}
+
+# Once the network is up: report a boot-time restore, or judge a transaction
+# that was held for a planned reboot.
+cmd_postboot() {
+  local kind id sha what vout bad vfile
+  sleep "${VPS_HOST_TXN_POSTBOOT_DELAY:-60}"
+  if [[ -f "$PENDING_ALERT" ]]; then
+    read -r kind id sha what < "$PENDING_ALERT" || true
+    rm -f "$PENDING_ALERT"
+    vfile="$BASE/$id/verify-after-rollback.txt"
+    vout="$(VERIFY_PHASE=boot; cmd_verify 2>&1)" || true
+    [[ -d "$BASE/$id" ]] || vfile="$(mktemp)"
+    printf '%s\n' "$vout" > "$vfile"
+    bad="$(cmd_judge --after "$vfile" --baseline "$BASE/$id/baseline.txt" 2>/dev/null || true)"
+    local left=""
+    if [[ -s "$BASE/$id/origin-left.txt" ]]; then
+      left=" These configuration files still differ from before the play, and a person needs to check them: $(paste -sd' ' - < "$BASE/$id/origin-left.txt" | head -c 300)."
+    fi
+    if [[ -s "$BASE/$id/package-note.txt" ]]; then left="$left$(head -c 600 "$BASE/$id/package-note.txt")"; fi
+    if [[ "$kind" == restored && -z "$bad" ]]; then
+      notify "Host change rolled back at boot" \
+"The server restarted while vps-host-apply's change for scaffold ${sha:0:7} was still unverified, so it restored the files it saved before the play (${what:-nothing differed}) before SSH, the firewall, Docker and the local mounts started. Every check passes.$left The apply tries again in the next window." \
+        urgent rotating_light
+    else
+      notify "Host rollback at boot needs you" \
+"The server restarted while a host transaction was open ($id), and after the boot-time restore ($kind) these checks fail: ${bad:-none, but the restore itself did not complete}.
+Check from the provider's console if SSH does not answer." \
+        urgent rotating_light
+    fi
+  fi
+  if read_active && [[ "$txn_phase" == rebooted ]]; then
+    # Each boot judges once; a third try without a verdict rolls back.
+    set_active_field reboot_attempts "$((txn_attempts + 1))"
+    if (( txn_attempts >= 2 )); then
+      cmd_rollback --reason "the checks after the planned reboot never finished" || true
+      return 0
+    fi
+    vfile="$txn_dir/verify-after-reboot.txt"
+    local vargs=() jargs=(--after "$vfile" --baseline "$txn_dir/baseline.txt")
+    if [[ -n "$txn_live" ]]; then vargs=(--live-state "$txn_live"); jargs+=(--live-state "$txn_live"); fi
+    [[ "$txn_witness" == 1 ]] && jargs+=(--require-witness)
+    vout="$(VERIFY_PHASE=boot; cmd_verify "${vargs[@]}" 2>&1)" || true
+    printf '%s\n' "$vout" > "$vfile"
+    if bad="$(cmd_judge "${jargs[@]}")"; then
+      cmd_commit >/dev/null
+      notify "Planned reboot verified" \
+"The server rebooted in the reboot window for scaffold ${txn_scaffold:0:7}; every access check passes${txn_live:+, as does live-state $txn_live}, and the transaction was committed." \
+        low white_check_mark
+    else
+      # The reboot showed a fault: restore the saved files, then boot once
+      # more so the restored configuration is the one in force.
+      cmd_rollback --reason "after the planned reboot these checks failed: $bad" --after "$vfile" || true
+      if [[ ! -e "$BASE/rebooted-after-rollback" ]]; then
+        touch "$BASE/rebooted-after-rollback"
+        notify "Planned reboot failed its checks; rebooting once more" \
+"After the planned reboot for scaffold ${txn_scaffold:0:7} these checks failed: $bad. The server restored the files saved before the play and reboots once more so that they take effect." \
+          urgent rotating_light
+        /usr/local/sbin/vps-heavy-lock run --owner "reboot after a rollback" --wait 600 -- systemctl reboot || systemctl reboot
+        return 0
+      fi
+    fi
+  fi
+  # One extra reboot per rollback, never a loop.
+  if [[ -e "$BASE/rebooted-after-rollback" ]] && ! read_active; then rm -f "$BASE/rebooted-after-rollback"; fi
+  return 0
+}
+
+cmd_reboot_if_due() {
+  local due=0
+  [[ -f "$REBOOT_DUE" ]] && due=1
+  if read_active; then
+    # Rebooted already: postboot judges it, and a second reboot would not help.
+    if [[ "$txn_phase" == await-reboot ]]; then due=1; else due=0; fi
+  fi
+  (( due )) || exit 0
+  log "rebooting in the reboot window, as the applied scaffold asked"
+  # The reboot starts inside the heavy-operation lock, so no deploy, play or
+  # backup begins in between.
+  if ! /usr/local/sbin/vps-heavy-lock run --owner "planned reboot" --wait 3600 -- \
+       bash -c 'sync; systemctl reboot'; then
+    log "the heavy-operation lock stayed held; the reboot waits for the next window"
+  fi
+}
+
+cmd_setup() {
+  local made=0
+  install -d -m 0700 "$KEYDIR"
+  if ! getent passwd "$PAMPROBE_USER" >/dev/null; then
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+      --comment "PAM probe for vps-host-txn (no login)" "$PAMPROBE_USER"
+    made=1
+  fi
+  # shellcheck disable=SC2016  # a literal $6$ prefix
+  if [[ ! -s "$PAMPROBE_PW" ]] || [[ -n "$(find "$PAMPROBE_PW" -mtime +90 2>/dev/null)" ]] \
+     || [[ "$(getent shadow "$PAMPROBE_USER" | cut -d: -f2)" != '!$6$'* ]]; then
+    set_probe_password || die "the probe account's password could not be set"
+    made=1
+  fi
+  if (( made )); then echo changed; else echo ok; fi
+}
+
+cmd_status() {
+  if read_active; then
+    case "$txn_phase" in
+      await-reboot) echo "Transaction $txn_id for scaffold ${txn_scaffold:0:7} is held open for the planned reboot${txn_live:+, then live-state $txn_live}." ;;
+      rebooted) echo "Transaction $txn_id for scaffold ${txn_scaffold:0:7} is waiting for its checks after the reboot." ;;
+      *) echo "Transaction $txn_id is open for scaffold ${txn_scaffold:0:7}, since $(date -u -d "@$txn_started" '+%Y-%m-%d %H:%M UTC'); it rolls back at $(cat "$BASE/deadline" 2>/dev/null || echo 'boot') unless committed." ;;
+    esac
+    echo "tool=$txn_tool"
+  else
+    echo "No host transaction is open."
+  fi
+  if [[ -f "$REBOOT_DUE" ]]; then echo "A reboot is due in the reboot window ($(tr '\n' ' ' < "$REBOOT_DUE"))."; fi
+  return 0
+}
+
+# One mutating command at a time. begin, rearm, commit and hold wait for the
+# lock and fail when they cannot have it; a rollback that finds another under
+# way leaves it to finish.
+take_lock() {   # take_lock SECONDS fail|leave
+  exec 9>"$BASE/lock"
+  if ! flock -w "$1" 9; then
+    if [[ "$2" == fail ]]; then die "another vps-host-txn command holds the lock; $cmd did nothing"; fi
+    log "another vps-host-txn command is running; leaving $cmd to it"
+    exit 0
+  fi
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  begin|rearm|commit|hold-for-reboot|setup) take_lock "${VPS_HOST_TXN_LOCK_WAIT:-120}" fail ;;
+  rollback|boot-restore) take_lock 5 leave ;;
+esac
+case "$cmd" in
+  begin) cmd_begin "$@" ;;
+  rearm) cmd_rearm "$@" ;;
+  verify) cmd_verify "$@" ;;
+  judge) cmd_judge "$@" ;;
+  commit) cmd_commit ;;
+  hold-for-reboot) cmd_hold_for_reboot "$@" ;;
+  rollback) cmd_rollback "$@" ;;
+  boot-restore) cmd_boot_restore ;;
+  postboot) cmd_postboot ;;
+  reboot-if-due) cmd_reboot_if_due ;;
+  authority) cmd_authority ;;
+  setup) cmd_setup ;;
+  status) cmd_status ;;
+  *) echo "usage: vps-host-txn begin|rearm|verify|judge|commit|hold-for-reboot|rollback|boot-restore|postboot|reboot-if-due|authority|setup|status" >&2; exit 2 ;;
+esac

@@ -1,6 +1,12 @@
 ## 2026-12-06 — PAM faillock in the form the CIS checks expect
 
-Auto-apply: no — run the site play with a second SSH session open, then confirm that a new SSH session as admin works and that cron logs no credential failures
+Auto-apply: verified — live-state pam
+
+Reclassified on 2026-12-07; it said "no — run the site play with a second SSH
+session open, then confirm that a new SSH session as admin works and that cron
+logs no credential failures". The host transaction now makes the new-login and
+PAM checks, and live-state's pam check confirms that cron logs no credential
+failures.
 
 Since the PAM fix of 2026-12-02, OpenSCAP has failed four CIS rules:
 `accounts_passwords_pam_faillock_enabled`, `_deny`, `_unlock_time` and

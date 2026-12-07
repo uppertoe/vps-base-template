@@ -13,9 +13,12 @@ to /var/lib/vps-notify/job-results/<unit>.json and holds:
   result          systemd's result: success, exit-code, timeout, signal ...
   failure_reason  one sentence, empty after a success
   last_success    when the last successful run started; kept from the
-                  previous record when this run failed
+                  previous record when this run failed or was skipped
   next_run        when the job's timer fires next (Unix seconds), or null
   person_needed   true when this run did not succeed
+  note            one line the job left for its record in
+                  /run/vps-job-notes/<unit> (for example vps-host-apply's
+                  "external unverified"), or absent; the file is removed
 
 vps-job-freshness reads the records. The reason carries only what systemd
 reports, never the job's output, because it is sent by ntfy. A failure here
@@ -30,6 +33,7 @@ import sys
 import time
 
 STATE_DIR = os.environ.get("VPS_JOB_RESULTS_DIR", "/var/lib/vps-notify/job-results")
+NOTES_DIR = os.environ.get("VPS_JOB_NOTES_DIR", "/run/vps-job-notes")
 SYSTEMCTL = os.environ.get("VPS_JOB_SYSTEMCTL", "systemctl")
 UNIT = re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
 
@@ -98,6 +102,9 @@ def main(argv):
     code = os.environ.get("EXIT_CODE", "")
     status = os.environ.get("EXIT_STATUS", "")
     ok = result == "success"
+    # An ExecCondition that is false skips the run (apt-daily-upgrade while a
+    # host transaction is open): not a failure, and not a success either.
+    skipped = result == "exec-condition"
     started = unix(show(unit, "ExecMainStartTimestamp")) or now
 
     path = os.path.join(STATE_DIR, unit + ".json")
@@ -116,11 +123,21 @@ def main(argv):
         "last_attempt": started,
         "finished": now,
         "result": result or "unknown",
-        "failure_reason": reason(result, code, status),
+        "failure_reason": "" if skipped else reason(result, code, status),
         "last_success": started if ok else previous.get("last_success"),
         "next_run": next_run,
-        "person_needed": not ok,
+        "person_needed": not (ok or skipped),
     }
+    note_path = os.path.join(NOTES_DIR, unit)
+    try:
+        if not os.path.islink(note_path):
+            with open(note_path, encoding="utf-8", errors="replace") as f:
+                note = f.readline().strip()[:300]
+            if note:
+                record["note"] = note
+        os.unlink(note_path)
+    except OSError:
+        pass
     os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

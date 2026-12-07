@@ -1,6 +1,11 @@
 ## 2026-12-06 — Containers can no longer reach the host's SSH
 
-Auto-apply: no — run the site play with a second SSH session open, then check that a new SSH session opens and that the apps still answer
+Auto-apply: verified — live-state firewall
+
+Reclassified on 2026-12-07; it said "no — run the site play with a second SSH
+session open, then check that a new SSH session opens and that the apps still
+answer". The host transaction now makes the checks this entry asked a person
+for: a new SSH login, Docker and Caddy, and then the firewall's live state.
 
 Any container could open the host's sshd through its bridge gateway address,
 because UFW's rule for port 22 accepts every source, the Docker bridges

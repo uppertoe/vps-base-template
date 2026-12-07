@@ -1,0 +1,20 @@
+# {{ ansible_managed }}
+# The same restore as vps-host-txn-boot.service, once the local filesystems
+# are mounted, for a server whose /var/lib is not on the root filesystem. It
+# finds nothing to do when the early unit has already restored.
+[Unit]
+Description=Restore an unfinished host transaction (vps-host-txn, after the local mounts)
+DefaultDependencies=no
+After=local-fs.target vps-host-txn-boot.service
+Before=sysinit.target network-pre.target ufw.service ssh.service ssh.socket docker.service docker.socket apparmor.service fail2ban.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/vps-host-txn/active
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'id=$$(sed -n "s/^id=//p" /var/lib/vps-host-txn/active 2>/dev/null); t=/var/lib/vps-host-txn/$$id/vps-host-txn; if [ -z "$$id" ] || [ ! -x "$$t" ]; then t=/usr/local/sbin/vps-host-txn; fi; exec "$$t" boot-restore'
+TimeoutStartSec=300
+
+[Install]
+WantedBy=sysinit.target

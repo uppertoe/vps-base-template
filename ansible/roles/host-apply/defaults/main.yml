@@ -34,6 +34,40 @@ host_apply_memory_swap_max: 256M
 # waits twice this plus an hour, so the three always agree.
 host_apply_runtime_max_sec: 10800
 
+# The host transaction (vps-host-txn, docs/12 "The host transaction"). The
+# real run of each on-box apply is one transaction: the files a lockout can
+# come from are saved, the play runs, and a new SSH login from the box to its
+# own address, sudo, PAM, UFW, Docker and Caddy are checked; the transaction
+# is committed only when every check passes, and otherwise the saved files
+# are restored and an urgent alert is sent. A rollback timer covers the play's
+# time limit plus host_apply_transaction_verify_sec, and a reboot before the
+# commit restores the files at boot. With the transaction on, changes listed
+# in ansible/host-apply-transaction.tsv and "Auto-apply: verified" notes
+# apply unattended; with it off, they wait for a person.
+host_apply_transaction: true
+# How long the checks after the play may take before the timer rolls back.
+host_apply_transaction_verify_sec: 1200
+# When a "verified" note's reboot step reboots the server: the reboot window
+# unattended-upgrades uses (common_automatic_reboot_time, UTC).
+# The external witness (docs/12, "The external witness"): a machine elsewhere
+# that confirms SSH answers from outside before a transaction commits. "gatus"
+# asks the operator's Gatus (set the two settings below), "pull" waits for an
+# outside machine that logs in every half minute and runs
+# `sudo vps-txn-witness-pull --beat`, and an absolute path names any
+# root-owned executable that follows the same contract. Empty: no witness, and
+# each apply records "external unverified".
+host_transaction_external_check: ""
+# For "gatus": the status page's https URL, and the endpoint keys (group_name,
+# as Gatus's API names them) of this server's SSH and HTTPS checks.
+host_transaction_gatus_url: ""
+host_transaction_gatus_endpoints: []
+# For "pull": the outside machine's public key, and the addresses it signs in
+# from (a list). The deploy-user role makes a vps-witness account whose key
+# can run only `sudo vps-txn-witness-pull --beat`, from only these addresses.
+host_transaction_witness_public_key: ""
+host_transaction_witness_from: []
+host_apply_reboot_schedule: "*-*-* {{ common_automatic_reboot_time | default('17:00') }}:00"
+
 # The conformance check (vps-conformance): weekly, before the Monday digest
 # (08:05), and after each host apply.
 host_conformance_schedule: "Mon *-*-* 07:35:00"

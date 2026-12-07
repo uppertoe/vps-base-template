@@ -1,6 +1,11 @@
 ## 2026-12-06 — The live-state checks fail closed, and every server disables SSH forwarding
 
-Auto-apply: no — run the site play with a second SSH session open, then run the smoke test and check that its live-state section passes
+Auto-apply: verified — live-state sshd
+
+Reclassified on 2026-12-07; it said "no — run the site play with a second SSH
+session open, then run the smoke test and check that its live-state section
+passes". The host transaction now makes the new-login check, and live-state's
+sshd check confirms that forwarding is off.
 
 An outside review and the second rebuild drill found places where the
 live-state checks could pass without having checked anything. They now fail

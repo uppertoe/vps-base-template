@@ -7,12 +7,24 @@ same lines. A note opens with its "##" heading, which starts with the date in
 its file name, and carries exactly one line of the form
 
     Auto-apply: yes
+    Auto-apply: verified — <steps>
     Auto-apply: no — <the operator action>
 
 "yes" means a server may apply the host layer for this note by itself, with
-no person acting first. "no" means a person must act before (or instead of)
-the unattended site play, and the text after the dash names the action. A
-note without the line is an error, never a "yes".
+no person acting first. "verified" means the server may apply it inside the
+host transaction (vps-host-txn) and then carry out the steps itself; the
+steps, separated by "; ", come from a fixed list:
+
+    reboot                    a planned reboot in the reboot window; the
+                              transaction stays open until the checks pass
+                              after it
+    live-state NAME[,NAME]    these checks of scripts/cis/live-state.sh must
+                              pass after the apply (after the reboot, when
+                              there is one), or the change is rolled back
+
+"no" means a person must act before (or instead of) the unattended site play,
+and the text after the dash names the action. A note without the line is an
+error, never a "yes".
 
 The heading identifies a note: a server compares the headings of the scaffold
 it last applied with those of the scaffold it has deployed, so a heading must
@@ -60,14 +72,31 @@ the scaffold it last applied with one in either layout.
         A's notes from DIR in either layout, and D's notes and
         ansible/host-apply-needs-person.tsv from RELEASE_SCAFFOLD. Prints JSON:
         {"reasons": [...], "actions": [...], "gated": [...],
-        "gated_roles": [...]}. Any reason means a person must act; "actions"
-        are the new notes' "Auto-apply: no" texts, newest first. "gated" are
+        "gated_roles": [...], "reboot": bool, "live_state": [...],
+        "witness_required": bool, "strict": bool}. Any reason means a
+        person must act; "actions" are the new notes' "Auto-apply: no"
+        texts, newest first. "gated" are
         the reasons that come from host-apply-needs-person.tsv alone, and
         "gated_roles" the roles their changed files belong to ("ALL" for a
         file outside a role): when every reason is gated, vps-host-apply asks
         a check run whether those roles change anything on the server
         (scripts/host/gated-changes.py). Exits 0 whenever it could decide,
         and the reasons then say why not.
+
+        "strict" is true when a path in host-apply-transaction.tsv changed:
+        the transaction then also requires that the play changed no
+        configuration file outside the files it saved; "reboot" and
+        "live_state" are the union of the "verified" steps.
+
+        With --transaction (the box's vps-host-apply runs the play inside a
+        host transaction), a change to a path in
+        ansible/host-apply-transaction.tsv and a "verified" note may apply
+        unattended. Without it, both need a person, as they did before the
+        transaction existed: an older vps-host-apply never passes the flag.
+        A row of host-apply-transaction.tsv whose third column is "witness",
+        and a "verified" note naming the live-state firewall check, apply
+        unattended only with --witness as well (the server has an external
+        witness configured), and the JSON then says "witness_required": true.
 
 Only the standard library is used, and nothing in a note is ever evaluated
 or passed to a shell.
@@ -85,6 +114,9 @@ import sys
 
 LINE = re.compile(r"^Auto-apply:\s*(.*?)\s*$")
 NO = re.compile(r"^no\s+—\s+(\S.*)$")
+VERIFIED = re.compile(r"^verified\s+—\s+(\S.*)$")
+# The checks of scripts/cis/live-state.sh a "verified" note may name.
+LIVE_STATE_CHECKS = {"audit", "sysctl", "sshd", "pam", "apparmor", "motd", "firewall"}
 NOTES_DIR = "upgrading.d"
 INDEX = "UPGRADING.md"
 NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})-[a-z0-9][a-z0-9-]*\.md$")
@@ -100,9 +132,11 @@ NOT_HOST_LAYER = [
     re.compile(r"^ansible/inventory/"),
     re.compile(r"^ansible/host-expectations\.tsv$"),
     re.compile(r"^ansible/host-apply-needs-person\.tsv$"),
+    re.compile(r"^ansible/host-apply-transaction\.tsv$"),
     re.compile(r"^ansible/roles/[^/]+/files/test_[^/]+$"),
 ]
 NEEDS_PERSON = "ansible/host-apply-needs-person.tsv"
+TRANSACTION = "ansible/host-apply-transaction.tsv"
 
 
 def is_host_layer(path: str) -> bool:
@@ -166,15 +200,44 @@ def _classify(raw: list[tuple[str, int, str, list]], errors: list[str]) -> list[
             errors.append(f"{where}{n0}: '{heading}' has more than one 'Auto-apply:' line")
             continue
         n, value = values[0]
+        base = {"heading": heading, "verified": False, "reboot": False, "live_state": []}
         if value == "yes":
-            out.append({"heading": heading, "auto_apply": True, "action": ""})
+            out.append({**base, "auto_apply": True, "action": ""})
+            continue
+        m = VERIFIED.match(value)
+        if m:
+            steps, problem = parse_steps(m.group(1))
+            if problem:
+                errors.append(f"{where}{n}: {problem}")
+                continue
+            out.append({**base, "auto_apply": True, "action": m.group(1), "verified": True, **steps})
             continue
         m = NO.match(value)
         if not m:
-            errors.append(f"{where}{n}: 'Auto-apply: {value}' must be 'yes' or 'no — <the operator action>'")
+            errors.append(f"{where}{n}: 'Auto-apply: {value}' must be 'yes', 'verified — <steps>' or 'no — <the operator action>'")
             continue
-        out.append({"heading": heading, "auto_apply": False, "action": m.group(1)})
+        out.append({**base, "auto_apply": False, "action": m.group(1)})
     return out
+
+
+def parse_steps(text: str) -> tuple[dict, str]:
+    """The steps of a "verified" note, or a problem."""
+    steps = {"reboot": False, "live_state": []}
+    for raw in text.split(";"):
+        step = raw.strip()
+        if step == "reboot":
+            steps["reboot"] = True
+            continue
+        m = re.match(r"^live-state\s+([a-z0-9,-]+)$", step)
+        if m:
+            names = [x for x in m.group(1).split(",") if x]
+            unknown = [x for x in names if x not in LIVE_STATE_CHECKS]
+            if unknown or not names:
+                return steps, f"'live-state {m.group(1)}' names a check live-state.sh does not have ({', '.join(unknown) or 'none'}); known: {', '.join(sorted(LIVE_STATE_CHECKS))}"
+            steps["live_state"] += [x for x in names if x not in steps["live_state"]]
+            continue
+        return steps, f"'{step}' is not a step a server can carry out; a verified note takes 'reboot' and 'live-state NAME[,NAME]', separated by '; '"
+    return steps, ""
 
 
 class Notes:
@@ -449,6 +512,10 @@ def cmd_plan(argv: list[str]) -> int:
     for a in it:
         if a in ("--git-dir", "--applied", "--deployed", "--scaffold"):
             opts[a[2:]] = next(it, "")
+        elif a == "--transaction":
+            opts["transaction"] = "1"
+        elif a == "--witness":
+            opts["witness"] = "1"
         else:
             print(f"upgrading-notes: plan: unknown argument {a}", file=sys.stderr)
             return 2
@@ -458,8 +525,11 @@ def cmd_plan(argv: list[str]) -> int:
         print("upgrading-notes: plan needs --git-dir, --applied, --deployed and --scaffold", file=sys.stderr)
         return 2
     gd, a, d, sc = opts["git-dir"], opts["applied"], opts["deployed"], opts["scaffold"]
+    txn = opts.get("transaction") == "1"
+    witness = opts.get("witness") == "1"
     reasons: list[str] = []
     actions: list[str] = []
+    follow = {"reboot": False, "live_state": [], "witness_required": False, "strict": False}
 
     # The reasons that come only from ansible/host-apply-needs-person.tsv, and
     # the roles their files belong to ("ALL" for a file outside any role), so
@@ -469,7 +539,7 @@ def cmd_plan(argv: list[str]) -> int:
 
     def done() -> int:
         print(json.dumps({"reasons": reasons, "actions": actions,
-                          "gated": gated, "gated_roles": gated_roles}))
+                          "gated": gated, "gated_roles": gated_roles, **follow}))
         return 0
 
     try:
@@ -500,6 +570,15 @@ def cmd_plan(argv: list[str]) -> int:
     for e in new:
         if not e["auto_apply"]:
             actions.append(f"{e['heading'][:120]}: {e['action'][:300]}")
+        elif e["verified"] and not txn:
+            actions.append(f"{e['heading'][:120]}: run the site play, then {e['action'][:300]} (this server's vps-host-apply has no host transaction)")
+        elif e["verified"] and "firewall" in e["live_state"] and not witness:
+            actions.append(f"{e['heading'][:120]}: run the site play, then {e['action'][:300]} (a firewall change applies unattended only with an external witness, host_transaction_external_check)")
+        elif e["verified"]:
+            follow["reboot"] = follow["reboot"] or e["reboot"]
+            follow["live_state"] += [x for x in e["live_state"] if x not in follow["live_state"]]
+            if "firewall" in e["live_state"]:
+                follow["witness_required"] = True
     if actions:
         reasons.append("UPGRADING.md asks a person to act before the play")
     host = [p for p in changed if is_host_layer(p)]
@@ -521,7 +600,44 @@ def cmd_plan(argv: list[str]) -> int:
                 role = m.group(1) if m else "ALL"
                 if role not in gated_roles:
                     gated_roles.append(role)
+    try:
+        covered = load_transaction(os.path.join(sc, TRANSACTION))
+    except OSError:
+        covered = []
+    except ValueError as e:
+        reasons.append(f"the list of changes the host transaction covers could not be read ({e})")
+        covered = []
+    for pat, why, needs_witness in covered:
+        hits = [p for p in changed if fnmatch.fnmatchcase(p, pat)]
+        if not hits:
+            continue
+        if txn:
+            # A role that can widen access: the transaction also checks that
+            # the play changed nothing outside the files it saved.
+            follow["strict"] = True
+        if not txn:
+            reasons.append(f"{hits[0]} changed, and this server's vps-host-apply cannot roll such a change back by itself: {why}")
+        elif needs_witness and not witness:
+            reasons.append(f"{hits[0]} changed ({why}), and such a change applies unattended only with an external witness (host_transaction_external_check), because a check from the box itself does not pass through the firewall")
+        elif needs_witness:
+            follow["witness_required"] = True
     return done()
+
+
+def load_transaction(path: str) -> list[tuple[str, str, bool]]:
+    """host-apply-transaction.tsv: GLOB<TAB>REASON[<TAB>witness]."""
+    rows = []
+    for n, raw in enumerate(read(path).splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        parts = raw.split("\t")
+        if len(parts) not in (2, 3) or not parts[0].strip() or not parts[1].strip():
+            raise ValueError(f"{path} line {n}: expected 'GLOB<TAB>REASON[<TAB>witness]'")
+        flag = parts[2].strip() if len(parts) == 3 else ""
+        if flag not in ("", "witness"):
+            raise ValueError(f"{path} line {n}: the third column may only be 'witness'")
+        rows.append((parts[0].strip(), parts[1].strip(), flag == "witness"))
+    return rows
 
 
 def main(argv: list[str]) -> int:

@@ -81,7 +81,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
-grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
+# Ansible refuses an extra-vars file that is not a mapping (comments only).
+grep -qvE '^[[:space:]]*(#|$)' "$vars" || { echo "vars file could not be made into a dictionary"; exit 3; }
+[[ -e /etc/vps/stub-novars ]] || grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
 echo "TASK [ssh-hardening : Set the sshd options] ****"
 if [[ -e /etc/vps/stub-gated-change && $check -eq 1 ]]; then
   echo "changed: [myserver] => {\"changed\": true}"
@@ -115,7 +117,10 @@ cat > /usr/local/sbin/vps-secrets-render <<'EOF'
 import os, sys
 out = sys.argv[sys.argv.index("--host-vars") + 1]
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-os.write(fd, b'notify_ntfy_token: !unsafe "s3cretvalue"\n')
+if os.path.exists("/etc/vps/stub-novars"):
+    os.write(fd, b'# Written by vps-secrets-render --host-vars for one site play.\n')
+else:
+    os.write(fd, b'notify_ntfy_token: !unsafe "s3cretvalue"\n')
 os.close(fd)
 EOF
 chmod 0755 /usr/local/sbin/vps-secrets-render
@@ -139,11 +144,11 @@ done
 commit() { g "$1" add -A; g "$1" commit -qm "$2"; g "$1" rev-parse HEAD; }
 
 # The scaffold: the real notes parser, inventory check and needs-person list.
-mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks"
+mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks" "$scaf/ansible/roles/firewall/tasks"
 cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
 mkdir -p "$scaf/scripts/host"; cp "$ROOT/scripts/host/gated-changes.py" "$scaf/scripts/host/"
 cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
-cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
+cp "$ROOT/ansible/host-apply-needs-person.tsv" "$ROOT/ansible/host-apply-transaction.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
 echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
 echo "---" > "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"
@@ -165,6 +170,8 @@ echo "# c2" >> "$scaf/ansible/roles/x/tasks/main.yml"; note_old "$N3" "$N1"; c2=
 echo "# c3" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N3" "$N2" "$N1"; c3="$(commit "$scaf" c3)"
 echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"; c4="$(commit "$scaf" c4)"
 echo "# ssh" >> "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"; note "$N4" "$N3" "$N2" "$N1"; c5="$(commit "$scaf" c5)"
+N5=$'## 2026-01-05 — Five\n\nAuto-apply: yes'
+echo "# fw" >> "$scaf/ansible/roles/firewall/tasks/main.yml"; note "$N5" "$N4" "$N3" "$N2" "$N1"; c6="$(commit "$scaf" c6)"
 rm -rf /var/lib/vps-deploy/scaffold.git /var/lib/vps-deploy/repo.git; mkdir -p /var/lib/vps-deploy
 git clone -q --bare "$scaf" /var/lib/vps-deploy/scaffold.git
 
@@ -192,7 +199,7 @@ applied() { echo "$1" > /var/lib/vps-site-applied; echo "$2" > /var/lib/vps-site
 HA=/usr/local/sbin/vps-host-apply
 run() { "$HA" "$@" >/dev/null 2>&1 || true; }
 plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
-reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-gated-change /etc/vps/host-auto-apply.hold; }
+reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-gated-change /etc/vps/stub-novars /etc/vps/host-auto-apply.hold; }
 # grep reads the whole journal (no -q): an early exit would end journalctl with
 # SIGPIPE, which pipefail reports as a failure once the journal is long.
 journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -- "$1" >/dev/null; }
@@ -213,6 +220,13 @@ grep -q "Host layer applied" "$NOTES" && ok || bad "no 'applied' notice"
 journal_has s3cretvalue && bad "a secret reached the journal" || ok
 journal_has 'PLAY RECAP' && ok || bad "the recap is not in the journal"
 ls /var/lib/vps-host-apply/logs/*-run.log >/dev/null 2>&1 && [[ "$(stat -c %a /var/lib/vps-host-apply/logs)" == 700 ]] && ok || bad "no root-only play log"
+
+# 1b. A server with no secret variables: the renderer writes only a comment,
+#     and the play still gets a mapping (a fresh drill server, 2026-12-07).
+reset; touch /etc/vps/stub-novars; release_for "$c3" "$r2"; applied "$c2" "$r1"
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "a server with no secret variables did not apply: $(tail -3 "$NOTES")"
+rm -f /etc/vps/stub-novars; applied "$c3" "$r2"
 
 # 2. Nothing to do: quiet.
 reset; run
@@ -350,7 +364,7 @@ grep -q "Host play needs you" "$NOTES" && bad "a hold did not stop the 'needs yo
 rm -f /etc/vps/host-auto-apply.hold; run
 [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && ok || bad "after the hold, the 'needs you' alert was not sent once"
 
-# 13. The interventions ledger: --notes-done and --retry run by a person are
+# 11b. The interventions ledger: --notes-done and --retry run by a person are
 #     recorded; the timer's runs are not; a hold is recorded once.
 grep -q '"kind": "host-apply-notes-done"' "$LEDGER" && ok || bad "--notes-done was not recorded in the ledger"
 grep -q '"kind": "host-apply-retry"' "$LEDGER" && ok || bad "--retry was not recorded in the ledger"
@@ -364,6 +378,136 @@ run; run; run
 [[ "$(grep -c '"kind": "host-apply-hold"' "$LEDGER")" -eq $((holds + 1)) ]] && ok || bad "a hold was not recorded exactly once"
 [[ "$(stat -c %a "$LEDGER")" == 640 ]] && ok || bad "the ledger is not 0640"
 rm -f /etc/vps/host-auto-apply.hold
+
+# 12-20. The host transaction, with a stand-in vps-host-txn that records its
+#        calls and prints the checks from /etc/vps/stub-txn-pre and -post;
+#        the judge is the real one (test_vps_host_txn.sh tests the rest).
+TXNLOG=/tmp/test-host-apply-txn.log
+install -d /usr/local/lib/txn-test-real
+install -m 0755 "$HERE/vps-host-txn" /usr/local/lib/txn-test-real/vps-host-txn
+cat > /usr/local/sbin/vps-host-txn <<'STUB'
+#!/bin/bash
+echo "$*" >> /tmp/test-host-apply-txn.log
+full() {
+  for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot docker; do echo "PASS $c: stub"; done
+  echo "SKIP external: unverified, stub"; echo "END 14"
+}
+case "$1" in
+  begin)
+    [[ -e /etc/vps/stub-txn-begin-lies ]] && exit 0
+    id="20260101T000000Z-0badc0de"; mkdir -p "/var/lib/vps-host-txn/$id"
+    cp "$0" "/var/lib/vps-host-txn/$id/vps-host-txn"; echo "$id" > /tmp/stub-txn-open
+    cp /var/lib/vps-site-applied /tmp/stub-txn-applied
+    echo "$id /var/lib/vps-host-txn/$id/vps-host-txn" ;;
+  status) [[ -s /tmp/stub-txn-open ]] && echo "Transaction $(cat /tmp/stub-txn-open) is open for scaffold x" ;;
+  verify)
+    if [[ "${2:-}" == --preflight ]]; then f=/etc/vps/stub-txn-pre; else f=/etc/vps/stub-txn-post; fi
+    if [[ -e "$f" ]]; then cat "$f"; else full; fi ;;
+  judge) exec /usr/local/lib/txn-test-real/vps-host-txn "$@" ;;
+  commit|hold-for-reboot) rm -f /tmp/stub-txn-open ;;
+  rollback)
+    rm -f /tmp/stub-txn-open
+    cp /tmp/stub-txn-applied /var/lib/vps-site-applied   # the records come back, as in the real restore
+    if [[ "$*" == *"widens access"* ]]; then
+      dep="$(sed -n 's/^scaffold=//p' /opt/deploy/.release)"; mkdir -p /var/lib/vps-host-apply
+      echo "$dep the change widens access, which needs a person (stub)" > /var/lib/vps-host-apply/needs-person
+    fi ;;
+esac
+exit 0
+STUB
+chmod 0755 /usr/local/sbin/vps-host-txn
+echo "HOST_APPLY_TRANSACTION=true" >> /etc/vps-scaffold/host-apply.env
+fullset() {
+  for c in sshd-config ssh-unit ssh-boot ssh-login admin-sudo pam-accept pam-refuse firewall-ssh firewall-boot no-widening origin txn-boot docker; do echo "PASS $c: stub"; done
+  echo "SKIP external: unverified, stub"; echo "END 14"
+}
+treset() {
+  reset; : > "$TXNLOG"; rm -f /etc/vps/stub-txn-pre /etc/vps/stub-txn-post /etc/vps/stub-txn-begin-lies /tmp/stub-txn-open
+  rm -rf /var/lib/vps-host-txn; mkdir -p /opt/deploy-releases; rm -rf /opt/deploy
+  sed -i '/^HOST_APPLY_EXTERNAL_CHECK=/d' /etc/vps-scaffold/host-apply.env
+}
+
+# 12. An SSH change applies inside a transaction: begin, the copy's verify
+#     and judge, commit. With no witness the notice says so, never more.
+treset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+[[ "$($HA --plan)" == auto ]] && ok || bad "with the transaction, an SSH change should apply: $($HA --status)"
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "the transaction run did not apply"
+grep -q '^begin --scaffold' "$TXNLOG" && grep -q '^commit' "$TXNLOG" && ok || bad "no begin and commit: $(tr '\n' ' ' < "$TXNLOG")"
+grep -q '^begin .*--strict' "$TXNLOG" && ok || bad "a change to a role that can widen access did not begin --strict"
+grep -q '^rollback' "$TXNLOG" && bad "a passing transaction was rolled back" || ok
+grep -q "External reachability is unverified" "$NOTES" && ok || bad "the notice does not say the witness was unverified"
+grep -q "witness reached SSH" "$NOTES" && bad "the notice claims a witness reached SSH" || ok
+
+# 13. A check that fails after the play: rollback with the failed output, and
+#     no "applied" notice.
+treset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+fullset | sed 's/^PASS ssh-login: stub/FAIL ssh-login: refused/' > /etc/vps/stub-txn-post
+run
+grep -q '^rollback --reason .*ssh-login.*--after' "$TXNLOG" && ok || bad "a failing check did not roll back with its output"
+grep -q '^commit' "$TXNLOG" && bad "a failing transaction was committed" || ok
+grep -q "Host layer applied" "$NOTES" && bad "a rolled-back apply sent the applied notice" || ok
+
+# 14. Checks that fail before the play: no play, one alert for a person.
+treset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+fullset | sed 's/^PASS ssh-login: stub/FAIL ssh-login: refused/' > /etc/vps/stub-txn-pre
+run
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran although the transaction could not be verified"
+grep -q "Host play needs you" "$NOTES" && grep -q "ssh-login" "$NOTES" && ok || bad "no alert naming the failing preflight check"
+grep -q '^begin' "$TXNLOG" && bad "a transaction was opened after a failed preflight" || ok
+
+# 15. Empty or partial output after the play is never committed.
+for kind in empty partial; do
+  treset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+  if [[ $kind == empty ]]; then : > /etc/vps/stub-txn-post; else fullset | head -3 > /etc/vps/stub-txn-post; fi
+  run
+  grep -q '^commit' "$TXNLOG" && bad "$kind verify output was committed" || ok
+  grep -q '^rollback' "$TXNLOG" && ok || bad "$kind verify output was not rolled back"
+  grep -q "witness reached SSH" "$NOTES" && bad "$kind output produced a witness claim" || ok
+done
+
+# 16. A begin that opens nothing stops the apply before the real play.
+treset; release_for "$c5" "$r2"; applied "$c4" "$r2"; touch /etc/vps/stub-txn-begin-lies
+run
+[[ "$(plays)" -eq 1 ]] && ok || bad "the real play ran without an open transaction ($(plays) plays)"
+grep -q "Host play failed" "$NOTES" && ok || bad "no alert when begin opened nothing"
+
+# 17. A change that widens access is rolled back and waits for a person;
+#     --notes-done is the approval and begins with --allow-widening, and
+#     still --strict, so a file outside the approval fails origin.
+treset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+fullset | sed 's/^PASS no-widening: stub/FAIL no-widening: widens access, which needs a person: sudoers x/' > /etc/vps/stub-txn-post
+run
+grep -q '^rollback --reason the change widens access' "$TXNLOG" && ok || bad "a widening was not rolled back as one: $(grep rollback "$TXNLOG")"
+[[ "$($HA --plan)" == person ]] && [[ "$($HA --status)" == *"widens access"* ]] && ok || bad "after a widening the plan is not person: $($HA --status)"
+rm -f /etc/vps/stub-txn-post; : > "$TXNLOG"
+run --notes-done
+grep -q '^begin .*--allow-widening /var/lib/vps-host-apply/needs-person.lines' "$TXNLOG" && ok || bad "--notes-done did not approve exactly the recorded widening"
+grep -q '^begin .*--strict' "$TXNLOG" && ok || bad "an approved run did not keep the origin check (--strict)"
+[[ ! -e /var/lib/vps-host-apply/needs-person ]] && ok || bad "the approved widening's record was kept"
+
+# 18. A firewall change needs an external witness; with one configured it
+#     applies, and an unverified witness rolls it back.
+treset; release_for "$c6" "$r2"; applied "$c5" "$r2"
+[[ "$($HA --plan)" == person ]] && [[ "$($HA --status)" == *"external witness"* ]] && ok || bad "a firewall change without a witness: $($HA --status)"
+printf '#!/bin/sh\nexit 0\n' > /usr/local/sbin/txn-test-witness; chmod 0755 /usr/local/sbin/txn-test-witness
+echo "HOST_APPLY_EXTERNAL_CHECK=/usr/local/sbin/txn-test-witness" >> /etc/vps-scaffold/host-apply.env
+[[ "$($HA --plan)" == auto ]] && ok || bad "a firewall change with a witness: $($HA --status)"
+fullset | sed 's/^SKIP external: unverified, stub/PASS external: reached/' > /etc/vps/stub-txn-pre
+run
+grep -q '^begin .*--require-witness' "$TXNLOG" && ok || bad "the firewall change did not require the witness"
+grep -q '^rollback' "$TXNLOG" && ok || bad "an unverified witness did not roll the firewall change back"
+treset; release_for "$c6" "$r2"; applied "$c5" "$r2"
+echo "HOST_APPLY_EXTERNAL_CHECK=/usr/local/sbin/txn-test-witness" >> /etc/vps-scaffold/host-apply.env
+fullset | sed 's/^SKIP external: unverified, stub/PASS external: reached/' > /etc/vps/stub-txn-post
+cp /etc/vps/stub-txn-post /etc/vps/stub-txn-pre
+run
+grep -q '^commit' "$TXNLOG" && ok || bad "a firewall change with a passing witness was not committed"
+grep -q "The external witness reached SSH from outside" "$NOTES" && ok || bad "the notice does not name the passing witness"
+rm -f /usr/local/sbin/txn-test-witness
+
+rm -f /usr/local/sbin/vps-host-txn /tmp/stub-txn-open; rm -rf /usr/local/lib/txn-test-real /var/lib/vps-host-txn
+treset
 
 echo "vps-host-apply tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -1,6 +1,11 @@
 ## 2026-12-06 — Fourteen small CIS v2.0.0 settings, and a minimum password age of one day
 
-Auto-apply: no — run the site play, reboot in the patch window so the added audit rules load, then check that `sudo auditctl -s` shows `enabled 2`
+Auto-apply: verified — reboot; live-state audit
+
+Reclassified on 2026-12-07; it said "no — run the site play, reboot in the
+patch window so the added audit rules load, then check that `sudo auditctl -s`
+shows `enabled 2`". The server now reboots itself in the reboot window and
+then runs live-state's audit check.
 
 CIS Ubuntu 24.04 v2.0.0 asks for settings that v1.0.0 did not. Each is small,
 and most state what the server already does:

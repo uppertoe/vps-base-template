@@ -1,6 +1,12 @@
 ## 2026-12-06 — make cis-scan scores CIS v2.0.0 too, and the audit rules use the benchmark's keys
 
-Auto-apply: no — run the site play, reboot in the patch window so the renamed audit keys load, then check that `sudo auditctl -s` shows `enabled 2`
+Auto-apply: verified — reboot; live-state audit
+
+Reclassified on 2026-12-07; it said "no — run the site play, reboot in the
+patch window so the renamed audit keys load, then check that `sudo auditctl
+-s` shows `enabled 2`". The server now reboots itself in the reboot window and
+then runs live-state's audit check, which expects the loaded rules to match
+the files and `enabled 2`.
 
 `make cis-scan` now scores its VM a second time, against CIS Ubuntu 24.04
 v2.0.0, with Ansible Lockdown's audit run by syver, and compares the result

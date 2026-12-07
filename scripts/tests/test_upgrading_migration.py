@@ -41,6 +41,12 @@ def load(path, name):
 new = load(SCRIPT, "notes_now")
 
 
+def core(entries):
+    """What the parser at the move returned for each note; today's parser
+    adds the "verified" steps beside it."""
+    return [{k: e[k] for k in ("heading", "auto_apply", "action")} for e in entries]
+
+
 def git(*args):
     return subprocess.run(["git", "-C", ROOT, *args], check=True, capture_output=True).stdout.decode("utf-8")
 
@@ -104,11 +110,12 @@ class Move(unittest.TestCase):
     def test_the_old_and_new_parsers_agree_on_every_entry(self):
         old_heads = {e["heading"] for e in self.old_entries}
         added = [e for e in self.moved.entries if e["heading"] not in old_heads]
-        self.assertEqual(self.moved.entries, added + self.old_entries)
+        self.assertEqual(core(self.moved.entries), core(added + self.old_entries))
         self.assertLessEqual(len(added), 1, "the move commit should add at most its own note")
 
     def test_today_reads_the_old_file_as_it_was_read(self):
-        self.assertEqual(new.parse(self.old_text), (self.old_entries, self.old_errors))
+        entries, errors = new.parse(self.old_text)
+        self.assertEqual((core(entries), errors), (core(self.old_entries), self.old_errors))
         self.assertEqual(new.headings(self.old_text), self.old.headings(self.old_text))
 
     def test_every_note_holds_its_entry_byte_for_byte(self):

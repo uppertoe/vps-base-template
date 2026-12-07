@@ -44,6 +44,11 @@ not change.
 
 Every note carries one classification line under its heading.
 `Auto-apply: yes` means a server may apply the note's host changes by itself.
+`Auto-apply: verified — <steps>` means a server may apply them by itself
+inside the host transaction and then carry out the steps itself: `reboot` (a
+planned reboot in the reboot window, with the transaction kept open until the
+checks pass after it) and `live-state NAME[,NAME]` (checks of
+`scripts/cis/live-state.sh` that must pass, or the change is rolled back).
 `Auto-apply: no — <the operator action>` means a person must act first, and
 the text after the dash names the action. A server that applies its own host
 layer (`vps-host-apply`, docs/12) reads these lines for every note newer than

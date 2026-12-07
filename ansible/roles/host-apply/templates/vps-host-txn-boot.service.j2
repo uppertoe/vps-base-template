@@ -1,0 +1,24 @@
+# {{ ansible_managed }}
+# Restores an open host transaction's snapshot early in boot, before the local
+# mounts, SSH, UFW, Docker and the network start: a box that restarted
+# mid-change comes up with the files it had before the change, its fstab
+# among them (docs/12, "The host transaction"). It runs the transaction's own
+# copy of vps-host-txn, so a play that replaced the installed one cannot break
+# the restore. When /var/lib is on a separate filesystem the path is not there
+# yet, and vps-host-txn-boot-late.service does the same once it is.
+[Unit]
+Description=Restore an unfinished host transaction (vps-host-txn, early)
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=local-fs-pre.target sysinit.target network-pre.target ufw.service ssh.service ssh.socket docker.service docker.socket apparmor.service fail2ban.service shutdown.target
+Wants=local-fs-pre.target network-pre.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/vps-host-txn/active
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'id=$$(sed -n "s/^id=//p" /var/lib/vps-host-txn/active 2>/dev/null); t=/var/lib/vps-host-txn/$$id/vps-host-txn; if [ -z "$$id" ] || [ ! -x "$$t" ]; then t=/usr/local/sbin/vps-host-txn; fi; exec "$$t" boot-restore'
+TimeoutStartSec=300
+
+[Install]
+WantedBy=local-fs-pre.target

@@ -32,6 +32,7 @@ auto-deploy.timer                var:deploy_auto_update:false                   
 scaffold-drift.timer             var:scaffold_drift_check:true                          8d
 vps-host-apply.timer             release-tree&var:host_auto_apply:true                  26h
 vps-conformance.timer            always                                                 8d
+vps-host-txn-reboot.timer        release-tree&var:host_auto_apply:true&var:host_apply_transaction:true 26h
 vps-job-freshness.timer          var:notify_job_freshness_enabled:true                  2h
 vps-release-verify.timer         release-tree                                           26h
 dailyaidecheck.timer             var:baseline_enable_aide:true                          26h
@@ -50,6 +51,7 @@ vps-log-digest.timer             var:notify_log_digest_enabled:true             
 vps-trim-report.timer            var:trim_enabled:true                                  8d
 backbar-monitor-collector.timer  var:monitor_collector_enabled:false                  5min
 
+exempt vps-host-txn-rollback.timer        a one-shot timer vps-host-txn arms for each transaction and removes at its commit
 exempt aide-rebaseline-after-apt.timer     a debounce timer started by apt, idle between package changes
 exempt aide-rebaseline-after-deploy.timer  a debounce timer started by deploys and plays, idle between them
 exempt vps-panic-guard-stable.timer        fires once after each boot to re-arm the panic guard

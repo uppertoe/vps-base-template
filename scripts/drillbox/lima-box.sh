@@ -10,7 +10,8 @@
 # The box.json has the same fields as drillbox up's, plus a reboot_command
 # (Lima's VM stops, rather than restarts, when its guest reboots) and Lima's
 # own user in extra_users, which the build keeps able to sign in so that
-# limactl can still manage the VM. Then:
+# limactl can still manage the VM. It also skips image verification, whose
+# full reinstall broke a Lima VM's file system on 2026-12-07 (build.sh). Then:
 #
 #   scripts/drillbox/drill-rebuild.sh --box <run dir>/box.json
 set -euo pipefail
@@ -42,7 +43,7 @@ b = {"run": "lima-" + name, "server_id": 0, "server_name": vm, "ipv4": "127.0.0.
      "ssh_user": "root", "ssh_host": host, "ssh_config": f"{d}/ssh_config", "key_path": f"{d}/id_ed25519",
      "known_hosts": f"{d}/known_hosts", "type": "lima", "location": "this computer",
      "expires": int(time.time()) + 12 * 3600, "expires_at": "when lima-box.sh down runs",
-     "extra_users": "lima",
+     "extra_users": "lima", "skip_image_verify": True,
      "reboot_command": f"rm -f $HOME/.lima/{vm}/ssh.known_hosts; limactl restart {vm}"}
 cfg = f"""# Written by lima-box.sh for the Lima VM {vm}.
 Host {host}

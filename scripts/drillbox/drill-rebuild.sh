@@ -7,7 +7,7 @@
 #   scripts/drillbox/drill-rebuild.sh [--stages LIST] [--type T] [--location L]
 #       [--ttl 3h] [--out DIR] [--keep] [--drill-marker] [--trim-apply]
 #   scripts/drillbox/drill-rebuild.sh --soak-days N [--stages ...]
-#   scripts/drillbox/drill-rebuild.sh --box BOX_JSON --stages LIST
+#   scripts/drillbox/drill-rebuild.sh --box BOX_JSON [--stages LIST]
 #   scripts/drillbox/drill-rebuild.sh --list-stages
 #
 # The programme is a sequence of named stages, run singly or together
@@ -41,8 +41,9 @@
 # Without --box, the run makes the box (drillbox up), and an EXIT trap
 # deletes it (drillbox down) whatever happened, unless --keep or a soak.
 # --box runs the stages on a box someone else made and will delete: a box
-# kept earlier, or a Lima VM from lima-box.sh, for a dry run without a cloud
-# account. Every credential in the run is made for the run and thrown away,
+# kept earlier (name the stages, leaving out provision), or a Lima VM from
+# lima-box.sh, for a dry run without a cloud account (provision then builds
+# on the VM). Every credential in the run is made for the run and thrown away,
 # and the only data is the suites' synthetic fixtures.
 #
 # Results in DIR (default reports/drill-rebuild-<time>): report.json,
@@ -112,7 +113,6 @@ if [[ -z $BOX_FILE ]] && ! wanted provision; then
   echo "drill-rebuild: a run that makes its own box starts with the provision stage; name it, or pass --box" >&2
   exit 2
 fi
-if [[ -n $BOX_FILE ]]; then WANTED=${WANTED/ provision / }; fi
 
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 OUT=${OUT:-$REPO/reports/drill-rebuild-$(date +%Y%m%d-%H%M%S)}
@@ -186,16 +186,21 @@ source "$HERE/lib.sh"
 if wanted provision; then
   start=$SECONDS
   log "stage 1 provision"
-  RUN=drill-$(date +%m%d-%H%M%S)
-  ttl=$TTL soak=()
-  if [[ -n $SOAK_DAYS ]]; then ttl=$((SOAK_DAYS + 1))d soak=(--soak); fi
-  # The provider's default type and location unless --type or --location.
-  if ! "$HERE/drillbox" up --name "$RUN" ${TYPE:+--type "$TYPE"} ${LOCATION:+--location "$LOCATION"} \
-      --ttl "$ttl" ${soak[@]+"${soak[@]}"} >"$OUT/box.json" 2>>"$OUT/provision.log"; then
-    record provision fail $((SECONDS - start)) "drillbox up failed: see provision.log"
-    RESULT=error; exit 2
+  # With --box, the box exists already (a Lima VM from lima-box.sh, say), and
+  # provision builds on it; otherwise drillbox up makes it first.
+  if [[ -z $BOX_FILE ]]; then
+    RUN=drill-$(date +%m%d-%H%M%S)
+    ttl=$TTL soak=()
+    if [[ -n $SOAK_DAYS ]]; then ttl=$((SOAK_DAYS + 1))d soak=(--soak); fi
+    # The provider's default type and location unless --type or --location.
+    if ! "$HERE/drillbox" up --name "$RUN" ${TYPE:+--type "$TYPE"} ${LOCATION:+--location "$LOCATION"} \
+        --ttl "$ttl" ${soak[@]+"${soak[@]}"} >"$OUT/box.json" 2>>"$OUT/provision.log"; then
+      record provision fail $((SECONDS - start)) "drillbox up failed: see provision.log"
+      RESULT=error; exit 2
+    fi
+    BOX_FILE=$OUT/box.json
   fi
-  BOX_FILE=$OUT/box.json
+  cp "$BOX_FILE" "$OUT/box.json" 2>/dev/null || true
   box_load "$BOX_FILE" || { RESULT=error; exit 2; }
   if ! bash "$HERE/build.sh" "$BOX_FILE" "$OUT/build" ${BUILD_OPTS[@]+"${BUILD_OPTS[@]}"} >>"$OUT/provision.log" 2>&1; then
     record provision fail $((SECONDS - start)) "the build failed: see build/stages.tsv and build/*.log"

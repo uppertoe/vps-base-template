@@ -115,7 +115,18 @@ verify_image() {
   box_root 'cat /var/lib/vps-image-verify/report.txt' >"$OUT/image-verify-report.txt" || true
   box_pin_new_host_keys /var/lib/vps-image-verify/new-host-keys.pub
 }
-stage image-verify verify_image
+# A Lima VM standing in for a drill box may skip it (box.json's
+# skip_image_verify): on 2026-12-07 the full reinstall left a Lima VM's
+# root file system answering every exec with an I/O error, under memory
+# pressure on the laptop. The box is then upgraded instead, as make
+# cis-scan does without --image-verify. A cloud box always runs it.
+if [[ ${BOX_SKIP_IMAGE_VERIFY:-} == True || ${BOX_SKIP_IMAGE_VERIFY:-} == true ]]; then
+  log "image verification skipped (box.json: skip_image_verify); upgrading instead"
+  printf 'image-verify\tskip\t0\n' >>"$OUT/stages.tsv"
+  stage upgrade box_job upgrade "$OUT/upgrade.log" 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get full-upgrade -y -qq'
+else
+  stage image-verify verify_image
+fi
 # On arm64 (cax11), zram lives in linux-modules-extra, which a cloud image may
 # not install; every kernel gets its extra modules before each reboot.
 modules() {

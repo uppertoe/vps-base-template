@@ -18,7 +18,7 @@ box_load() {
 import json, shlex, sys
 b = json.load(open(sys.argv[1]))
 for k in ("run", "ipv4", "ssh_host", "ssh_config", "key_path", "known_hosts", "ssh_port", "type", "location",
-          "expires_at", "reboot_command", "extra_users"):
+          "expires_at", "reboot_command", "extra_users", "skip_image_verify"):
     print(f"BOX_{k.upper()}={shlex.quote(str(b.get(k, '')))}")
 PY
 ) || { echo "box_load: $file is not a box description" >&2; return 1; }

@@ -709,6 +709,22 @@ do_restore --service vols --gateway-ledger-dir "$W/ledgers"
 # stopped and marked as for its own path.
 [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" ]] \
   && ok "L2: a path above the data volume stops and marks the gateway" || bad "L2: parent path restore (exit $rrc): $(calls | tr '\n' ';')"
+
+# Final review, gap 2: BACKUP_PATHS of "/" (or "//") holds every volume, so
+# the gateway is stopped and marked as for its own path. The snapshot is the
+# volumes directory's, restored to / as any file restore is.
+for rootp in / //; do
+  restore_fixture
+  service_env vols "$rootp" "$W/repos/vols"
+  rm -rf "$W/repos/vols"
+  RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" init >/dev/null
+  # Without the side files, as backup.sh's consistent SQLite copies leave them.
+  RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" backup --tag vols-files \
+    --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$VOL" >/dev/null
+  do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && ! -e "$DATA/auth.db-wal" ]] \
+    && ok "gap 2: BACKUP_PATHS=$rootp stops and marks the gateway, and its WAL is not replayed" || bad "gap 2: BACKUP_PATHS=$rootp (exit $rrc): $(calls | tr '\n' ';')"
+done
 rm -f "$W/config/services/vols.env"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi

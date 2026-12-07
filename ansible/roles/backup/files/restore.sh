@@ -302,6 +302,17 @@ guard_excludes() {
   [[ "$real" == "$VOLUMES_DIR" ]] || printf '%s\n' --exclude "$real/*_guard"
 }
 
+# path_holds P T: P is T, or a directory above it. P has no trailing slash,
+# except "/" itself.
+path_holds() { [[ -n "$1" && ( "$1" == / || "$2" == "$1" || "$2" == "$1"/* ) ]]; }
+
+# clean_path P: P without trailing slashes; "/" (or "//") stays "/".
+clean_path() {
+  local p="$1"
+  while [[ "$p" == */ && "$p" != / ]]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
 # gateways_for_paths PATHS: one line, "service TAB guard-volume TAB
 # data-volume", for each gateway whose data volume a colon-separated PATH
 # names, lies inside, or lies above (the volumes directory, say), so that a
@@ -312,8 +323,11 @@ gateways_for_paths() {
   local -a fields
   if ! list="$(gateways)"; then
     while IFS= read -r -d: p || [[ -n "$p" ]]; do
-      p="${p%/}"
-      if [[ -n "$p" && ( "$VOLUMES_DIR" == "$p" || "$VOLUMES_DIR" == "$p"/* || "$p" == "$VOLUMES_DIR"/* ) ]]; then
+      p="$(clean_path "$p")"
+      # The here-string's final newline arrives as an item of its own, which
+      # cleans to nothing; an empty path would hold every path.
+      [[ -n "$p" ]] || continue
+      if path_holds "$p" "$VOLUMES_DIR" || path_holds "$VOLUMES_DIR" "$p"; then
         die "[$SERVICE_NAME] The deployed release's compose configuration cannot be read in $RESTORE_DEPLOY_DIR, so restore.sh cannot tell whether $p holds a sign-in gateway's database. Nothing has been restored. Fix the release (sudo vps-deploy), or restore by hand (docs/gateway-restores.md)."
       fi
     done <<< "$1:"
@@ -325,9 +339,9 @@ gateways_for_paths() {
     svc="${fields[0]}" gvol="${fields[1]}"
     for vol in "${fields[@]:2}"; do
       while IFS= read -r -d: p || [[ -n "$p" ]]; do
-        p="${p%/}"
+        p="$(clean_path "$p")"
         [[ -n "$p" ]] || continue
-        if [[ "$p" == "$VOLUMES_DIR/$vol" || "$p" == "$VOLUMES_DIR/$vol/"* || "$VOLUMES_DIR/$vol" == "$p/"* ]]; then
+        if path_holds "$p" "$VOLUMES_DIR/$vol" || path_holds "$VOLUMES_DIR/$vol" "$p"; then
           printf '%s\t%s\t%s\n' "$svc" "$gvol" "$vol"
           continue 3
         fi

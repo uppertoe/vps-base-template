@@ -706,6 +706,153 @@ volumes:
 EOF
 expect_guard pass "M1: a longer name that merely contains the variable's is not a guard"
 
+# --- The final review's three gaps ---------------------------------------------
+# 1. The variable reaches the gateway from a file outside the app directory:
+#    Compose's resolved configuration is read, so it is still seen.
+fresh_root
+mkdir -p "$root/shared"
+cat > "$root/shared/gw.yml" <<EOF
+services:
+  base:
+    image: $IMAGE
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+EOF
+set_auth_compose <<EOF
+services:
+  auth:
+    extends:
+      file: ../../shared/gw.yml
+      service: base
+    read_only: true
+    tmpfs:
+      - /guard
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "gap 1: the variable from extends: in a file outside the app, with a tmpfs guard, is refused"
+
+fresh_root
+mkdir -p "$root/shared"
+printf 'RESTORE_GUARD_DIR=/guard\n' > "$root/shared/gw.env"
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    env_file:
+      - ../../shared/gw.env
+    tmpfs:
+      - /guard
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "gap 1: the variable from an env_file outside the app, with a tmpfs guard, is refused"
+
+fresh_root
+mkdir -p "$root/shared"
+printf 'RESTORE_GUARD_DIR=/guard\n' > "$root/shared/far.env"
+cat > "$root/shared/plain.yml" <<EOF
+services:
+  base:
+    image: $IMAGE
+    env_file:
+      - far.env
+EOF
+set_auth_compose <<EOF
+services:
+  auth:
+    extends:
+      file: ../../shared/plain.yml
+      service: base
+    read_only: true
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "gap 1: the variable two files away (extends, then its env_file), with no guard mount, is refused"
+
+# An app whose configuration Compose cannot read here, and that never
+# mentions the variable, is not refused (an env file only the box has).
+fresh_root
+cat > "$root/apps/notes/docker-compose.yml" <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    env_file:
+      - ./only-on-the-box.env
+EOF
+expect_guard pass "gap 1: an app Compose cannot read here, with no mention of the variable, is not refused"
+
+# 3. A second service that writes the guard, and a guard through a subpath.
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  helper:
+    image: $IMAGE
+    volumes:
+      - auth_guard:/somewhere
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard refuse "gap 3: a second service mounting the guard volume writable is refused"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  reader:
+    image: $IMAGE
+    volumes:
+      - auth_guard:/somewhere:ro
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard pass "gap 3: a second service mounting the guard volume read-only passes"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - type: volume
+        source: auth_guard
+        target: /guard
+        volume:
+          subpath: inner
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard refuse "gap 3: a guard mounted through volume.subpath is refused"
+
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
 # =============================================================================

@@ -39,14 +39,19 @@ A second gateway follows the same pattern with its own names, for example
 The renderer refuses a gateway whose guard is unsound
 (`docker/check-restore-guard.py`). The check reads what Docker Compose makes
 of each enabled app (`docker compose config --format json`), so anchors,
-`extends`, nested includes and the root include list's override files are
-read as on the box, and it needs Docker Compose only on a server whose apps
-mention `RESTORE_GUARD_DIR`. The guard must be a writable named volume whose
+`extends`, nested includes, `env_file` and the root include list's override
+files are read as on the box, from wherever those files are. With Docker
+present, it reads every enabled app this way. Without Docker, it refuses any
+app that mentions `RESTORE_GUARD_DIR` in a file it reads, its own directory
+or a file named by `extends`, `env_file` or `include`, followed to any
+depth. The guard must be a writable named volume whose
 key ends in `_guard`, declared in the project with no `name`, `external`,
 `driver` or `driver_opts`, and the service must run with `read_only: true`.
 A tmpfs, an anonymous volume or a bind mount at the guard is refused, and so
-is any other mount inside it, `RESTORE_GUARD_DIR` set in the app's secrets,
-and a mention of the variable that sets it on no service. Without these rules, every recreate would empty the guard,
+is any other mount inside it, a guard mounted through `volume.subpath`
+(the ledger would sit where the log export never looks), another service
+that mounts the guard volume writable, `RESTORE_GUARD_DIR` set in the app's
+secrets, and a mention of the variable that sets it on no service. Without these rules, every recreate would empty the guard,
 and every deploy would look like a rebuild and sign everyone out. The
 gateway's own `-check-config` refuses a guard directory that is not a mount
 point, and the pre-deploy check runs it once the server labels the gateway
@@ -79,7 +84,7 @@ entries kept.
 
 `sudo /opt/backup/restore.sh --service auth` handles the gateway by itself.
 When a service's backup paths lie in, or above, the data volume of a compose
-service that sets `RESTORE_GUARD_DIR`, it holds the deploy lock and then
+service that sets `RESTORE_GUARD_DIR` (a path of `/` included), it holds the deploy lock and then
 works through these steps:
 
 1. It stops the gateway, and moves the database's `-wal`, `-shm` and

@@ -19,17 +19,24 @@ works on a volume of its own that outlives the container:
 So each service that sets RESTORE_GUARD_DIR must mount, at exactly that
 directory, a writable named volume declared in the same project, whose key
 ends in _guard and whose Docker name is the project's default for it (no
-name:, external, driver or driver_opts); no other mount or tmpfs may lie at
-or inside the guard; and the service must run with read_only: true. The
+name:, external, driver or driver_opts), never through volume.subpath; no
+other mount or tmpfs may lie at or inside the guard; no other service may
+mount the guard volume writable; and the service must run with
+read_only: true. The
 variable belongs in the compose files, and never in the app's secrets.
 
 The check reads what Docker Compose itself makes of each enabled app, from
 `docker compose config --format json --no-interpolate`, so anchors,
 extends, nested includes, flow style, env_file and the root include list's
-override files are all resolved as on the box. Compose is run only when an
-enabled app's files mention RESTORE_GUARD_DIR; a server without the guard
-needs no Docker. A mention that resolves to no service is refused, so a
-shape Compose reads differently from the text fails closed.
+override files are all resolved as on the box. With Docker present, every
+enabled app's configuration is read, so a guard set from a file outside the
+app (an extends file, an env_file) is still seen; one Compose cannot read
+here is refused only when a file the app reads mentions RESTORE_GUARD_DIR.
+Without Docker, an app with such a mention (in its directory or any file
+named by extends, env_file or include, to any depth) is refused, and a
+server without the guard needs no Docker. A mention that resolves to no
+service is refused, so a shape Compose reads differently from the text fails
+closed.
 
     python3 scaffold/docker/check-restore-guard.py [SERVER_ROOT]
 
@@ -110,17 +117,50 @@ def include_entries(root):
     return apps
 
 
+PATH_TOKEN = re.compile(r"""(?:^|[\s'"\[,:=])((?:\.{1,2}/|/|~/)?[A-Za-z0-9_.@+-][A-Za-z0-9_./@+-]*\.(?:ya?ml|env)|(?:\.{1,2}/|/)[A-Za-z0-9_./@+-]*\.env[A-Za-z0-9_.-]*)""")
+
+
+def referenced(path):
+    """The files a compose or env file names by path (extends: file:, env_file,
+    include), resolved against its own directory, that exist."""
+    out = []
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return out
+    for raw in text.splitlines():
+        line = strip_comment(raw)
+        for tok in PATH_TOKEN.findall(line):
+            cand = Path(tok).expanduser()
+            cand = cand if cand.is_absolute() else (path.parent / cand)
+            try:
+                cand = cand.resolve()
+            except OSError:
+                continue
+            if cand.is_file() and not cand.name.endswith(".sops"):
+                out.append(cand)
+    return out
+
+
 def mentions(root, app, files):
-    """Whether any of the app's text files names the variable outside a comment."""
+    """Whether any file the app reads names the variable outside a comment:
+    its own directory, its compose files, and every file they name by path
+    (extends, env_file, include), followed to any depth, inside the repository
+    or not."""
     seen = set()
-    candidates = [root / f for f in files]
+    todo = [root / f for f in files]
     app_dir = root / "apps" / app
     if app_dir.is_dir():
         for p in app_dir.rglob("*"):
-            if p.is_file() and not p.is_symlink() and p.suffix in (".yml", ".yaml", ".env", "") and p.stat().st_size < 1 << 20:
-                candidates.append(p)
-    for p in candidates:
-        if p in seen or not p.is_file() or p.name.endswith(".sops"):
+            if p.is_file() and not p.is_symlink() and p.suffix in (".yml", ".yaml", ".env", ""):
+                todo.append(p)
+    while todo:
+        p = todo.pop()
+        try:
+            p = p.resolve()
+        except OSError:
+            continue
+        if p in seen or not p.is_file() or p.name.endswith(".sops") or p.stat().st_size > 1 << 20:
             continue
         seen.add(p)
         try:
@@ -128,6 +168,8 @@ def mentions(root, app, files):
                 return True
         except OSError:
             continue
+        if p.suffix in (".yml", ".yaml"):
+            todo.extend(referenced(p))
     return False
 
 
@@ -197,6 +239,14 @@ def check_project(cfg, where, problems):
                 continue
             if m.get("read_only"):
                 problems.append(f"{at} mounts {guard} read-only. The gateway writes its guard there.")
+            if (m.get("volume") or {}).get("subpath"):
+                problems.append(f"{at} mounts the guard volume {src} through a subpath, which puts the ledger where the log export never looks. Mount the whole volume at {guard}.")
+            for other, osvc in sorted((cfg.get("services") or {}).items()):
+                if other == name:
+                    continue
+                for om in osvc.get("volumes") or []:
+                    if om.get("type") == "volume" and om.get("source") == src and not om.get("read_only"):
+                        problems.append(f"{where}: service {other} mounts the guard volume {src} writable, at {om.get('target')}. Only the gateway may write its guard; mount it read-only there, or not at all.")
             if not src.endswith("_guard"):
                 problems.append(f"{at} mounts the volume {src} at {guard}. A guard volume's name must end in _guard, because the backups leave out only volumes named so.")
             spec = vols.get(src)
@@ -224,17 +274,23 @@ def main(argv):
         secret = root / "secrets" / "apps" / app / ".env.sops"
         if secret.is_file() and re.search(rf"^\s*(export\s+)?{GUARD_VAR}\s*[=:]", secret.read_text(errors="replace"), re.M):
             problems.append(f"secrets/apps/{app}/.env.sops sets {GUARD_VAR}, where no check can see the volume it needs. Set it in the app's compose file only, beside the volume it names.")
-        if not mentions(root, app, files):
-            continue
+        # With Docker present, every enabled app's resolved configuration is
+        # read, so a guard set from a file no scan names is still seen. A
+        # configuration Compose cannot read here (an env file only the box
+        # has, say) is refused only when a file the app reads mentions the
+        # variable.
+        mentioned = mentions(root, app, files)
         if not shutil.which("docker"):
-            problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
+            if mentioned:
+                problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
             continue
         try:
             cfg = compose_json(root, app, files)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
-            problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")
+            if mentioned:
+                problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")
             continue
-        if check_project(cfg, f"apps/{app}", problems) == 0:
+        if check_project(cfg, f"apps/{app}", problems) == 0 and mentioned:
             problems.append(f"apps/{app} mentions {GUARD_VAR}, but in the configuration Docker Compose reads no service sets it. Write it as a plain environment entry of the gateway's service.")
     for p in problems:
         print(f"check-restore-guard: {p}", file=sys.stderr)

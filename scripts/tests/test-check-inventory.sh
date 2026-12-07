@@ -42,6 +42,9 @@ repo; add_host_var "x: \"{{ lookup('pipe', 'id') }}\""; expect 1 "template or lo
 repo; add_host_var 'y: !unsafe "x"'; expect 1 "not readable YAML" "a YAML tag is refused"
 repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; expect 1 "notify_deadman_url" "a missing required variable is refused"
 repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; add_host_var 'notify_deadman_accept_none: true'; expect 0 OK "an explicit opt-out passes"
+repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; add_host_var 'notify_heartbeat_cloudwatch: true'; expect 1 "notify_heartbeat_aws_secret_access_key" "the CloudWatch heartbeat needs its key"
+repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; add_host_var 'notify_heartbeat_cloudwatch: true'
+printf 'notify_heartbeat_aws_access_key_id=ENC[x]\nnotify_heartbeat_aws_secret_access_key=ENC[x]\n' >> "$tmp/r/secrets/host/vars.env.sops"; expect 0 OK "the CloudWatch heartbeat satisfies the dead-man requirement"
 repo; sed -i.bak 's/^\(          deploy_user_public_key:\).*/\1 ""/' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_user_public_key" "the deploy key must be literal"
 repo; sed -i.bak '/deploy_repo_url/d' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_repo_url" "restricted mode on the release tree needs the repo URL"
 repo; printf 'log_export_aws_access_key_id=ENC[x]\nsops_mac=ENC[x]\n' > "$tmp/r/secrets/host/vars.env.sops"; expect 1 "log_export_aws_secret_access_key" "the log export credentials are required"

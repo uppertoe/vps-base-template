@@ -27,7 +27,11 @@ of its snapshots once it is older than `KEEP_MONTHLY` calendar months, the
 newest included. A copy of a deleted record therefore leaves the repository
 at most `KEEP_MONTHLY` months after the last snapshot that held it, plus up to
 a week until the weekly prune, plus the bucket's noncurrent-version expiry.
-State that worst case, not `KEEP_MONTHLY` alone, in any privacy policy. A
+State that worst case, not `KEEP_MONTHLY` alone, in any privacy policy. The
+same rules reach a family that no configured service names, such as the old
+tag of a renamed service or a service that has left a shared repository:
+each tag in a repository is kept or forgotten under the same keep rules and
+the same stopped-family expiry, so no family waits for a hand deletion. A
 service whose `services/*.env` file is deleted is no longer visited at all,
 so keep a retired service's file, marked `OPTIONAL=true`, until its
 snapshots have aged out: the hourly run then skips it and the freshness check

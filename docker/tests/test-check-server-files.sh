@@ -24,6 +24,16 @@ git -C "$srv" init -q
 run() { SERVER_ROOT="$srv" bash "$srv/scaffold/scripts/server/check-server-files.sh" "$@"; }
 run --fix >/dev/null
 expect_pass "a freshly fixed server repo passes" run
+# A new server starts with outbound access enforced; --fix never rewrites an
+# existing settings file, so a server set up earlier keeps its own choice.
+if grep -qx 'egress_enforced: true' "$srv/.scaffold-server.yml"; then ok "a new server is seeded with egress_enforced: true"
+else bad "a new server is seeded with egress_enforced: true"; fi
+cp "$srv/.scaffold-server.yml" "$srv/seed.bak"
+printf 'gateway_chain: false\n' >"$srv/.scaffold-server.yml"
+run --fix >/dev/null 2>&1 || true
+if ! grep -q egress_enforced "$srv/.scaffold-server.yml"; then ok "an existing settings file is left as it is"
+else bad "an existing settings file is left as it is"; fi
+cp "$srv/seed.bak" "$srv/.scaffold-server.yml"; rm -f "$srv/seed.bak"
 
 managed_with_actions() {
   awk '$1 ~ /^(exact|ref)$/ && $2 ~ /^\.github\/workflows\// {print $2}' "$REPO/server-files/MANIFEST" |
@@ -181,6 +191,25 @@ if grep -qF "uses: uppertoe/vps-base-template/.github/workflows/server-ci.yml@$c
   expect_pass "moving .gitmodules back renders the old owner again, and the check passes" run
 else bad "moving .gitmodules back renders the old owner again"; fi
 rm -f "$srv/.gitmodules"; run --fix >/dev/null
+# The handover check: a server without vault.yaml is warned and passes; an
+# app secret that no declaration accounts for is a warning; a credential's
+# value in accounts.yaml fails, and the value is never printed.
+if out="$(run 2>&1)" && grep -qF "warning: no-vault-file" <<<"$out"; then ok "a server without vault.yaml is warned and passes"
+else bad "a server without vault.yaml is warned and passes"; echo "$out"; fi
+mkdir -p "$srv/secrets/apps/demo" "$srv/apps/demo"
+printf 'API_TOKEN=ENC[AES256_GCM,data:x]\nsops_version=3.9.0\n' > "$srv/secrets/apps/demo/.env.sops"
+if out="$(run 2>&1)" && grep -qF "warning: undeclared-secret: secrets/apps/demo/.env.sops sets API_TOKEN" <<<"$out"; then
+  ok "an undeclared app secret is a warning and the check passes"
+else bad "an undeclared app secret is a warning and the check passes"; echo "$out"; fi
+fake_key="ghp_$(printf 'a%.0s' {1..36})"
+printf '%s\n' 'accounts:' '  - provider: Example' '    purpose: A test' '    settings: [API_TOKEN]' \
+  '    owner: organisation' '    paid_by: free' '    vault: Backbar - Example' "    notes: $fake_key" \
+  > "$srv/apps/demo/accounts.yaml"
+if out="$(run 2>&1)"; then bad "a credential in accounts.yaml fails"
+elif grep -qF "handover: apps/demo/accounts.yaml.accounts[0].notes looks like a GitHub token" <<<"$out" && ! grep -qF "$fake_key" <<<"$out"; then
+  ok "a credential in accounts.yaml fails, without printing it"
+else bad "a credential in accounts.yaml fails, without printing it"; echo "$out"; fi
+rm -rf "$srv/apps" "$srv/secrets"
 
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"

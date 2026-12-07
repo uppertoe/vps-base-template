@@ -4,7 +4,7 @@
 # Docker Compose loads it automatically — swaps in self-signed certs.
 #
 # One-time setup:
-#   docker compose exec caddy caddy trust
+#   docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock
 #
 # The Caddy bundle (.generated/caddy/) is committed; after changing apps,
 # re-render it with: bash scaffold/docker/render-caddy-routes.sh

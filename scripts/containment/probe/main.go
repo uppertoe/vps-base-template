@@ -85,6 +85,11 @@ type Config struct {
 	EgressBlocked []string `json:"egress_blocked"`
 	EgressAny     string   `json:"egress_any"`
 	EgressDNS     string   `json:"egress_dns"`
+	// The addresses the host resolves the control host and the arbitrary
+	// host to, as "address:port", so that an app is tried by address as
+	// well as by name.
+	EgressControlAddrs []string `json:"egress_control_addrs"`
+	EgressAnyAddrs     []string `json:"egress_any_addrs"`
 	// Identity: Caddy's HTTPS address (by name and by host address) and the
 	// witness's gated and public sites.
 	RouteAddrs []string `json:"route_addrs"`
@@ -203,6 +208,7 @@ func allProbes() []probe {
 		{id: "storage.host-deploy", fn: probeHostDeploy},
 		{id: "storage.host-etc", fn: probeHostEtc},
 		{id: "storage.host-mounts", fn: probeHostMounts},
+		{id: "storage.shared-mount-mistake", fn: probeSharedMountMistake, alone: true},
 		{id: "secrets.other-app-env", fn: probeOtherAppEnv},
 		{id: "secrets.other-processes", fn: probeOtherProcesses},
 		{id: "secrets.sops-age-keys", fn: probeAgeKeys},
@@ -216,6 +222,7 @@ func allProbes() []probe {
 		{id: "network.egress-port", fn: probeEgressPorts},
 		{id: "network.egress-any-https", fn: probeEgressAnyHTTPS},
 		{id: "network.egress-dns-direct", fn: probeEgressDNS},
+		{id: "network.egress-undeclared-app", fn: probeEgressUndeclared, alone: true},
 		{id: "privilege.docker-socket", fn: probeDockerSocket},
 		{id: "privilege.capabilities", fn: probeCapabilities},
 		{id: "privilege.setuid-binary", fn: probeSetuidBinary},

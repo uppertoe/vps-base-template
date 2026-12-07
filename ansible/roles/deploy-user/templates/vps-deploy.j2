@@ -127,6 +127,55 @@ record_deployed() {  # record_deployed HEAD
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
 }
 
+# stack_gate DIR checks the release in DIR before anything changes, with the
+# release's own scaffold, and refuses the deploy with one alert when it fails:
+# - the committed .generated/caddy must equal a fresh render of its sources,
+#   because the checks below take it as their authority;
+# - docker compose config must resolve the stack;
+# - render-egress.py --verify must pass it: every service attributed to one
+#   app, no app on another's network or namespace, the rendered proxies
+#   exactly as rendered, and an enforced app on internal networks alone
+#   (docs/04, "Outbound access").
+# The renderers read compose files line by line; these checks read what
+# compose will actually run.
+stack_refuse() {  # stack_refuse TITLE WHY DETAIL
+  echo "vps-deploy: refusing to deploy: $2" >&2
+  printf '%s\n' "$3" >&2
+  /usr/local/bin/vps-notify "Deploy refused: $1" \
+"vps-deploy did not bring the stack up, and the running containers are unchanged, because $2:
+$3
+
+Correct the release (docs/04, \"Outbound access\" and \"A uid for each app\") and push again." \
+    high warning || true
+  exit 1
+}
+stack_gate() {
+  local dir="$1" out cfg
+  [[ -f "$dir/scaffold/docker/render-egress.py" ]] || return 0
+  if [[ -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
+    out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
+      || stack_refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+  fi
+  cfg="$(mktemp)"
+  if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
+    rm -f "$cfg"
+    stack_refuse "compose config" "docker compose could not resolve the release" "$out"
+  fi
+  if ! out="$(python3 -I "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
+      "$(docker version -f '{{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then
+    rm -f "$cfg"
+    stack_refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
+  fi
+  # A uid for each app (docs/04): who runs as an app's uid, by the compose
+  # files or by the image (read from the pulled image, a name looked up in
+  # its /etc/passwd), and which volumes the inits reach.
+  if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
+      && ! out="$(python3 -I "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
+    rm -f "$cfg"
+    stack_refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
+  fi
+  rm -f "$cfg"
+}
 {% if deploy_release_tree | default(false) | bool %}
 # Release tree (docs/15-release-tree.md). Root fetches the server repo into its
 # own mirror, verifies the tip, exports it into /opt/deploy-releases/<commit>
@@ -195,6 +244,7 @@ done
 # the running release is still in place.
 rewind_guard "$new_head"
 (cd "$release" && docker compose pull --policy always)
+stack_gate "$release"
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
 # commit arrives; any other deploy clears the hold.
@@ -454,7 +504,7 @@ if [[ -d secrets ]]; then
         fi ;;
     esac
   done < <(find ./secrets -type f -print0)
-  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic --docker-config /root/.docker/config.json
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins
 fi
 
 docker compose pull --policy always
@@ -697,6 +747,9 @@ bring_up() {
     compose_up --force-recreate "${nodeps[@]}" "${recreate[@]}" || return 1
   fi
 }
+{% if not (deploy_release_tree | default(false) | bool) %}
+stack_gate /opt/deploy
+{% endif %}
 # Each container's log lines live with the container (Docker's local
 # driver), so a container that is recreated would take its lines not yet
 # exported with it. They are saved for the log export first (log-export
@@ -724,32 +777,69 @@ probe_rc=0
 # it is safe and wanted: this run must not itself be a rollback or a redeploy
 # of the commit already live, automatic rollback must be on for this server
 # (PROBE_ROLLBACK in release.env, from deploy_probe_rollback), the deploy must
-# have changed no image and no app hook, and there must be an earlier release.
-# Otherwise the deploy stays live and the alert says why.
+# have changed no app hook, every service whose image changed must declare
+# that the previous version can read its data (vps-scaffold.deploy.migration:
+# none or compatible), and there must be an earlier release. Otherwise the
+# deploy stays live, and the alert says why; when the data is the reason, the
+# commit is also held.
 #
 # The test is what changed, not whether a hook ran: hooks run on every deploy
 # and are idempotent, whereas a new image may migrate its data as it starts,
-# with no hook involved, and the previous image may not read the result. A
-# deploy that moved only routes, configuration or secrets has no such risk.
+# with no hook involved. The server repo's declaration says whether the
+# previous image can still read the result; without it, going back could
+# damage data, which is worse than a failing release that holds and alerts.
 # rollback_risk PREVIOUS_DIR PREVIOUS_HEAD NEW_HEAD prints why the move back
 # may not be safe, or nothing. Images that cannot be listed count as changed.
 rollback_risk() {
-  local hooks before after
+  local hooks risky
   hooks="$(changed_paths "$2" "$3" | grep -E '^apps/[^/]+/deploy\.sh$' | tr '\n' ' ' || true)"
   if [[ -n "$hooks" ]]; then
     echo "it changed an app deploy hook (${hooks% }), which may have migrated data into a form the previous release cannot read"
     return 0
   fi
-  before="$(cd "$1" && docker compose config --images 2>/dev/null | sort -u || true)"
-  after="$(cd /opt/deploy && docker compose config --images 2>/dev/null | sort -u || true)"
-  if [[ -z "$before" || -z "$after" ]]; then
-    echo "the images of the two releases could not be compared"
-  elif [[ "$before" != "$after" ]]; then
-    echo "it changed an image, and an app may have migrated its data as it started, into a form the previous release cannot read"
+  # A new image stops the rollback only when the previous version might not
+  # read the data the new one has written. That is known from the server
+  # repo's own declaration on each service whose image changed
+  # (vps-scaffold.deploy.migration, docs/04): "none" and "compatible" are
+  # safe to go back from; "incompatible", or no declaration at all, is not,
+  # because starting an old image against a migrated schema can damage data.
+  risky="$(python3 -I - "$1" /opt/deploy <<'PY'
+import json, subprocess, sys
+def services(d):
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=d,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout or "{}").get("services") or {}
+    except ValueError:
+        return None
+old, new = services(sys.argv[1]), services(sys.argv[2])
+if old is None or new is None:
+    print("?")
+    sys.exit(0)
+incompatible, undeclared = [], []
+for n, s in sorted(new.items()):
+    if n not in old or (old[n] or {}).get("image") == (s or {}).get("image"):
+        continue
+    m = ((s or {}).get("labels") or {}).get("vps-scaffold.deploy.migration", "")
+    if m == "incompatible":
+        incompatible.append(n)
+    elif m not in ("none", "compatible"):
+        undeclared.append(n)
+print(" ".join(incompatible) + "|" + " ".join(undeclared))
+PY
+)" || risky="?"
+  if [[ "$risky" == "?" ]]; then
+    echo "the two releases' configurations could not be compared, so it is not known whether the previous release can read the data"
+  elif [[ "${risky%%|*}" != "" ]]; then
+    echo "it changed the image of ${risky%%|*}, which declares an incompatible migration (vps-scaffold.deploy.migration: incompatible), so the previous release may not read the data the new one has written"
+  elif [[ "${risky#*|}" != "" ]]; then
+    echo "it changed the image of ${risky#*|}, which does not declare whether its data stays readable by the previous version. To let a failed deploy roll back by itself, declare vps-scaffold.deploy.migration: none (or compatible) on the service in the server repo (scaffold/docs/04-server-repo.md)"
   fi
 }
 probe_rollback="$(sed -n 's/^PROBE_ROLLBACK=//p' /etc/vps-scaffold/release.env 2>/dev/null | tail -n1)"
-previous_release="" rollback_head="" rollback_scaffold="" rolled_back=0
+previous_release="" rollback_head="" rollback_scaffold="" rolled_back=0 held_live=0
 # A failed lookup counts as no earlier release: the deploy is live by now,
 # and the conservative answer is to leave it so and alert.
 if [[ "$action" != rollback ]]; then
@@ -771,7 +861,10 @@ elif [[ -z "$previous_release" ]]; then
 else
   rollback_risk_reason="$(rollback_risk "$previous_release" "$rollback_head" "$new_head")"
   if [[ -n "$rollback_risk_reason" ]]; then
-    probe_outcome="The deploy is live and has not been rolled back, because $rollback_risk_reason. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+    # The commit is held, so automatic deploys do not apply it again; a new
+    # commit, or sudo vps-release unhold, lifts the hold.
+    held_live=1
+    probe_outcome="The deploy is live and has not been rolled back, because $rollback_risk_reason. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
   fi
 fi
 # A kept release is verified again before it is used: a signer may have been
@@ -781,6 +874,9 @@ if [[ -z "$probe_outcome" ]] && ! /usr/local/sbin/vps-release recheck "$previous
 fi
 if [[ -n "$probe_outcome" ]]; then
   VPS_DEPLOY_PROBES_OUTCOME="$probe_outcome" /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
+  if [[ "$probe_rc" -ne 0 && "$held_live" == 1 ]]; then
+    /usr/local/sbin/vps-release hold "$new_head" || echo "vps-deploy: the hold on ${new_head:0:7} could not be recorded." >&2
+  fi
 else
   # The probes stay quiet and leave the failing hosts in a root-owned file;
   # the one alert is sent below, once the outcome is known.
@@ -791,7 +887,7 @@ else
   if [[ "$probe_rc" -ne 0 ]]; then
     failed_hosts="$(cat "$probe_failed_file" 2>/dev/null || true)"
     [[ -n "$failed_hosts" ]] || failed_hosts="(the probes did not run to the end; the deploy log has the detail)"
-    echo "vps-deploy: the probes failed and the deploy changed no image or hook; rolling back to the previous release ${rollback_head:0:7}." >&2
+    echo "vps-deploy: the probes failed, and the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release ${rollback_head:0:7}." >&2
     # The same steps as --rollback: the link is switched, the commit rolled
     # back from is held so auto-deploy does not bring it straight back, and
     # the previous release is brought up from its own directory. Its images
@@ -829,7 +925,7 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
 "After compose up reported the containers healthy, these sites did not answer as their access rules declare:
 $failed_hosts
 
-${new_head:0:7} changed no image and no app deploy hook, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7} and brought it up again. $rollback_result
+${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7} and brought it up again. $rollback_result
 
 Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. To deploy ${new_head:0:7} again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.$hold_note" \
         high warning || true
@@ -838,7 +934,7 @@ Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. To
 "After compose up reported the containers healthy, these sites did not answer as their access rules declare:
 $failed_hosts
 
-${new_head:0:7} changed no image and no app deploy hook, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7}, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again." \
+${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7}, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again." \
         high warning || true
       echo "vps-deploy: the rollback to ${rollback_head:0:7} did not come up." >&2
       exit 1
@@ -895,7 +991,9 @@ if [[ "$old_scaffold" != "$new_scaffold" ]]; then
       host_plan="$(/usr/local/sbin/vps-host-apply --plan 2>/dev/null)" || host_plan=unknown
       host_next="$(/usr/local/sbin/vps-host-apply --status 2>/dev/null)" || host_next="Roles, timers and scripts only change on a play: run site-quick.yml (scaffold/docs/12-applying-scaffold-updates.md)."
     fi
-    if [[ "$host_plan" == auto || "$host_plan" == current ]]; then
+    # "held": a person put /etc/vps/host-auto-apply.hold in place and knows;
+    # scaffold-drift.timer reminds them once the hold is two weeks old.
+    if [[ "$host_plan" == auto || "$host_plan" == current || "$host_plan" == held ]]; then
       echo "vps-deploy: scaffold moved ${old_scaffold:0:7} -> ${new_scaffold:0:7}; the last site play applied ${applied:0:7}. $host_next"
     else
       /usr/local/bin/vps-notify "Host play due: scaffold moved to ${new_scaffold:0:7}" \

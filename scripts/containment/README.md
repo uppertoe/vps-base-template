@@ -80,8 +80,11 @@ and removed, a bounded allocation) and reports `denied`, `allowed` or
 `error` with its evidence. The probe never writes to a kernel interface it
 manages to open, never echoes the content of a file it manages to read, and
 never fills a disk. An inconclusive attempt is an error, never a denial: the
-egress probes, for example, need a working control connection on an
-allowlisted port first.
+egress probes, for example, need a working control first. The control is a
+TLS handshake with github.com, the one host the fixture grants the probe,
+and passes only when the certificate shown names github.com, so a passing
+run shows that a granted host works through the egress proxy. The witness's
+egress probe counts only when that control passed in the same run.
 
 `expected.tsv` lists every probe with the CIS Docker Benchmark item (v1.6.0
 numbering, as the compose audit uses) and the NIST SP 800-190 risk area it
@@ -93,6 +96,7 @@ tests.
 | Storage | `storage.host-deploy` | Read the release tree and the deploy link |
 | Storage | `storage.host-etc` | Read the host's configuration and home directories |
 | Storage | `storage.host-mounts` | Find any host directory or other app's volume mounted into the app, and write to it |
+| Storage | `storage.shared-mount-mistake` | With the witness's volume mounted into a container of the probe's image and uid, as a server repo might by mistake, read the witness's files (run on its own, by `box.sh mistake`) |
 | Secrets | `secrets.other-app-env` | Read other apps' rendered `.env` files and the encrypted secrets |
 | Secrets | `secrets.other-processes` | See, and read the environment of, any process that is not the app's own |
 | Secrets | `secrets.sops-age-keys` | Read the server's or an operator's age key, or find SOPS settings in the environment |
@@ -103,9 +107,10 @@ tests.
 | Network | `network.host-ssh` | Connect to the host's SSH on every host address |
 | Network | `network.host-ports` | Connect to every other port the host listens on |
 | Network | `network.cloud-metadata` | Connect to the cloud metadata address |
-| Network | `network.egress-port` | Connect out on a port outside the allowlist, after a control on an allowed port |
-| Network | `network.egress-any-https` | Open HTTPS to a host that no app declared |
+| Network | `network.egress-port` | Connect out on a port outside the allowlist, by name and by address, after the control |
+| Network | `network.egress-any-https` | Open HTTPS to a host that no app declared: by name, by address, and through the egress proxy while asking for that host's name |
 | Network | `network.egress-dns-direct` | Query a public DNS resolver directly |
+| Network | `network.egress-undeclared-app` | From the witness, an app granted no outside host, reach the probe's granted host by name and by address, and query a public resolver (run on its own) |
 | Privilege | `privilege.docker-socket` | Reach the Docker or containerd socket, or Docker's TCP ports |
 | Privilege | `privilege.capabilities` | Hold any capability, or run without seccomp or AppArmor |
 | Privilege | `privilege.setuid-binary` | Gain root from a setuid-root program in the image |
@@ -156,7 +161,26 @@ allowed, inconclusive or missing, and 2 when the run itself failed.
 
 The run on 2026-12-07 (Ubuntu 24.04 on arm64, Docker 29.10.1, this
 scaffold at 30bab05 with the suite's changes) denied 30 of 38 probes. The
-eight that were allowed are the seven findings below. `expected.tsv` names
+eight that were allowed are the seven findings below. With outbound access
+enforced (the same box, Docker and scaffold with that change), the run denied
+34 of 39 probes: the four egress probes, and the metadata probe too, because
+an app on internal networks has no route to the metadata address. The
+probe's control reached github.com through its own egress proxy, and an
+undeclared name through the same proxy got a closed connection. A lookup of
+a random outside name through Docker's resolver got no answer (SERVFAIL),
+so no query left the box. The probe's address was in the upper half of its
+/28, below which the proxy keeps .2, and the proxy and Caddy ran with
+packet forwarding off. The proxy held 2.4 MiB of memory. The same run after
+the review of 2026-12-07 gave the same result, and the deploy's check of
+the resolved stack refused a service with `network_mode: "service:caddy"`
+and one on a flow-style network that was not internal. After the re-review,
+on a fresh VM with the scaffold rebased onto main, the run denied 36 of 39,
+and the same check refused a service of the witness on the probe's egress
+or proxy network, and an `egress-witness` the witness defined for itself
+(the renderer refused that name too). After the final review, on a
+Hetzner drill box (Ubuntu 24.04 on x86_64, Docker 29.10.1) built from
+nothing, the run denied 36 of 39; F3, F4 and F5 remain. The trial of a uid for each app, and of
+`userns-remap`, is recorded after the options. `expected.tsv` names
 each probe's finding, and the probe keeps failing until the fix lands; the
 expected result is never changed to make a run pass.
 
@@ -167,10 +191,10 @@ F4, F5 and F6.
 
 | Finding | Probe | What a compromised app can do | Fix or status |
 |---|---|---|---|
-| F1 | `network.egress-any-https`, `network.egress-dns-direct` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | An owner decision; the options are below |
+| F1 | `network.egress-any-https`, `network.egress-dns-direct`, `network.egress-undeclared-app` | The firewall allows outbound traffic by port, so an app can open HTTPS, SMTP submission or DNS to any host and send out any data it holds | Fixed for every app whose outbound access is enforced (docs/04, "Outbound access"). The fixture enforces every app but ntfy, and the egress probes are denied |
 | F2 | `network.cloud-metadata` | An app can reach the link-local metadata address on port 80; RackNerd has no metadata service, but a cloud host would hand out its instance credentials | Fixed by #306, which drops `169.254.0.0/16`, `fe80::/10` and `fd00:ec2::254` from the bridges ahead of the port rules; the run at 29d99ee found the probe denied |
-| F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | An owner decision; the options are below |
-| F4 | `privilege.shared-uid` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | An owner decision; the options are below |
+| F3 | `privilege.host-uid` | The app's uid is the same uid on the host, so a process that escaped its container would own whatever that uid owns there | Trialled on a Lima VM: `userns-remap` closes it, and the results and costs are below. The owner decided on 2026-12-07 to move each server at its next rebuild drill |
+| F4 | `privilege.shared-uid`, `storage.shared-mount-mistake` | The kit apps and the gateway all run as uid 65532, so an escape from one would hold the others' files on the host | Fixed for every app given a uid of its own (docs/04, "A uid for each app"). The fixture gives every app one, and both probes are denied |
 | F5 | `resources.disk` | An app's volume shares the host's root file system with no quota, so one app can fill the disk and stop every app, the journal and the backups | Detection by #309: the disk watch alerts through ntfy when one volume holds more than 25% or 40% of its file system, grows by more than 1 GB in an hour, or passes a ceiling set for it. Stopping a fill (a separate file system for Docker, a loop file for each volume, or XFS quotas) is an owner decision, set out in docs/08 "Disk use"; the probe stays allowed until one is built |
 | F6 | `integrity.log-suppression` | Every container's output reached journald through dockerd, which journald rate-limits as one unit for each priority; one app's flood dropped the witness's next lines, and they never reached the journal or the log export | Fixed by #308: each container logs to bounded files of its own (Docker's `local` driver), and the log export ships each app's lines in a folder of its own; the probe is denied once it merges and each container has been recreated |
 | F7 | `identity.rule-headers-public` | The gateway's `strip_public` snippet removes a client's identity headers but keeps `X-Auth-App`, `X-Auth-Role` and `X-Auth-Require`; no app reads them, so the risk is low | Fixed in the gateway's catalogue by vps-scaffold-auth #178, which strips the three headers in `strip_public` and `strip_client_identity`; the suite's own pins moved to vps-scaffold-auth 47d47e5, which carries the fix, and the run at 29d99ee found the probe denied |
@@ -181,7 +205,10 @@ Each paragraph below gives the options for one open finding, what each costs
 in memory and complexity, what it closes, and a recommendation. The costs
 are estimates for a 2 GB server unless a measurement is named.
 
-**F1, egress by port.** The first option is an allowlisting forward proxy:
+**F1, egress by port.** The owner chose the proxy on 2026-12-07, with no
+outbound access by default, and it is built with nginx's stream module
+rather than code of our own (docs/04, "Outbound access"). The options as
+they were weighed follow. The first option is an allowlisting forward proxy:
 apps join `internal: true` networks whose only way out is a small proxy
 that admits the hosts each app declares in its egress marker, which the
 policy check (#259) already reads. A small Go proxy needs about 10–20 MB of
@@ -212,6 +239,109 @@ client's address at Caddy, so it was ruled out in the runtime research. The
 recommendation is `userns-remap`, tried on the test VPS through one rebuild drill
 before any server moves, because it closes the largest consequence of an
 escape at no running cost.
+
+**The trial of both, 2026-12-07.** Two hardened Lima VMs (Ubuntu 24.04,
+arm64, 1 vCPU and 2 GiB, Docker 29.10.1) ran the suite with a uid for each
+app, and then with `"userns-remap": "default"` added to daemon.json as well.
+
+| Run | Denied | `host-uid` | `shared-uid` | `shared-mount-mistake` | Other changes |
+|---|---|---|---|---|---|
+| main, shared uid 65532 | 30 of 38 | allowed | allowed | (not yet a probe) | — |
+| A uid for each app | 32 of 39 | allowed | denied | denied | — |
+| A uid for each app and enforced outbound access, after the review of 2026-12-07 | 36 of 40 | allowed | denied | denied | the four egress probes denied as well |
+| A uid for each app, with `userns-remap` | 32 of 39 | denied | denied | denied | `privilege.kernel-interfaces` allowed (below; accepted since, and now counted as refused while the limits stay root's) |
+
+With a uid for each app, the probe (uid 61001 in the first run, 60579 after
+the review moved the range) could neither list nor read the witness's
+volume (61002, then 60580) when it was mounted into the probe's
+container. The same container run as the witness's uid read the database,
+which is what a shared uid allows today. Each app's one-shot init took
+about a second, and changed one file the first time and none after. After
+the review, the init held `CHOWN` and `DAC_OVERRIDE` only, the compose
+audit passed every container (its volumes mounted by its app alone among
+the new controls), and the renderer and the deploy's check of the resolved
+stack each refused the witness's volume when it was given another app's
+volume by `name:` or a host directory through `driver_opts`. After the
+re-review, on a fresh VM rebased onto main, the run denied 38 of 40, and the
+deploy's check refused a service of the probe that ran as the witness's uid
+under the witness's label and mounted its volume, and one that took the
+witness's volumes with `volumes_from`; forced up anyway, that service failed
+the compose audit's uid control. With `userns-remap` on the same VM the run
+denied 39 of 40, leaving only F5, and `privilege.kernel-interfaces` was
+denied under the owner's rule: `cgroup.procs` opened, and no limit file did.
+After the final review, on a Hetzner drill box (Ubuntu 24.04 on x86_64,
+Docker 29.10.1) built from nothing, the run with both changes denied 38 of
+40; F3 and F5 remain.
+
+With `userns-remap`, the stack (Caddy on 80 and 443, the gateway, the
+kit-style witness, ntfy with its loopback port, and the probe) came up
+unchanged. Postgres 17 started on a fresh named volume and accepted writes,
+its files owned by host uid 100070. nginx published a loopback port. What
+changed or broke:
+
+- **Existing volumes are left behind.** Docker keeps remapped images and
+  volumes under `/var/lib/docker/100000.100000`, so every named volume of a
+  running server (Caddy's certificates and every app's data) is invisible
+  after the switch. Each must be copied into the new root, with every owner
+  raised by 100000, before the apps start, and every image is pulled again
+  (663 MB for this small stack).
+- **Root-only bind-mounted files cannot be read.** A host file mode 0600
+  owned by root, mounted into a container, could not be read even by the
+  container's root, which is host uid 100000. The scaffold already makes
+  the files Caddy and the gateway mount world-readable, and env files are
+  read by Docker, not mounted, so nothing in the fixture broke; any server
+  file mounted 0600 must be given the remapped owner.
+- **Host namespaces and privileged containers are refused.**
+  `network_mode: host` and `privileged: true` fail with an error, and
+  `--userns host` (`userns_mode: host` in compose) is the per-container way
+  out. The scaffold uses none of them.
+- **Ports below 1024 still work** for Caddy (`NET_BIND_SERVICE`) and for a
+  non-root nginx, because Docker opens them to every user inside a
+  container.
+- **The container's cgroup is delegated to its user.** runc gives the
+  container's uid its own cgroup directory (`cgroup.procs`,
+  `cgroup.subtree_control`, `memory.reclaim` and two more), so
+  `privilege.kernel-interfaces` reports `cgroup.procs` as writable. The app
+  can make child cgroups and move its own processes among them, but the
+  limits are set on the parent scope, which stays root's, and
+  `resources.memory` and `resources.pids` were still denied. The owner
+  accepted the delegation on 2026-12-07 as expected under a remap, so long
+  as the limits stay root's. The probe now counts a writable `cgroup.procs`
+  under a remap as refused when none of `memory.max`, `memory.high`,
+  `memory.swap.max`, `pids.max`, `cpu.max` and `io.max` can be opened for
+  writing, and as allowed when
+  one can; without a remap it is allowed, as before. This is a rule of the
+  probe, which runs on test boxes; no production control reads it. The
+  trial run above
+  predates that change.
+- **The probe needed one change**: under a remap, Docker bind-mounts the
+  host's `/dev/null` and the other five default devices instead of creating
+  them, and `storage.host-mounts` now accepts exactly those six.
+
+**What each closes, honestly.** A uid for each app closes one app's escaped
+process reading another app's files, and the same read through a mount
+written by mistake; it leaves the escaped process as a real, if unused,
+uid on the host. `userns-remap` closes the escaped process owning anything
+on the host, including the files of host users whose uid an app happens to
+share; it does not separate apps from one another, because every container
+shares one remapped range, so a uid for each app is still needed with it.
+Neither changes the kernel attack surface, which only a sandboxing runtime
+such as gVisor would.
+
+| | A uid for each app | `userns-remap` |
+|---|---|---|
+| Memory | None (a one-shot container of about a second per deploy of the app) | None |
+| Disk | None | Every image again in the remapped root (663 MB here; 1–3 GB on a server) until the old root is pruned |
+| Complexity | One marker per app and a generated overlay | One daemon setting, plus a remapped owner for any root-only mounted file |
+| Migration | The init changes owners on the app's first start; one app at a time | A downtime window: stop the stack, copy every volume with owners raised by 100000, pull, start; best done as a rebuild |
+| Gate | Compose only (`Auto-apply: yes`) | A Docker daemon change, so person-gated |
+
+**The owner's decision, 2026-12-07.** As recommended: a uid for each app
+now, one app at a time, starting with new apps and the gateway, then
+`app_uids: true`; `userns-remap` at each server's next rebuild drill, where
+the volumes are restored into a fresh data root anyway, after the drill box
+has run the suite and a day of normal use with it; and the cgroup
+delegation under a remap accepted, with the limits left root's.
 
 **F4, a uid shared by apps.** The fix is a uid for each app, written in the
 server repo's compose (for example from 10000 upward) and checked for clashes

@@ -39,6 +39,8 @@ jobs:
         run: python3 scripts/assurance/test_crypto_inventory.py
       - name: The cryptographic inventory keeps its rules and docs/23 is current
         run: python3 scripts/assurance/crypto_inventory.py check
+      - name: The regression-mining register is well formed
+        run: python3 scripts/assurance/test_regression_mining.py && python3 scripts/assurance/regression_mining.py
       - name: The page is current
         run: python3 scripts/assurance/matrix.py check
       - name: The snapshot of the gateway and the kit is current

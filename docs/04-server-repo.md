@@ -91,7 +91,7 @@ python3 scaffold/scripts/server/register-app.py handover.json
 The script writes `apps/<name>/`: the compose file with the image pinned by
 digest, the `.caddy` snippet and `.env.example` as the app generated them,
 `backup.env.example` when the app has one, and `accounts.yaml`
-([25-handover.md](25-handover.md)) with the accounts the author declared and
+([handover.md](handover.md)) with the accounts the author declared and
 the owner, payer and vault item left for you to fill in. It refuses a
 handover that lists a hard-to-undo decision nobody has confirmed, a role
 mapping that does not match the app's declared roles, a credential's value
@@ -195,6 +195,32 @@ gateway, described under "An app that reads group members" below). All five
 are committed like lockfiles; CI fails if they drift from the
 sources, and `audit-compose.yml` fails at runtime if two apps ever share a
 proxy network.
+
+### Two app changes at the same time
+
+Two pull requests that each add or change an app both change the files under
+`.generated/caddy/`, and usually the same place in the `include:` list of
+`docker-compose.yml`, so the second to merge conflicts with the first. Never
+merge the generated files by hand. Once the first pull request has merged,
+rebase the second onto main. At each conflict, keep both apps' lines in
+`docker-compose.yml`, take main's copy of the generated files, and render
+them again from the combined sources:
+
+```bash
+git fetch origin
+git rebase origin/main
+# at a conflict: keep both apps' lines in docker-compose.yml, then
+git checkout origin/main -- .generated/caddy
+bash scaffold/docker/render-caddy-routes.sh
+git add docker-compose.yml .generated
+git rebase --continue
+```
+
+Git can also merge a generated file without a conflict and still leave it
+wrong, so render once more after the rebase and commit anything that changed.
+Adding each app's `include:` line in alphabetical order, rather than at the
+end of the list, keeps two new lines apart and often avoids the conflict in
+`docker-compose.yml` altogether.
 
 The renderer also refuses a site that does not declare who may reach it.
 Every site block must import a role guard (`role`, `role_gate`,
@@ -327,6 +353,34 @@ the same image (docs/07, "A second gateway for another domain"). Another app
 can adopt the label when its image has a command that loads the settings as
 a start would, exits non-zero on a problem, and neither serves nor writes.
 
+### Whether a failed deploy can go back
+
+When a deploy's acceptance probes fail, the release tree rolls back to the
+previous release (docs/15, "Automatic rollback"), unless going back could
+harm the data. Whether it could is the server repo's declaration, a label on
+each service:
+
+```yaml
+services:
+  myapp:
+    labels:
+      vps-scaffold.deploy.migration: none
+```
+
+| Value | Meaning | When the probes fail after its image changed |
+|---|---|---|
+| `none` | the app never changes how its data is stored (it keeps no data, or only a cache it rebuilds) | rolled back |
+| `compatible` | every release keeps its data readable by the release before it: a schema change is made in two steps, first adding, then removing in a later release | rolled back |
+| `incompatible` | a release may write data the release before it cannot read | stays live, held, with an alert |
+| (not set) | not known | stays live, held, with an alert that says how to declare it |
+
+The label is set once on the service and holds for every release, so it
+describes how the app is built, not one change. An app with migrations
+declares `compatible` only when its releases follow the two-step rule and
+the previous release has been run against the migrated data; otherwise
+`incompatible`, or nothing. On a server that uses the deploy engine, the
+same label decides whether the app is switched without downtime.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server
@@ -441,6 +495,198 @@ apps carry the marker no longer needs it.
 After deploying, `docker compose exec <app> /app -members <group>` shows what
 the app receives. The gateway's README ("Group members for apps") describes
 the endpoint, and its access log lists each app's reads.
+
+### Outbound access
+
+By default an app can open connections to any host on ports 443 and 587,
+because the host firewall allows outbound traffic by port. A compromised app
+could therefore send any data it holds to any server. Enforcing outbound
+access closes that: an enforced app has no route out of the host, and
+reaches only the hosts the server repo grants it, through the egress proxy.
+
+Grant an app its outside hosts in its snippet, or in a comment in its
+`docker-compose.yml` if it has no site:
+
+    # scaffold-egress: api.example.org email-smtp.ap-southeast-2.amazonaws.com:587 -- <why>
+
+The hosts are separated by spaces. A host is reached over HTTPS on 443
+unless it carries `:587` or `:465`, which names the app's mail relay on that
+port; an app may have one relay for each port. The grant is the server's
+decision, and the server repo is the record of it: an image's declaration
+asks for hosts, and the marker answers. Only the app's web service (the one
+named after its folder) calls out, unless a second marker names other
+services of the app that need the same hosts:
+
+    # scaffold-egress-services: worker -- <why>
+
+Then opt the app in:
+
+    # scaffold-egress-enforce -- <why>
+
+A new server starts with `egress_enforced: true` in `.scaffold-server.yml`,
+so every app on it is enforced from the start. On a server set up before
+that, once every app has been moved, add `egress_enforced: true` to
+`.scaffold-server.yml`, and every app is enforced. An app that must keep its
+outbound access carries a recorded exception instead:
+
+    # scaffold-egress-open -- <why>
+
+ntfy is the usual exception, because it publishes the loopback port the
+host's alerts post to, and an internal network cannot publish a port.
+
+The renderer does the rest, in `.generated/caddy/egress.yml`, which
+`networks.yml` includes:
+
+- Every network an enforced app's services join is made internal: its
+  proxy network, its members network and the networks its own compose file
+  defines. A service of the app that names no network joins
+  `<app>_private`, an internal network of the app's own, instead of the
+  project's shared default.
+- Caddy joins a network of its own, `edge`, for the internet.
+- Each of the app's services is labelled `vps-scaffold.egress=enforced`,
+  which the compose audit checks against the running containers.
+- An app with grants is given an egress proxy of its own, `egress-<app>`,
+  and joins `<app>_egress`, an internal network it shares with that proxy
+  alone, on a /28 from `10.231.0.0/16` (set `egress_subnet_pool` in
+  `.scaffold-server.yml` if that range is in use on the server). The proxy
+  takes the second address of the /28, and Docker gives the app's
+  containers addresses from its upper half only, so no container can take
+  the proxy's. The subnet is recorded in
+  `.generated/caddy/egress-subnets.tsv` and stays the same while the app
+  exists.
+- Each granted host is written into the app's `/etc/hosts` as its proxy's
+  address, so the app needs no proxy setting.
+
+The renderer reads compose files line by line, and compose accepts forms it
+does not follow. Before every deploy, vps-deploy therefore checks the
+release, with the release's own scaffold, and refuses the deploy with one
+alert when a check fails. These checks hold whether or not any app is
+enforced:
+
+- The committed `.generated/caddy` must equal a fresh render of the
+  release's sources, because the checks below take it as their authority.
+- Each app's file is resolved on its own, as compose reads it (with its
+  `include:` and `extends:`), and each service must come from exactly one
+  app's file. An app's file may not define a scaffold service (`caddy-init`,
+  `egress-*`, `*-uid-init`), and may add only `volumes` and `environment` to
+  `caddy`.
+- No service may join another app's network, whether by its key or by a
+  `name:`, or `egress_out` or `edge`; a gateway may join the members
+  networks of its apps. No service may borrow another app's network, PID or
+  IPC namespace (`service:<x>`), any container's (`container:<x>`) or the
+  host's.
+- Each egress proxy must equal the one the renderer wrote, exactly.
+
+For an enforced app, each of its services must also join internal networks
+alone: not the project's default network, not a network given a `name:`, and
+no `network_mode` other than `none`. Docker older than 26, whose resolver
+still answers outside names on an internal network, is refused. The server's
+CI makes the same checks, with `render-egress.py --verify`.
+
+Each egress proxy is nginx's stream module, from the Docker official image
+(`scaffold/docker/egress-proxy.yml`), configured from
+`.generated/caddy/egress/<app>.conf`. There is one for each app so that no
+proxy sits on two apps' networks: a granted name that resolved to a private
+address could otherwise lead one app to another. The proxies share
+`egress_out` for the internet, with traffic between containers switched off
+on its bridge, and neither they nor Caddy route packets
+(`net.ipv4.ip_forward=0`). Each holds about 2.5 MiB. HTTPS is passed through unopened and
+routed by the name the app asks for in its TLS handshake (SNI), so the proxy
+holds no keys and decrypts nothing. A name the app is not granted gets a
+closed connection. Mail to a granted relay is forwarded as it comes. The
+proxy's own outbound connections pass through the host firewall like any
+container's, so it cannot reach the metadata address or the host's other
+ports either. Each listener takes at most 128 connections at once. Each
+connection is logged with the app's name, the name it asked for and the
+address reached: `vps-app-logs egress-<app>`.
+
+A grant opens a host, not an account on it. A mail relay forwards mail to
+any recipient the app's credentials allow, so the relay's own settings (a
+verified sender, sending limits) are what limit where mail goes. A host
+shared by many customers, such as a cloud provider's storage or API
+endpoint, reaches every customer's data that the app's credentials can
+reach, and a CDN that still allows domain fronting can carry a request to
+another site behind it. Grant such hosts only to an app that needs them,
+and keep its credentials narrow.
+
+The renderer refuses an enforced app that publishes a port on the host, or
+that joins an external network, and names the app. Until `egress_enforced`
+is true, each render lists the apps that are not yet enforced.
+
+A kit app reaches its granted hosts through `vps-app-kit/egress`, which
+refuses a private address other than the proxy's, named in
+`VPS_EGRESS_PROXY`. A kit app with grants needs vps-app-kit v0.15.0 or later;
+a kit app with no outside hosts can be enforced with any release.
+
+**Moving an existing app.** Add the `scaffold-egress` marker with every host
+the app calls, and render. Add
+`scaffold-egress-enforce`, push, and watch the app's own log and
+`vps-app-logs egress-<app>` through a working day: a host the app was not granted
+shows as a failed connection in the app's log and never reaches the proxy's
+log. Add the host to the marker if the app needs it. Once every app is
+enforced or carries a recorded exception, set `egress_enforced: true`.
+### A uid for each app
+
+The kit's apps and the sign-in gateway run as uid 65532, the non-root user of
+their base image. Without a user-namespace remap a container's uid is the
+same uid on the host, so a process that escaped one of these containers
+would hold the files of all of them (containment findings F3 and F4). The
+renderer can give each app a uid of its own. Opt an app in with a marker in
+its snippet, or in a comment in its `docker-compose.yml`:
+
+    # scaffold-app-uid -- <why>
+
+Once every app has been moved, set `app_uids: true` in
+`.scaffold-server.yml`, and every app is given one. An app that must keep
+the shared uid carries `# scaffold-app-uid-shared -- <why>` instead.
+
+The renderer does the rest, in `.generated/caddy/app-users.yml`, which
+`networks.yml` includes:
+
+- The app is given the next free uid from 60578 to 61183, above every
+  login account's uid and below the uids systemd gives its dynamic users
+  (`app_uid_base` in `.scaffold-server.yml` moves the start). The uid is
+  recorded in `.generated/caddy/app-uids.tsv` and is never given to another
+  app, even after the app is removed.
+- Each of the app's services that runs as 65532 runs as that uid instead,
+  labelled `vps-scaffold.app=<app>`. Services that run as any other user,
+  such as Postgres or a third-party image with a uid of its own, are left as
+  they are.
+- A one-shot `<app>-uid-init` container, with no network and only the
+  `CHOWN` and `DAC_OVERRIDE` capabilities, as `caddy-init` has, gives the
+  uid every file in the app's named volumes that it does not already own.
+  The app's services start only after it succeeds. After the first run it
+  finds nothing to change, and takes about a second.
+
+The init changes owners as root, so the app's volumes must be its own plain
+named volumes. The renderer refuses a moved app's volume that sets `name:`,
+`external`, `driver` or `driver_opts`, any of which could point the change
+at another app's volume or a host directory. Before every deploy, vps-deploy
+checks the same thing in the stack as compose resolves it, with
+`render-app-uids.py --verify`, and also refuses a volume that another app
+mounts; the server's CI makes the same check, and the compose audit checks
+that each such volume is mounted by its app alone.
+
+The renderer moves only a service whose compose file sets `user: 65532` (or
+`nonroot`). A service that leaves its user to the image is not moved, so on a
+server where an app has a uid of its own, the deploy reads each pulled
+image's user (a name is looked up in the image's own `/etc/passwd`) and
+refuses a service that would run as another app's uid, or that runs as 65532
+by its image's default in an app with a uid of its own: set `user:` in its
+compose file. The rendered `app-services.tsv` lists each service the overlay
+moves; the deploy check and the compose audit both read it, and refuse a
+service that runs as an app's uid or carries its `vps-scaffold.app` label
+without being listed there for that app.
+
+Each render lists the apps that set the same uid in their compose files.
+A host directory bind-mounted into an app is not changed: give it the app's
+uid by hand, as `app-uids.tsv` lists it.
+
+**Moving an existing app.** Add the marker, render, push, and check that the
+app starts. The init container changes the owner of the app's existing
+files on its first run, which is logged in the deploy output. To go back,
+remove the marker; the files then belong to the app's uid and not to 65532,
+so run the same init by hand with 65532 before the app starts.
 
 ### Static-asset caching (fingerprint to cache forever)
 
@@ -687,7 +933,7 @@ scripts/provision.sh myserver
 ```bash
 cp docker-compose.override.yml.example docker-compose.override.yml
 docker compose up -d
-docker compose exec caddy caddy trust   # once per machine
+docker compose exec caddy caddy trust --address unix//run/caddy-admin/admin.sock   # once per machine
 ```
 
 ## Optional: in-browser editing of static sites

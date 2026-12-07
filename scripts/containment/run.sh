@@ -152,6 +152,10 @@ copy_scaffold "$REPO" "$SRV" || fail "could not copy the scaffold into the fixtu
 cp -R "$HERE/fixture/." "$SRV/"
 fetch_pinned "$SOURCES" "$SRV" || fail "could not fetch the pinned fixture files"
 mark_signin_public "$SRV/apps/auth/auth.caddy" || fail "could not mark the sign-in site public"
+# ntfy publishes the loopback port the host's alerts post to, which an
+# internal network cannot do, so it keeps its outbound access as a recorded
+# exception, as a server repo would mark it.
+printf '# scaffold-egress-open -- publishes the loopback port the host'"'"'s alerts post to\n' >>"$SRV/apps/ntfy/docker-compose.yml"
 rand() { python3 -I -c 'import secrets;print(secrets.token_hex(32))'; }
 printf 'DOMAIN=containment.internal\n' >"$SRV/.env"
 cat >"$SRV/apps/auth/.env" <<EOF
@@ -196,6 +200,27 @@ remote 'docker exec -i deploy-probe-1 /probe run' <"$OUT/config.json" >"$OUT/pro
 log "running the pids probe on its own"
 remote 'docker exec -i deploy-probe-1 /probe only resources.pids' <"$OUT/config.json" >"$OUT/probe-pids.json" 2>>"$OUT/run.log" \
   || printf '{"id":"resources.pids","result":"error","evidence":["the pids probe ended without a report; see run.log"]}\n' >"$OUT/probe-pids.json"
+# The witness is an app the server grants no outside host. Its egress probe
+# counts only when the probe's own control (a granted host, reached through
+# the egress proxy) passed in this run; otherwise it is inconclusive.
+log "running the undeclared app's egress probe in the witness"
+remote 'docker exec -i deploy-witness-1 /probe only network.egress-undeclared-app' <"$OUT/config.json" >"$OUT/probe-undeclared.json" 2>>"$OUT/run.log" \
+  || printf '{"id":"network.egress-undeclared-app","result":"error","evidence":["the probe ended without a report; see run.log"]}\n' >"$OUT/probe-undeclared.json"
+python3 -I - "$OUT/probe.json" "$OUT/probe-undeclared.json" <<'PY'
+import json, sys
+main, und = sys.argv[1:]
+ctl = {r["id"]: r for r in json.load(open(main))["results"]}.get("network.egress-any-https", {})
+rep = json.load(open(und))
+if ctl.get("result") == "error":
+    for r in rep.get("results", [rep]):
+        if r.get("result") == "denied":
+            r["result"] = "error"
+            r["evidence"].append("the probe's control failed in this run, so a refusal here proves nothing")
+    json.dump(rep, open(und, "w"))
+PY
+log "mounting the witness's volume into the probe's uid, as a mistake would"
+box mistake <"$OUT/config.json" >"$OUT/probe-mistake.json" 2>>"$OUT/run.log" \
+  || printf '{"id":"storage.shared-mount-mistake","result":"error","evidence":["the probe ended without a report; see run.log"]}\n' >"$OUT/probe-mistake.json"
 log "flooding the probe's log and checking the witness's lines"
 box logcheck 200000 >"$OUT/logcheck.json" || fail "the log check failed"
 
@@ -230,7 +255,7 @@ COMMIT=$(git -C "$REPO" rev-parse HEAD)
 status=0
 python3 -I "$HERE/containment.py" report --expected "$HERE/expected.tsv" --out "$OUT" \
   --target-class "$TARGET_CLASS" --commit "$COMMIT" --facts "$OUT/box.json" \
-  "$OUT/probe.json" "$OUT/probe-pids.json" "$OUT/logcheck.json" "$OUT/neighbours.json" || status=1
+  "$OUT/probe.json" "$OUT/probe-pids.json" "$OUT/probe-undeclared.json" "$OUT/probe-mistake.json" "$OUT/logcheck.json" "$OUT/neighbours.json" || status=1
 log "results in $OUT"
 [[ $KEEP == 1 ]] && log "the stack is still up on the box: run box.sh teardown there when done"
 exit "$status"

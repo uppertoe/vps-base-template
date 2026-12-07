@@ -163,7 +163,7 @@ rm -f "$repo/ansible/inventory.yml"
 source "$here/scripts/server/lib/orchestrate.sh"
 deadman_is_ip_literal "https://203.0.113.5:8443/api/v1/endpoints/x/external" && ok_ "an IPv4 dead-man URL is recognised" || bad "an IPv4 dead-man URL is recognised"
 deadman_is_ip_literal "https://[2001:db8::1]/ping" && ok_ "an IPv6 dead-man URL is recognised" || bad "an IPv6 dead-man URL is recognised"
-deadman_is_ip_literal "https://hc-ping.com/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
+deadman_is_ip_literal "https://status.example.org/ping/abc" && bad "a hosted dead-man URL is not an IP" || ok_ "a hosted dead-man URL is not an IP"
 # A failed play is a failure (1), never ansible-playbook's 2, which the
 # orchestrators' exit trap reads as a checkpoint for a person.
 printf '#!/usr/bin/env bash\nexit 2\n' > "$stubs/ansible-playbook"

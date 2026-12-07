@@ -1188,6 +1188,9 @@
         - /etc/systemd/system/pending-security-updates.timer
         - /usr/local/bin/vps-deadman
         - /etc/systemd/system/vps-deadman.timer
+        - /usr/local/bin/vps-heartbeat
+        - /etc/systemd/system/vps-heartbeat.service
+        - /etc/systemd/system/vps-heartbeat.timer
         - /usr/local/bin/vps-notify
         - /etc/vps-scaffold/notify.env
         - /usr/local/bin/log-export.sh

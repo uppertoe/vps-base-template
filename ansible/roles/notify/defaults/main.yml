@@ -6,26 +6,42 @@ notify_ntfy_token: ""
 notify_default_priority: high
 
 # External dead-man's switch. The on-box ntfy cannot alert when the host itself
-# is down, so a small timer pings an external monitor — silence past the
-# monitor's grace period is the host-down alarm.
+# is down, so the server sends a heartbeat every five minutes to a monitor
+# elsewhere, and the monitor alarms when the heartbeats stop.
 #
-# Use a hosted receiver (recommended): a Healthchecks check (healthchecks.io's
-# free tier is enough) or any push-URL monitor. Set the ping URL only (plain
-# GET), set the check's period to notify_deadman_interval_min and its grace to
-# about three times that, and have it alert by email or phone, never through
-# this server's ntfy:
-#   notify_deadman_url: https://hc-ping.com/<uuid>
-# A self-hosted Gatus also works (set the token, pings become Bearer POSTs):
+# The recommended monitor is the CloudWatch heartbeat (docs/03, step 10).
+# scripts/server/heartbeat-setup.py deploys cloudformation/heartbeat.yaml in
+# the organisation's AWS account: an alarm that posts to an ntfy.sh topic the
+# owner's phone subscribes to, and an IAM user that can put the heartbeat
+# metric and nothing else. It writes that user's key into
+# secrets/host/vars.env.sops as notify_heartbeat_aws_access_key_id and
+# notify_heartbeat_aws_secret_access_key; then set
+#   notify_heartbeat_cloudwatch: true
+# in the inventory. The heartbeat costs nothing inside AWS's free tier.
+#
+# The older ping URL still works, for an estate that runs its own monitor.
+# A self-hosted Gatus (set the token, and pings become Bearer POSTs):
 #   notify_deadman_url:   https://gatus.example/api/v1/endpoints/<group>_<name>/external?success=true
 #   notify_deadman_token: <the external endpoint's token>
-# but it must run somewhere that stays up when this server's network does not:
-# a receiver on a home or office line pages a false outage every time that
-# line drops. The smoke test warns when the URL is an IP address.
+# or an Uptime Kuma push monitor (a plain GET of its push URL):
+#   notify_deadman_url:   https://kuma.example/api/push/<token>?status=up
+# Set the monitor's period to notify_deadman_interval_min and its grace to
+# about three times that, and have it alert by email or phone, never through
+# this server's ntfy. A self-hosted monitor must run somewhere that stays up
+# when this server's network does not: a receiver on a home or office line
+# pages a false outage every time that line drops. The smoke test warns when
+# the URL is an IP address.
 #
 # The heartbeat is REQUIRED for a set-and-forget host: every other alert in the
 # scaffold originates on the box, so "the box is down" is invisible without it.
-# Provisioning fails when the URL is empty unless the gap is explicitly
-# accepted with notify_deadman_accept_none: true.
+# Provisioning fails when neither notify_heartbeat_cloudwatch nor
+# notify_deadman_url is set, unless the gap is explicitly accepted with
+# notify_deadman_accept_none: true.
+notify_heartbeat_cloudwatch: false
+notify_heartbeat_server: "{{ inventory_hostname }}"
+notify_heartbeat_region: ap-southeast-2
+notify_heartbeat_aws_access_key_id: ""
+notify_heartbeat_aws_secret_access_key: ""
 notify_deadman_url: ""
 # A second channel for when the local ntfy is down: a public ntfy.sh topic
 # (keep its name unguessable, as for any ntfy.sh topic). It gets the host and
@@ -120,6 +136,7 @@ notify_job_result_units:
   - restore-drill.service
   - log-export.service
   - vps-deadman.service
+  - vps-heartbeat.service
   - auto-deploy.service
   - scaffold-drift.service
   - vps-host-apply.service

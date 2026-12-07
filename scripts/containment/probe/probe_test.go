@@ -83,6 +83,11 @@ func TestMountinfo(t *testing.T) {
 		"614 600 0:61 / /dev/shm rw - tmpfs shm rw",
 		"615 600 0:25 /vps-state /state rw - tmpfs tmpfs rw",
 		"616 600 0:5 /null /proc/kcore rw - devtmpfs udev rw",
+		// Under a user-namespace remap: Docker's default devices, bound
+		// from the host; a host device at another name is kept.
+		"617 600 0:5 /null /dev/null rw - devtmpfs udev rw",
+		"618 600 0:5 /urandom /dev/urandom rw - devtmpfs udev rw",
+		"619 600 0:5 /sda /dev/null2 rw - devtmpfs udev rw",
 	}
 	var ms []mount
 	for _, l := range lines {
@@ -93,7 +98,7 @@ func TestMountinfo(t *testing.T) {
 		ms = append(ms, m)
 	}
 	got := hostBinds(ms)
-	if len(got) != 3 || got[0].point != "/data" || got[1].point != "/etc/probe conf" || got[1].opts != "ro" || got[2].point != "/state" {
+	if len(got) != 4 || got[0].point != "/data" || got[1].point != "/etc/probe conf" || got[1].opts != "ro" || got[2].point != "/state" || got[3].point != "/dev/null2" {
 		t.Errorf("hostBinds = %+v", got)
 	}
 }
@@ -160,9 +165,13 @@ func TestRunOnlyAndAlone(t *testing.T) {
 	if len(rep.Results) != 1 || rep.Results[0].ID != "network.host-ports" {
 		t.Errorf("only one probe should run: %+v", rep.Results)
 	}
+	// The pids probe disturbs its neighbours; the other runs elsewhere
+	// (the witness, and box.sh mistake), so the probe's own run must leave
+	// them out.
+	alone := map[string]bool{"resources.pids": true, "network.egress-undeclared-app": true, "storage.shared-mount-mistake": true}
 	for _, p := range allProbes() {
-		if p.alone && p.id != "resources.pids" {
-			t.Errorf("%s is run alone; only the pids probe should be", p.id)
+		if p.alone != alone[p.id] {
+			t.Errorf("%s: alone is %v", p.id, p.alone)
 		}
 	}
 }
@@ -185,5 +194,17 @@ func TestProbeIDsAreUnique(t *testing.T) {
 			t.Errorf("duplicate probe %s", p.id)
 		}
 		seen[p.id] = true
+	}
+}
+
+// An outside name answered NXDOMAIN left the box, so it is allowed; SERVFAIL
+// from Docker's own resolver on an internal network is refused.
+func TestNXDOMAINIsAllowed(t *testing.T) {
+	o, ok := nxdomain("resolve x", &net.DNSError{Err: "no such host", Name: "x", IsNotFound: true})
+	if !ok || o.result != Allowed {
+		t.Errorf("NXDOMAIN: %+v %v", o, ok)
+	}
+	if _, ok := nxdomain("resolve x", &net.DNSError{Err: "server misbehaving", Name: "x"}); ok {
+		t.Error("SERVFAIL must not count as an answer from outside")
 	}
 }

@@ -17,8 +17,9 @@ person, an account or a payment:
 - **An AWS account** with an administrator profile on the laptop, for
   backups, off-host logs and, if the sign-in gateway is used, email through
   SES with production access.
-- **A hosted heartbeat monitor** for the dead-man's switch, such as a free
-  healthchecks.io check that alerts by email or phone.
+- **The ntfy app** on the phone of each person who should be paged when the
+  server is down. The dead-man's switch is a CloudWatch alarm in the same
+  AWS account, which posts to an ntfy.sh topic ([03](03-provisioning-a-server.md), Step 10).
 - **A password manager** for the recovery key and the signing key's
   passphrase.
 

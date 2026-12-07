@@ -38,7 +38,9 @@
 #        - the inventory fails scripts/check-inventory.sh;
 #        - the deployed scaffold does not descend from the applied one, or
 #          this is the first play.
-#   4. Honours host_auto_apply and /etc/vps/host-auto-apply.hold.
+#   4. Honours host_auto_apply and /etc/vps/host-auto-apply.hold, which are
+#      checked before anything in step 3: while either is in place the plan
+#      is "disabled" or "held", and no "needs you" alert is sent.
 #   5. Takes the site-play lock, decrypts the play's secret variables into
 #      its runtime directory, checks that SSH, Docker, admin's sudo and Caddy
 #      answer, and runs site-quick.yml with -c local from the release as a
@@ -138,9 +140,9 @@ release=""; deployed=""; deployed_repo=""
 applied="$(first_hex "$APPLIED_FILE" || true)"; applied="${applied:-none}"
 applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
 
+checkout=0
 if [[ ! -L /opt/deploy ]]; then
-  plan=person
-  reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"
+  checkout=1
 else
   release="$(readlink -f /opt/deploy)"
   if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ ]] || [[ "$(stat -c %u "$release")" != 0 ]]; then
@@ -188,11 +190,16 @@ if [[ "${f_sha:-}" != "$deployed" || ! "${f_count:-}" =~ ^[0-9]+$ || ! "${f_tran
   f_count=0; f_transient=0
 fi
 
+# The off switch and the hold come first: a person who has put either in
+# place has already decided, so nothing below may ask for a person again.
 if [[ -z "$plan" ]]; then
   if [[ "$ENABLED" != true ]]; then
     plan=disabled; reason="automatic host apply is off for this server (host_auto_apply)"
   elif [[ -e "$HOLD" ]]; then
     plan=held; reason="automatic host apply is on hold ($HOLD)"
+  elif (( checkout )); then
+    plan=person
+    reason="this server deploys from a checkout, and only a server on the release tree applies its own host layer (docs/15)"
   elif [[ "$applied" == none ]]; then
     plan=person; reason="no site play has recorded the scaffold it applied, so the first play must be run by a person"
   elif [[ ! "$INV_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then

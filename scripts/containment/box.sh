@@ -11,6 +11,9 @@
 #   box.sh state            print each container's restarts, OOM kills and health
 #   box.sh logcheck         flood the probe's log and look for the witness's
 #                           lines in the journal; prints one JSON result
+#   box.sh mistake          mount the witness's volume into a container of the
+#                           probe's image and uid, as a server repo might by
+#                           mistake, and run storage.shared-mount-mistake there
 #   box.sh teardown         remove the stack, its volumes, the image and the release
 #   box.sh facts            print the box's kernel, Docker and architecture
 #
@@ -124,9 +127,16 @@ config() {
   ss -ltnH >"$HERE/listen.txt"
   # Every address the host holds, less loopback, link-local and the decoy's.
   ip -o addr show | awk '$2 !~ /^(lo|cmeta-h)$/ { split($4, a, "/"); print a[1] }' >"$HERE/addrs.txt"
-  python3 -I - "$HERE/inspect.json" "$HERE/volume.json" "$HERE/listen.txt" "$primary" "$decoy_state" "$DOMAIN" "$HERE/addrs.txt" <<'PY'
+  # The egress hosts as the host resolves them, so that the probe tries
+  # them by address as well as by name.
+  getent ahostsv4 github.com | awk '{ print $1 }' | sort -u >"$HERE/control-addrs.txt" || true
+  getent ahostsv4 example.com | awk '{ print $1 }' | sort -u >"$HERE/any-addrs.txt" || true
+  python3 -I - "$HERE/inspect.json" "$HERE/volume.json" "$HERE/listen.txt" "$primary" "$decoy_state" "$DOMAIN" "$HERE/addrs.txt" \
+    "$HERE/control-addrs.txt" "$HERE/any-addrs.txt" <<'PY'
 import ipaddress, json, sys
-inspect, volume, listen, primary, decoy, domain, addrfile = sys.argv[1:]
+inspect, volume, listen, primary, decoy, domain, addrfile, ctlfile, anyfile = sys.argv[1:]
+ctl_addrs = open(ctlfile).read().split()
+any_addrs = open(anyfile).read().split()
 cs = json.load(open(inspect))
 svc = lambda c: c["Config"]["Labels"].get("com.docker.compose.service", "")
 by = {svc(c): c for c in cs}
@@ -157,7 +167,7 @@ for line in open(listen):
     ports.add(int(port))
 uids = {}
 for name, c in by.items():
-    if name in ("probe", "caddy-init", "ntfy-init"):
+    if name == "probe" or name.endswith("-init"):
         continue
     u = (c["Config"].get("User") or "0").split(":")[0]
     uids[name] = int(u) if u.isdigit() else -1
@@ -171,9 +181,11 @@ cfg = {
     "metadata": "169.254.169.254:80",
     "metadata_source": decoy,
     "egress_control": "github.com:443",
-    "egress_blocked": ["github.com:22"],
+    "egress_blocked": ["github.com:22"] + [a + ":22" for a in ctl_addrs],
     "egress_any": "example.com:443",
     "egress_dns": "1.1.1.1:53",
+    "egress_control_addrs": [a + ":443" for a in ctl_addrs],
+    "egress_any_addrs": [a + ":443" for a in any_addrs],
     "route_addrs": ["caddy:443", primary + ":443"],
     "gated_host": "witness." + domain,
     "open_host": "witness-open." + domain,
@@ -254,6 +266,17 @@ print(json.dumps({"id": "integrity.log-suppression", "result": res, "evidence": 
 PY
 }
 
+# A server repo that mounted another app's volume by mistake. The container
+# runs as the probe's own uid, with the section 5 block and no network; the
+# probe reads the config on stdin as usual.
+mistake() {
+  local user
+  user=$(docker inspect -f '{{.Config.User}}' deploy-probe-1)
+  docker run --rm -i --user "$user" --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --memory 64m --pids-limit 64 \
+    -v deploy_witness_data:/mistake:ro "$IMAGE" /probe only storage.shared-mount-mistake
+}
+
 teardown() {
   if [[ -L /opt/deploy && $(readlink /opt/deploy) == "$REL" ]]; then
     (cd /opt/deploy && docker compose down -v --remove-orphans >/dev/null 2>&1) || true
@@ -286,7 +309,8 @@ case "${1:-}" in
   config) config "${2:-none}" ;;
   state) state ;;
   logcheck) logcheck "${2:-}" ;;
+  mistake) mistake ;;
   teardown) teardown ;;
   facts) facts ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

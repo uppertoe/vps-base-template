@@ -191,7 +191,7 @@ Once evaluated, the eleven gave these results on a fresh Lima build
 | SSG rule(s) | Result | Notes |
 |-------------|--------|-------|
 | `check_ufw_active`, `set_ufw_default_rule`, `set_ufw_loopback_traffic`, `set_nftables_base_chain` | pass | |
-| `ufw_rules_for_open_ports` | pass on a server | The check lists every port listening off loopback and looks for each in `ufw status`. On the Lima VM it fails, because Lima turns on mDNS in systemd-resolved (5353) and the VM takes its address by DHCP (68); `expected-lima.tsv` records both. A server whose provider assigns its address by DHCP will show port 68 here too. |
+| `ufw_rules_for_open_ports` | pass on a server | The check lists every port listening off loopback and looks for each in `ufw status`. On the Lima VM it fails, because Lima turns on mDNS in systemd-resolved (5353); `expected-lima.tsv` records it. A server whose provider assigns its address by DHCP has systemd-networkd listening on 68, so the firewall role adds a rule for DHCP replies (67 to 68) when the server holds a DHCPv4 lease. ufw's own before.rules already accept those replies, so the rule opens nothing new. |
 | `set_nftables_table`, `set_nftables_loopback_traffic` | excepted | They check a stand-alone nftables firewall: [The firewall is UFW](#the-firewall-is-ufw). |
 | `file_permissions_unauthorized_world_writable`, `file_permissions_ungroupowned` | pass | |
 | `no_files_unowned_by_user` | pass | The first evaluated scan failed on files `make cis-scan` itself had unpacked with the laptop's uid; the scan now unpacks them as root. |
@@ -454,9 +454,16 @@ from `docker logs`, into the export's state directory. The export runs it on
 every run, and the deploy wrapper runs it before it recreates containers,
 because a container's files go when the container does. A container removed
 by anything else loses at most the lines since the last export. The worst
-case on disk is about 15 MB for each container before compression, beside the
-journal's own cap. `docker logs` reads the files as before; `journalctl` no
-longer shows container output.
+case on disk is about 15 MB for each container before compression, so about
+15 MB times the number of containers on the server, beside the journal's own
+cap. `docker logs` reads the files as before; `journalctl` no longer shows
+container output.
+
+A server with the log export turned off (`log_export_enabled: false`) keeps
+each container's lines only in those files: the last 15 MB or so for each
+container, gone when the container is recreated, and never in the journal or
+off the box. Such a server should turn the log export on, or accept that
+retention and record it in its compliance pack.
 
 ## Least functionality: the trim
 

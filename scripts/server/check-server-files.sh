@@ -155,12 +155,12 @@ done < "$MANIFEST"
 # retired model (plaintext .env files on the box, /opt/deploy as a git
 # checkout that pulls) leads it to write plaintext secrets on the server, so
 # a phrase from that model fails the check. --fix cannot rewrite a server's
-# own guidance; the server-instance-template's CLAUDE.md is the reference.
+# own guidance; the server-instance-template's AGENTS.md is the reference.
 for doc in CLAUDE.md AGENTS.md; do
   [[ -f "$ROOT_DIR/$doc" ]] || continue
   while IFS='|' read -r phrase why; do
     if grep -qF -- "$phrase" "$ROOT_DIR/$doc"; then
-      note "stale: $doc says \"$phrase\", which $why. Rewrite that part for SOPS and the release tree (the server-instance-template's CLAUDE.md is the reference)."; drift=1
+      note "stale: $doc says \"$phrase\", which $why. Rewrite that part for SOPS and the release tree (the server-instance-template's AGENTS.md is the reference)."; drift=1
     fi
   done <<'RETIRED'
 set to mode 600 on the server by|describes .env files kept in plaintext on the server; secrets are SOPS files under secrets/ (docs/13)
@@ -205,8 +205,8 @@ cfg="$ROOT_DIR/.scaffold-server.yml"
 if [[ -f "$cfg" ]]; then
   if ! cfg_errors="$(python3 -I - "$cfg" <<'PY'
 import re, sys
-booleans = ("gateway_chain", "image_provenance", "secrets_sops")
-known = set(booleans) | {"gateway_ref", "first_party_owners"}
+booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced", "app_uids")
+known = set(booleans) | {"gateway_ref", "first_party_owners", "egress_subnet_pool", "app_uid_base"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
     line = raw.split("#", 1)[0].rstrip()
@@ -230,6 +230,12 @@ for n, raw in enumerate(open(sys.argv[1]), 1):
 for owner in re.split(r"[\s,]+", values.get("first_party_owners", "").strip()):
     if owner and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", owner):
         errors.append(f"first_party_owners holds '{owner}', which is not a GitHub owner name; separate owners with spaces")
+pool = values.get("egress_subnet_pool", "")
+if pool and not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-8])", pool):
+    errors.append(f"egress_subnet_pool must be an IPv4 network from /16 to /28, such as 10.231.0.0/16, not '{pool}'")
+base = values.get("app_uid_base", "")
+if base and not (base.isdigit() and 60578 <= int(base) <= 61183):
+    errors.append(f"app_uid_base must be a number from 60578 to 61183, above every login account's uid and below systemd's dynamic users, not '{base}'")
 if values.get("gateway_chain") == "true" and not values.get("gateway_ref"):
     errors.append("gateway_chain is true but gateway_ref names no commit; the suite would run from a moving branch")
 print("\n".join(errors))
@@ -281,6 +287,28 @@ fi
 # warning (docs/14 "Backup coverage"). Whether a volume is worth keeping is
 # the owner's call, so this never sets drift and never fails the check.
 python3 -I "$ROOT_DIR/scaffold/scripts/server/check-backup-coverage.py" "$ROOT_DIR" || true
+
+# The handover check (docs/handover.md): vault.yaml names the vault item
+# for each of the estate's fixed items, and apps/<app>/accounts.yaml declares
+# each app's outside accounts and the secrets it makes for itself. A fault in
+# those files, or a credential's value in them, is drift. Everything else the
+# check reports (a missing vault item, an app secret no declaration accounts
+# for, an account a person owns or pays for, an expiry) is a warning, because
+# the remedy lies with the organisation rather than the repository.
+own_status=0
+own_out="$(python3 -I "$ROOT_DIR/scaffold/scripts/server/check-ownership.py" "$ROOT_DIR" 2>&1)" || own_status=$?
+while IFS= read -r line; do
+  [[ -n "$line" ]] || continue
+  case "$line" in
+    "check-ownership: error: "*) note "handover: ${line#check-ownership: error: }" ;;
+    *) note "warning: ${line#check-ownership: }" ;;
+  esac
+done <<<"$own_out"
+if [[ $own_status -eq 1 ]]; then
+  drift=1
+elif [[ $own_status -ne 0 ]]; then
+  note "warning: the handover files could not be checked here (see the line above)"
+fi
 
 # Backup alerts are ntfy only (2026-12-06): backup.sh ignores ALERT_EMAIL and
 # SMTP_*, so a backup set that still carries them holds a mail password for

@@ -2,7 +2,10 @@
 
 package main
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 // The probes that use Linux system calls run only in the Linux image; on
 // any other system the package still builds, so that its portable parts
@@ -30,3 +33,5 @@ var (
 func childMode(string, []string) bool { return false }
 
 func flood([]string) error { return errors.New("flood runs only on Linux") }
+
+func ownerOf(os.FileInfo) int { return -1 }

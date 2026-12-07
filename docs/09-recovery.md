@@ -71,7 +71,8 @@ the two may change different things:
   into the tracked inventory: the new address, `deploy_branch` set to the
   drill branch, `vps_drill_box: true`, `backup_timers_enabled: false`,
   `docker_firewall_block_egress: true`, an empty `notify_deadman_url`
-  with `notify_deadman_accept_none: true`, `deploy_push_trigger: false`, and
+  with `notify_deadman_accept_none: true`, `notify_heartbeat_cloudwatch:
+  false`, `deploy_push_trigger: false`, and
   an empty `log_export_s3_uri` with `log_export_accept_none: true`. The drill box deploys that branch
   through the release tree as production deploys `main`, and its nightly host
   play reads the same settings from its own release. A drill needs the
@@ -234,6 +235,9 @@ Set these in the rebuild's inventory before site-first-run (`restore.sh
   box pinging production's dead-man check. The ping leaves from the host, not
   from a container, so the egress block does not stop it, and a drill box
   pinging production's check would hide a real outage of production.
+  `notify_heartbeat_cloudwatch=false` does the same for the CloudWatch
+  heartbeat: the play removes the heartbeat's key from the box, and the
+  drill box never puts production's metric.
 - `deploy_push_trigger=false` stops the box subscribing to production's
   deploy topic. During drill 2 bootstrap started the subscriber before any
   other setting could stop it.
@@ -267,7 +271,8 @@ sites with the smoke test, or with `curl -k --resolve <host>:443:<new-ip>`.
 
 At the cutover of a real rebuild, run a site play with `vps_drill_box=false`,
 which removes the marker; the backup timers start and containers can reach
-the internet again. Put the real `notify_deadman_url` back in the same play.
+the internet again. Put the real `notify_heartbeat_cloudwatch: true` (or
+`notify_deadman_url`) back in the same play.
 A drill box is destroyed instead, and needs neither step.
 
 ### RTO log

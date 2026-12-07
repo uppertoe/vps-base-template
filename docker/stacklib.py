@@ -127,6 +127,7 @@ class Stack:
         self.volumes = cfg.get("volumes") or {}
         self.vol_owner = {}       # effective volume name -> app, or "scaffold"
         self.caddy_from = {}      # app -> keys it adds to caddy
+        self.alone = {}           # app -> its files resolved on their own
         self.resolver = resolver
         self._attribute()
 
@@ -139,7 +140,7 @@ class Stack:
                 self.net_owner[f"{self.project}_{app}_{suffix}"] = app
         files = app_files(self.root)
         for app in self.apps:
-            alone = {"services": {}, "networks": {}, "volumes": {}}
+            alone = {"services": {}, "networks": {}, "volumes": {}, "configs": {}, "secrets": {}}
             for rel in files.get(app, []):
                 try:
                     one = self.resolver(self.root, self.project, [rel], False)
@@ -153,8 +154,9 @@ class Stack:
                         alone["services"]["caddy"] = {**alone["services"]["caddy"], **body}
                     else:
                         alone["services"][svc] = body
-                alone["networks"].update(one.get("networks") or {})
-                alone["volumes"].update(one.get("volumes") or {})
+                for top in ("networks", "volumes", "configs", "secrets"):
+                    alone[top].update(one.get(top) or {})
+            self.alone[app] = alone
             for svc, body in (alone.get("services") or {}).items():
                 if svc == "caddy":
                     extra = sorted(set(body) - CADDY_KEYS)
@@ -211,6 +213,57 @@ class Stack:
                                      "belongs to one app")
             self.owner[svc] = apps[0]
 
+    def path_checks(self):
+        """Review 2026-12-07, N2: an app's files reach no file outside
+        apps/<app>/. Every env_file, bind-mount source and configs or secrets
+        file of the app's services, as its own files resolve them, lies under
+        apps/<app>/ (a bind mount may also read the rendered .generated/caddy);
+        an extends: file: elsewhere shows up as such a path. What an app adds
+        to Caddy is read-only mounts of its own named volumes or of paths
+        under apps/<app>/, and environment."""
+        out = []
+        root = os.path.realpath(self.root)
+        generated = os.path.join(root, ".generated", "caddy")
+
+        def inside(path, base):
+            p = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+            return p == base or p.startswith(base + os.sep)
+
+        for app, alone in sorted(self.alone.items()):
+            own = os.path.join(root, "apps", app)
+            declared = set(alone.get("volumes") or {})
+            for top in ("configs", "secrets"):
+                for key, body in (alone.get(top) or {}).items():
+                    f = (body or {}).get("file")
+                    if f and not inside(f, own):
+                        out.append(f"apps/{app}: the {top[:-1]} \"{key}\" reads {f}, outside apps/{app}/")
+            for svc, body in sorted((alone.get("services") or {}).items()):
+                for e in body.get("env_file") or []:
+                    path = e.get("path") if isinstance(e, dict) else e
+                    if path and not inside(path, own):
+                        out.append(f"{svc}: env_file {path} lies outside apps/{app}/")
+                ext = body.get("extends")
+                if isinstance(ext, dict) and ext.get("file") and not inside(ext["file"], own):
+                    out.append(f"{svc}: extends {ext['file']}, outside apps/{app}/")
+                for m in body.get("volumes") or []:
+                    if not isinstance(m, dict):
+                        continue
+                    src = m.get("source") or ""
+                    if m.get("type") == "bind":
+                        ok = inside(src, own) or (svc != "caddy" and m.get("read_only") and inside(src, generated))
+                        if not ok:
+                            out.append(f"{svc}: mounts {src}, outside apps/{app}/")
+                        elif svc == "caddy" and not m.get("read_only"):
+                            out.append(f"caddy: apps/{app} mounts {src} into Caddy writable; mount it read-only")
+                    elif svc == "caddy":
+                        if m.get("type") != "volume" or src not in declared:
+                            out.append(f"caddy: apps/{app} mounts {src or m.get('type')} into Caddy, which is not a "
+                                       f"volume apps/{app} declares")
+                        elif not m.get("read_only"):
+                            out.append(f"caddy: apps/{app} mounts its volume {src} into Caddy writable; mount it "
+                                       "read-only")
+        return out
+
     def nets_of(self, name):
         return as_dict(self.services.get(name, {}).get("networks"))
 
@@ -219,7 +272,7 @@ class Stack:
         service names the scaffold's own files define (Caddy, its init, and
         the rendered overlays); every other service must come from exactly
         one app's file."""
-        out = list(self.refusals)
+        out = list(self.refusals) + self.path_checks()
         for name, svc in sorted(self.services.items()):
             app = self.owner.get(name)
             if app is None and name not in generated:

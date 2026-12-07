@@ -554,6 +554,16 @@ jobs:
           docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
             sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+      # The end-to-end harness (deployd/e2e): the broken engine of its
+      # negative control compiles, the records app (its own module, on the
+      # kit) vets, and the continuity checker's own tests pass. The run
+      # itself needs a drill box (deployd/e2e/run.sh).
+      - name: End-to-end harness builds and its checker passes its tests
+        run: |
+          docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            sh -c 'go vet -tags e2e_broken ./cmd/... && cd e2e/recordsapp && test -z "$(gofmt -l .)" && go vet ./...'
+          python3 deployd/e2e/test_check_continuity.py
       - name: Every shell gate also runs in the engine
         run: bash scripts/tests/test_engine_gate_parity.sh
       - name: Reproducible build matches SHA256SUMS

@@ -121,3 +121,8 @@ common_packages:
 #   false  the site play removes the file;
 #   unset  the file is left as it is, which is what the nightly
 #          vps-host-apply sees on a drill box built from production's repo.
+
+# Addresses fail2ban's SSH jail never bans, beside loopback and the address
+# the site play connects from (which the common role adds by itself): an
+# office or a monitoring host, as a list of addresses or networks.
+common_fail2ban_ignoreip: []

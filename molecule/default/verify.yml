@@ -997,6 +997,12 @@
           - "'enabled  = true' in (fail2ban_ssh_raw.content | b64decode)"
         msg: "fail2ban SSH jail is not enabled"
 
+    - name: Assert fail2ban's SSH jail ignores loopback and the configured addresses
+      ansible.builtin.assert:
+        that:
+          - (fail2ban_ssh_raw.content | b64decode) is search('(?m)^ignoreip = 127\\.0\\.0\\.1/8 ::1 .*192\\.0\\.2\\.10')
+        msg: "fail2ban's SSH jail does not ignore loopback and common_fail2ban_ignoreip"
+
     # -------------------------------------------------------------------------
     # Memory tiers (vps.slice and its three children)
     # -------------------------------------------------------------------------

@@ -147,29 +147,16 @@
       changed_when: "'already replaced' not in image_verify_identity.stdout"
       when: image_verify_mode == 'full'
 
-    # The new keys came over the session the old key authenticated, so they
-    # are pinned here rather than accepted on first use.
-    - name: Pin the new host keys in this laptop's known_hosts
-      ansible.builtin.known_hosts:
-        name: "{{ item.0 }}"
-        key: "{{ item.0 }} {{ item.1 }}"
-        state: present
-      loop: >-
-        {{ [ansible_host | default(inventory_hostname), inventory_hostname] | unique
-           | product((image_verify_new_keys.content | b64decode).splitlines()
-                     | map('regex_replace', '^(\S+\s+\S+).*$', '\1') | list) | list }}
-      loop_control:
-        label: "{{ item.0 }} {{ item.1.split()[0] }}"
-      delegate_to: localhost
-      become: false
-      when:
-        - image_verify_mode == 'full'
-        - image_verify_identity is changed
-        # Read from the host's own variables: with delegate_to localhost,
-        # ansible_connection is the delegated host's, which is local whenever
-        # the inventory does not set it, and every key was skipped
-        # (backbar.run, 2026-12-07).
-        - hostvars[inventory_hostname]['ansible_connection'] | default('ssh') not in ['local']
+    # Pin the new keys and check the pin (tasks/image-verify-pin-host-keys.yml).
+    # It runs on every full-mode run, not only when the identity changed, so
+    # a re-run repairs a pin that an earlier run missed.
+    - name: Pin the new host keys
+      ansible.builtin.include_tasks: tasks/image-verify-pin-host-keys.yml
+      vars:
+        image_verify_pin_keys: >-
+          {{ (image_verify_new_keys.content | b64decode).splitlines()
+             | map('regex_replace', '^(\S+\s+\S+).*$', '\1') | list }}
+      when: image_verify_mode == 'full'
 
     # Drop the old session so the next task proves the new key is the one
     # the server now presents.

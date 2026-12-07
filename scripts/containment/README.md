@@ -176,7 +176,9 @@ and one on a flow-style network that was not internal. After the re-review,
 on a fresh VM with the scaffold rebased onto main, the run denied 36 of 39,
 and the same check refused a service of the witness on the probe's egress
 or proxy network, and an `egress-witness` the witness defined for itself
-(the renderer refused that name too). `expected.tsv` names
+(the renderer refused that name too). After the final review, on a
+Hetzner drill box (Ubuntu 24.04 on x86_64, Docker 29.10.1) built from
+nothing, the run denied 36 of 39; F3, F4 and F5 remain. `expected.tsv` names
 each probe's finding, and the probe keeps failing until the fix lands; the
 expected result is never changed to make a run pass.
 

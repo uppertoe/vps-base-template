@@ -668,6 +668,34 @@ func (e *Engine) gates(p *plan.Plan) error {
 	return nil
 }
 
+// notHeld lists a stack's services less the held ones.
+func (e *Engine) notHeld(dir string) []string {
+	b, err := e.W.Stack.Config(dir)
+	if err != nil {
+		return nil
+	}
+	proj, err := plan.Parse(b, dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for n := range proj.Services {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return e.withoutHeld(out)
+}
+
+func (e *Engine) withoutHeld(svcs []string) []string {
+	var out []string
+	for _, s := range svcs {
+		if !e.isHeld(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func (e *Engine) isHeld(svc string) bool {
 	for _, h := range e.rec.HeldServices {
 		if h == svc {
@@ -1039,14 +1067,21 @@ func (e *Engine) afterFailedVerify(verr error) error {
 	if err := w.Releases.Hold(r.NewHead); err != nil {
 		holdNote = fmt.Sprintf(" The hold could not be recorded, so auto-deploy may try %s again.", short(r.NewHead))
 	}
-	if err := w.Stack.Up(e.C.Link, UpOptions{}); err != nil {
+	// A service a gate held back still runs the container it had before this
+	// deploy, which is the previous release's: the rollback leaves it alone,
+	// and brings up the rest without dependencies, as the forward deploy did.
+	back := UpOptions{}
+	if len(r.HeldServices) > 0 {
+		back = UpOptions{Services: e.notHeld(e.C.Link), NoDeps: true}
+	}
+	if err := w.Stack.Up(e.C.Link, back); err != nil {
 		w.Host.Notify("Deploy checks failed and the rollback did not come up", fmt.Sprintf("These checks failed: %s.\n\n%s changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deployd switched %s back to %s, but compose up did not bring that release up. Check the stack with sudo docker ps -a. Automatic deploys skip %s until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again.", why, short(r.NewHead), e.C.Link, short(prevHead), short(r.NewHead)), "high", "warning")
 		return stop(ExitAttention, journal.NeedsAttention, "the rollback to %s did not come up.", short(prevHead))
 	}
 	// The services whose mounted files differ between the two releases are
 	// recreated, as a forward deploy would.
-	if svcs := e.mountedChanged(r.NewHead, prevHead, r.NewScaffold, w.Releases.Field(prev, "scaffold")); len(svcs) > 0 {
-		_ = w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true})
+	if svcs := e.withoutHeld(e.mountedChanged(r.NewHead, prevHead, r.NewScaffold, w.Releases.Field(prev, "scaffold"))); len(svcs) > 0 {
+		_ = w.Stack.Up(e.C.Link, UpOptions{Services: svcs, ForceRecreate: true, NoDeps: len(r.HeldServices) > 0})
 	}
 	_ = w.Releases.RecordDeployed(prevHead)
 	result := fmt.Sprintf("The previous release %s is live again and its probes passed.", short(prevHead))

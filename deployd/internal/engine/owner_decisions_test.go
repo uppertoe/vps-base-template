@@ -139,3 +139,33 @@ func TestItem14OptOutKeepsTheRestart(t *testing.T) {
 		t.Fatal("an explicit recreate must not be relayed")
 	}
 }
+
+// #259 review: the automatic rollback must not start a held image. A held
+// service keeps the container it had (the previous release's) through the
+// forward deploy and through the rollback.
+func TestRollbackLeavesAHeldServiceAlone(t *testing.T) {
+	r := newRig(t)
+	setMigration(r, "web", "none")
+	setMigration(r, "api", "none")
+	r.h.S.PrecheckHeld = []string{"api"}
+	r.h.S.Fail["probes:"+fake.Dir(B)] = true
+	// A held service that was not running is not started, by the deploy or
+	// by its rollback.
+	delete(r.h.S.Containers, "deploy-api-1")
+	r.h.Save()
+	nlog := len(r.h.S.Log)
+	if code := r.run("deploy"); code != engine.ExitFailed {
+		t.Fatalf("exit %d\n%s", code, r.out)
+	}
+	if r.last().State != journal.RolledBack || r.h.S.Link != fake.Dir(A) {
+		t.Fatalf("state %s link %s\n%s", r.last().State, r.h.S.Link, r.out)
+	}
+	for _, l := range r.h.S.Log[nlog:] {
+		if strings.HasPrefix(l, "up api ") {
+			t.Fatalf("the held api was brought up: %v", r.h.S.Log[nlog:])
+		}
+	}
+	if _, ok := r.h.S.Containers["deploy-api-1"]; ok {
+		t.Fatal("the held api, which was not running, was started")
+	}
+}

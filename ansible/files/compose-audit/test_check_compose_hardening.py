@@ -333,9 +333,9 @@ def main():
     # members networks either; an ordinary app there still is.
     second = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),
-        **{"auth-markbot": dict(HARDENED, networks={"auth-markbot_proxy": None, "app_members": {"aliases": ["auth-members"]}})},
+        **{"auth-quizbot": dict(HARDENED, networks={"auth-quizbot_proxy": None, "app_members": {"aliases": ["auth-members"]}})},
     ), "ci")
-    second["ci-caddy-1"]["NetworkSettings"]["Networks"]["auth-markbot_proxy"] = {}
+    second["ci-caddy-1"]["NetworkSettings"]["Networks"]["auth-quizbot_proxy"] = {}
     peer = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),
         other=dict(HARDENED, networks={"other_proxy": None, "app_members": None}),

@@ -17,7 +17,7 @@ deploy_restricted_mode: false
 #   vps-data.slice      databases, caches and the apps a deployment keeps out
 #                       of the no-swap tier; may swap
 #
-# The arithmetic on a 1967 MiB host (prod-rch-vps):
+# The arithmetic on a 1967 MiB host (a production server):
 #   1600 (vps.slice) leaves 367 MiB of RAM outside the estate for dockerd,
 #   journald, auditd, the hourly restic run (125 MiB peak) and a site play;
 #   a ceiling, not a reservation, so the host can still take more under

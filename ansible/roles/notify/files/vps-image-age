@@ -5,7 +5,7 @@
 # Push to deploy should bring a new first-party image to the server within
 # about fifteen minutes, and Renovate's daily run catches anything the fast
 # path misses. If neither works, nothing else says so: from 10 November 2026
-# RCH ran images three weeks old while every check stayed green. This compares
+# a production server ran images three weeks old while every check stayed green. This compares
 # each first-party image pinned in the deployed tree with the image its tag
 # points to now, and alerts once a newer image has been waiting longer than
 # IMAGE_AGE_HOURS.

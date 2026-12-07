@@ -693,7 +693,7 @@
 # writes a one-character-per-line trust store that refuses every
 # operator-signed deploy. The fault is silent at provision time and masked in
 # operation, because web-flow merges verify through the GPG keyring
-# (prod-mch-vps, 2026-08-18). The play fails here instead.
+# (a production server, 2026-08-18). The play fails here instead.
 - name: Refuse a deploy_allowed_signers that is not a list of signer lines
   ansible.builtin.assert:
     that:

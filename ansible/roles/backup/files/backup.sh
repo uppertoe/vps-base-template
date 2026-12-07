@@ -439,7 +439,7 @@ apply_retention() {
   local _b2_key_env="${b2_key:-${B2_ACCOUNT_KEY:-}}"
   # restic's default grouping is host+paths, so the moment a service's
   # BACKUP_PATHS changes its old snapshots form a group of their own that the
-  # keep-* rules never shrink again (prod-rch-vps, 2026-10-31: July snapshots of
+  # keep-* rules never shrink again (a production server, 2026-10-31: July snapshots of
   # a superseded path set still "kept" in October). Group by host only and
   # select each snapshot family by its tag instead: the database dumps carry the
   # service name, the file snapshots carry "<service>-files". The two families
@@ -734,7 +734,7 @@ backup_service() {
     # A configured path that is not on disk is a configuration fault, not a
     # partial success: restic would log "does not exist, skipping" and exit 0,
     # and the service would report success for months with that path missing
-    # (prod-rch-vps: the Authelia user list moved directories in July and was
+    # (a production server: the Authelia user list moved directories in July and was
     # silently absent from its repository until 2026-10-31). Fail the service
     # so the run's failure path (the journal summary and the ntfy push)
     # carries it. OPTIONAL services keep restic's lenient behaviour, having

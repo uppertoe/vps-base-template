@@ -37,7 +37,7 @@ read the code.
 | The brand packs | Hold each organisation's colours, fonts, header motif and logo, so that a site or app picks its look by name. | `uppertoe/vps-site-brands` | [The brand packs](../brands/_index.md) |
 | The content-editor broker | Lets editors who have no GitHub account save changes to a site, signing them in through the gateway and committing in their name. | `uppertoe/cms-auth` | [The content editor](../editor/_index.md) |
 | The Planka fork | Signs people in to the Planka project boards from the gateway's identity instead of a password. | `uppertoe/kanban-gateway-signin` | [The project boards](../planka/_index.md) |
-| The server repositories | Describe one server each: its tools, their roles, its encrypted settings, its backup definitions and its filled-in compliance pack. Four servers use the scaffold: the RCH department server (`anaes-data-lab/rch-server-image`), the MCH department server (`mch-anaesthesia/mch-server-image`), markbot (`uppertoe/markbot-server`) and Journal Watch (`uppertoe/journal-watch-vps`). Journal Watch uses the scaffold without the gateway, because its own application signs its readers in. | One per server | [The server](../server/_index.md) |
+| The server repositories | Describe one server each: its tools, their roles, its encrypted settings, its backup definitions and its filled-in compliance pack. Each server that uses the scaffold has a repository of its own. A server whose own application signs its readers in can use the scaffold without the gateway. | One per server | [The server](../server/_index.md) |
 
 ## The pages
 

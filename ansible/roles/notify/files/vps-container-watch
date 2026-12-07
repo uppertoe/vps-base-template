@@ -70,7 +70,7 @@ done
 
 # Bad = unhealthy (healthcheck failing), restarting (crash-loop backoff),
 # created (never started -- e.g. the engine refused it mid-upgrade; this is the
-# state Authelia sat in for 2.5 h on prod-rch-vps 2026-09-05 without an alert),
+# state Authelia sat in for 2.5 h on a production server 2026-09-05 without an alert),
 # dead, or exited with a non-zero code. Exited (0) is left alone: one-shot init
 # containers finish that way by design. The GRACE window below keeps a deploy's
 # momentary Created state from paging.

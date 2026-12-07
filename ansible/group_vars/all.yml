@@ -237,7 +237,7 @@ baseline_host_sysctls:
   # 10, not the distro's 60. These hosts are small, and their swap is
   # dm-crypt: every page faulted back costs a decrypt on a single vCPU, so an
   # app that sits idle between visitors has its working set evicted and the
-  # next visitor waits seconds for it (measured on prod-rch-vps: a first
+  # next visitor waits seconds for it (measured on a production server: a first
   # request took 3.9 s with the process mostly in swap, 18 ms once resident).
   # At 10 the kernel reclaims page cache — of which there is plenty, and which
   # costs a cheap re-read — before it pages out anonymous memory. It does not

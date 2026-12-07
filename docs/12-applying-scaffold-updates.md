@@ -91,7 +91,7 @@ under the same user as Renovate, which holds the token.
 
 | Credential | What it reaches | Permissions |
 |---|---|---|
-| Servers pass token, one per owner | that owner's server repositories in the job's matrix (`uppertoe`: markbot-server, journal-watch-vps, server-instance-template; `anaes-data-lab`: rch-server-image; `mch-anaesthesia`: mch-server-image) | contents, pull requests, issues, workflows and commit statuses: write; checks: read |
+| Servers pass token, one per owner | that owner's server repositories in the job's matrix (for `uppertoe`, server-instance-template among them) | contents, pull requests, issues, workflows and commit statuses: write; checks: read |
 | Fleet pass token, one per owner | every other repository the app is installed on for that owner, except the runner's own | the same as the servers pass; no command may run |
 | `GHCR_READ_TOKEN`, in `RENOVATE_HOST_RULES` | every container package that the token's account can read | a classic token with `read:packages` |
 

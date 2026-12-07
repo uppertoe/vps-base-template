@@ -126,8 +126,8 @@ box fetches it from there, and the option is refused for `--real`.
 
 The re-key commit is marked `[skip ci]`: it changes only recipients, and
 `restore.sh` deploys it itself. The deploy key follows
-`deploy_release_key_source` when the inventory sets it (markbot's is
-`gh-deploy`), and must be a file in the deploy account's home.
+`deploy_release_key_source` when the inventory sets it (one production
+server's is `gh-deploy`), and must be a file in the deploy account's home.
 
 After a drill, destroy the drill box at the provider, delete the drill branch
 (`git push origin --delete drill/<date>`), and remove the drill box's deploy
@@ -307,7 +307,7 @@ the same text has been kept.
     cat /var/lib/vps-notify/panic-guard/strikes
 
 Hung-task panics are on (`notify_panic_guard_on_hung_task`), because that is
-the failure actually seen here. On 2026-09-22 prod-rch-vps kept serving cached
+the failure actually seen here. On 2026-09-22 a production server kept serving cached
 pages while every disk write blocked for three and a half hours: nothing
 panicked, nothing was logged, and the box had to be reset from the panel.
 Tasks stuck in D state past `hung_task_timeout_secs` is precisely that
@@ -385,8 +385,8 @@ the second-boot verdict above can.
 The same files are in the log bucket within the hour under
 `<host>/<year>/logs-<host>-<stamp>.tar.zst` (`files/var/lib/systemd/pstore/`),
 so the record is readable even if the box is rebuilt. Copy the record off the
-box before analysing it at length. Parsing on the box has wedged prod-rch-vps,
-which has 2 GB of memory, and markbot has only 955 MB.
+box before analysing it at length. Parsing on the box has wedged a production server
+with 2 GB of memory, and another production server has only 955 MB.
 The record is the newest part of the kernel log, so the panic banner and the
 `Call Trace` sit before the task list that `panic_print` appends, and a
 hung-task panic shows the blocked task twice: once in the watchdog's own report

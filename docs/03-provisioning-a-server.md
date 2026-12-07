@@ -103,9 +103,9 @@ At your hosting provider:
    choose a provider and plan whose disk is encrypted at rest, and keep the
    provider's statement of it for the hosting record.
 3. Choose the size from the apps the server will run. The smallest size the
-   scaffold supports is 1 GB of memory, and markbot serves its apps on
-   955 MB. A server with several database-backed apps needs more:
-   prod-rch-vps runs on 2 GB. A 512 MB server is not yet supported; the
+   scaffold supports is 1 GB of memory, and one production server serves its
+   apps on 955 MB. A server with several database-backed apps needs more:
+   another production server runs on 2 GB. A 512 MB server is not yet supported; the
    measurements below say what would have to change first.
 4. **Paste your SSH public key** when prompted — this is how you'll connect:
    ```bash

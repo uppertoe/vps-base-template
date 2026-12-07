@@ -129,7 +129,7 @@ the entry names.
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | OpenSSL 3.5 or later, which offers X25519MLKEM768 by default. |
 | Blocker | Ubuntu 24.04 ships OpenSSL 3.0. The exported logs travel in the clear inside this TLS, so recorded traffic could be read later; the LTS migration (docs/10) is the fix. |
-| Verified | dpkg-query on RCH reports openssl 3.0.13, 2026-12-07. |
+| Verified | dpkg-query on a production server reports openssl 3.0.13, 2026-12-07. |
 | Not verified | Which group each AWS and ntfy endpoint would pick for a hybrid-capable client; an S3 regional endpoint accepted X25519MLKEM768 from a laptop. |
 | Where | `ansible/roles/log-export/files/log-export.sh` |
 | Component | scaffold (`tls-host-outbound`) |
@@ -146,7 +146,7 @@ the entry names.
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | A restic built with Go 1.24 or later, which offers X25519MLKEM768 by default. |
 | Blocker | The pinned restic. Go 1.23 offers only the pre-standard Kyber draft, which S3 is unlikely to accept. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key. |
-| Verified | restic version on RCH, 2026-12-07. |
+| Verified | restic version on a production server, 2026-12-07. |
 | Not verified | The group restic 0.17.3 actually negotiates with S3. |
 | Where | `ansible/roles/backup/defaults/main.yml` |
 | Component | scaffold (`tls-restic`) |
@@ -197,7 +197,7 @@ the entry names.
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | mlkem768x25519-sha256 first, once the server runs OpenSSH 9.9 or later (Ubuntu 26.04). |
 | Blocker | OpenSSH 9.6 has no ML-KEM key exchange. ASD does not list NTRU Prime, so the hybrid's protection rests on a scheme outside ASD's list. |
-| Verified | The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on RCH lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub. |
+| Verified | The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on a production server lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub. |
 | Where | `ansible/roles/ssh-hardening/tasks/main.yml`<br>`ansible/group_vars/all.yml`<br>`scripts/cis/live-state.sh` |
 | Component | scaffold (`ssh-kex`) |
 
@@ -213,7 +213,7 @@ the entry names.
 | Lifetime and rotation | Ephemeral, per connection. |
 | Replacement | X25519MLKEM1024 or ML-KEM-1024 alone, once Go and browsers offer it. |
 | Blocker | Browsers and Go negotiate ML-KEM-768 only; a client without the hybrid (older browsers, Ubuntu 24.04's OpenSSL 3.0) falls back to classical X25519. |
-| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
+| Verified | CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against a production server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07. |
 | Where | `docker/caddy.base.yml`<br>`scripts/server/check-tls-pq.sh`<br>`scripts/tls-probe/main.go` |
 | Component | scaffold (`tls-web-kex`) |
 
@@ -229,7 +229,7 @@ the entry names.
 | Lifetime and rotation | Per connection. |
 | Replacement | AES-256-GCM for TLS 1.3. |
 | Blocker | Go's crypto/tls chooses the TLS 1.3 cipher suite itself and ignores a configured list for TLS 1.3, so Caddy cannot ask for AES-256 (stated from Go's documentation, not re-read for this entry). |
-| Verified | openssl s_client -brief against RCH reported TLS_AES_128_GCM_SHA256, 2026-12-07. |
+| Verified | openssl s_client -brief against a production server reported TLS_AES_128_GCM_SHA256, 2026-12-07. |
 | Where | `docker/caddy.base.yml` |
 | Component | scaffold (`tls-web-record`) |
 
@@ -265,7 +265,7 @@ the entry names.
 | Lifetime and rotation | Keys live until replaced; ciphertexts stay in git history for ever. |
 | Replacement | Hybrid age recipients (mlkem768x25519), then re-encryption and rotation of every secret (docs/24). |
 | Blocker | Existing installs must re-key and rotate, because a copy of the repository taken today could be decrypted once a large quantum computer exists. This is the platform's main harvest-now, decrypt-later exposure. |
-| Verified | dpkg-query on RCH reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1. |
+| Verified | dpkg-query on a production server reports age 1.1.1, 2026-12-07; sops go.mod at v3.13.3 pins filippo.io/age v1.3.1. |
 | Where | `ansible/roles/deploy-user/tasks/main.yml`<br>`scripts/server/sops-server-key.py`<br>`docs/13-secrets.md` |
 | Component | scaffold (`sops-age-classic`) |
 
@@ -465,7 +465,7 @@ the entry names.
 | Lifetime and rotation | Caddy renews the certificate automatically, well before the 90-day expiry. |
 | Replacement | ML-DSA certificates, or Merkle Tree Certificates, from a publicly trusted CA. |
 | Blocker | No publicly trusted CA issues post-quantum certificates, and browsers do not accept them. A forged certificate needs a quantum computer at the time of the attack, so recorded traffic is not exposed by this entry. |
-| Verified | Leaf key read from the RCH certificate with openssl x509, 2026-12-07. |
+| Verified | Leaf key read from a production server's certificate with openssl x509, 2026-12-07. |
 | Where | `docker/caddy.base.yml` |
 | Component | scaffold (`tls-web-cert`) |
 
@@ -517,7 +517,7 @@ the entry names.
 | Lifetime and rotation | The database is rebuilt after intended changes. |
 | Replacement | None. |
 | Blocker | None. |
-| Verified | /etc/aide/aide.conf on RCH, read-only, 2026-12-07. |
+| Verified | /etc/aide/aide.conf on a production server, read-only, 2026-12-07. |
 | Where | `ansible/roles/baseline-hardening/tasks/main.yml` |
 | Component | scaffold (`aide`) |
 

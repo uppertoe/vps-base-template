@@ -46,8 +46,8 @@ if [[ -f docker-compose.yml ]]; then
       .generated/caddy/networks.yml)
         ;;  # generated network wiring, declares no images
       apps/*/docker-compose.yml|apps/*/*.yml|apps/*/*.yaml)
-        # An app may also include a compose fragment of its own (markbot's
-        # apps/pstonn/caddy-env.yml hands Caddy one environment variable).
+        # An app may also include a compose fragment of its own (one server's
+        # apps/<name>/caddy-env.yml hands Caddy one environment variable).
         # It is checked for images like any other compose file.
         if [[ -f "$inc" ]]; then add_file "$inc"; else echo "ERROR: docker-compose.yml includes $inc but it does not exist" >&2; fail=1; fi ;;
       *)

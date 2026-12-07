@@ -60,7 +60,7 @@ hooks.{$DOMAIN}	domains	example.org
 hooks.{$DOMAIN}	public	/*: every other path on this host is answered 404
 planka.{$DOMAIN}	groups	planka-users
 www.{$DOMAIN},{$DOMAIN}	public	the homepage
-caffeine.{$DOMAIN}	network	mch
+caffeine.{$DOMAIN}	network	rdh
 ntfy.{$DOMAIN}	public	the app strips the shared cookie itself; its root has no route
 EOF
 answers 'auth.example.org|-|200|' \

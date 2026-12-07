@@ -36,10 +36,9 @@ server. Each tool runs in its own container, and most servers also run the
 sign-in gateway, a small ntfy service for alerts and the deploy signal, and
 the site builder when the server hosts static sites.
 
-Four servers use the scaffold today: the RCH and MCH department servers,
-markbot and Journal Watch. Journal Watch runs no scaffold gateway, because
-its own application signs its readers in and also guards its project board.
-The markbot server runs two gateways, one for each of the two domains it
+Several servers use the scaffold today. One of them runs no scaffold
+gateway, because its own application signs its readers in and also guards its
+project board. Another runs two gateways, one for each of the two domains it
 serves, as the scaffold's [second-gateway design](how-a-request-is-answered.md)
 allows.
 

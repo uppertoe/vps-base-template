@@ -140,8 +140,8 @@ deploy stops before any container is touched.
 
 Because the settings travel in signed commits, every change to a secret has
 an author, a date and a history, and a rebuilt server needs only the
-repository and one of the owner's keys. Journal Watch has not yet adopted
-SOPS and still keeps its settings on the server.
+repository and one of the owner's keys. One production server has not yet
+adopted SOPS and still keeps its settings on the server.
 
 ## Renovate
 

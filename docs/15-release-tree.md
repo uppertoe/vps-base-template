@@ -1,7 +1,7 @@
 # 15 — The release tree
 
 Status (2026-11-04): built and merged behind `deploy_release_tree` (default
-`false`), and in use on both production servers (RCH and MCH), which run
+`false`), and in use on both production servers, which run
 restricted mode on it. Restricted mode requires it (docs/05). Owner decisions
 are recorded in §2.
 
@@ -112,7 +112,7 @@ back, deploy an earlier commit through git instead. A rollback recreates
 the services whose settings differ between the two releases, so a rollback
 that changes an app's settings carries the same risk as a deploy that does:
 check before running it
-on an app whose key change is irreversible (p.stonn's `DATA_ENCRYPTION_KEY`).
+on an app whose key change is irreversible (an app's `DATA_ENCRYPTION_KEY`, for example).
 
 ### Automatic rollback (owner decision, 2026-11-06)
 

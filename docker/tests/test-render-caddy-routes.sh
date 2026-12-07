@@ -931,12 +931,12 @@ app.{$DOMAIN} {
 	}
 }
 EOF
-# A public site with protected sections, in the shape of RCH's home page: the
+# A public site with protected sections, in the shape of a department's home page: the
 # catch-all handle is open with the marker "/*", and the manifest says "*"
 # is open while the guarded handle decides its own paths.
 render_case roles-open-site pass <<'EOF'
 # scaffold-app: home
-# scaffold-app-label: "RCH Anaesthesia"
+# scaffold-app-label: "RDH Anaesthesia"
 {$DOMAIN}, www.{$DOMAIN} {
 	@gated path /useful-numbers /useful-numbers/* /guidelines /guidelines/* /cardiac /cardiac/*
 	handle @gated {
@@ -951,7 +951,7 @@ render_case roles-open-site pass <<'EOF'
 EOF
 cat > "$work/roles-open-site.golden" <<'EOF'
 home	user	User	{$DOMAIN},www.{$DOMAIN}
-@label	home	RCH Anaesthesia
+@label	home	RDH Anaesthesia
 @source	home	apps/app/app.caddy
 @path	home	/useful-numbers /useful-numbers/* /guidelines /guidelines/* /cardiac /cardiac/*	user
 @open	home	*	the homepage and service directory are public; the paths above are gated
@@ -1898,8 +1898,8 @@ app.{$DOMAIN} {
 EOF
 
 # --- 5. a second gateway --------------------------------------------------------
-# apps/auth-markbot names mark-bot.org with a scaffold-gateway-domains marker.
-# Its sites ask auth-markbot, every other site asks auth; each gateway gets
+# apps/auth-quizbot names quiz-bot.example.com with a scaffold-gateway-domains marker.
+# Its sites ask auth-quizbot, every other site asks auth; each gateway gets
 # the manifest and member readers of its own apps alone, and joins only its
 # own apps' members networks. The refusals: a site with hosts of both
 # gateways, a domain claimed twice, the marker outside an auth-<name> folder,
@@ -1908,14 +1908,14 @@ EOF
 gw_fixture() {
   local root="$1"
   rm -rf "$root"
-  mkdir -p "$root/apps/auth" "$root/apps/auth-markbot" "$root/apps/pstonn" "$root/apps/markbot"
-  printf 'include:\n  - apps/auth/docker-compose.yml\n  - apps/auth-markbot/docker-compose.yml\n  - apps/pstonn/docker-compose.yml\n  - apps/markbot/docker-compose.yml\n' > "$root/docker-compose.yml"
-  for a in auth auth-markbot pstonn markbot; do
+  mkdir -p "$root/apps/auth" "$root/apps/auth-quizbot" "$root/apps/stall" "$root/apps/quizbot"
+  printf 'include:\n  - apps/auth/docker-compose.yml\n  - apps/auth-quizbot/docker-compose.yml\n  - apps/stall/docker-compose.yml\n  - apps/quizbot/docker-compose.yml\n' > "$root/docker-compose.yml"
+  for a in auth auth-quizbot stall quizbot; do
     printf 'services:\n  %s:\n    image: example/%s\n' "$a" "$a" > "$root/apps/$a/docker-compose.yml"
   done
   cat > "$root/apps/auth/auth.caddy" <<'EOF'
 # scaffold-lint: public -- the sign-in pages
-auth.stonn.org {
+auth.market.example.com {
 	reverse_proxy auth:8080 {
 		header_up X-Forwarded-Proto https
 	}
@@ -1938,34 +1938,34 @@ auth.stonn.org {
 	}
 }
 EOF
-  cat > "$root/apps/auth-markbot/auth-markbot.caddy" <<'EOF'
-# scaffold-gateway-domains: mark-bot.org
-# scaffold-lint: public -- the sign-in pages for mark-bot.org
-auth.mark-bot.org {
-	reverse_proxy auth-markbot:8080 {
+  cat > "$root/apps/auth-quizbot/auth-quizbot.caddy" <<'EOF'
+# scaffold-gateway-domains: quiz-bot.example.com
+# scaffold-lint: public -- the sign-in pages for quiz-bot.example.com
+auth.quiz-bot.example.com {
+	reverse_proxy auth-quizbot:8080 {
 		header_up X-Forwarded-Proto https
 	}
 }
 EOF
-  cat > "$root/apps/pstonn/pstonn.caddy" <<'EOF'
-# scaffold-members: pstonn_staff -- lists the staff
-p.stonn.org {
-	import role "pstonn" "user" pstonn:8000
+  cat > "$root/apps/stall/stall.caddy" <<'EOF'
+# scaffold-members: stall_staff -- lists the staff
+stall.market.example.com {
+	import role "stall" "user" stall:8000
 }
 EOF
-  cat > "$root/apps/markbot/markbot.caddy" <<'EOF'
+  cat > "$root/apps/quizbot/quizbot.caddy" <<'EOF'
 # scaffold-roles: teacher "Teacher"
-# scaffold-members: markbot_teachers -- lists the teachers
-mark-bot.org, www.mark-bot.org {
+# scaffold-members: quizbot_teachers -- lists the teachers
+quiz-bot.example.com, www.quiz-bot.example.com {
 	handle /auth/gateway/* {
-		import role "markbot" "user" markbot:8000
+		import role "quizbot" "user" quizbot:8000
 	}
 	handle /teacher/* {
-		import role "markbot" "teacher" markbot:8000
+		import role "quizbot" "teacher" quizbot:8000
 	}
 	handle {
 		# scaffold-lint: open-path -- /*: the student pages
-		reverse_proxy markbot:8000 {
+		reverse_proxy quizbot:8000 {
 			import strip_public
 		}
 	}
@@ -1979,46 +1979,46 @@ site_vars() {
 gw_fixture "$work/gw"
 if bash "$renderer" "$work/gw" "$work/gw-out" >/dev/null 2>"$work/gw.err"; then
   bundle="$work/gw-out/apps.caddy"
-  if [[ "$(site_vars "$bundle" 'mark-bot.org, www.mark-bot.org')" == "vars scaffold_gateway auth-markbot:8080" \
-     && "$(site_vars "$bundle" 'auth.mark-bot.org')" == "vars scaffold_gateway auth-markbot:8080" \
-     && "$(site_vars "$bundle" 'p.stonn.org')" == "vars scaffold_gateway auth:8080" \
-     && "$(site_vars "$bundle" 'auth.stonn.org')" == "vars scaffold_gateway auth:8080" ]]; then
+  if [[ "$(site_vars "$bundle" 'quiz-bot.example.com, www.quiz-bot.example.com')" == "vars scaffold_gateway auth-quizbot:8080" \
+     && "$(site_vars "$bundle" 'auth.quiz-bot.example.com')" == "vars scaffold_gateway auth-quizbot:8080" \
+     && "$(site_vars "$bundle" 'stall.market.example.com')" == "vars scaffold_gateway auth:8080" \
+     && "$(site_vars "$bundle" 'auth.market.example.com')" == "vars scaffold_gateway auth:8080" ]]; then
     pass "second gateway: each site asks the gateway of its domain"
   else
     fail "second gateway: the vars lines are not as expected:"; grep -n 'vars scaffold_gateway\|^[^ (].* {$' "$bundle" >&2
   fi
   main_roles="$(grep -v '^#' "$work/gw-out/app-roles.tsv" | cut -f1,2 | grep -v '^$' | sort -u)"
-  mb_roles="$(grep -v '^#' "$work/gw-out/auth-markbot/app-roles.tsv" | cut -f1,2 | grep -v '^$' | sort -u)"
-  if ! grep -q markbot <<<"$main_roles" && grep -q '^pstonn' <<<"$main_roles" \
-     && ! grep -q pstonn <<<"$mb_roles" && grep -qx $'markbot\tteacher' <<<"$mb_roles" \
-     && grep -qx $'@source\tmarkbot' <<<"$mb_roles"; then
+  mb_roles="$(grep -v '^#' "$work/gw-out/auth-quizbot/app-roles.tsv" | cut -f1,2 | grep -v '^$' | sort -u)"
+  if ! grep -q quizbot <<<"$main_roles" && grep -q '^stall' <<<"$main_roles" \
+     && ! grep -q stall <<<"$mb_roles" && grep -qx $'quizbot\tteacher' <<<"$mb_roles" \
+     && grep -qx $'@source\tquizbot' <<<"$mb_roles"; then
     pass "second gateway: each manifest holds its own apps alone"
   else
-    fail "second gateway: manifests mixed:"; printf 'auth:\n%s\nauth-markbot:\n%s\n' "$main_roles" "$mb_roles" >&2
+    fail "second gateway: manifests mixed:"; printf 'auth:\n%s\nauth-quizbot:\n%s\n' "$main_roles" "$mb_roles" >&2
   fi
-  if [[ "$(grep -v '^#' "$work/gw-out/member-readers.tsv")" == $'pstonn\tpstonn_staff' \
-     && "$(grep -v '^#' "$work/gw-out/auth-markbot/member-readers.tsv")" == $'markbot\tmarkbot_teachers' ]]; then
+  if [[ "$(grep -v '^#' "$work/gw-out/member-readers.tsv")" == $'stall\tstall_staff' \
+     && "$(grep -v '^#' "$work/gw-out/auth-quizbot/member-readers.tsv")" == $'quizbot\tquizbot_teachers' ]]; then
     pass "second gateway: each member readers file holds its own apps alone"
   else
-    fail "second gateway: member readers mixed"; cat "$work/gw-out/member-readers.tsv" "$work/gw-out/auth-markbot/member-readers.tsv" >&2
+    fail "second gateway: member readers mixed"; cat "$work/gw-out/member-readers.tsv" "$work/gw-out/auth-quizbot/member-readers.tsv" >&2
   fi
-  if grep -q '^mark-bot.org,www.mark-bot.org' "$work/gw-out/auth-markbot/route-access.tsv" \
-     && grep -q '^auth.mark-bot.org' "$work/gw-out/auth-markbot/route-access.tsv" \
-     && ! grep -q 'stonn' "$work/gw-out/auth-markbot/route-access.tsv" \
-     && grep -q '^p.stonn.org' "$work/gw-out/route-access.tsv" && grep -q '^mark-bot.org' "$work/gw-out/route-access.tsv"; then
+  if grep -q '^quiz-bot.example.com,www.quiz-bot.example.com' "$work/gw-out/auth-quizbot/route-access.tsv" \
+     && grep -q '^auth.quiz-bot.example.com' "$work/gw-out/auth-quizbot/route-access.tsv" \
+     && ! grep -q 'market' "$work/gw-out/auth-quizbot/route-access.tsv" \
+     && grep -q '^stall.market.example.com' "$work/gw-out/route-access.tsv" && grep -q '^quiz-bot.example.com' "$work/gw-out/route-access.tsv"; then
     pass "second gateway: its access table holds its own sites; the server's table holds every site"
   else
-    fail "second gateway: access tables not as expected"; cat "$work/gw-out/route-access.tsv" "$work/gw-out/auth-markbot/route-access.tsv" >&2
+    fail "second gateway: access tables not as expected"; cat "$work/gw-out/route-access.tsv" "$work/gw-out/auth-quizbot/route-access.tsv" >&2
   fi
   nets="$work/gw-out/networks.yml"
   auth_block="$(awk '/^  auth:/{f=1;next} /^  [a-z]/{f=0} f' "$nets")"
-  mb_block="$(awk '/^  auth-markbot:/{f=1;next} /^  [a-z]/{f=0} f' "$nets")"
-  if grep -A2 '^      pstonn_members:$' <<<"$auth_block" | grep -q -- '- auth-members' \
-     && ! grep -q markbot_members <<<"$auth_block" \
+  mb_block="$(awk '/^  auth-quizbot:/{f=1;next} /^  [a-z]/{f=0} f' "$nets")"
+  if grep -A2 '^      stall_members:$' <<<"$auth_block" | grep -q -- '- auth-members' \
+     && ! grep -q quizbot_members <<<"$auth_block" \
      && grep -q '^      auth_proxy: {}$' <<<"$auth_block" \
-     && grep -A2 '^      markbot_members:$' <<<"$mb_block" | grep -q -- '- auth-members' \
-     && ! grep -q pstonn_members <<<"$mb_block" \
-     && grep -q '^      auth-markbot_proxy: {}$' <<<"$mb_block"; then
+     && grep -A2 '^      quizbot_members:$' <<<"$mb_block" | grep -q -- '- auth-members' \
+     && ! grep -q stall_members <<<"$mb_block" \
+     && grep -q '^      auth-quizbot_proxy: {}$' <<<"$mb_block"; then
     pass "second gateway: each gateway is auth-members on its own apps' members networks alone"
   else
     fail "second gateway: members networks not as expected:"; cat "$nets" >&2
@@ -2043,27 +2043,27 @@ gw_refused() {
 # shellcheck disable=SC2016
 {
 gw_refused two-gateway-site 'names hosts of two gateways' \
-  'sed -i.bak "s/^p\.stonn\.org {/p.stonn.org, shop.mark-bot.org {/" "$root/apps/pstonn/pstonn.caddy"'
+  'sed -i.bak "s/^stall\.market\.example\.com {/stall.market.example.com, shop.quiz-bot.example.com {/" "$root/apps/stall/stall.caddy"'
 gw_refused domain-claimed-twice 'already claimed by another gateway' \
-  'mkdir -p "$root/apps/auth-demo"; printf "# scaffold-gateway-domains: demo.org mark-bot.org\n" > "$root/apps/auth-demo/auth-demo.caddy"'
+  'mkdir -p "$root/apps/auth-demo"; printf "# scaffold-gateway-domains: demo.org quiz-bot.example.com\n" > "$root/apps/auth-demo/auth-demo.caddy"'
 gw_refused marker-on-apps-auth 'only a second gateway' \
   'sed -i.bak "1i\\
-# scaffold-gateway-domains: stonn.org
+# scaffold-gateway-domains: market.example.com
 " "$root/apps/auth/auth.caddy"'
 gw_refused marker-on-an-app 'only a second gateway' \
   'sed -i.bak "1i\\
-# scaffold-gateway-domains: p.stonn.org
-" "$root/apps/pstonn/pstonn.caddy"'
+# scaffold-gateway-domains: stall.market.example.com
+" "$root/apps/stall/stall.caddy"'
 gw_refused domain-with-placeholder 'is not a domain' \
-  'sed -i.bak "s/^# scaffold-gateway-domains: .*/# scaffold-gateway-domains: mark-bot.{\$DOMAIN}/" "$root/apps/auth-markbot/auth-markbot.caddy"'
+  'sed -i.bak "s/^# scaffold-gateway-domains: .*/# scaffold-gateway-domains: quiz-bot.{\$DOMAIN}/" "$root/apps/auth-quizbot/auth-quizbot.caddy"'
 gw_refused hand-set-vars 'may not set scaffold_gateway' \
-  'sed -i.bak "s/^\timport role \"pstonn\"/\tvars scaffold_gateway auth-markbot:8080\n&/" "$root/apps/pstonn/pstonn.caddy"'
+  'sed -i.bak "s/^\timport role \"stall\"/\tvars scaffold_gateway auth-quizbot:8080\n&/" "$root/apps/stall/stall.caddy"'
 gw_refused hand-set-vars-block 'may not set scaffold_gateway' \
-  'sed -i.bak "s/^\timport role \"pstonn\"/\tvars {\n\t\tscaffold_gateway auth-markbot:8080\n\t}\n&/" "$root/apps/pstonn/pstonn.caddy"'
-gw_refused gateway-not-enabled 'apps/auth-markbot, which is not enabled' \
-  'sed -i.bak "/auth-markbot/d" "$root/docker-compose.yml"; sed -i.bak "/scaffold-members/d" "$root/apps/markbot/markbot.caddy"'
-gw_refused members-gateway-not-enabled 'but apps/auth-markbot is not enabled' \
-  'sed -i.bak "/auth-markbot/d" "$root/docker-compose.yml"; printf "# scaffold-members: markbot_teachers -- lists the teachers\n# scaffold-lint: public -- the student pages\nmark-bot.org {\n\treverse_proxy markbot:8000 {\n\t\timport strip_public\n\t}\n}\n" > "$root/apps/markbot/markbot.caddy"'
+  'sed -i.bak "s/^\timport role \"stall\"/\tvars {\n\t\tscaffold_gateway auth-quizbot:8080\n\t}\n&/" "$root/apps/stall/stall.caddy"'
+gw_refused gateway-not-enabled 'apps/auth-quizbot, which is not enabled' \
+  'sed -i.bak "/auth-quizbot/d" "$root/docker-compose.yml"; sed -i.bak "/scaffold-members/d" "$root/apps/quizbot/quizbot.caddy"'
+gw_refused members-gateway-not-enabled 'but apps/auth-quizbot is not enabled' \
+  'sed -i.bak "/auth-quizbot/d" "$root/docker-compose.yml"; printf "# scaffold-members: quizbot_teachers -- lists the teachers\n# scaffold-lint: public -- the student pages\nquiz-bot.example.com {\n\treverse_proxy quizbot:8000 {\n\t\timport strip_public\n\t}\n}\n" > "$root/apps/quizbot/quizbot.caddy"'
 gw_refused catalogue-names-auth 'must send its check to {vars.scaffold_gateway}' \
   'sed -i.bak "s/reverse_proxy {vars.scaffold_gateway} {/reverse_proxy auth:8080 {/" "$root/apps/auth/auth.caddy"'
 gw_refused person-gate-names-auth 'the (auth_gate_person) snippet must send its check to {vars.scaffold_gateway}' \
@@ -2077,14 +2077,14 @@ gw_fixture "$work/gw-hosts"
 mkdir -p "$work/gw-hosts/apps/other"
 cat > "$work/gw-hosts/apps/other/other.caddy" <<'EOF'
 # scaffold-lint: public -- a look-alike host
-notmark-bot.org {
+notquiz-bot.example.com {
 	reverse_proxy other:8000 {
 		import strip_public
 	}
 }
 
 # scaffold-lint: public -- a subdomain
-https://docs.mark-bot.org:443 {
+https://docs.quiz-bot.example.com:443 {
 	handle /hello {
 		reverse_proxy {vars.scaffold_gateway} {
 			header_up X-Forwarded-Proto https
@@ -2096,8 +2096,8 @@ https://docs.mark-bot.org:443 {
 }
 EOF
 if bash "$renderer" "$work/gw-hosts" "$work/gw-hosts-out" >/dev/null 2>"$work/gw-hosts.err" \
-   && [[ "$(site_vars "$work/gw-hosts-out/apps.caddy" 'notmark-bot.org')" == "vars scaffold_gateway auth:8080" \
-      && "$(site_vars "$work/gw-hosts-out/apps.caddy" 'https://docs.mark-bot.org:443')" == "vars scaffold_gateway auth-markbot:8080" ]]; then
+   && [[ "$(site_vars "$work/gw-hosts-out/apps.caddy" 'notquiz-bot.example.com')" == "vars scaffold_gateway auth:8080" \
+      && "$(site_vars "$work/gw-hosts-out/apps.caddy" 'https://docs.quiz-bot.example.com:443')" == "vars scaffold_gateway auth-quizbot:8080" ]]; then
   pass "second gateway: a subdomain follows its domain, a look-alike host does not, and a verify may ask {vars.scaffold_gateway}"
 else
   fail "second gateway: host placement or the verify exemption is wrong:"; cat "$work/gw-hosts.err" >&2
@@ -2159,18 +2159,18 @@ fi
 
 # A second gateway: each marked app is given its own gateway's key set.
 gw_fixture "$work/gw-signed"
-for a in pstonn markbot; do
+for a in stall quizbot; do
   sed -i.bak '1i\
 # scaffold-signed-identity -- checks Remote-Assertion
 ' "$work/gw-signed/apps/$a/$a.caddy" && rm -f "$work/gw-signed/apps/$a/$a.caddy.bak"
 done
 printf '%s\n' "$signed_key_line" > "$work/gw-signed/apps/auth/signing-keys.pub"
-printf '%s\n' "$signed_key_line" > "$work/gw-signed/apps/auth-markbot/signing-keys.pub"
+printf '%s\n' "$signed_key_line" > "$work/gw-signed/apps/auth-quizbot/signing-keys.pub"
 if bash "$renderer" "$work/gw-signed" "$work/gw-signed-out" >/dev/null 2>"$work/gw-signed.err"; then
   nets="$work/gw-signed-out/networks.yml"
-  if grep -q 'source: ../../apps/auth/signing-keys.pub' <<<"$(key_mount "$nets" pstonn)" \
-     && grep -q 'source: ../../apps/auth-markbot/signing-keys.pub' <<<"$(key_mount "$nets" markbot)" \
-     && ! grep -q 'signing-keys' <<<"$(key_mount "$nets" auth-markbot)"; then
+  if grep -q 'source: ../../apps/auth/signing-keys.pub' <<<"$(key_mount "$nets" stall)" \
+     && grep -q 'source: ../../apps/auth-quizbot/signing-keys.pub' <<<"$(key_mount "$nets" quizbot)" \
+     && ! grep -q 'signing-keys' <<<"$(key_mount "$nets" auth-quizbot)"; then
     pass "signed identity: with a second gateway, each app is given the key set of its own gateway"
   else
     fail "signed identity: the second gateway's mounts are not as expected:"; cat "$nets" >&2
@@ -2195,28 +2195,28 @@ signed_refused() {
 # Each edit is run by eval inside signed_refused, against that case's $root.
 # shellcheck disable=SC2016
 {
-signed_refused missing-key-file 'apps/markbot verifies the signed identity of the gateway apps/auth-markbot (scaffold-signed-identity), but this repo has no apps/auth-markbot/signing-keys.pub' \
-  'rm "$root/apps/auth-markbot/signing-keys.pub"'
+signed_refused missing-key-file 'apps/quizbot verifies the signed identity of the gateway apps/auth-quizbot (scaffold-signed-identity), but this repo has no apps/auth-quizbot/signing-keys.pub' \
+  'rm "$root/apps/auth-quizbot/signing-keys.pub"'
 signed_refused empty-key-file 'apps/auth/signing-keys.pub lists no key' \
   'printf "# no key yet\n\n" > "$root/apps/auth/signing-keys.pub"'
 signed_refused key-file-is-a-directory 'apps/auth/signing-keys.pub is a directory' \
   'rm "$root/apps/auth/signing-keys.pub"; mkdir "$root/apps/auth/signing-keys.pub"'
 signed_refused marker-with-a-value 'the scaffold-signed-identity marker takes no value' \
-  'sed -i.bak "s/^# scaffold-signed-identity --.*/# scaffold-signed-identity: auth/" "$root/apps/pstonn/pstonn.caddy"'
-signed_refused marker-on-a-gateway 'apps/auth-markbot is a gateway' \
+  'sed -i.bak "s/^# scaffold-signed-identity --.*/# scaffold-signed-identity: auth/" "$root/apps/stall/stall.caddy"'
+signed_refused marker-on-a-gateway 'apps/auth-quizbot is a gateway' \
   'sed -i.bak "1i\\
 # scaffold-signed-identity -- the gateway itself
-" "$root/apps/auth-markbot/auth-markbot.caddy"'
-signed_refused gateway-not-enabled 'but apps/auth-markbot is not enabled' \
-  'sed -i.bak "/auth-markbot/d" "$root/docker-compose.yml"; sed -i.bak "/scaffold-members/d" "$root/apps/markbot/markbot.caddy"; printf "# scaffold-signed-identity -- checks Remote-Assertion\n# scaffold-lint: public -- the student pages\nmark-bot.org {\n\treverse_proxy markbot:8000 {\n\t\timport strip_public\n\t}\n}\n" > "$root/apps/markbot/markbot.caddy"'
+" "$root/apps/auth-quizbot/auth-quizbot.caddy"'
+signed_refused gateway-not-enabled 'but apps/auth-quizbot is not enabled' \
+  'sed -i.bak "/auth-quizbot/d" "$root/docker-compose.yml"; sed -i.bak "/scaffold-members/d" "$root/apps/quizbot/quizbot.caddy"; printf "# scaffold-signed-identity -- checks Remote-Assertion\n# scaffold-lint: public -- the student pages\nquiz-bot.example.com {\n\treverse_proxy quizbot:8000 {\n\t\timport strip_public\n\t}\n}\n" > "$root/apps/quizbot/quizbot.caddy"'
 }
 
 # An app that mounts the key set itself is warned about, and still renders.
 rm -rf "$work/signed-own"; cp -R "$work/gw-signed" "$work/signed-own"
-printf '    volumes:\n      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro\n' >> "$work/signed-own/apps/pstonn/docker-compose.yml"
+printf '    volumes:\n      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro\n' >> "$work/signed-own/apps/stall/docker-compose.yml"
 printf 'services:\n  other:\n    image: example/other\n    volumes:\n      - ../auth/signing-keys.pub:/etc/vps-auth/signing-keys.pub:ro\n' > "$work/signed-own/apps/other.yml"
 if bash "$renderer" "$work/signed-own" "$work/signed-own-out" >/dev/null 2>"$work/signed-own.err" \
-   && grep -qF 'WARNING: apps/pstonn/docker-compose.yml mounts /etc/vps-auth/signing-keys.pub itself, and the renderer already mounts' "$work/signed-own.err"; then
+   && grep -qF 'WARNING: apps/stall/docker-compose.yml mounts /etc/vps-auth/signing-keys.pub itself, and the renderer already mounts' "$work/signed-own.err"; then
   pass "signed identity: an app that also mounts the key set itself is warned about and still renders"
 else
   fail "signed identity: no warning for an app's own mount: $(cat "$work/signed-own.err")"

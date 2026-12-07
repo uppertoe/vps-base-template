@@ -88,8 +88,8 @@ four settings: whether the server runs the gateway and so runs the gateway's
 test suite in CI, which commit of the gateway that suite comes from, whether
 first-party images must be traced to a passing build on their source
 repository's main branch, and whether the server keeps its settings in SOPS.
-Journal Watch, for example, sets the first to false, because it runs no
-gateway.
+A server whose own application signs its readers in, for example, sets the
+first to false, because it runs no gateway.
 
 ## A new tool on the server
 

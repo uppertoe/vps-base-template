@@ -61,7 +61,7 @@ fi
 # index stops the deploy account's pull). Logged and announced by the helper.
 /usr/local/sbin/vps-git-heal || true
 
-# Never deploy while apt is mid-flight. On prod-rch-vps (2026-09-05) an
+# Never deploy while apt is mid-flight. On a production server (2026-09-05) an
 # auto-deploy started during a docker-ce/containerd upgrade: containerd refused
 # the freshly created Authelia container ("failed to start shim") and it sat
 # in Created for 2.5 h while everything else stayed up under live-restore.
@@ -74,7 +74,7 @@ fi
 # mean apt is actually working.
 # The backups (a dump under a recreated DB container fails, roster-insights
 # 2026-09-06) and AIDE (containers recreated under it miss their health
-# deadline, prod-rch-vps 2026-11-02) are kept apart by the heavy-operation
+# deadline, a production server 2026-11-02) are kept apart by the heavy-operation
 # lock above, not here: a unit waiting for that lock reads "activating", and
 # polling it here would make the deploy wait for a job that waits for it.
 # apt-daily-upgrade.service waits for that lock too before it starts, so its
@@ -508,7 +508,7 @@ done
 # included) differ from the running one, so a deploy need not recreate the
 # whole stack: doing so put every app's start-up on the one vCPU at once, and
 # a slow starter then missed its health deadline with nothing actually wrong
-# (prod-rch-vps, 2026-11-02, twice). What compose cannot see is a change to a
+# (a production server, 2026-11-02, twice). What compose cannot see is a change to a
 # file bind-mounted from the repo (a Caddy bundle, sites.yaml, custom terms):
 # those services are recreated explicitly, chosen from the paths this deploy
 # changed and each service's bind mounts in the resolved config.
@@ -574,7 +574,7 @@ for name, svc in sorted(cfg.get("services", {}).items()):
 
 # A network whose definition changed (internal, driver, IPv6) is removed and
 # created again by compose, which then only reconnects the containers already
-# on it, and a reconnected container loses its service-name alias: on MCH on
+# on it, and a reconnected container loses its service-name alias: on a production server on
 # 2026-11-04, planka-db answered only to its container name after its network
 # became internal, and Planka could not find its database. Find such networks
 # before the compose up, while the old ones still exist, and recreate every

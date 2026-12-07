@@ -11,7 +11,7 @@
 # DisableForwarding overrides TCP, agent, X11 and stream-local forwarding in
 # one directive. Every server gets it: until 2026-12-06 it followed
 # baseline_cis_l2_audit_rules, so a server without the CIS L2 audit rules
-# (markbot) allowed stream-local forwarding. Nothing uses forwarding: site
+# (one production server) allowed stream-local forwarding. Nothing uses forwarding: site
 # plays and the deploy wrapper run commands, and the deploy key pulls from
 # GitHub outbound.
 - name: Append DisableForwarding to sshd_custom_options

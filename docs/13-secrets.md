@@ -1,6 +1,6 @@
 # Secrets: SOPS-encrypted in git, Docker secrets at runtime
 
-**Status (2026-11-04): phase 1 is built and in use on MCH, RCH and markbot.**
+**Status (2026-11-04): phase 1 is built and in use on three production servers.**
 The owner has made both decisions below. Phase 2 is not built.
 
 ## The problem this solves
@@ -138,7 +138,7 @@ how to tell when the deploy has applied it.
 ## Whole files
 
 Some secrets are not environment variables: Authelia's OIDC signing key and
-its user list on markbot are files that the container reads from a mount. A
+its user list on one production server are files that the container reads from a mount. A
 secrets file whose name does not end in `.env.sops` is a whole file. It is
 encrypted with sops' binary type and rendered byte for byte to its mirrored
 path, mode `0600`, owned like every rendered file:
@@ -249,9 +249,9 @@ path of its repo, the SSH alias that deploys it, and `home` for a server that
 deploys with `~/deploy` rather than `auto-deploy.service`:
 
 ```text
-~/Documents/developer/rch-server-image   prod-rch-vps-admin
-~/Documents/developer/mch-server-image   prod-mch-vps-admin
-~/Documents/developer/markbot-server     markbot-vps   home
+~/Documents/developer/first-server    first-vps-admin
+~/Documents/developer/second-server   second-vps-admin
+~/Documents/developer/third-server    third-vps   home
 ```
 
 A repo whose scaffold does not yet render `secrets/registry/` is refused,
@@ -303,14 +303,15 @@ Docker Hub pulled normally.
    - `vps-secrets-render` and the decrypt step in `vps-deploy.j2` and
      `deploy.j2`;
    - the CI check and its tests, and this document.
-2. **Pilot on MCH:**
+2. **Pilot on one production server:**
    - generate the keys and write `.sops.yaml`;
    - encrypt the current `.env` files, removing dead values (such as the
      Authelia leftovers) at the same time;
    - deploy, then confirm that the outputs match the previous files byte for
      byte, apart from the dead values;
    - run a rebuild drill from the repo and the recovery key alone.
-3. **RCH**, then the other servers, after a week without incident on MCH.
+3. **A second production server**, then the other servers, after a week
+   without incident on the first.
 4. **Clean-up:**
    - delete the `/root/*-env.bak-*` copies and the stray `.env.bak` files;
    - move the inventory (`ansible/hosts`) into `secrets/recovery.sops` and

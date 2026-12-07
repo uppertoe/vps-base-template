@@ -574,7 +574,38 @@ WRAP
   grep -q '^#NEWBIN' /etc/ssh/sshd_config && ok || bad "the play's sshd_config was not put back for the new sshd"
   grep -q "refused the restored configuration of: ssh" "$NOTES" && ok || bad "the alert does not say the restored ssh config was refused"
   rm -f "$real_sshd"; dpkg-divert --local --rename --remove "$real_sshd" >/dev/null
+  cp -a /root/txn-sshd_config.bak /etc/ssh/sshd_config; systemctl reload ssh.service || true
+  clear_hist
+  # M-F: the same new sshd, but the play widened (PermitRootLogin yes), so
+  # its files do not come back. sshd keeps the play's settings in memory;
+  # the alert says so and that SSH will not start after a reboot, shows no
+  # "-> (none)" lines, and every automatic reboot is held until sshd -t
+  # passes.
+  read -r id tool <<<"$($T begin --scaffold "$SHA" --seconds 900 2>/dev/null)"
+  dpkg-divert --local --rename --add "$real_sshd" >/dev/null
+  cat > "$real_sshd" <<WRAP
+#!/bin/sh
+for a in "\$@"; do case "\$a" in -t|-T) grep -q '^#NEWBIN' /etc/ssh/sshd_config || { echo "unsupported option (new binary)" >&2; exit 255; } ;; esac; done
+exec $real_sshd.distrib "\$@"
+WRAP
+  chmod 0755 "$real_sshd"
+  printf '#NEWBIN\nPermitRootLogin yes\n' | cat - /root/txn-sshd_config.bak > /etc/ssh/sshd_config; systemctl reload ssh.service
+  : > "$NOTES"
+  VPS_HOST_TXN_TEST_VERIFY="$STUB" "$tool" rollback --reason "the change widens access, which needs a person (test)" >/dev/null 2>&1 || true
+  ! grep -q '^PermitRootLogin yes' /etc/ssh/sshd_config && systemctl is-active --quiet ssh.service && ok || bad "the widened sshd_config came back, or SSH stopped"
+  grep -q "Host rollback left access wider than before" "$NOTES" && grep -q "sshd is still running the play's settings, which widen access" "$NOTES" \
+    && grep -q "SSH will not start after the next reboot" "$NOTES" && ok || bad "the alert does not name the in-memory settings and the reboot risk: $(head -c 700 "$NOTES")"
+  grep -q -- "-> (none)" "$NOTES" && bad "the alert lists '-> (none)' lines" || ok
+  grep -q "SSH is not accepting logins" "$NOTES" && bad "the alert says SSH refuses logins while sshd still serves" || ok
+  [[ -f "$B/reboot-hold" && -f /etc/apt/apt.conf.d/99vps-host-txn-reboot-hold ]] && grep -q 'Automatic-Reboot "false"' /etc/apt/apt.conf.d/99vps-host-txn-reboot-hold \
+    && ok || bad "no reboot hold after a refused SSH configuration"
+  "$T" clear-reboot-hold >/dev/null 2>&1 && bad "the reboot hold was released while sshd still refuses the configuration" || ok
+  "$T" status | grep -q "Automatic reboots are held" && ok || bad "status does not mention the reboot hold"
+  rm -f "$real_sshd"; dpkg-divert --local --rename --remove "$real_sshd" >/dev/null
   cp -a /root/txn-sshd_config.bak /etc/ssh/sshd_config; rm -f /root/txn-sshd_config.bak; systemctl reload ssh.service || true
+  for _ in 1 2 3 4 5; do "$T" clear-reboot-hold >/dev/null 2>&1 && break; sleep 1; done   # sshd may still be reloading
+  [[ ! -e "$B/reboot-hold" && ! -e /etc/apt/apt.conf.d/99vps-host-txn-reboot-hold ]] \
+    && ok || bad "the reboot hold stayed after sshd accepted the configuration"
   clear_hist
   # The same for sudo, and a play state that widened is never put back.
   if command -v visudo >/dev/null; then

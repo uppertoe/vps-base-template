@@ -60,6 +60,10 @@ BASE=/var/lib/vps-host-txn
 ACTIVE="$BASE/active"
 PENDING_ALERT="$BASE/pending-alert"
 REBOOT_DUE="$BASE/reboot-due"
+# Set when the SSH configuration on disk is refused by the installed sshd:
+# every automatic reboot waits, because sshd would not start after it.
+REBOOT_HOLD="$BASE/reboot-hold"
+REBOOT_HOLD_APT=/etc/apt/apt.conf.d/99vps-host-txn-reboot-hold
 KEYDIR=/etc/vps-scaffold/host-txn
 PROBE_KEY="$KEYDIR/probe_ed25519"
 PAMPROBE_PW="$KEYDIR/pamprobe.pw"
@@ -613,6 +617,12 @@ residual_widening() {
     rm -f "$now" "$now.err"; return
   fi
   rm -f "$now" "$now.err"
+  # When sshd refuses the configuration on disk, sshd -T reads nothing, and
+  # every SSH setting would show as "-> (none)": say that instead.
+  if ! validate_group ssh >/dev/null && grep -q '^sshd' <<<"$out"; then
+    out="$(grep -v '^sshd' <<<"$out" || true)
+the SSH settings could not be compared, because the installed sshd refuses the configuration on disk"
+  fi
   printf '%s\n' "$out" | sed '/^$/d' | paste -sd';' -
 }
 
@@ -1031,6 +1041,40 @@ VALIDATED_GROUPS=(ssh sudo docker)
 # that group back (unless MAY_KEEP_PLAY is 0, when the play's state widened
 # access) and validate again. Sets config_kept (groups left as the play left
 # them, with why) and config_broken (groups whose service is not touched).
+# The reboot hold. unattended-upgrades reads the apt setting at its next run,
+# and a reboot it has already scheduled is cancelled; the planned-reboot timer
+# checks the hold itself. Only a passing sshd -t, or a person, releases it.
+place_reboot_hold() {   # place_reboot_hold WHY
+  printf '%s\n' "$1" > "$REBOOT_HOLD"
+  printf '%s\n' '// Written by vps-host-txn while the SSH configuration on disk is refused by' \
+    '// the installed sshd (sudo vps-host-txn clear-reboot-hold). Removed with the hold.' \
+    'Unattended-Upgrade::Automatic-Reboot "false";' > "$REBOOT_HOLD_APT"
+  shutdown -c >/dev/null 2>&1 || true
+  log "automatic reboots are held: $1"
+}
+# Release the hold once sshd accepts the configuration on disk. Returns 0
+# when no hold remains.
+refresh_reboot_hold() {
+  [[ -f "$REBOOT_HOLD" ]] || return 0
+  validate_group ssh >/dev/null || return 1
+  rm -f "$REBOOT_HOLD" "$REBOOT_HOLD_APT"
+  log "sshd accepts the configuration on disk again; automatic reboots are no longer held"
+}
+cmd_clear_reboot_hold() {
+  local why
+  if [[ ! -f "$REBOOT_HOLD" ]]; then echo "No reboot hold is in place."; return 0; fi
+  if refresh_reboot_hold; then echo "sshd accepts the configuration on disk, so the reboot hold is released."; return 0; fi
+  why="$(validate_group ssh)" || true
+  if [[ "${1:-}" == --force ]]; then
+    rm -f "$REBOOT_HOLD" "$REBOOT_HOLD_APT"
+    log "a person released the reboot hold although sshd still refuses the configuration ($why)"
+    echo "The reboot hold is released. sshd still refuses the configuration on disk ($why), so SSH will not start after a reboot."
+    return 0
+  fi
+  echo "The reboot hold stays, because sshd still refuses the configuration on disk ($why). Repair it, or run sudo vps-host-txn clear-reboot-hold --force." >&2
+  return 1
+}
+
 # valid_before: the groups whose program accepts the play's files, read before
 # the restore. Only for those does a rejection of the restored files mean the
 # program changed; a validator that fails either way (no host keys, no
@@ -1247,9 +1291,17 @@ cmd_rollback() {
       if [[ -s "$txn_dir/origin.txt" ]]; then sed 's/^/origin /' "$txn_dir/origin.txt"; fi; } > "$HA_STATE/needs-person.lines"
   fi
   [[ -n "$config_kept" ]] && origin_note="$origin_note The installed programs refused the restored configuration of: $config_kept; the server kept the play's files for those."
-  [[ -n "$config_broken" ]] && origin_note="$origin_note The installed programs refused the restored configuration of: $config_broken; their services were not reloaded, and a person needs to fix the files."
+  if [[ -n "$config_broken" ]]; then
+    origin_note="$origin_note The installed programs refused the restored configuration of: $config_broken; their services were not reloaded, and a person needs to fix the files."
+  fi
+  if [[ "$config_broken" == *"ssh ("* ]]; then
+    place_reboot_hold "the installed sshd refuses the restored configuration after the rollback of scaffold ${txn_scaffold:0:7}"
+    origin_note="$origin_note sshd is still running the play's settings, which widen access. The installed sshd refuses the configuration on disk, so SSH will not start after the next reboot until the configuration is repaired. Automatic reboots are held until sudo sshd -t passes, and sudo vps-host-txn clear-reboot-hold releases the hold once it does."
+  fi
   local ssh_down
-  ssh_down="$(grep -E '^FAIL (sshd-config|ssh-unit|ssh-login):' "$vfile" | head -3 || true)"
+  # Only a failed unit or login means SSH refuses logins now; a refused file
+  # alone does not stop a running sshd.
+  ssh_down="$(grep -E '^FAIL (ssh-unit|ssh-login):' "$vfile" | head -3 || true)"
   if [[ -n "$ssh_down" ]]; then
     notify "SSH is not accepting logins after a host rollback" \
 "After vps-host-apply's change for scaffold ${txn_scaffold:0:7} was rolled back ($reason), SSH does not accept new logins:
@@ -1401,12 +1453,18 @@ Check from the provider's console if SSH does not answer." \
 
 cmd_reboot_if_due() {
   local due=0
+  # Each window, a hold whose cause has been repaired is released.
+  refresh_reboot_hold || true
   [[ -f "$REBOOT_DUE" ]] && due=1
   if read_active; then
     # Rebooted already: postboot judges it, and a second reboot would not help.
     if [[ "$txn_phase" == await-reboot ]]; then due=1; else due=0; fi
   fi
   (( due )) || exit 0
+  if ! refresh_reboot_hold; then
+    log "the planned reboot waits: the installed sshd refuses the SSH configuration on disk ($(head -c 200 "$REBOOT_HOLD"))"
+    exit 0
+  fi
   log "rebooting in the reboot window, as the applied scaffold asked"
   # The reboot starts inside the heavy-operation lock, so no deploy, play or
   # backup begins in between.
@@ -1445,6 +1503,7 @@ cmd_status() {
     echo "No host transaction is open."
   fi
   if [[ -f "$REBOOT_DUE" ]]; then echo "A reboot is due in the reboot window ($(tr '\n' ' ' < "$REBOOT_DUE"))."; fi
+  if [[ -f "$REBOOT_HOLD" ]]; then echo "Automatic reboots are held, because $(head -c 300 "$REBOOT_HOLD"). They resume once sudo sshd -t passes and sudo vps-host-txn clear-reboot-hold is run."; fi
   return 0
 }
 
@@ -1476,6 +1535,7 @@ case "$cmd" in
   boot-restore) cmd_boot_restore ;;
   postboot) cmd_postboot ;;
   reboot-if-due) cmd_reboot_if_due ;;
+  clear-reboot-hold) cmd_clear_reboot_hold "$@" ;;
   authority) cmd_authority ;;
   setup) cmd_setup ;;
   status) cmd_status ;;

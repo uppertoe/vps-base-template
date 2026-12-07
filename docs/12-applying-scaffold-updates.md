@@ -366,6 +366,15 @@ serving. If SSH does not accept logins after a rollback, the alert is
 **"SSH is not accepting logins after a host rollback"**, and it comes before
 anything else.
 
+If the play widened access and its sshd refuses the restored configuration,
+sshd keeps running with the play's settings until someone repairs the
+files, and it would not start after a reboot. The alert says both. Every
+automatic reboot is then held: the planned-reboot timer waits, and
+unattended-upgrades does not reboot. The hold is released when `sudo sshd -t`
+passes, either in the next reboot window or by
+`sudo vps-host-txn clear-reboot-hold`. `sudo vps-host-txn status` shows the
+hold.
+
 After every rollback, the server compares what it lets people do with the
 record taken before the play. A comparison that cannot be made counts as
 wider. A packages check that cannot compare fails. If anything is still wider, the alert is

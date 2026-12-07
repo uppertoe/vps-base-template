@@ -30,6 +30,28 @@
     sshd_custom_options: "{{ (sshd_custom_options | default([])) + ['GSSAPIAuthentication no'] }}"
   when: "'GSSAPIAuthentication no' not in (sshd_custom_options | default([]))"
 
+# Post-quantum key exchange (docs/24): OpenSSH 9.9 added
+# mlkem768x25519-sha256, the ML-KEM hybrid. Where sshd has it, put it in
+# front of the pinned list from group_vars/all.yml; OpenSSH 9.6 (Ubuntu
+# 24.04) refuses to start with an algorithm it does not know, so the version
+# is read first. ssh -V prints the version of the client, which is installed
+# from the same openssh source package as the server.
+- name: Read the OpenSSH version
+  ansible.builtin.command: ssh -V
+  register: ssh_hardening_openssh_version
+  changed_when: false
+  check_mode: false
+
+- name: Put the ML-KEM hybrid key exchange first where OpenSSH has it
+  vars:
+    ssh_hardening_openssh: >-
+      {{ ssh_hardening_openssh_version.stderr
+         | regex_search('OpenSSH_([0-9]+\.[0-9]+)', '\1')
+         | default([], true) | first | default('0', true) }}
+  ansible.builtin.set_fact:
+    ssh_kex: "{{ ['mlkem768x25519-sha256'] + (ssh_kex | reject('equalto', 'mlkem768x25519-sha256') | list) }}"
+  when: ssh_hardening_openssh is version('9.9', '>=')
+
 # Before devsec: its socket-activation switch locks a fresh 24.04 box out
 # (socket-activation.yml says why). Skipped where ssh.socket is masked.
 - name: Move sshd off socket activation safely

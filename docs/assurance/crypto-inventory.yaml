@@ -64,7 +64,9 @@ mechanisms:
     blocker: Browsers and Go negotiate ML-KEM-768 only; a client without the hybrid (older browsers, Ubuntu 24.04's OpenSSL 3.0) falls back to classical X25519.
     where:
       - docker/caddy.base.yml
-    verified: Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07.
+      - scripts/server/check-tls-pq.sh
+      - scripts/tls-probe/main.go
+    verified: CI probes the pinned Caddy image, and the post-provision smoke test probes the public endpoint, each offering only X25519MLKEM768. Negotiated TLS1.3 group X25519MLKEM768 against the RCH server with openssl s_client -groups X25519MLKEM768 (OpenSSL 3.5.6), 2026-12-07.
 
   - id: tls-web-record
     name: Browser-facing TLS record encryption
@@ -107,7 +109,7 @@ mechanisms:
     purpose: Confidentiality of administration and site plays over SSH.
     algorithm: sntrup761x25519-sha512@openssh.com first, then curve25519-sha256 and diffie-hellman-group-exchange-sha256.
     key_size: Streamlined NTRU Prime 761 with X25519
-    library: OpenSSH 9.6p1 (Ubuntu 24.04); the list is devsec.hardening 11.0.0's default for OpenSSH 8.5 and later.
+    library: OpenSSH 9.6p1 (Ubuntu 24.04); the list is pinned as ssh_kex in group_vars/all.yml (devsec.hardening 11.0.0's default for OpenSSH 8.5 and later), with mlkem768x25519-sha256 put first where sshd is 9.9 or later.
     lifetime: Ephemeral, per connection.
     pq_status: hybrid
     asd_target: below
@@ -117,7 +119,7 @@ mechanisms:
       - ansible/roles/ssh-hardening/tasks/main.yml
       - ansible/group_vars/all.yml
       - scripts/cis/live-state.sh
-    verified: sshd -T on RCH lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub.
+    verified: The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on RCH lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub.
 
   - id: ssh-host-keys
     name: SSH host keys

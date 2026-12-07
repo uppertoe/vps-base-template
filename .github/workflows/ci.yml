@@ -270,6 +270,30 @@ jobs:
           go test ./...
           for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o /dev/null .; done
 
+      # Post-quantum key exchange on the web (docs/23): the probe's own tests,
+      # the wrapper's tests with stub clients, then the Caddy image pinned in
+      # docker/caddy.base.yml, started with a local CA, must negotiate
+      # X25519MLKEM768 when it is the only group the client offers. The
+      # runner's OpenSSL 3.0 has no ML-KEM, so the Go probe is the client.
+      - name: Post-quantum TLS checks
+        run: |
+          set -euo pipefail
+          bash scripts/tests/test-check-tls-pq.sh
+          (cd scripts/tls-probe && test -z "$(gofmt -l .)" && go vet ./... && go test ./...)
+          img="$(sed -n 's/^ *image: \(caddy:[^ ]*@sha256:[0-9a-f]*\)$/\1/p' docker/caddy.base.yml | head -n1)"
+          [ -n "$img" ]
+          dir="$(mktemp -d)"
+          printf 'https://pq.test:8443 {\n\ttls internal\n\trespond "ok"\n}\n' >"$dir/Caddyfile"
+          docker run -d --name pq-caddy -p 127.0.0.1:18443:8443 -v "$dir/Caddyfile:/etc/caddy/Caddyfile:ro" "$img" >/dev/null
+          ok=0
+          for _ in $(seq 30); do
+            if CHECK_TLS_PQ_CLIENT=go bash scripts/server/check-tls-pq.sh --insecure 127.0.0.1:18443 pq.test; then ok=1; break; fi
+            sleep 2
+          done
+          docker logs pq-caddy 2>&1 | tail -n 5 || true
+          docker rm -f pq-caddy >/dev/null
+          [ "$ok" = 1 ] || { echo "the pinned Caddy did not negotiate X25519MLKEM768" >&2; exit 1; }
+
       # notify.env and deploy-trigger.env are sourced as shell by root: render
       # both templates with URLs full of shell metacharacters and check every
       # value comes back unchanged and runs nothing (needs ansible-playbook).

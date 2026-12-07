@@ -278,6 +278,13 @@ sshd_policy() {
   get ciphers | grep -qE 'cbc|3des|arcfour|rc4' && probs+=("ciphers include a weak one: $(get ciphers)")
   get macs | grep -qE 'md5|(^|,)hmac-sha1|umac-64[^-]|-96' && probs+=("macs include a weak one: $(get macs)")
   get kexalgorithms | grep -qE 'group1-|group14-sha1|group-exchange-sha1' && probs+=("kex includes a weak one")
+  # A post-quantum hybrid must come first, so that every client that has one
+  # uses it (docs/23; ssh_kex in ansible/group_vars/all.yml).
+  v=$(get kexalgorithms); v=${v%%,*}
+  case $v in
+    mlkem768x25519-sha256|sntrup761x25519-sha512@openssh.com|sntrup761x25519-sha512) ;;
+    *) probs+=("kexalgorithms does not start with a post-quantum hybrid (first: ${v:-none}); re-apply ssh_kex from group_vars/all.yml") ;;
+  esac
   (IFS=';'; echo "${probs[*]}")
 }
 sshd_check() {

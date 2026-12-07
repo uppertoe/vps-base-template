@@ -110,7 +110,7 @@ allowusers deploy admin
 banner /etc/issue.net
 ciphers aes256-gcm@openssh.com
 macs hmac-sha2-512-etm@openssh.com
-kexalgorithms sntrup761x25519-sha512@openssh.com
+kexalgorithms ${KEX-sntrup761x25519-sha512@openssh.com,curve25519-sha256@libssh.org}
 C
 S
 chmod +x "$T/bin/sshd"
@@ -122,5 +122,11 @@ expect "an inert drop-in that would allow root logins fails" "FAIL sshd: drop-in
 rm "$T/sshd_config.d/99-ctrl.conf"
 expect "a Match block allowing passwords for deploy fails" "FAIL sshd: as deploy: passwordauthentication=yes" \
   "$(DEPLOY_PW=yes PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
+expect "an ML-KEM hybrid first passes" "PASS sshd" \
+  "$(KEX=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
+expect "a classical key exchange first fails" "FAIL sshd: no Match context: kexalgorithms does not start with a post-quantum hybrid (first: curve25519-sha256)" \
+  "$(KEX=curve25519-sha256,sntrup761x25519-sha512@openssh.com DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
+expect "no key exchange list at all fails" "FAIL sshd: no Match context: kexalgorithms does not start with a post-quantum hybrid (first: none)" \
+  "$(KEX= DEPLOY_PW=no PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
 expect "a failing sshd -T fails" "FAIL sshd: sshd -T failed" "$(SSHD_FAIL=1 PATH="$T/bin:$PATH" bash "$LS" --only sshd 2>&1)"
 exit "$bad"

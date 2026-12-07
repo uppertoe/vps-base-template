@@ -471,6 +471,36 @@ container, gone when the container is recreated, and never in the journal or
 off the box. Such a server should turn the log export on, or accept that
 retention and record it in its compliance pack.
 
+## Caddy access log
+
+Caddy writes one JSON access log for every site, `access.log` in the
+`caddy_logs` volume. The renderer sets how the log rolls
+(`docker/render-caddy-routes.sh`). Caddy starts a new file when the current
+one reaches 50 MiB, keeps the last 20 rolled files, deletes a rolled file
+after 90 days, and leaves rolled files uncompressed.
+
+The log is incident evidence, so the settings keep every entry until the log
+export has shipped it. Until 8 December 2026 the log rolled at 20 MiB and
+Caddy compressed each rolled file with gzip. A load test found that the
+compression ran in the request path and, at the test's rate of one roll every
+30 to 40 seconds, stalled requests for up to a second. The log export
+compresses what it ships, so compressing on the box saved disk only.
+
+The change costs disk. The worst case is the current file and 20 rolled
+files, 21 files of 50 MiB, about 1 GiB in the `caddy_logs` volume, where the
+old settings used about 50 MiB. A quiet server reaches the worst case only
+after about 1 GiB of traffic in 90 days. Disk watch measures the volume like
+any other (see "Disk use" above).
+
+The hourly log export copies every file in the volume written since its last
+run, rolled files included, so it ships every entry while the log grows by
+less than about 1 GiB an hour. The load test's peak, about 2 GiB an hour, would
+delete the oldest rolled files before the export read them if it lasted more
+than about half an hour; ordinary traffic on the scaffold's servers is far
+below that. The export also copies the current file in full each hour it
+changes, so the log bucket holds up to 50 MiB of it, before compression, in
+each hourly archive, where it held up to 20 MiB before.
+
 ## Least functionality: the trim
 
 The `trim` role removes the Ubuntu packages a server does not need. The

@@ -106,8 +106,12 @@ class GatedChangesTests(unittest.TestCase):
         gated = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gated)
         root = os.path.join(HERE, "..", "..")
-        tsv = os.path.join(root, "ansible", "host-apply-needs-person.tsv")
-        globs = [l.split("\t", 1)[0] for l in open(tsv, encoding="utf-8") if l.strip() and not l.startswith("#")]
+        # The roles a person gates, and the roles the host transaction runs
+        # (host-apply-transaction.tsv), whose includes the map must also name.
+        globs = []
+        for name in ("host-apply-needs-person.tsv", "host-apply-transaction.tsv"):
+            with open(os.path.join(root, "ansible", name), encoding="utf-8") as f:
+                globs += [l.split("\t", 1)[0] for l in f if l.strip() and not l.startswith("#")]
         roles_dir = os.path.join(root, "ansible", "roles")
         gated_roles = {r for r in os.listdir(roles_dir)
                        if any(fnmatch.fnmatch(f"ansible/roles/{r}/tasks/main.yml", g) for g in globs)}

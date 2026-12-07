@@ -399,7 +399,12 @@ if command -v sshd >/dev/null && [[ -d /etc/ssh ]]; then
   clear_hist
   # Unattended upgrades skip their run while a transaction is held for the
   # planned reboot (H-A).
-  if systemctl cat apt-daily-upgrade.service >/dev/null 2>&1; then
+  # A run the timer started already (a fresh VM upgrades itself) is not this
+  # test's to judge: wait for it to end first, or skip.
+  for _ in $(seq 1 120); do systemctl is-active --quiet apt-daily-upgrade.service || break; sleep 10; done
+  if systemctl is-active --quiet apt-daily-upgrade.service; then
+    echo "test_vps_host_txn: apt-daily-upgrade case skipped (an upgrade is already running)"
+  elif systemctl cat apt-daily-upgrade.service >/dev/null 2>&1; then
     had_gate=0; [[ -e /etc/systemd/system/apt-daily-upgrade.service.d/host-txn.conf ]] && had_gate=1
     install -D -m 0644 "$HERE/apt-daily-upgrade-txn.conf" /etc/systemd/system/apt-daily-upgrade.service.d/host-txn.conf
     systemctl daemon-reload

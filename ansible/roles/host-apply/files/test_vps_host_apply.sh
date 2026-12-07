@@ -84,7 +84,7 @@ done
 # Ansible refuses an extra-vars file that is not a mapping (comments only).
 grep -qvE '^[[:space:]]*(#|$)' "$vars" || { echo "vars file could not be made into a dictionary"; exit 3; }
 [[ -e /etc/vps/stub-novars ]] || grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
-echo "TASK [ssh-hardening : Set the sshd options] ****"
+echo "TASK [deploy-user : Install the authorized keys] ****"
 if [[ -e /etc/vps/stub-gated-change && $check -eq 1 ]]; then
   echo "changed: [myserver] => {\"changed\": true}"
 else
@@ -144,7 +144,7 @@ done
 commit() { g "$1" add -A; g "$1" commit -qm "$2"; g "$1" rev-parse HEAD; }
 
 # The scaffold: the real notes parser, inventory check and needs-person list.
-mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks" "$scaf/ansible/roles/firewall/tasks"
+mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks" "$scaf/ansible/roles/firewall/tasks" "$scaf/ansible/roles/deploy-user/tasks"
 cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
 mkdir -p "$scaf/scripts/host"; cp "$ROOT/scripts/host/gated-changes.py" "$scaf/scripts/host/"
 cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
@@ -152,6 +152,7 @@ cp "$ROOT/ansible/host-apply-needs-person.tsv" "$ROOT/ansible/host-apply-transac
 echo "# stub" > "$scaf/ansible/site-quick.yml"
 echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
 echo "---" > "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"
+echo "---" > "$scaf/ansible/roles/deploy-user/tasks/main.yml"
 # The upgrade notes: note_old writes the single UPGRADING.md the scaffold had
 # until December 2026; note writes one file per note in upgrading.d/.
 note_old() { printf '%s' "$H" > "$scaf/UPGRADING.md"; for e in "$@"; do printf '%s\n\n' "$e" >> "$scaf/UPGRADING.md"; done; }
@@ -172,6 +173,9 @@ echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"; c4="$(commit "$scaf" 
 echo "# ssh" >> "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"; note "$N4" "$N3" "$N2" "$N1"; c5="$(commit "$scaf" c5)"
 N5=$'## 2026-01-05 — Five\n\nAuto-apply: yes'
 echo "# fw" >> "$scaf/ansible/roles/firewall/tasks/main.yml"; note "$N5" "$N4" "$N3" "$N2" "$N1"; c6="$(commit "$scaf" c6)"
+# cg: a change to a person-gated role (deploy-user) alone, with its note.
+N6=$'## 2026-01-06 — Six\n\nAuto-apply: yes'
+echo "# keys" >> "$scaf/ansible/roles/deploy-user/tasks/main.yml"; note "$N6" "$N5" "$N4" "$N3" "$N2" "$N1"; cg="$(commit "$scaf" cg)"
 rm -rf /var/lib/vps-deploy/scaffold.git /var/lib/vps-deploy/repo.git; mkdir -p /var/lib/vps-deploy
 git clone -q --bare "$scaf" /var/lib/vps-deploy/scaffold.git
 
@@ -253,21 +257,21 @@ reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
 
 # 5b. A listed path whose check run shows no change on this server applies
 #     unattended; one whose check run shows a change asks a person once.
-reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+reset; release_for "$cg" "$r2"; applied "$c6" "$r2"
 [[ "$($HA --plan)" == auto ]] && ok || bad "plan for a gated change before its check run: $($HA --plan)"
 [[ "$($HA --status)" == *"once a check run shows"* ]] && ok || bad "status for a gated change: $($HA --status)"
 run
-[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "a gated change that changes nothing here was not applied"
+[[ "$(cat /var/lib/vps-site-applied)" == "$cg" ]] && ok || bad "a gated change that changes nothing here was not applied"
 grep -q -- '--check -v' "$PLAYLOG" && ok || bad "the gate's check run was not verbose"
 grep -q "Host play needs you" "$NOTES" && bad "a gated no-op asked for a person" || ok
-reset; release_for "$c5" "$r2"; applied "$c4" "$r2"; touch /etc/vps/stub-gated-change
+reset; release_for "$cg" "$r2"; applied "$c6" "$r2"; touch /etc/vps/stub-gated-change
 run; run
-[[ "$(cat /var/lib/vps-site-applied)" == "$c4" ]] && ok || bad "a gated change that changes this server was applied"
+[[ "$(cat /var/lib/vps-site-applied)" == "$c6" ]] && ok || bad "a gated change that changes this server was applied"
 [[ "$(grep -c '^ARGS' "$PLAYLOG")" -eq 1 ]] && ok || bad "expected one check run and no real run, got $(grep -c '^ARGS' "$PLAYLOG")"
-[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -q "ssh-hardening : Set the sshd options" "$NOTES" && ok || bad "no single 'needs you' alert naming the task: $(cat "$NOTES")"
+[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -q "deploy-user : Install the authorized keys" "$NOTES" && ok || bad "no single 'needs you' alert naming the task: $(cat "$NOTES")"
 [[ "$($HA --plan)" == person ]] && ok || bad "plan after the check run asked for a person: $($HA --plan)"
 run --notes-done
-[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "--notes-done did not apply the gated change"
+[[ "$(cat /var/lib/vps-site-applied)" == "$cg" ]] && ok || bad "--notes-done did not apply the gated change"
 [[ ! -e /var/lib/vps-host-apply/gate-decision ]] && ok || bad "the gate's decision outlived the apply"
 
 # 6. A changed inventory needs a person; --notes-done applies it.

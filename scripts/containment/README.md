@@ -164,9 +164,15 @@ eight that were allowed are the seven findings below. With outbound access
 enforced (the same box, Docker and scaffold with that change), the run denied
 34 of 39 probes: the four egress probes, and the metadata probe too, because
 an app on internal networks has no route to the metadata address. The
-probe's control reached github.com through the egress proxy, and an
-undeclared name through the same proxy got a closed connection. The proxy
-held 2.4 MiB of memory. `expected.tsv` names
+probe's control reached github.com through its own egress proxy, and an
+undeclared name through the same proxy got a closed connection. A lookup of
+a random outside name through Docker's resolver got no answer (SERVFAIL),
+so no query left the box. The probe's address was in the upper half of its
+/28, below which the proxy keeps .2, and the proxy and Caddy ran with
+packet forwarding off. The proxy held 2.4 MiB of memory. The same run after
+the review of 2026-12-07 gave the same result, and the deploy's check of
+the resolved stack refused a service with `network_mode: "service:caddy"`
+and one on a flow-style network that was not internal. `expected.tsv` names
 each probe's finding, and the probe keeps failing until the fix lands; the
 expected result is never changed to make a run pass.
 

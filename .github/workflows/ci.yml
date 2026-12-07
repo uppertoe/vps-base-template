@@ -372,6 +372,21 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 ansible/roles/notify/files/test_vps_job_freshness.py
 
+      # The dead-man heartbeat (docs/03, Step 10): the stack template, with
+      # the subscription's ntfy templates rendered against sample messages;
+      # vps-heartbeat's signature, checked against AWS's SigV4 test vector and
+      # a local stand-in for CloudWatch; and heartbeat-setup.py, run against
+      # stand-ins for aws, sops, set-app-secret.sh and ntfy.sh.
+      - name: Heartbeat tests
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 cloudformation/tests/test_heartbeat_template.py
+          python3 ansible/roles/notify/files/test_vps_heartbeat.py
+          python3 scripts/tests/test_heartbeat_setup.py
+          python3 cloudformation/tests/test_heartbeat_template_review.py
+          python3 ansible/roles/notify/files/test_vps_heartbeat_review.py
+
       - name: Playbook syntax checks
         run: |
           ansible-galaxy collection install -r ansible/requirements.yml >/dev/null

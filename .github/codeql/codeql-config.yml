@@ -19,3 +19,10 @@ paths-ignore:
   # clear-text storage rule cannot tell a fixture from a real key.
   - scripts/tests/test_dns_route53.py
   - scripts/tests/test_dns_route53_review.py
+  # Tests that give a stand-in AWS CLI, or a stand-in heartbeat credential
+  # file, made-up credentials in a temporary directory. The values are not
+  # secrets, and CodeQL's clear-text storage rule cannot tell a fixture from a
+  # real key.
+  - scripts/tests/test_heartbeat_setup.py
+  - ansible/roles/notify/files/test_vps_heartbeat.py
+  - ansible/roles/notify/files/test_vps_heartbeat_review.py

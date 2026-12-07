@@ -79,6 +79,7 @@ a submodule and includes the backup configuration structure.
 | [docs/21-asvs.md](docs/21-asvs.md) | How OWASP ASVS 5.0 applies to the gateway, the kit and the web layer, and the app author's duties (partly generated) |
 | [docs/22-quarantine.md](docs/22-quarantine.md) | Quarantining one app, and routine drift against security drift |
 | [docs/23-crypto-inventory.md](docs/23-crypto-inventory.md) | Every cryptographic mechanism on the platform and where it stands against a quantum computer (generated) |
+| [docs/24-post-quantum-plan.md](docs/24-post-quantum-plan.md) | The next stage of the move to post-quantum cryptography: existing secrets, release signatures, restic and the gateway's notes (design only) |
 
 ## CI
 

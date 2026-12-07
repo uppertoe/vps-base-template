@@ -416,11 +416,21 @@ if [[ -d "$repo_root/apps" ]]; then
           # which the request dumps in the error log go through; the offline
           # test in docker/tests/test-render-caddy-routes.sh keeps the two
           # identical and checks the token shapes above.
+          # The access log rolls at 50 MiB, keeps 20 rolled files for at
+          # most 90 days, and does not compress a rolled file. Caddy gzips a
+          # rolled file inside the request path, and a load test found that
+          # gzipping 20 MiB every 30 to 40 seconds stalled requests for up to
+          # a second; the hourly log export compresses what it ships. The
+          # worst case on disk is 21 files of 50 MiB, about 1 GiB. The hourly
+          # log export reads every file written since its last run, so it
+          # ships every entry while the log grows by less than about 1 GiB an
+          # hour (docs/08, "Caddy access log").
           print "    log {" >> target
           print "        output file /var/log/caddy/access.log {" >> target
-          print "            roll_size 20MiB" >> target
-          print "            roll_keep 12" >> target
+          print "            roll_size 50MiB" >> target
+          print "            roll_keep 20" >> target
           print "            roll_keep_for 2160h" >> target
+          print "            roll_compression none" >> target
           print "        }" >> target
           print "        format filter {" >> target
           print "            wrap json" >> target

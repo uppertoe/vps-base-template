@@ -102,6 +102,26 @@ route render, each setting with `set-app-secret.sh`, the backup settings,
 DNS, and the roles to give on the sign-in service's admin pages. Review the
 folder with `git diff` before committing it.
 
+### An existing image
+
+Any other container image, such as an open-source app or an image built
+elsewhere, is added with a short `handover.yaml` written by the server owner
+or an assistant. `register-app.py` reads it as it reads a Gas handover, with
+the same refusals, and writes `apps/<name>/` with the whole CIS §5 block
+filled in:
+
+```bash
+python3 scaffold/scripts/server/register-app.py --check handover.yaml
+python3 scaffold/scripts/server/register-app.py handover.yaml
+```
+
+[adding-an-existing-image.md](adding-an-existing-image.md) describes the
+format, and gives the recipe for making an image meet the rules: running as a
+uid of its own, finding the paths it writes with `docker diff`, a read-only
+root with tmpfs and named volumes, an entrypoint that chowns, a health check
+for an image without curl, and a small wrapper image when nothing else
+works. Uptime Kuma is the worked example.
+
 ### Writing an app's files by hand
 
 **`apps/myapp/docker-compose.yml`** — pull image and apply the CIS Docker §5

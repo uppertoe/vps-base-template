@@ -54,7 +54,7 @@ minutes. A check passes only when the page answers 200:
 endpoints:
   - name: club-site
     group: backbar
-    url: "https://backbar.run/"
+    url: "https://southbay.backbar.run/"
     interval: 5m
     conditions:
       - "[STATUS] == 200"
@@ -64,11 +64,17 @@ endpoints:
     interval: 5m
     conditions:
       - "[STATUS] == 200"
+  - name: backbar
+    group: backbar
+    url: "https://backbar.run/"
+    interval: 5m
+    conditions:
+      - "[STATUS] == 200"
 ```
 
-Gatus forms each key as `<group>_<name>`, so these are `backbar_club-site`
-and `backbar_observatory`, and `availability_fetch_interval_seconds` is
-`300`.
+Gatus forms each key as `<group>_<name>`, so these are `backbar_club-site`,
+`backbar_observatory` and `backbar_backbar`, and
+`availability_fetch_interval_seconds` is `300`.
 
 **Enough stored results.** Gatus keeps only the newest
 `storage.maximum-number-of-results` results for each endpoint (100 by
@@ -93,8 +99,9 @@ a certificate for its name, uncompressed, `application/json`, each answer
 at most 1 MiB, and no redirect. The simplest arrangement is a reverse proxy
 or tunnel in front of Gatus that:
 
-- forwards only `GET /api/v1/endpoints/backbar_<name>/statuses` for the
-  listed keys, and refuses every other path;
+- forwards only `GET /api/v1/endpoints/<key>/statuses` for the listed keys
+  (here `backbar_club-site`, `backbar_observatory` and `backbar_backbar`),
+  and refuses every other path;
 - requires the bearer token and removes it before forwarding; and
 - leaves Gatus's dashboard, `/api/v1/endpoints/statuses` (every endpoint),
   `/api/v1/config`, `/metrics`, the badge paths and the external-endpoint

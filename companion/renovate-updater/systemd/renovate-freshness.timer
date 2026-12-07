@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the update-pipeline freshness check weekly
+
+[Timer]
+OnCalendar=@FRESHNESS_SCHEDULE@
+RandomizedDelaySec=10m
+Persistent=false
+
+[Install]
+WantedBy=timers.target

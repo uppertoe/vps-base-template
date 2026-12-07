@@ -1,0 +1,8 @@
+[Unit]
+Description=Alert by ntfy that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/opt/renovate-updater/bin/alert %i
+Nice=10
+UMask=0077

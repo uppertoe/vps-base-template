@@ -1,0 +1,45 @@
+# Renovate updater settings (sourced by bash). Nothing here is secret: the
+# secrets live in /etc/renovate-updater/secrets/, one value per file.
+
+# The GitHub App that Renovate acts as (its numeric App ID).
+APP_ID=123456
+
+# The Renovate image, pinned by digest. Renovate's own updates to this line
+# arrive as a pull request in the repository that holds this file.
+RENOVATE_IMAGE="ghcr.io/renovatebot/renovate:44.264.1@sha256:35777dd4aa87beee05ba64c7728a2c5e3c70687fdb654909710bac93c697efd1"
+
+# When to run, in systemd calendar form. Add your time zone after the time
+# (for example "*-*-* 04:13 Europe/London"), and choose an hour when the
+# machine's own services are quiet.
+UPDATER_SCHEDULE="*-*-* 04:13 UTC"
+FRESHNESS_SCHEDULE="Mon *-*-* 05:07 UTC"
+
+# The container's hard memory limit, and Node's heap ceiling inside it
+# (leave roughly 190 MiB between the two for git and native memory).
+MEMORY_LIMIT=640m
+NODE_HEAP_MB=448
+CPU_LIMIT=1.5
+
+# Optional: a private registry for image digest lookups. The password is
+# the secret file registry-token.
+REGISTRY_HOST=ghcr.io
+REGISTRY_USERNAME=example-org
+
+# Failure alerts. The topic is the secret file ntfy-topic; ntfy-token is
+# optional, for a server that needs one.
+NTFY_SERVER=https://ntfy.sh
+
+# Passes, run one after another. One per line:
+#   LABEL  OWNER  REPOSITORIES  [KEY=VALUE ...]
+# REPOSITORIES is a comma list (the token reaches only those) or * for the
+# whole installation. KEY=VALUE pairs are passed to Renovate's environment,
+# where the global config.js can read them.
+PASSES='
+servers  example-org  server-one,server-two  RENOVATE_SERVERS_PASS=1 RENOVATE_SERVER_REPOS=server-one,server-two
+fleet    example-org  *                      RENOVATE_SERVER_REPOS=server-one,server-two
+'
+
+# The weekly freshness check: owners to mint read tokens for, and the server
+# repositories whose scripts/check-update-pipeline.sh it runs.
+FRESHNESS_OWNERS="example-org"
+FRESHNESS_REPOS="example-org/server-one example-org/server-two"

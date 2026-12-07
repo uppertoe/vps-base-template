@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# renovate-freshness: the weekly update-pipeline check. Mints one read token
+# per owner in FRESHNESS_OWNERS, then runs freshness-in-container.sh in the
+# pinned Renovate image (non-root, memory-capped, nothing from the host but
+# the script and the gh binary, both read-only). Started by
+# renovate-freshness.service; see README.md.
+# shellcheck source=SCRIPTDIR/lib.sh
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+load_conf
+[[ -n "${FRESHNESS_REPOS:-}" ]] || { log "FRESHNESS_REPOS is empty; nothing to check"; exit 0; }
+[[ -x "$INSTALL_DIR/vendor/gh" ]] || die "missing $INSTALL_DIR/vendor/gh (run install.sh)"
+mkdir -p "$RUN_DIR"
+envf="$RUN_DIR/freshness.env"
+trap 'rm -f "$envf"; docker rm -f renovate-freshness >/dev/null 2>&1 || true' EXIT INT TERM
+
+{
+  for owner in ${FRESHNESS_OWNERS:-}; do
+    var="FLEET_READ_TOKEN_$(printf '%s' "$owner" | tr '[:lower:]-' '[:upper:]_' | tr -cd 'A-Z0-9_')"
+    tok="$(installation_token "$owner" "*" "$FRESHNESS_PERMISSIONS")"
+    printf '%s=%s\n' "$var" "$tok"
+  done
+  # shellcheck disable=SC2086 # a space-separated list
+  printf 'FRESHNESS_REPOS=%s\n' "$(printf '%s ' $FRESHNESS_REPOS)"
+} >"$envf"
+unset tok
+
+( sleep 20; rm -f "$envf" ) &
+docker rm -f renovate-freshness >/dev/null 2>&1 || true
+docker run --rm --name renovate-freshness \
+  --env-file "$envf" \
+  --memory 384m --memory-swap 384m --oom-score-adj 1000 \
+  --cpus 1 --cpu-shares 64 --pids-limit 256 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --log-driver none \
+  --tmpfs /work:rw,size=128m,mode=1777 \
+  -v "$INSTALL_DIR/bin/freshness-in-container.sh:/usr/local/bin/freshness:ro" \
+  -v "$INSTALL_DIR/vendor/gh:/usr/local/bin/gh:ro" \
+  --entrypoint bash \
+  "$RENOVATE_IMAGE" /usr/local/bin/freshness </dev/null

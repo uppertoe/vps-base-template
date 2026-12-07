@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# renovate-updater: run each configured Renovate pass, one at a time, in the
+# pinned Renovate image, as the GitHub App, with a fresh one-hour installation
+# token per pass. Started by renovate-updater.service; see README.md.
+#
+#   renovate-updater                    every pass, live
+#   renovate-updater --dry-run          every pass, dryRun=full (no changes)
+#   renovate-updater --dry-run=lookup   every pass, dryRun=lookup
+#   renovate-updater --only LABEL       one pass
+#
+# Each container is memory-capped, has its oom_score_adj at 1000 so that the
+# kernel and earlyoom choose it before anything else on the machine, and runs
+# with a low CPU weight. Its peak memory is written to the journal and to
+# $STATE_DIR/peaks.log after every pass.
+# shellcheck source=SCRIPTDIR/lib.sh
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+dry_run=""
+only=""
+while (($#)); do
+  case "$1" in
+    --dry-run) dry_run=full ;;
+    --dry-run=*) dry_run="${1#--dry-run=}" ;;
+    --only) only="${2:?--only needs a label}"; shift ;;
+    *) die "unknown argument: $1" ;;
+  esac
+  shift
+done
+
+load_conf
+[[ -n "${PASSES:-}" ]] || die "PASSES is empty in $CONF_FILE"
+[[ -r "$INSTALL_DIR/config.js" ]] || die "missing $INSTALL_DIR/config.js"
+mkdir -p "$RUN_DIR" "$STATE_DIR"
+
+running=""
+cleanup() {
+  [[ -n "$running" ]] && docker rm -f "$running" >/dev/null 2>&1 || true
+  rm -f "$RUN_DIR"/*.env
+}
+trap cleanup EXIT INT TERM
+
+# The registry host rule (private image digest lookups), built from the
+# registry-token secret file; jq reads the file itself.
+host_rules() {
+  local f="$SECRETS_DIR/registry-token"
+  if [[ -n "${REGISTRY_HOST:-}" && -s "$f" ]]; then
+    jq -cn --rawfile pw "$f" --arg host "$REGISTRY_HOST" --arg user "${REGISTRY_USERNAME:-}" \
+      '[{matchHost: $host, hostType: "docker", username: $user, password: ($pw | gsub("\\s"; ""))}]'
+  elif [[ -n "${REGISTRY_HOST:-}" ]]; then
+    log "warning: REGISTRY_HOST is set but $f is empty; private image lookups will fail"
+  fi
+}
+
+# Peak memory of a running container, from its cgroup (bytes), or empty.
+cgroup_peak() {
+  local id="$1" f
+  for f in "/sys/fs/cgroup/system.slice/docker-$id.scope/memory.peak" \
+           "/sys/fs/cgroup/docker/$id/memory.peak"; do
+    [[ -r "$f" ]] && { cat "$f"; return; }
+  done
+}
+
+run_pass() {
+  local label="$1" owner="$2" repos="$3"; shift 3
+  local name="renovate-updater-$label" envf="$RUN_DIR/$label.env" token rules peak=0 rc oom
+
+  log "pass $label: owner $owner, repositories $repos${dry_run:+, dry run $dry_run}"
+  token="$(installation_token "$owner" "$repos" "$TOKEN_PERMISSIONS")"
+  rules="$(host_rules)"
+  {
+    printf 'RENOVATE_TOKEN=%s\n' "$token"
+    printf 'RENOVATE_AUTODISCOVER_OWNER=%s\n' "$owner"
+    printf 'RENOVATE_CONFIG_FILE=/etc/renovate/config.js\n'
+    printf 'RENOVATE_BASE_DIR=/cache\n'
+    printf 'LOG_LEVEL=%s\n' "${LOG_LEVEL:-info}"
+    printf 'NODE_OPTIONS=--max-old-space-size=%s\n' "$NODE_HEAP_MB"
+    [[ -n "$rules" ]] && printf 'RENOVATE_HOST_RULES=%s\n' "$rules"
+    [[ -n "$dry_run" ]] && printf 'RENOVATE_DRY_RUN=%s\n' "$dry_run"
+    local kv
+    for kv in "$@"; do printf '%s\n' "$kv"; done
+  } >"$envf"
+  unset token rules
+
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  local cid="$RUN_DIR/$label.cid" peakf="$RUN_DIR/$label.peak"
+  rm -f "$cid" "$peakf"
+
+  # Sample the container's cgroup peak while it runs (the cgroup goes with
+  # the container, so the last reading is kept in a file).
+  (
+    for _ in $(seq 60); do [[ -s "$cid" ]] && break; sleep 1; done
+    id="$(cat "$cid" 2>/dev/null)" || exit 0
+    while docker inspect "$id" >/dev/null 2>&1; do
+      p="$(cgroup_peak "$id" || true)"
+      [[ -n "$p" ]] && printf '%s' "$p" >"$peakf"
+      sleep 3
+    done
+  ) &
+  local sampler=$!
+
+  running="$name"
+  # --log-driver none keeps Renovate's output out of Docker's log files; the
+  # foreground run passes it to this service's journal instead. The env file
+  # is removed as soon as the container has read it.
+  ( sleep 20; rm -f "$envf" ) &
+  rc=0
+  docker run --name "$name" --cidfile "$cid" \
+    --env-file "$envf" \
+    --memory "$MEMORY_LIMIT" --memory-swap "$MEMORY_LIMIT" \
+    --oom-score-adj 1000 \
+    --cpus "$CPU_LIMIT" --cpu-shares 64 \
+    --pids-limit 512 \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --log-driver none \
+    -v "$INSTALL_DIR/config.js:/etc/renovate/config.js:ro" \
+    -v "$CACHE_DIR:/cache" \
+    "$RENOVATE_IMAGE" </dev/null || rc=$?
+  rm -f "$envf"
+  oom="$(docker inspect -f '{{.State.OOMKilled}}' "$name" 2>/dev/null || echo unknown)"
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  running=""
+  wait "$sampler" 2>/dev/null || true
+  peak="$(cat "$peakf" 2>/dev/null || echo 0)"
+  rm -f "$cid" "$peakf"
+
+  printf '%s %s exit=%s oom=%s peak_mib=%s limit=%s%s\n' \
+    "$(date -u +%FT%TZ)" "$label" "$rc" "$oom" "$((${peak:-0} / 1048576))" "$MEMORY_LIMIT" \
+    "${dry_run:+ dry_run=$dry_run}" | tee -a "$STATE_DIR/peaks.log" >&2
+  [[ "$oom" == true ]] && log "pass $label: the container reached its memory limit and was killed"
+  [[ "$rc" == 0 && "$oom" != true ]]
+}
+
+failed=()
+while read -r label owner repos extra; do
+  [[ -z "${label:-}" || "$label" == \#* ]] && continue
+  [[ -n "$only" && "$label" != "$only" ]] && continue
+  # shellcheck disable=SC2086 # extra is a list of KEY=VALUE words
+  run_pass "$label" "$owner" "$repos" $extra || failed+=("$label")
+done <<<"$PASSES"
+
+if ((${#failed[@]})); then
+  log "failed passes: ${failed[*]}"
+  exit 1
+fi
+log "all passes finished"

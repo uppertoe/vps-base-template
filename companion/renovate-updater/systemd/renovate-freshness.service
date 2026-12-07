@@ -1,0 +1,22 @@
+[Unit]
+Description=Weekly update-pipeline freshness check
+Documentation=file:///opt/renovate-updater/README.md
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+OnFailure=renovate-updater-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/renovate-updater/bin/renovate-freshness
+RuntimeDirectory=renovate-freshness
+RuntimeDirectoryMode=0700
+OOMScoreAdjust=1000
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=yes

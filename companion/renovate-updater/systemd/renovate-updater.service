@@ -1,0 +1,26 @@
+[Unit]
+Description=Renovate updater (every configured pass, one at a time)
+Documentation=file:///opt/renovate-updater/README.md
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+OnFailure=renovate-updater-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/renovate-updater/bin/renovate-updater
+RuntimeDirectory=renovate-updater
+RuntimeDirectoryMode=0700
+StateDirectory=renovate-updater
+# A machine's own services come first: this unit and its container are the
+# first choice of the kernel's OOM killer and of earlyoom, and they yield
+# CPU and disk to everything else.
+OOMScoreAdjust=1000
+Nice=19
+CPUWeight=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=yes

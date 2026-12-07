@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# alert UNIT: send one ntfy message saying UNIT failed, with the tail of its
+# journal. Started by renovate-updater-alert@.service (OnFailure=).
+# shellcheck source=SCRIPTDIR/lib.sh
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+unit="${1:?usage: alert UNIT}"
+load_conf
+tail="$(journalctl -u "$unit" -n 15 -o cat --no-pager 2>/dev/null | cut -c1-300 || true)"
+alert "$(hostname): $unit failed" "$(printf '%s did not finish on %s.\n\n%s\n' "$unit" "$(hostname)" "$tail")"

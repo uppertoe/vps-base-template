@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Renovate updater daily, outside busy hours
+
+[Timer]
+OnCalendar=@UPDATER_SCHEDULE@
+RandomizedDelaySec=10m
+# A run missed while the machine was off is not made up at boot, when the
+# machine's own services are starting.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

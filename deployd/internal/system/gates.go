@@ -17,8 +17,32 @@ import (
 
 // Gates runs the shell wrapper's per-app checks with the same helpers.
 type Gates struct {
-	R           *Runner
-	PrecheckBin string // /usr/local/sbin/vps-deploy-precheck
+	R            *Runner
+	PrecheckBin  string // /usr/local/sbin/vps-deploy-precheck
+	StackGateBin string // /usr/local/sbin/vps-deploy-stack-gate
+}
+
+// Stack runs the stack gate the shell runs. Exit 0 passes; exit 1 is a
+// refusal whose first line is "TITLE<TAB>WHY"; anything else, or a missing
+// gate, means it could not run, and the deploy is refused (fail closed).
+func (g *Gates) Stack(dir string) (*engine.StackRefusal, error) {
+	if _, err := os.Stat(g.StackGateBin); err != nil {
+		return nil, fmt.Errorf("%s is not installed: %w", g.StackGateBin, err)
+	}
+	out, err := g.R.Output(10*time.Minute, dir, nil, g.StackGateBin, dir)
+	if err == nil {
+		return nil, nil
+	}
+	var ee interface{ ExitCode() int }
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		return nil, err
+	}
+	head, rest, _ := strings.Cut(string(out), "\n")
+	title, why, ok := strings.Cut(head, "\t")
+	if !ok || strings.TrimSpace(title) == "" || strings.TrimSpace(why) == "" {
+		return nil, fmt.Errorf("the stack gate refused the release without saying why")
+	}
+	return &engine.StackRefusal{Title: title, Why: why, Detail: strings.TrimSpace(rest)}, nil
 }
 
 var holdName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)

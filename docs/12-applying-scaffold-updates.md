@@ -266,6 +266,29 @@ and the Monday digest carries its summary. Run it by hand with
 A role that installs a new timer adds one line to the table; the scaffold's
 CI fails while a timer named under `ansible/` is neither listed nor exempt.
 
+## The version manifest
+
+Each server writes what it runs to
+`/var/lib/vps-deploy/version-manifest.json` (schema
+`backbar.version-manifest/1`). `vps-version-manifest.path` rewrites it
+whenever a deploy records its commit (`/var/lib/vps-deploy/last-deployed`,
+written by both deploy paths and by a rollback) and whenever a site play
+records the scaffold it applied (`/var/lib/vps-site-applied`), so a host
+apply rewrites it too.
+
+The manifest holds the live server repository commit, the commit last
+deployed and when, and any commit auto-deploy holds after a rollback. It
+holds the scaffold commit the live release pins, the scaffold the host layer
+last applied and when, and the one word `vps-host-apply --plan` prints. It
+lists every container of the stack with the image reference it started
+from, the pinned digest, the image ID, the registry digests and the image's
+source, revision and version labels, and it repeats the sign-in gateways'
+rows under `gateways`. A value that cannot be read is `null`. The manifest
+reports what the server runs, not what its repository pins.
+
+Read it with `sudo cat /var/lib/vps-deploy/version-manifest.json`, or print
+a fresh one without writing it with `sudo vps-version-manifest --print`.
+
 ## Job records and freshness
 
 After each run of a scheduled job, `vps-job-result` writes the job's record

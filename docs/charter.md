@@ -26,7 +26,7 @@ The principles govern Backbar's own components. For an application built on Gas,
 
 ## Decision tiers
 
-Every change falls into one of three tiers. The tiers replace the earlier rule that sent every doubtful design decision to the owner. Agents decide ordinary engineering themselves, and only third-tier changes are sent to the owner. When an agent is unsure whether a change belongs in the third tier, the agent treats the change as third tier. When a change matches more than one tier, the higher tier applies. The higher-tier rule carries forward the earlier rule's caution for a change that more than one tier describes.
+Every change falls into one of three tiers. The tiers replace the earlier rule that sent every doubtful design decision to the owner. Agents decide ordinary engineering themselves, and only third-tier changes go to the owner. When an agent is unsure whether a change belongs in the third tier, the agent treats the change as third tier. When a change matches more than one tier, the higher tier applies.
 
 **First tier: the agent decides.** An agent decides algorithms, implementation details, test coverage, indexing, bug fixes, internal refactoring, documentation, and optimisations within the existing constraints, with no human approval.
 
@@ -73,7 +73,7 @@ Backbar measures complexity without arbitrary limits. The budget has ten measure
 
 ## Stable releases
 
-Agents develop continuously. An integration candidate of compatible component versions then goes through whole-platform verification of security, performance, recovery and upgrades, and becomes a stable Backbar release. Production servers follow the stable release. The releases build on the version manifest that each server writes ([`docs/12-applying-scaffold-updates.md`](12-applying-scaffold-updates.md)) and on the release rings.
+Agents develop continuously. An integration candidate of compatible component versions then goes through whole-platform verification of security, performance, recovery and upgrades, and becomes a stable Backbar release. Production servers follow the stable release. The releases build on the version manifest that each server writes ([`docs/12-applying-scaffold-updates.md`](12-applying-scaffold-updates.md)) and on the [release rings](12-applying-scaffold-updates.md#rings).
 
 ## The subtractive review
 

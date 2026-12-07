@@ -19,4 +19,7 @@ marked complete without its collections is installed again.
 
 `vps-secrets-render --host-vars` writes `{}` when a server repo has no
 `secrets/host/vars.env.sops`, instead of a file of comments that
-`ansible-playbook -e @` refused. No operator action.
+`ansible-playbook -e @` refused. A server whose repo has no
+`secrets/host/vars.env.sops` cannot apply this entry by itself, because its
+installed render still writes the old file and the check pass fails there;
+on such a server a person runs the site play once. No other operator action.

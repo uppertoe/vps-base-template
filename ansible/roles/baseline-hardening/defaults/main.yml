@@ -207,6 +207,7 @@ baseline_aide_protected_paths:
   - /usr/lib/x86_64-linux-gnu/libc.so.6
   - /usr/local/sbin/vps-deploy
   - /usr/local/sbin/vps-deployd
+  - /usr/local/sbin/vps-deploy-stack-gate
   - /usr/local/sbin/vps-release
   - /bin/sh
   - /sbin/init

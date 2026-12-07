@@ -99,6 +99,10 @@ cat /tmp/precheck-held 2>/dev/null || true
 exit "$(cat /tmp/precheck-rc 2>/dev/null || echo 0)"
 STUB
 chmod 0750 /usr/local/sbin/vps-deploy-precheck
+# The real stack gate (vps-deploy-stack-gate), which the wrapper's stack_gate
+# and vps-deployd both run: the scenarios below give each release stub
+# verifiers, and the gate runs them.
+install -m 0755 /t/files/vps-deploy-stack-gate /usr/local/sbin/vps-deploy-stack-gate
 # shellcheck disable=SC2016  # the $1 and $2 are for the stub, not this shell
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.
@@ -652,7 +656,7 @@ ok "release tree: the egress gate and the render check refuse before the switch 
 before="$(live)"
 printf 'import sys\nsys.stdin.read()\n' >/tmp/egress-verifier
 printf 'import sys\nsys.stdin.read()\nprint("ERROR: app-uid: notes-uid-init: the volume \\"notes_data\\" sets name deploy_beta_data", file=sys.stderr)\nsys.exit(1)\n' >/tmp/uid-verifier
-grep -q -- '--images' /usr/local/sbin/vps-deploy || fail "the deploy does not ask the uid check to read the images"
+grep -q -- '--images' /usr/local/sbin/vps-deploy-stack-gate || fail "the stack gate does not ask the uid check to read the images"
 echo uid-bad >>/srv/work/docker-compose.yml && commit "rt-uid-bad"
 if run >/tmp/out.log 2>&1; then fail "a deploy the uid gate refuses exited 0: $(cat /tmp/out.log)"; fi
 [[ "$(live)" == "$before" ]] || fail "the uid gate did not keep the running release: $(cat /tmp/out.log)"

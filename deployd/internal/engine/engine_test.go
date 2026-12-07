@@ -107,6 +107,9 @@ func TestDeployBlueGreenCommits(t *testing.T) {
 	}
 	var names []string
 	for _, s := range rec.History {
+		if strings.HasPrefix(s.Name, "recreate-") {
+			continue // the journalled compose windows
+		}
 		names = append(names, s.Name)
 	}
 	if got := strings.Join(names, ","); got != "plan,prepare,validate,activate,verify,commit,committed" {

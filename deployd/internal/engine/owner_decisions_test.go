@@ -218,3 +218,27 @@ func TestN1NoRollbackWhenTheCheckCannotRun(t *testing.T) {
 		t.Fatalf("link %s hold %s outcome %s", r.h.S.Link, r.h.S.Hold, r.last().Outcome)
 	}
 }
+
+// CRM-008: every compose step that may stop and start services is recorded
+// in the journal with its start and end, naming the services, so a traffic
+// check can tell a declared recreate window from a fault.
+func TestRecreateWindowsAreJournalled(t *testing.T) {
+	r := newRig(t)
+	r.run("deploy")
+	var starts, ends []string
+	for _, h := range r.last().History {
+		switch h.Name {
+		case "recreate-start":
+			starts = append(starts, h.Note)
+		case "recreate-end":
+			ends = append(ends, h.Note)
+		}
+	}
+	if len(starts) == 0 || len(starts) != len(ends) {
+		t.Fatalf("starts %v ends %v", starts, ends)
+	}
+	joined := strings.Join(starts, "|")
+	if !strings.Contains(joined, "web") || !strings.Contains(joined, "the stack") {
+		t.Fatalf("expected the relay's recreate of web and the stack's up: %v", starts)
+	}
+}

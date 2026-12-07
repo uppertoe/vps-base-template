@@ -801,10 +801,28 @@ func (e *Engine) holdBookkeeping() error {
 	return e.save("hold")
 }
 
+// up runs one compose up and records its window in the journal: a
+// "recreate-start" and a "recreate-end" step naming the services compose may
+// stop and start (all of them, for a whole-stack up), so a traffic check can
+// tell a declared stop-first or recreate window from a fault.
+func (e *Engine) up(o UpOptions) error {
+	who := "the stack"
+	if len(o.Services) > 0 {
+		who = strings.Join(o.Services, " ")
+	}
+	_ = e.J.Note(e.rec, "recreate-start", who)
+	err := e.W.Stack.Up(e.C.Link, o)
+	note := who
+	if err != nil {
+		note += " (failed)"
+	}
+	_ = e.J.Note(e.rec, "recreate-end", note)
+	return err
+}
+
 // bringUp: services on changed networks, the blue/green relays' second
 // half, the stack, then the services whose mounted files changed.
 func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
-	w, link := e.W, e.C.Link
 	var netSvcs, mountSvcs []string
 	held := len(e.rec.HeldServices) > 0
 	var include []string
@@ -824,7 +842,7 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 	}
 	if len(netSvcs) > 0 {
 		e.logf("recreating services on networks whose definition changed: %s", strings.Join(netSvcs, " "))
-		if err := w.Stack.Up(link, UpOptions{Services: netSvcs, ForceRecreate: true, NoDeps: held}); err != nil {
+		if err := e.up(UpOptions{Services: netSvcs, ForceRecreate: true, NoDeps: held}); err != nil {
 			return stop(ExitFailed, journal.Failed, "compose up failed for the services on changed networks: %v", err)
 		}
 	}
@@ -840,13 +858,13 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 		all = UpOptions{Services: include, NoDeps: true, ForceRecreate: p.FirstSwitch}
 	}
 	if !held || len(include) > 0 {
-		if err := w.Stack.Up(link, all); err != nil {
+		if err := e.up(all); err != nil {
 			return stop(ExitFailed, journal.Failed, "compose up failed: %v", err)
 		}
 	}
 	if len(mountSvcs) > 0 {
 		e.logf("recreating services whose mounted files changed: %s", strings.Join(mountSvcs, " "))
-		if err := w.Stack.Up(link, UpOptions{Services: mountSvcs, ForceRecreate: true, NoDeps: held}); err != nil {
+		if err := e.up(UpOptions{Services: mountSvcs, ForceRecreate: true, NoDeps: held}); err != nil {
 			return stop(ExitFailed, journal.Failed, "compose up failed for the services whose mounted files changed: %v", err)
 		}
 	}

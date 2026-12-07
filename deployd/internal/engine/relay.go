@@ -256,7 +256,7 @@ func (e *Engine) relayFinish(svc string) error {
 		return err
 	}
 	// B2: compose recreates the service from the new release.
-	upErr := w.Stack.Up(e.C.Link, UpOptions{Services: []string{svc}, NoDeps: true, ForceRecreate: true})
+	upErr := e.up(UpOptions{Services: []string{svc}, NoDeps: true, ForceRecreate: true})
 	x.Recreated = true
 	if err := e.save("relay:" + svc + ":recreated"); err != nil {
 		return err

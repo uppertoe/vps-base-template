@@ -775,6 +775,171 @@ def age_keygen_has_pq():
     return bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 3)
 
 
+class RefusedLoginTests(Base):
+    """--drop-refused-logins: a login its registry refuses is left out of
+    root's Docker configuration, so public images there still pull, and is
+    announced once."""
+
+    def setUp(self):
+        super().setUp()
+        self.docker_dir = os.path.join(self.tmp, "root-docker")
+        self.config = os.path.join(self.docker_dir, "config.json")
+        self.notes = os.path.join(self.tmp, "notes.log")
+        self.notify = os.path.join(self.tmp, "vps-notify")
+        with open(self.notify, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$1\" \"$2\" >> {self.notes}\n")
+        os.chmod(self.notify, 0o755)
+        self.verdicts: dict[str, str] = {}
+        self.asked: list[tuple[str, str, str]] = []
+        self._saved = render.login_verdict, render.NOTIFY
+
+        def fake(host, user, token, get=None):
+            self.asked.append((host, user, token))
+            return self.verdicts.get(host, "accepted")
+
+        render.login_verdict = fake
+        render.NOTIFY = self.notify
+        # drop_refused_logins binds its defaults when defined: rebind them.
+        self._saved_defaults = render.drop_refused_logins.__defaults__
+        render.drop_refused_logins.__defaults__ = (fake, self.notify)
+
+    def tearDown(self):
+        render.login_verdict, render.NOTIFY = self._saved
+        render.drop_refused_logins.__defaults__ = self._saved_defaults
+        super().tearDown()
+
+    def run_docker(self, *extra):
+        return self.run_render("--docker-config", self.config, "--drop-refused-logins", *extra)
+
+    def hosts(self):
+        import json
+        with open(self.config) as f:
+            return set(json.load(f)["auths"])
+
+    def alerts(self):
+        try:
+            with open(self.notes) as f:
+                return f.read().count("Registry login refused")
+        except FileNotFoundError:
+            return 0
+
+    def test_an_accepted_login_is_written(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=good\n")
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(self.hosts(), {"ghcr.io"})
+        self.assertEqual(self.alerts(), 0)
+
+    def test_a_refused_login_is_left_out_and_announced_once(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=expired\n")
+        self.secret("registry/docker.io.env.sops", "USERNAME=hub\nTOKEN=good\n")
+        self.verdicts["ghcr.io"] = "refused"
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(self.hosts(), {"https://index.docker.io/v1/"})
+        self.assertEqual(self.alerts(), 1)
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(self.alerts(), 1, "the same refused login was announced again")
+        with open(self.notes) as f:
+            text = f.read()
+        self.assertIn("Registry login refused: ghcr.io", text)
+        self.assertNotIn("expired", text.replace("has expired", ""))
+
+    def test_the_only_login_refused_removes_the_config_this_step_wrote(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=good\n")
+        self.assertEqual(self.run_docker(), 0)
+        self.assertTrue(os.path.exists(self.config))
+        self.verdicts["ghcr.io"] = "refused"
+        self.assertEqual(self.run_docker(), 0)
+        self.assertFalse(os.path.exists(self.config))
+
+    def test_an_unanswered_check_keeps_the_login(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=good\n")
+        self.verdicts["ghcr.io"] = "unknown"
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(self.hosts(), {"ghcr.io"})
+        self.assertEqual(self.alerts(), 0)
+
+    def test_a_new_token_is_used_and_a_later_refusal_announced_again(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=old\n")
+        self.verdicts["ghcr.io"] = "refused"
+        self.run_docker()
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=new\n")
+        self.verdicts["ghcr.io"] = "accepted"
+        self.assertEqual(self.run_docker(), 0)
+        self.assertEqual(self.hosts(), {"ghcr.io"})
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "state", render.REFUSED_STATE)))
+        self.verdicts["ghcr.io"] = "refused"
+        self.run_docker()
+        self.assertEqual(self.alerts(), 2)
+
+    def test_the_record_holds_no_token(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=github_pat_SECRET\n")
+        self.verdicts["ghcr.io"] = "refused"
+        self.run_docker()
+        path = os.path.join(self.tmp, "state", render.REFUSED_STATE)
+        with open(path) as f:
+            self.assertNotIn("github_pat_SECRET", f.read())
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_without_the_flag_no_registry_is_asked(self):
+        self.secret("registry/ghcr.io.env.sops", "USERNAME=bot\nTOKEN=t\n")
+        self.assertEqual(self.run_render("--docker-config", self.config), 0)
+        self.assertEqual(self.asked, [])
+
+
+class LoginVerdictTests(unittest.TestCase):
+    """login_verdict asks as docker login asks, and sends the login only to
+    the registry's own token service."""
+
+    def fake_get(self, answers):
+        sent = []
+
+        def get(url, auth=None):
+            sent.append((url, auth))
+            for prefix, with_auth, status, headers in answers:
+                if url.startswith(prefix) and with_auth == (auth is not None):
+                    return status, headers
+            raise OSError("no route")
+        return get, sent
+
+    GHCR = 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:user/image:pull"'
+
+    def test_ghcr_refused_and_accepted(self):
+        for status, want in ((403, "refused"), (401, "refused"), (200, "accepted"), (500, "unknown")):
+            get, sent = self.fake_get([
+                ("https://ghcr.io/v2/", False, 401, {"www-authenticate": self.GHCR}),
+                ("https://ghcr.io/token?", True, status, {}),
+            ])
+            self.assertEqual(render.login_verdict("ghcr.io", "bot", "t", get), want)
+            self.assertEqual(sent[-1][0], "https://ghcr.io/token?account=bot&service=ghcr.io")
+
+    def test_a_token_service_on_another_host_is_never_sent_the_login(self):
+        get, sent = self.fake_get([
+            ("https://reg.example/v2/", False, 401, {"www-authenticate": 'Bearer realm="https://evil.example/token",service="x"'}),
+        ])
+        self.assertEqual(render.login_verdict("reg.example", "bot", "t", get), "unknown")
+        self.assertTrue(all(auth is None for _, auth in sent))
+
+    def test_docker_hub_uses_its_auth_host(self):
+        get, sent = self.fake_get([
+            ("https://registry-1.docker.io/v2/", False, 401,
+             {"www-authenticate": 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io"'}),
+            ("https://auth.docker.io/token?", True, 401, {}),
+        ])
+        self.assertEqual(render.login_verdict("docker.io", "hub", "t", get), "refused")
+
+    def test_basic_auth_registry(self):
+        get, _ = self.fake_get([
+            ("https://reg.example/v2/", False, 401, {"www-authenticate": 'Basic realm="x"'}),
+            ("https://reg.example/v2/", True, 401, {}),
+        ])
+        self.assertEqual(render.login_verdict("reg.example", "u", "t", get), "refused")
+
+    def test_no_network_is_unknown(self):
+        get, _ = self.fake_get([])
+        self.assertEqual(render.login_verdict("ghcr.io", "bot", "t", get), "unknown")
+
+
 class RealSopsTests(Base):
     def test_round_trip_with_real_encryption(self):
         os.unlink(self.key)  # replace the stand-in key with a real one

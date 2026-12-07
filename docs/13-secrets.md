@@ -208,6 +208,17 @@ therefore configured the same way, and a rebuild can pull its images with
 nothing but the recovery set. Before 2026-12-06 the site play copied root's
 logins from the deploy account's `~/.docker/config.json`; that copy has gone.
 
+Before writing the file, the deploy offers each login to its registry the
+way `docker login` does. When the registry refuses a login, which is what an
+expired or revoked token gets, the deploy leaves that login out of the file
+and sends one "Registry login refused" alert. Docker would otherwise send the
+refused login with every request to that registry, and even a public image
+there, the gateway included, would fail to pull. Without the login, public
+images still pull and only a private image waits for a new token. A login
+that cannot be checked, because the registry is unreachable or answers
+something unexpected, is kept. Once a new token is in the repo, the next
+deploy uses it.
+
 `provision.sh` and `restore.sh` check at preflight that every image the stack
 names can be pulled: a public image anonymously, and a private one with the
 login in the repo, which they decrypt on the laptop and try against the

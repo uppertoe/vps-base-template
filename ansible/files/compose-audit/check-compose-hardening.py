@@ -628,13 +628,17 @@ def inspected_from_compose(cfg, project):
     `docker image inspect`, which answers only for an image already present,
     so a compose file that relies on the image USER passes the static check
     only where CI has pulled that image."""
-    # A top-level volume declared with the local driver's bind options mounts
-    # its device as a bind, though the service sees it as a volume; the
-    # mount controls then check the device as the bind's source.
+    # A top-level volume declared with a device (the local driver's bind or
+    # rbind options) mounts that device, though the service sees a volume;
+    # the mount controls then check the device as the bind's source. An
+    # external volume made with `docker volume create --opt device=...` is
+    # not visible here and needs `docker volume inspect` to check.
     bind_devices = {}
     for vname, vol in (cfg.get("volumes") or {}).items():
         opts = (vol or {}).get("driver_opts") or {}
-        if "bind" in str(opts.get("o") or "").split(",") and str(opts.get("device") or "").startswith("/"):
+        # Any absolute device: o may say bind, rbind or anything the local
+        # driver accepts; a block device is in neither rule's roots.
+        if str(opts.get("device") or "").startswith("/"):
             bind_devices[vname] = str(opts["device"])
     out = {}
     for svc_name, svc in sorted((cfg.get("services") or {}).items()):

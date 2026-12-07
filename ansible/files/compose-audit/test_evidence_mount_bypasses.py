@@ -60,6 +60,14 @@ CASES = [
     ("compose: driver_opts bind of public, into monitor, writable",
      compose("monitor", [{"type": "volume", "source": "ev", "target": "/ev"}],
              {"ev": {"driver": "local", "driver_opts": {"type": "none", "o": "bind", "device": PUB}}}), True),
+    # The kernel's recursive bind (o: rbind) is a bind too; moby's local
+    # driver passes it to mount(2) like bind.
+    ("compose: driver_opts rbind of the tree",
+     compose("app", [{"type": "volume", "source": "ev", "target": "/ev"}],
+             {"ev": {"driver": "local", "driver_opts": {"type": "none", "o": "rbind,ro", "device": "/var/lib/backbar-monitor"}}}), True),
+    ("compose: driver_opts rbind of /etc",
+     compose("app", [{"type": "volume", "source": "ev", "target": "/ev"}],
+             {"ev": {"driver": "local", "driver_opts": {"type": "none", "o": "rbind", "device": "/etc"}}}), True),
     # The one allowed bind stays allowed.
     ("monitor, public read-only", [runtime("monitor", binds=[f"{PUB}:/evidence:ro"], mounts=[bind_mount(PUB, False)])], False),
     ("compose: monitor, public read-only",

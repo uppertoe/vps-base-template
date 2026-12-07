@@ -320,8 +320,19 @@ may migrate its data), the engine checks Docker's root directory,
 and the message names the path, what is free, what is needed and how to
 free space.
 
-The shell's per-app gates run in validate, before any candidate starts,
-through the same helpers: `check-app-declarations.py` from the release's
+The stack gate runs first, in validate, after the pull and before any
+candidate starts. It is one script, `vps-deploy-stack-gate`, which the shell
+wrapper's `stack_gate` also runs, so the two paths cannot drift. It refuses
+the deploy, with one alert, when the committed `.generated/caddy` differs
+from a fresh render of its sources, when `docker compose config` cannot
+resolve the release, when `render-egress.py --verify` finds the separation
+between apps broken (including declared links), or when
+`render-app-uids.py --verify` finds a service on another app's uid. A gate
+that cannot run, or is not installed, refuses the deploy too.
+`scripts/tests/test_engine_gate_parity.sh` fails if either path calls those
+checks itself.
+
+The shell's per-app gates run next, through the same helpers: `check-app-declarations.py` from the release's
 own scaffold (an image that declares more than the server allows), and
 `vps-deploy-precheck` (an app's own settings check, told to `--skip` every
 service a declaration held, so it never runs a held image). A held app keeps the

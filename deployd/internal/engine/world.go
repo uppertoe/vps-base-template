@@ -126,6 +126,12 @@ type Host interface {
 }
 
 // Hold is an app a gate held back, with its services and the reason.
+// StackRefusal is the stack gate's refusal: the alert's title and reason,
+// and the check's own output.
+type StackRefusal struct {
+	Title, Why, Detail string
+}
+
 type Hold struct {
 	App      string
 	Services []string
@@ -148,6 +154,10 @@ type PrecheckArgs struct {
 // vps-deploy-precheck. A helper the release or host does not have is
 // skipped, as the shell does; present reports whether it ran.
 type Gates interface {
+	// Stack runs the stack gate (vps-deploy-stack-gate, the script the shell
+	// wrapper's stack_gate runs too) on the release in dir. A refusal comes
+	// back as a *StackRefusal; err is set when the gate could not run.
+	Stack(dir string) (refusal *StackRefusal, err error)
 	// Declarations runs the checker from checkerRoot's scaffold against the
 	// release at target (--root), as the shell does.
 	Declarations(checkerRoot, target string) (holds []Hold, present bool, err error)

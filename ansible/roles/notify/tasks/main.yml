@@ -300,6 +300,7 @@
     - vps-notify-retry.service
     - vps-notify-retry.timer
     - vps-intervention-boot.service
+  register: notify_watcher_units
   notify: Reload systemd
 
 - name: Install vps-container-watch.timer
@@ -389,7 +390,17 @@
     - vps-panic-guard.service
     - vps-panic-guard-stable.timer
     - vps-intervention-boot.service
-  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  # In --check the copy above writes nothing, so a unit it would install for
+  # the first time does not exist yet and systemd refuses to enable it. Skip
+  # the enable for a unit whose copy changed in a dry run (as the trim role
+  # does); the real run installs and enables it.
+  when:
+    - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+    - >-
+      not (ansible_check_mode and
+      (notify_watcher_units.results | default([])
+       | selectattr('item', 'equalto', item)
+       | selectattr('changed') | list | length > 0))
   tags:
     - molecule-notest
 

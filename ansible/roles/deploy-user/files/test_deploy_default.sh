@@ -23,7 +23,7 @@ mkdir -p /usr/local/sbin /usr/local/bin /tmp/labels
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
 echo "docker $*" >>/tmp/docker.log
-if [ "$1 $2 $3" = "compose config --services" ]; then cat services.txt; exit 0; fi
+if [ "$1 $2 $3" = "compose config --services" ]; then [ -e /tmp/services-fail ] && exit 1; cat services.txt; exit 0; fi
 if [ "$1 $2" = "compose config" ]; then cat compose.json; exit 0; fi
 if [ "$1 $2" = "image inspect" ]; then
   for ref in "$@"; do :; done
@@ -118,6 +118,16 @@ if grep -q notes-hook-ran /tmp/hook.log; then fail "the held app's hook ran"; fi
 grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the alert does not name the app: $(cat /tmp/notify.log)"
 grep -q '^notes: The new image declares health information' /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
 ok "default mode: an image that declares more than the server allows is held back, and the rest deploys"
+
+# 2c. With an image held, a compose configuration whose service list cannot
+#     be read stops the deploy, instead of bringing nothing up in silence.
+label notes "$(decl notes outbound='["api.example.org"]' data_class='"health"')"
+reset; touch /tmp/services-fail; commit twoc
+if deploy >/tmp/out.log 2>&1; then fail "a deploy whose service list could not be read exited 0"; fi
+rm -f /tmp/services-fail
+if grep -q 'docker compose up' /tmp/docker.log; then fail "compose up ran although the service list could not be read"; fi
+grep -q 'the compose configuration could not be read' /tmp/out.log || fail "the refusal does not say why: $(cat /tmp/out.log)"
+ok "default mode: a service list that cannot be read stops the deploy"
 
 # 3. A check that cannot run stops the deploy before any container changes.
 label notes "$(decl notes outbound='["api.example.org"]')"

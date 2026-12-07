@@ -117,7 +117,11 @@ done
 if [[ -n "${held_services[*]:-}" ]]; then
   # Only the other services, and none of their dependencies, so that compose
   # neither replaces nor starts a held service for another's sake.
-  mapfile -t include < <(docker compose config --services | grep -vxF -f <(printf '%s\n' "${held_services[@]}") | grep . || true)
+  if ! all_services="$(docker compose config --services)"; then
+    echo "deploy: the compose configuration could not be read; the stack has not been brought up." >&2
+    exit 1
+  fi
+  mapfile -t include < <(printf '%s\n' "$all_services" | grep -vxF -f <(printf '%s\n' "${held_services[@]}") | grep . || true)
   if [[ -n "${include[*]:-}" ]]; then
     docker compose up -d --remove-orphans --wait --force-recreate --no-deps "${include[@]}"
   else

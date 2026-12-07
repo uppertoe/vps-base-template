@@ -189,13 +189,15 @@ stack_gate() {
 # A check that cannot run at all refuses the deploy, as a failed pull does.
 held_services=() held_apps=()
 name_re='^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
-check_declarations() {  # check_declarations STACK_DIR
-  local dir="$1" checker="$1/scaffold/scripts/server/check-app-declarations.py"
-  local holds rc=0 app svcs why s summary="" names=()
-  if [[ ! -f "$checker" ]]; then
-    echo "vps-deploy: this release's scaffold has no app declaration check; deploying without it."
-    return 0
-  fi
+# declaration_holds CHECKER STACK_DIR runs the check on the stack in STACK_DIR
+# and reads its hold list strictly into found_services, found_apps and
+# found_summary. It returns 0 when nothing is held, 1 when something is, and
+# 2 when the check could not run or its hold list could not be read. It
+# never exits and never alerts: the callers decide.
+found_services=() found_apps=() found_summary=""
+declaration_holds() {
+  local checker="$1" dir="$2" holds rc=0 app svcs why s names=()
+  found_services=() found_apps=() found_summary=""
   holds="$(mktemp /run/vps-deploy.holds.XXXXXX)"
   (cd "$dir" && python3 -I "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
   if [[ "$rc" -eq 1 ]]; then
@@ -204,14 +206,30 @@ check_declarations() {  # check_declarations STACK_DIR
       if [[ ! "$app" =~ $name_re || -z "${names[*]:-}" || -z "$why" ]]; then rc=2; break; fi
       for s in "${names[@]}"; do
         if [[ ! "$s" =~ $name_re ]]; then rc=2; break 2; fi
-        held_services+=("$s")
+        found_services+=("$s")
       done
-      held_apps+=("$app")
-      summary+="$app: $why"$'\n\n'
+      found_apps+=("$app")
+      found_summary+="$app: $why"$'\n\n'
     done < "$holds"
-    [[ -n "${held_apps[*]:-}" ]] || rc=2
+    [[ -n "${found_apps[*]:-}" ]] || rc=2
   fi
   rm -f "$holds"
+  [[ "$rc" -eq 0 || "$rc" -eq 1 ]] || rc=2
+  return "$rc"
+}
+check_declarations() {  # check_declarations STACK_DIR
+  local dir="$1" checker="$1/scaffold/scripts/server/check-app-declarations.py"
+  local rc=0 summary
+  if [[ ! -f "$checker" ]]; then
+    echo "vps-deploy: this release's scaffold has no app declaration check; deploying without it."
+    return 0
+  fi
+  declaration_holds "$checker" "$dir" || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    held_services+=("${found_services[@]}")
+    held_apps+=("${found_apps[@]}")
+    summary="$found_summary"
+  fi
   if [[ "$rc" -ne 0 && "$rc" -ne 1 ]]; then
     echo "vps-deploy: the app declaration check could not run (exit $rc) — refusing to deploy ${new_head:0:7}." >&2
     /usr/local/bin/vps-notify "Deploy refused: the app declaration check could not run" \
@@ -789,6 +807,9 @@ bring_up() {
     [[ "$first_switch" == 1 ]] && precheck_args+=(--all-due)
     for svc in "${recreate[@]}"; do precheck_args+=(--force "$svc"); done
     for svc in "${netrecreate[@]}"; do precheck_args+=(--network-changed "$svc"); done
+    # A service held back by its image's declaration is never checked: the
+    # check would start the held image against its mounts and volumes.
+    for svc in "${held_services[@]}"; do precheck_args+=(--skip "$svc"); done
     held_file="$(mktemp /run/vps-deploy.precheck.XXXXXX)"
     if ! /usr/local/sbin/vps-deploy-precheck "${precheck_args[@]}" >"$held_file"; then
       rm -f "$held_file"
@@ -965,6 +986,24 @@ fi
 if [[ -z "$probe_outcome" ]] && ! /usr/local/sbin/vps-release recheck "$previous_release"; then
   probe_outcome="The deploy is live and has not been rolled back, because the previous release ${rollback_head:0:7} no longer verifies against the root-owned trust stores."
 fi
+# A rollback may restore different images from the ones this deploy checked
+# (an image change whose migration is none or compatible goes back), so the
+# release it would restore is checked too, with this release's check, before
+# anything is decided. Its holds are added to this deploy's for the rollback's
+# bring_up. If that check cannot run, the deploy is not rolled back: it stays
+# live, and the commit is held, as when the configurations cannot be compared.
+rollback_held_services=() rollback_held_apps=()
+if [[ -z "$probe_outcome" && -f /opt/deploy/scaffold/scripts/server/check-app-declarations.py ]]; then
+  rollback_check_rc=0
+  declaration_holds /opt/deploy/scaffold/scripts/server/check-app-declarations.py "$previous_release" || rollback_check_rc=$?
+  if [[ "$rollback_check_rc" -eq 1 ]]; then
+    rollback_held_services=("${found_services[@]}")
+    rollback_held_apps=("${found_apps[@]}")
+  elif [[ "$rollback_check_rc" -ne 0 ]]; then
+    held_live=1
+    probe_outcome="The deploy is live and has not been rolled back, because the images of the previous release ${rollback_head:0:7} could not be compared with what this server allows. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+  fi
+fi
 if [[ -n "$probe_outcome" ]]; then
   VPS_DEPLOY_PROBES_OUTCOME="$probe_outcome" /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
   if [[ "$probe_rc" -ne 0 && "$held_live" == 1 ]]; then
@@ -1001,10 +1040,15 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
     hold_note=""
     /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
     cd /opt/deploy
-    # The holds from this deploy's declaration check stay: an automatic
-    # rollback happens only when both releases run the same images, so an
-    # image held back going forward is still pinned in the release being
-    # restored, and bring_up leaves it out the same way.
+    # The holds from this deploy's declaration check stay, and the restored
+    # release's own holds (checked above) are added: an image held back going
+    # forward may still be pinned in the release restored, and an image the
+    # rollback brings back may itself ask for more than the server allows.
+    if [[ -n "${rollback_held_services[*]:-}" ]]; then
+      echo "vps-deploy: the previous release ${rollback_head:0:7} also holds back: ${rollback_held_apps[*]}" >&2
+      held_services+=("${rollback_held_services[@]}")
+      held_apps+=("${rollback_held_apps[@]}")
+    fi
     if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
       record_deployed "$rollback_head"
       rolled_back=1

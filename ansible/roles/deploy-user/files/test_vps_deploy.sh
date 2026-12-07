@@ -31,8 +31,9 @@ git config --system --add safe.directory '*'
 # Stubs. docker records its arguments. compose config prints compose.json
 # from the stack directory, or no services; --images and --services read
 # images.txt and services.txt there, so a test commit can change them.
-# image inspect prints /tmp/labels/<image name>, or null (no labels), and
-# fails when /tmp/labels/<image name>.fail exists.
+# image inspect prints /tmp/labels/<image name>.<digest> when it exists, else
+# /tmp/labels/<image name>, or null (no labels), and fails when
+# /tmp/labels/<image name>.fail exists.
 mkdir -p /usr/local/sbin /usr/local/bin /var/lib/vps-deploy /run /tmp/labels
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
@@ -61,8 +62,9 @@ if [ "$1 $2" = "compose config" ]; then
 fi
 if [ "$1 $2" = "image inspect" ]; then
   for ref in "$@"; do :; done
-  name="${ref%%@*}"; name="${name##*/}"
+  name="${ref%%@*}"; name="${name##*/}"; digest="${ref##*@sha256:}"
   [ -e "/tmp/labels/$name.fail" ] && exit 1
+  if [ -e "/tmp/labels/$name.$digest" ]; then cat "/tmp/labels/$name.$digest"; exit 0; fi
   cat "/tmp/labels/$name" 2>/dev/null || echo null
   exit 0
 fi
@@ -692,6 +694,7 @@ if grep -q notes-hook-ran /tmp/hook.log; then fail "the held app's hook ran"; fi
 [[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected one alert: $(cat /tmp/notify.log)"
 grep -q '^notify: Deploy did not update notes$' /tmp/notify.log || fail "the alert title does not name the app: $(cat /tmp/notify.log)"
 grep -q '^notes: The new image declares health information, and this server is set up for personal information at most' /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
+grep -q "^precheck --commit $(tip).* --skip notes" /tmp/docker.log || fail "the pre-deploy checks were not told to skip the held service: $(grep '^precheck' /tmp/docker.log)"
 ok "release tree: a wider data class holds back only that image, with one alert"
 
 # 20b. The held image is still pinned; the next commit changes no image and
@@ -739,6 +742,54 @@ PY
 commit "rt-mount-done"
 run >/tmp/out.log 2>&1 || fail "the deploy after the mount scenario failed: $(cat /tmp/out.log)"
 ok "release tree: a mounted-file recreate passes --no-deps while an image is held back"
+
+# 20d. notes is held in the live release A (its image declares health
+#      information). Release B moves notes to a new, acceptable image whose
+#      migration is declared none, and B's probes fail. The rollback restores
+#      A, which still pins the held image, so A is checked before the
+#      rollback and notes is left out of its bring_up.
+: >/tmp/notify.log
+relA="$(tip)"
+label "notes.$(printf 'a%.0s' $(seq 64))" "$(decl notes data_class='"health"' outbound='["api.example.org"]')"
+label notes "$(decl notes outbound='["api.example.org"]')"
+python3 - <<'PY'
+import json
+p = "/srv/work/compose.json"
+c = json.load(open(p))
+c["services"]["notes"]["image"] = "ghcr.io/example-org/notes:main@sha256:" + "d" * 64
+c["services"]["notes"]["labels"] = {"vps-scaffold.deploy.migration": "none"}
+json.dump(c, open(p, "w"))
+PY
+commit "rt-fixnotes"
+tip >/tmp/probes-fail
+: >/tmp/docker.log
+run >/tmp/out.log 2>&1 || true
+rm -f /tmp/probes-fail
+[[ "$(live)" == "$relA" ]] || fail "the failed deploy was not rolled back: $(cat /tmp/out.log)"
+grep -q "the previous release ${relA:0:7} also holds back: notes" /tmp/out.log || fail "the rollback did not check the release it restores: $(cat /tmp/out.log)"
+if grep 'docker compose up' /tmp/docker.log | tail -n +2 | grep -v -- '--no-deps caddy board$' | grep -q .; then fail "the rollback started the image A pins, which was held: $(grep 'docker compose up' /tmp/docker.log)"; fi
+/usr/local/sbin/vps-release unhold
+
+# 20e. When the release a rollback would restore cannot be checked, the
+#      deploy is not rolled back: it stays live, the commit is held, and the
+#      alert says why. Release A's configuration is made one the check
+#      cannot read (a list of services), which the rollback's own comparison
+#      still accepts.
+: >/tmp/notify.log
+rm -f "/tmp/labels/notes.$(printf 'a%.0s' $(seq 64))"
+echo rollcheck >>/srv/work/docker-compose.yml && commit "rt-rollcheck"
+relC="$(tip)"
+cp "/opt/deploy-releases/$relA/compose.json" /tmp/compose-A.json
+echo '{"services":["x"]}' >"/opt/deploy-releases/$relA/compose.json"
+tip >/tmp/probes-fail
+run >/tmp/out.log 2>&1 || true
+rm -f /tmp/probes-fail
+cp /tmp/compose-A.json "/opt/deploy-releases/$relA/compose.json"
+[[ "$(live)" == "$relC" ]] || fail "a deploy whose previous release could not be checked was rolled back: $(cat /tmp/out.log)"
+[[ "$(/usr/local/sbin/vps-release held)" == "$relC" ]] || fail "the commit was not held"
+grep -q "outcome=The deploy is live and has not been rolled back, because the images of the previous release ${relA:0:7} could not be compared with what this server allows" /tmp/docker.log || fail "the outcome does not say why: $(grep ^probes /tmp/docker.log)"
+/usr/local/sbin/vps-release unhold
+ok "release tree: a rollback checks the release it restores, and does not roll back when that check cannot run"
 
 # 21. A new outbound host only warns while egress is not enforced.
 : >/tmp/notify.log

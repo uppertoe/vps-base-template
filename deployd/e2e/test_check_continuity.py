@@ -157,7 +157,23 @@ class Checker(unittest.TestCase):
     def test_a_clock_step_fails_the_run(self):
         rc, out = self.clock_case(3.0)
         self.assertEqual(rc, 1)
-        self.assertIn("FAIL 0. clock: wall clock moved +3.000 s", out)
+        self.assertIn("FAIL 0. clock", out)
+        self.assertIn("was +3.000 s", out)
+
+    def test_a_step_out_and_back_fails_the_run(self):
+        # The wall clock jumps 5 s ahead before the first deploy and back
+        # again before the second: the first and last marks agree.
+        with tempfile.TemporaryDirectory() as d:
+            clock = os.path.join(d, "clock.jsonl")
+            marks = [("start", 1000.0, 50.0), ("before deploy-1", 1105.0, 150.0),
+                     ("before deploy-2", 1200.0, 250.0), ("end", 1300.0, 350.0)]
+            with open(clock, "w") as f:
+                for m, w, mo in marks:
+                    f.write(json.dumps({"mark": m, "wall": w, "mono": mo, "offset": "+1ms"}) + "\n")
+            rc, out = self.run_case(base_log(), None, None, "--clock", clock)
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL 0. clock", out)
+        self.assertIn('between "start" and "before deploy-1"', out)
 
     def test_a_forbidden_release_fails(self):
         log = base_log() + [dict(start=at(95), end=at(95.1), kind="get", target="r/healthz", status=200, release="e2e-rbad")]

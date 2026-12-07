@@ -14,9 +14,10 @@ Inputs:
              bound a window in which compose may stop the app
 
 The invariants, each reported PASS or FAIL with the evidence:
-  0. clock (with --clock): the wall clock did not step during the run, by
-     more than --clock-tolerance seconds against the monotonic clock; the
-     timesync offset at the start and the end is shown.
+  0. clock (with --clock): the wall clock did not step, by more than
+     --clock-tolerance seconds against the monotonic clock, between any two
+     consecutive marks (the start, each deploy, the end); the timesync
+     offset at the start and the end is shown.
   1. availability: no request failed (no answer, 5xx, a cut stream, or a
      502/503/504 from Caddy) outside a declared window. A window is a
      recreate-start .. recreate-end span naming the app (or the whole stack)
@@ -238,11 +239,17 @@ def main() -> int:
             with open(a.clock, encoding="utf-8") as f:
                 marks = [json.loads(line) for line in f if line.strip()]
             first, last = marks[0], marks[-1]
-            drift = (last["wall"] - last["mono"]) - (first["wall"] - first["mono"])
-            detail = (f"wall clock moved {drift:+.3f} s against the monotonic clock over "
-                      f"{last['mono'] - first['mono']:.0f} s; timesync offset {first.get('offset')} at the start, "
-                      f"{last.get('offset')} at the end")
-            report(0, "clock", abs(drift) <= a.clock_tolerance, detail)
+            # Each mark against the one before it, so that a step out and
+            # back between the first and the last cannot cancel itself.
+            steps = []
+            for prev, cur in zip(marks, marks[1:]):
+                d = (cur["wall"] - cur["mono"]) - (prev["wall"] - prev["mono"])
+                steps.append((abs(d), d, prev.get("mark"), cur.get("mark")))
+            worst = max(steps) if steps else (0.0, 0.0, first.get("mark"), last.get("mark"))
+            detail = (f"{len(marks)} marks over {last['mono'] - first['mono']:.0f} s; the largest move of the wall "
+                      f"clock against the monotonic clock was {worst[1]:+.3f} s (between \"{worst[2]}\" and "
+                      f"\"{worst[3]}\"); timesync offset {first.get('offset')} at the start, {last.get('offset')} at the end")
+            report(0, "clock", worst[0] <= a.clock_tolerance, detail)
         except (OSError, ValueError, KeyError, IndexError) as err:
             report(0, "clock", False, f"the clock marks could not be read ({err})")
 

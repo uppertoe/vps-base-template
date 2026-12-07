@@ -34,15 +34,18 @@ set_env()       { sed -i "s|^      $1: .*|      $1: \"$2\"|" "$C"; }
 push() { git -C "$W" commit -qam "e2e: $1" && git -C "$W" push -q origin main; }
 deploy() {  # deploy NAME: one deploy; prints its exit and the engine's state
   local rc=0
+  [[ -n "${load_pid:-}" ]] && clock_mark "before $1"
   /usr/local/sbin/vps-deploy >"$run/$1.log" 2>&1 || rc=$?
   echo "$rc $(/usr/local/sbin/vps-deployd status | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state"))')"
 }
 other() { for f in "$E"/records-r1 "$E"/records-r2; do [[ "$(cat "$f")" != "$(sed -n 's/^    image: //p' "$C")" ]] && basename "$f" | sed 's/records-//' && return; done; }
 
 # clock_mark NAME appends the wall clock, the monotonic clock and the
-# timesync offset to $run/clock.jsonl. check-continuity.py compares the
-# first and last marks: a wall clock that stepped mid-run makes every time
-# comparison unsafe, so the run fails.
+# timesync offset to $run/clock.jsonl: at the start and end of the traffic
+# and before each deploy under it. check-continuity.py compares each mark
+# with the one before it, so a step out and back within the run is caught
+# too: a wall clock that stepped makes every time comparison unsafe, so the
+# run fails.
 clock_mark() {
   local off
   off="$(timedatectl timesync-status 2>/dev/null | sed -n 's/^ *Offset: *//p' | head -n1)"

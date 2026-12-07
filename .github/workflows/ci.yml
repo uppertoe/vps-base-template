@@ -142,6 +142,8 @@ jobs:
           python3 scripts/tests/test_dns_route53.py
           python3 scripts/tests/test_dns_route53_review.py
           python3 scripts/tests/test_check_ownership.py
+          python3 scripts/tests/test_register_app_image.py
+          python3 scripts/tests/test_register_app_image_adversarial.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
@@ -192,6 +194,12 @@ jobs:
       # server repo's own global block says.
       - name: Caddy admin socket tests
         run: bash docker/tests/test-run-caddy-admin.sh
+
+      # An existing image through register-app (docs/adding-an-existing-image.md):
+      # the Uptime Kuma handover, the renderer, compose config, the compose
+      # audit's static mode, the image pins and Caddy's adapter.
+      - name: Image handover end to end
+        run: bash scripts/tests/test-register-app-image.sh
 
       # The shared-files drift check's Renovate rules (managed workflows in
       # ignorePaths, no age requirement on digest updates), and the scaffold's

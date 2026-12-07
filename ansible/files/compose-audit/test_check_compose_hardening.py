@@ -393,6 +393,23 @@ def main():
         else:
             print(f"[OK] egress_internal: {label}")
 
+    # Each volume of an app with a uid of its own is mounted by that app alone.
+    def vc(app, vols):
+        labels = {"vps-scaffold.app": app} if app else {}
+        return {"Config": {"Labels": labels}, "Mounts": [{"Type": "volume", "Name": v} for v in vols]}
+    for label, inspected, name, want in [
+        ("an app and its init share its volume", {"a": vc("alpha", ["alpha_data"]), "a-init": vc("alpha", ["alpha_data"])}, "a", True),
+        ("another app mounts it", {"a": vc("alpha", ["alpha_data"]), "b": vc("beta", ["alpha_data"])}, "a", False),
+        ("an unlabelled container mounts it", {"a": vc("alpha", ["alpha_data"]), "x": vc(None, ["alpha_data"])}, "a", False),
+        ("separate volumes", {"a": vc("alpha", ["alpha_data"]), "b": vc("beta", ["beta_data"])}, "a", True),
+    ]:
+        got = cch.volume_controls(inspected)[name]["volume_single_app"]
+        if got != want:
+            fails += 1
+            print(f"[FAIL] volume_single_app: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] volume_single_app: {label}")
+
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),

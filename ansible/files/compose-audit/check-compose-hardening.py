@@ -382,6 +382,43 @@ def is_egress_proxy(c, net):
     return net in (own, f"{project}_{own}", "egress_out", f"{project}_egress_out")
 
 
+# A uid for each app (render-app-uids.py): an app's volume-owner init changes
+# the owner of the volumes it is given, so each volume of an app labelled
+# vps-scaffold.app must be mounted by that app's containers alone. Another
+# app mounting it would read its files, and would lose them at the next
+# change of owner.
+APP_LABEL = "vps-scaffold.app"
+VOLUME_CONTROLS = [
+    ("scaffold app: its volumes mounted by this app alone", "volume_single_app"),
+]
+
+
+def app_label(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get(APP_LABEL)
+
+
+def named_volumes(c):
+    return {m.get("Name") or m.get("Source") for m in (c.get("Mounts") or [])
+            if m.get("Type") == "volume" and (m.get("Name") or m.get("Source"))}
+
+
+def volume_controls(inspected):
+    """{name: {"volume_single_app": bool}} for every container labelled with
+    its app: False when a named volume it mounts is also mounted by a
+    container labelled with another app, or by one with no label."""
+    users = {}
+    for name, c in inspected.items():
+        for v in named_volumes(c):
+            users.setdefault(v, []).append(app_label(c))
+    out = {}
+    for name, c in inspected.items():
+        app = app_label(c)
+        if not app:
+            continue
+        out[name] = {"volume_single_app": all(all(a == app for a in users[v]) for v in named_volumes(c))}
+    return out
+
+
 def network_controls(inspected):
     """Cross-container network-topology controls (pure — no docker calls).
 
@@ -654,6 +691,7 @@ def main():
 
     # Cross-container network-topology controls (proxy + internal isolation).
     net_controls = network_controls(inspected)
+    vol_controls = volume_controls(inspected)
 
     for name in names:
         c = inspected[name]
@@ -680,6 +718,9 @@ def main():
         if is_db_container(c):
             results.update(evaluate_db(c, proxy_networks))
             controls += DB_CONTROLS
+        if name in vol_controls:
+            results.update(vol_controls[name])
+            controls += VOLUME_CONTROLS
         if egress_enforced(c):
             results["egress_internal"] = egress_internal(c, internal)
             controls += EGRESS_CONTROLS
@@ -713,7 +754,7 @@ def main():
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS
-                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS
+                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + VOLUME_CONTROLS
             ):
                 if k not in cols:
                     cols.append(k)

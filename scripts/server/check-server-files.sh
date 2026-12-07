@@ -234,8 +234,8 @@ pool = values.get("egress_subnet_pool", "")
 if pool and not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-8])", pool):
     errors.append(f"egress_subnet_pool must be an IPv4 network from /16 to /28, such as 10.231.0.0/16, not '{pool}'")
 base = values.get("app_uid_base", "")
-if base and not (base.isdigit() and 60001 <= int(base) <= 64535):
-    errors.append(f"app_uid_base must be a number from 60001 to 64535, above every login account's uid, not '{base}'")
+if base and not (base.isdigit() and 60578 <= int(base) <= 61183):
+    errors.append(f"app_uid_base must be a number from 60578 to 61183, above every login account's uid and below systemd's dynamic users, not '{base}'")
 if values.get("gateway_chain") == "true" and not values.get("gateway_ref"):
     errors.append("gateway_chain is true but gateway_ref names no commit; the suite would run from a moving branch")
 print("\n".join(errors))

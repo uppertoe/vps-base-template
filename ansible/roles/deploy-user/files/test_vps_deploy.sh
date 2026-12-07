@@ -299,6 +299,7 @@ case "$1" in
       # The release's own egress verifier, when a scenario supplies one.
       if [[ -f /tmp/egress-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/egress-verifier "$d/scaffold/docker/render-egress.py"; fi
       if [[ -f /tmp/sync-check ]]; then mkdir -p "$d/scaffold/scripts/server" && cp /tmp/sync-check "$d/scaffold/scripts/server/check-generated-sync.sh"; fi
+      if [[ -f /tmp/uid-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/uid-verifier "$d/scaffold/docker/render-app-uids.py"; fi
     fi
     echo "$d" ;;
   switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
@@ -504,5 +505,19 @@ rm -f /tmp/egress-verifier /tmp/sync-check
 echo sync-good >>/srv/work/docker-compose.yml && commit "rt-sync-good"
 run >/tmp/out.log 2>&1 || fail "a deploy after the render refusal failed: $(cat /tmp/out.log)"
 ok "release tree: the egress gate and the render check refuse before the switch with one alert, and a pass deploys"
+
+# The volume-owner gate (docs/04, "A uid for each app"), the same way.
+: >/tmp/notify.log
+before="$(live)"
+printf 'import sys\nsys.stdin.read()\nprint("ERROR: app-uid: notes-uid-init: the volume \\"notes_data\\" sets name deploy_beta_data", file=sys.stderr)\nsys.exit(1)\n' >/tmp/uid-verifier
+echo uid-bad >>/srv/work/docker-compose.yml && commit "rt-uid-bad"
+if run >/tmp/out.log 2>&1; then fail "a deploy the uid gate refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the uid gate did not keep the running release: $(cat /tmp/out.log)"
+grep -q '^notify: Deploy refused: volume owners$' /tmp/notify.log || fail "the uid refusal was not alerted: $(cat /tmp/notify.log)"
+grep -q 'deploy_beta_data' /tmp/notify.log || fail "the alert does not carry the verifier's reason: $(cat /tmp/notify.log)"
+rm -f /tmp/uid-verifier
+echo uid-good >>/srv/work/docker-compose.yml && commit "rt-uid-good"
+run >/tmp/out.log 2>&1 || fail "a deploy after the uid refusal failed: $(cat /tmp/out.log)"
+ok "release tree: the volume-owner gate refuses before the switch with one alert"
 
 echo "all vps-deploy checks passed"

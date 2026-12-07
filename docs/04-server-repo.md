@@ -615,18 +615,29 @@ the shared uid carries `# scaffold-app-uid-shared -- <why>` instead.
 The renderer does the rest, in `.generated/caddy/app-users.yml`, which
 `networks.yml` includes:
 
-- The app is given the next free uid from 61000 to 61999, above every login
-  account's uid (`app_uid_base` in `.scaffold-server.yml` moves the range).
-  The uid is recorded in `.generated/caddy/app-uids.tsv` and is never given
-  to another app, even after the app is removed.
-- Each of the app's services that runs as 65532 runs as that uid instead.
-  Services that run as any other user, such as Postgres or a third-party
-  image with a uid of its own, are left as they are.
+- The app is given the next free uid from 60578 to 61183, above every
+  login account's uid and below the uids systemd gives its dynamic users
+  (`app_uid_base` in `.scaffold-server.yml` moves the start). The uid is
+  recorded in `.generated/caddy/app-uids.tsv` and is never given to another
+  app, even after the app is removed.
+- Each of the app's services that runs as 65532 runs as that uid instead,
+  labelled `vps-scaffold.app=<app>`. Services that run as any other user,
+  such as Postgres or a third-party image with a uid of its own, are left as
+  they are.
 - A one-shot `<app>-uid-init` container, with no network and only the
-  `CHOWN` and `DAC_READ_SEARCH` capabilities, gives the uid every file in
-  the app's named volumes that it does not already own. The app's services
-  start only after it succeeds. After the first run it finds nothing to
-  change, and takes about a second.
+  `CHOWN` and `DAC_OVERRIDE` capabilities, as `caddy-init` has, gives the
+  uid every file in the app's named volumes that it does not already own.
+  The app's services start only after it succeeds. After the first run it
+  finds nothing to change, and takes about a second.
+
+The init changes owners as root, so the app's volumes must be its own plain
+named volumes. The renderer refuses a moved app's volume that sets `name:`,
+`external`, `driver` or `driver_opts`, any of which could point the change
+at another app's volume or a host directory. Before every deploy, vps-deploy
+checks the same thing in the stack as compose resolves it, with
+`render-app-uids.py --verify`, and also refuses a volume that another app
+mounts; the server's CI makes the same check, and the compose audit checks
+that each such volume is mounted by its app alone.
 
 Each render lists the apps that set the same uid in their compose files.
 A host directory bind-mounted into an app is not changed: give it the app's

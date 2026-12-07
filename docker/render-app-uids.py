@@ -13,11 +13,14 @@ hold the files of all of them on the host. An app whose files carry
 
 or every app, when .scaffold-server.yml sets "app_uids: true" and the app
 does not carry "# scaffold-app-uid-shared -- <why>", is given a uid of its
-own from a range no login account uses (61000 to 61999 unless
-app_uid_base says otherwise). Each of its services that runs as 65532 runs
-as that uid instead, and a one-shot <app>-uid-init container gives the
-uid every file in the named volumes those services mount that it does not
-already own. After the first run it finds nothing to change. Services that
+own from 60578 to 61183, above every login account's uid and below
+systemd's dynamic users (app_uid_base moves the start). Each of its services
+that runs as 65532 runs as that uid instead, labelled vps-scaffold.app=<app>,
+and a one-shot <app>-uid-init container (CHOWN and DAC_OVERRIDE only, as
+caddy-init) gives the uid every file in the named volumes those services
+mount that it does not already own. Those volumes must be declared bare: a
+name:, external, driver or driver_opts could point the owner change at
+another app's volume or a host directory, and is refused. After the first run it finds nothing to change. Services that
 run as any other user (Postgres, a third-party image with its own uid) are
 left as they are.
 
@@ -32,17 +35,28 @@ Writes, in OUT_DIR:
                   an app's uid never changes and a uid is never given to a
                   second app, even after the first is removed
 
-Both are removed when no app has a uid of its own and none ever had. Prints
+The second form,
+
+    render-app-uids.py --verify < config.json
+
+checks the stack as docker compose config resolves it: each init's volumes
+are plain named volumes of the project, mounted by that app alone.
+vps-deploy runs it before each deploy, and the server's CI after rendering.
+
+Both files are removed when no app has a uid of its own and none ever had. Prints
 on stdout each app's uid and the apps that still share one; warnings go to
 stderr. Exits 1 on an error.
 """
+import json
 import os
 import re
 import sys
 
 SHARED = ("65532", "65532:65532", "nonroot", "nonroot:nonroot")
-DEFAULT_BASE = 61000
-SPAN = 1000
+# Above every login account (UID_MAX is 60000 on Ubuntu) and below systemd's
+# DynamicUser range, which starts at 61184.
+UID_FIRST, UID_LAST = 60578, 61183
+LABEL = "vps-scaffold.app"
 MARKER_RE = re.compile(r"^\s*#\s*(scaffold-app-uid(?:-shared)?)(?=\s|$)(.*)$")
 # busybox, pinned as the server repos pin it for their volume checks.
 INIT_IMAGE = "busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
@@ -68,8 +82,8 @@ def compose_outline(path):
     """Each service's user, its named-volume mounts and whether it sets
     network_mode, and the named volumes the file declares. Enough of YAML for
     the block style compose files are written in."""
-    services, volumes = {}, set()
-    section = svc = None
+    services, volumes = {}, {}
+    section = svc = vol = None
     child = key_indent = None
     key = None
     long_item = None
@@ -81,12 +95,19 @@ def compose_outline(path):
         text = line.strip()
         if indent == 0:
             section = text.split(":", 1)[0]
-            svc = child = key_indent = key = None
+            svc = vol = child = key_indent = key = None
             continue
         if section == "volumes":
             if child is None or indent <= child:
                 child = indent
-                volumes.add(text.split(":", 1)[0].strip().strip("'\""))
+                vname, _, rest = text.partition(":")
+                vname = vname.strip().strip("'\"")
+                rest = rest.strip()
+                # Anything written on the line ({name: x}) is an option.
+                volumes[vname] = set() if rest in ("", "{}", "null", "~") else {"(inline)"}
+                vol = vname
+            elif vol is not None:
+                volumes[vol].add(text.split(":", 1)[0].strip())
             continue
         if section != "services":
             continue
@@ -161,6 +182,10 @@ def previous(root):
             app, _, uid = line.rstrip("\n").partition("\t")
             if not uid.isdigit():
                 raise Refused(f".generated/caddy/app-uids.tsv: \"{uid}\" for {app} is not a uid")
+            if app in rows:
+                raise Refused(f".generated/caddy/app-uids.tsv: {app} is listed twice")
+            if int(uid) in rows.values():
+                raise Refused(f".generated/caddy/app-uids.tsv: uid {uid} is given to two apps")
             rows[app] = int(uid)
     return rows
 
@@ -170,17 +195,19 @@ def render(root, out_dir, apps):
     if setting not in (None, "true", "false"):
         raise Refused(f".scaffold-server.yml: app_uids must be exactly true or false, not \"{setting}\"")
     base = server_setting(root, "app_uid_base")
-    base = DEFAULT_BASE if base is None else base
-    if not str(base).isdigit() or not 60001 <= int(base) <= 65535 - SPAN:
-        raise Refused(f".scaffold-server.yml: app_uid_base must be a number from 60001 to {65535 - SPAN}, above every login account's uid")
+    base = UID_FIRST if base is None else base
+    if not str(base).isdigit() or not UID_FIRST <= int(base) <= UID_LAST:
+        raise Refused(f".scaffold-server.yml: app_uid_base must be a number from {UID_FIRST} to {UID_LAST}, above every "
+                      "login account and below systemd's dynamic users")
     base = int(base)
     server_wide = setting == "true"
     errors, warnings, chosen = [], [], []
     outlines = {}
+    volumes = {}
     for app in apps:
         mk, errs = read_markers(root, app)
         errors += errs
-        services, _ = compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))
+        services, volumes[app] = compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))
         outlines[app] = services
         if errs:
             continue
@@ -190,6 +217,18 @@ def render(root, out_dir, apps):
             continue
         if mk["own"] or (server_wide and not mk["shared"]):
             chosen.append(app)
+    # The init changes the owner of every file in the volumes it is given, as
+    # root, so each must be the app's own named volume: a name:, an external
+    # volume or a driver could point it at another app's volume or a host
+    # directory.
+    for app in chosen:
+        moved = [v for v in outlines[app].values() if v["user"] in SHARED]
+        for vol in sorted({m for v in moved for m, _ in v["mounts"]}):
+            opts = volumes[app].get(vol) or set()
+            if opts:
+                errors.append(f"apps/{app}: the volume \"{vol}\" sets {', '.join(sorted(opts))}; a volume of an app with "
+                              "a uid of its own is declared bare (no name, external, driver or driver_opts), so that "
+                              "the owner change reaches that app's own volume and nothing else")
     if errors:
         raise Refused("\n".join(errors))
 
@@ -210,14 +249,14 @@ def render(root, out_dir, apps):
     rows = previous(root)
     taken = set(rows.values())
     for uid in rows.values():
-        if not base <= uid < base + SPAN:
-            raise Refused(f".generated/caddy/app-uids.tsv: uid {uid} is outside {base} to {base + SPAN - 1}")
+        if not UID_FIRST <= uid <= UID_LAST:
+            raise Refused(f".generated/caddy/app-uids.tsv: uid {uid} is outside {UID_FIRST} to {UID_LAST}")
     for app in sorted(chosen):
         if app in rows:
             continue
-        free = next((u for u in range(base, base + SPAN) if u not in taken), None)
+        free = next((u for u in range(base, UID_LAST + 1) if u not in taken), None)
         if free is None:
-            raise Refused(f"no uid left from {base} to {base + SPAN - 1}")
+            raise Refused(f"no uid left from {base} to {UID_LAST}")
         rows[app] = free
         taken.add(free)
     for app in chosen:
@@ -247,7 +286,7 @@ def render(root, out_dir, apps):
         mounts = sorted({m for s in moved for m in services[s]["mounts"]})
         vols = sorted({v for v, _ in mounts})
         for s in moved:
-            y += [f"  {s}:", f"    user: \"{uid}:{uid}\""]
+            y += [f"  {s}:", f"    user: \"{uid}:{uid}\"", "    labels:", f"      - \"{LABEL}={app}\""]
             if any(m in mounts for m in services[s]["mounts"]):
                 y += ["    depends_on:", f"      {app}-uid-init:", "        condition: service_completed_successfully"]
         if vols:
@@ -264,7 +303,7 @@ def render(root, out_dir, apps):
                   "      - ALL",
                   "    cap_add:",
                   "      - CHOWN",
-                  "      - DAC_READ_SEARCH",
+                  "      - DAC_OVERRIDE",
                   "    security_opt:",
                   "      - no-new-privileges:true",
                   "    read_only: true",
@@ -274,7 +313,7 @@ def render(root, out_dir, apps):
                   f"    command: [\"/bin/sh\", \"-c\", \"{cmd}\"]",
                   "    volumes:"]
             y += [f"      - {v}:/v/{v}" for v in vols]
-            y += ["    labels:", "      - \"vps-scaffold.audit=init-volume-owner\""]
+            y += ["    labels:", "      - \"vps-scaffold.audit=init-volume-owner\"", f"      - \"{LABEL}={app}\""]
     if not given:
         y[-1] = "services: {}"
     out = "\n".join(y) + "\n"
@@ -293,7 +332,70 @@ def render(root, out_dir, apps):
     return warnings, notes, given
 
 
+def enabled_apps(root):
+    path = os.path.join(root, "docker-compose.yml")
+    if not os.path.isfile(path):
+        return []
+    rx = re.compile(r"^\s*-\s+apps/([^/]+)/docker-compose\.yml\s*$")
+    return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
+
+
+def verify(cfg):
+    """Check the resolved stack (docker compose config --format json): every
+    volume an <app>-uid-init changes the owner of must be a plain named volume
+    of this project, mounted by that app's services alone. The renderer reads
+    compose files line by line; this reads what compose will run."""
+    project = cfg.get("name", "")
+    vols = cfg.get("volumes") or {}
+    services = cfg.get("services") or {}
+    refusals = []
+
+    def labels(svc):
+        lab = svc.get("labels") or {}
+        if isinstance(lab, list):
+            lab = dict(x.split("=", 1) if "=" in x else (x, "") for x in lab)
+        return lab
+
+    def named(svc):
+        return {m.get("source") for m in (svc.get("volumes") or [])
+                if isinstance(m, dict) and m.get("type") == "volume" and m.get("source")}
+
+    for name, svc in sorted(services.items()):
+        if not name.endswith("-uid-init"):
+            continue
+        app = name[:-len("-uid-init")]
+        for m in svc.get("volumes") or []:
+            if not isinstance(m, dict) or m.get("type") != "volume":
+                refusals.append(f"{name}: mounts {m.get('source') if isinstance(m, dict) else m}, which is not a named volume")
+                continue
+            key = m.get("source")
+            v = vols.get(key) or {}
+            bad = sorted(k for k in ("external", "driver", "driver_opts") if v.get(k))
+            if v.get("name") not in (None, f"{project}_{key}"):
+                bad.append(f"name {v.get('name')}")
+            if bad:
+                refusals.append(f"{name}: the volume \"{key}\" sets {', '.join(bad)}, so the owner change could reach "
+                                "another app's volume or a host directory")
+            others = sorted(n for n, o in services.items()
+                            if key in named(o) and labels(o).get(LABEL) != app)
+            if others:
+                refusals.append(f"{name}: the volume \"{key}\" is also mounted by {', '.join(others)}, which belong to "
+                                "another app or none")
+    return refusals
+
+
 def main(argv):
+    if len(argv) >= 2 and argv[1] == "--verify":
+        # render-app-uids.py --verify < config.json
+        try:
+            cfg = json.load(sys.stdin)
+        except ValueError as e:
+            print(f"ERROR: the compose config could not be read: {e}", file=sys.stderr)
+            return 2
+        refusals = verify(cfg)
+        for r in refusals:
+            print(f"ERROR: app-uid: {r}", file=sys.stderr)
+        return 1 if refusals else 0
     if len(argv) < 3:
         print("usage: render-app-uids.py REPO_ROOT OUT_DIR APP...", file=sys.stderr)
         return 2

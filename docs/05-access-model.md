@@ -183,21 +183,36 @@ sudo /usr/local/sbin/vps-deploy
    mount to world-readable (checkout layout; a release is exported with git's
    modes).
 5. Run each tracked `apps/*/deploy.sh` hook as root.
-6. `docker compose up -d --remove-orphans --wait`, then the same with
+6. Run the pre-deploy check of each app that asks for one with the
+   `vps-scaffold.deploy.precheck` label and is about to be replaced
+   (`vps-deploy-precheck`, docs/04 "A pre-deploy check"). When a check fails,
+   every service of that app is held back: its running containers are not
+   replaced, the next step leaves them out (with `--no-deps`, so that compose
+   does not start or replace them as another service's dependency), and one
+   alert names the app.
+7. `docker compose up -d --remove-orphans --wait`, then the same with
    `--force-recreate` for only the services whose bind-mounted repo files this
    deploy changed (compose recreates image, definition and env changes itself).
-7. Record the deployed commit in `/var/lib/vps-deploy/last-deployed`, then
+8. Record the deployed commit in `/var/lib/vps-deploy/last-deployed`, then
    run the acceptance probes (`vps-deploy-probes`, below). Under the release
    tree a failed probe set rolls the deploy back when it changed no image or hook (docs/15
    "Automatic rollback").
-8. `docker image prune -af` (reclaim superseded images once the new containers
-   are healthy). A failed probe is reported last, as a non-zero exit.
+9. `docker image prune -af` (reclaim superseded images once the new containers
+   are healthy). A failed probe is reported last, as a non-zero exit. When no
+   probe failed but a pre-deploy check held an app back, the deploy exits 4.
+
+In the checkout layout the checkout and its rendered settings have already
+moved by the time a check runs. A held app's containers keep their old image
+and settings, but a directory they bind-mount from the repo shows the new
+files at once. Under the release tree a held container keeps the files of the
+release it was created from, and `vps-release prune` keeps that release while
+the container mounts it.
 
 A hand-run `./deploy` on a default-mode server in the checkout layout does not
 go through the wrapper: it pulls as the deploy account, renders the secrets
 through `sudo`, still runs `docker compose up --force-recreate` for the
-whole stack, and runs the same acceptance probes through `sudo`. The
-automatic deploy always uses the wrapper.
+whole stack, and runs the same acceptance probes through `sudo`. It runs no
+pre-deploy checks. The automatic deploy always uses the wrapper.
 
 ### Acceptance probes
 

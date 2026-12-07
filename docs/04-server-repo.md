@@ -269,6 +269,64 @@ rendering, with Docker running:
 bash scaffold/scripts/server/check-caddy-adapt.sh
 ```
 
+### A pre-deploy check
+
+An app whose image can check its own settings without serving can ask the
+deploy to run that check before the deploy replaces its containers. Add the
+label to the service in the app's compose file, with the arguments that the
+image's entrypoint takes:
+
+```yaml
+services:
+  myapp:
+    labels:
+      vps-scaffold.deploy.precheck: "-check-config"
+```
+
+When the deploy is about to replace the service, `vps-deploy` runs the check
+in a one-off container of that service (`docker compose run --rm --no-deps -T
+myapp -check-config`), with the new image and the settings, mounts and
+volumes that the new container would have. The check runs after the app
+hooks and before `docker compose up`, under the same heavy-operation lock as
+the rest of the deploy, and it has 60 seconds to finish.
+
+If the check exits 0, the deploy carries on as usual. If the check exits with
+any other status, or does not finish in time, `vps-deploy` holds back every
+service of that app. The running containers are not replaced and keep
+serving, the rest of the stack is brought up without them, and one alert
+names the app and gives the last lines of its check. Values from the
+service's settings that look secret are shown as `[redacted]` in the alert.
+The deploy then exits 4, which `auto-deploy` reads as a deploy that has
+already sent its alert, and each result is recorded in
+`/var/lib/vps-deploy/prechecks.jsonl`. To deploy a held app, correct its
+settings in the server repo and push a new commit. The next deploy runs the
+check again.
+
+The label is read from the server repo only. The deploy never reads an
+image's own labels, so the server, not the image, decides which apps are
+checked. A check runs only when compose would replace the container: when the
+image, the settings or the definition have changed, when a file the service
+mounts has changed, or when the container is not running.
+
+A check must only read. It runs with the service's real volumes, so a check
+that writes to them changes live data before the deploy has decided anything.
+A check must also work on its own, because the one-off container starts none
+of the service's dependencies.
+
+Two cases go ahead unchecked, each with a warning in the deploy log. If the
+image is older than its check, so that Go's flag parser answers `flag provided
+but not defined` for the first argument, the deploy treats the service as if
+it had no label. This lets a server add the label before its pinned image has
+the check, and roll back past it. If a network the service is on has changed
+its definition, the check cannot run without recreating that network under
+the running container, so the deploy recreates the service as before.
+
+The sign-in gateway carries `-check-config` in `apps/auth`, and a second
+gateway such as `apps/auth-markbot` carries the same label, because it runs
+the same image (docs/07, "A second gateway for another domain"). Another app
+can adopt the label when its image has a command that loads the settings as
+a start would, exits non-zero on a problem, and neither serves nor writes.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server

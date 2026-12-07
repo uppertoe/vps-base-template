@@ -89,8 +89,11 @@ deploy reads.
    unreachable registry fails the deploy with nothing changed.
 7. Root switches the link `/opt/deploy` to the new release in one rename, so
    the server never runs a half-updated tree.
-8. Root runs each app's deploy hook, brings up only the services whose
-   settings or mounted files changed, and waits for them to become healthy.
+8. Root runs each app's deploy hook, then runs the settings check of each app
+   that asks for one and is about to be replaced, against the new image.
+   Root brings up only the services whose settings or mounted files changed,
+   leaving out any app whose check failed, and waits for them to become
+   healthy.
 9. Root asks the local Caddy for every site and checks that each answers as
    its access rules declare.
 
@@ -100,6 +103,15 @@ restarted. A release never changes after it has been exported, and a daily
 check compares the live release with the record made when it was prepared.
 
 ## When a deploy goes wrong
+
+If an app's settings check in step 8 fails, root does not replace that app's
+containers, and the running version keeps serving. The rest of the deploy
+goes ahead, and one alert names the app and quotes the problem the check
+found. On 2026-10-31 a rate limit written in the wrong form stopped the
+sign-in gateway, and every gated site with it, for about eight minutes. The
+gateway now carries this check, so the same mistake leaves the running
+gateway in place. The next commit that corrects the setting is deployed as
+usual.
 
 If the checks in step 9 fail and the deploy changed only routes,
 configuration or settings, the wrapper switches back to the previous

@@ -59,6 +59,7 @@ jobs:
           python3 -m py_compile ansible/files/compose-audit/check-compose-hardening.py
           python3 -m py_compile ansible/roles/notify/files/audit-notify
           python3 -m py_compile ansible/roles/deploy-user/files/vps-secrets-render
+          python3 -m py_compile ansible/roles/deploy-user/files/vps-deploy-precheck ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
           python3 -m py_compile scripts/server/check-renovate-config.py scripts/drillbox/report.py
           python3 -m py_compile scripts/server/aws-backup-setup.py scripts/server/aws-logs-setup.py scripts/server/aws-ses-setup.py
           python3 -m py_compile scripts/server/inventory-to-ini.py
@@ -365,6 +366,9 @@ jobs:
       # only, so they run on the runner itself.
       - name: Run the deploy probe checks
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
+      # The pre-deploy check runner, against a stub docker: python3 only.
+      - name: Run the pre-deploy check runner tests
+        run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
       - name: Run the release tree checks
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \

@@ -623,33 +623,78 @@ compose_up() {
     fi
   fi
 }
+# Pre-deploy checks (docs/04, "A pre-deploy check"). A service whose compose
+# definition in the server repo carries the label vps-scaffold.deploy.precheck
+# has that check run by vps-deploy-precheck, in a one-off container of the new
+# image with the rendered settings, before compose replaces it. When a check
+# fails, every service of that app is held back: the running containers stay
+# as they are, the rest of the stack comes up without them (--no-deps, so
+# compose does not touch them as a dependency either), one alert says so, and
+# the deploy exits 4 at the end. The checks run here, after the hooks and
+# under the heavy-operation lock, so they see what compose up would see.
+# precheck_held collects the services held back in this run.
+precheck_held=()
 # bring_up OLD NEW OLD_SCAFFOLD NEW_SCAFFOLD brings the stack in the cwd up
-# for the move from the first commit to the second: the services on changed
-# networks first, then the stack, then the services whose mounted files
-# changed. Returns non-zero when a compose up failed twice.
+# for the move from the first commit to the second: the pre-deploy checks
+# first, then the services on changed networks, then the stack, then the
+# services whose mounted files changed, each without the services a check
+# held back. Returns non-zero when a compose up failed twice, or when the
+# compose configuration could not be read for the checks.
 bring_up() {
-  local netrecreate recreate
+  local netrecreate recreate held=() include=() nodeps=() precheck_args=() held_file svc all first_switch=0
   mapfile -t netrecreate < <(services_on_changed_networks)
   mapfile -t recreate < <(services_with_changed_mounts "$1" "$2" "$3" "$4")
+{% if deploy_release_tree | default(false) | bool %}
+  [[ "$1" == none ]] && first_switch=1
+{% endif %}
+  if [[ -x /usr/local/sbin/vps-deploy-precheck ]]; then
+    precheck_args=(--commit "$2")
+    [[ "$first_switch" == 1 ]] && precheck_args+=(--all-due)
+    for svc in "${recreate[@]}"; do precheck_args+=(--force "$svc"); done
+    for svc in "${netrecreate[@]}"; do precheck_args+=(--network-changed "$svc"); done
+    held_file="$(mktemp /run/vps-deploy.precheck.XXXXXX)"
+    if ! /usr/local/sbin/vps-deploy-precheck "${precheck_args[@]}" >"$held_file"; then
+      rm -f "$held_file"
+      echo "vps-deploy: the pre-deploy checks could not read the compose configuration; the stack has not been brought up." >&2
+      return 1
+    fi
+    mapfile -t held <"$held_file"
+    rm -f "$held_file"
+  fi
   # (Not an array length test: that would open a Jinja comment in this template.)
+  if [[ -n "${held[*]:-}" ]]; then
+    echo "vps-deploy: holding back, as their pre-deploy check failed: ${held[*]}" >&2
+    precheck_held+=("${held[@]}")
+    mapfile -t netrecreate < <(printf '%s\n' "${netrecreate[@]}" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
+    mapfile -t recreate < <(printf '%s\n' "${recreate[@]}" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
+    all="$(docker compose config --services)" || return 1
+    mapfile -t include < <(printf '%s\n' "$all" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
+    nodeps=(--no-deps)
+  fi
   if [[ -n "${netrecreate[*]:-}" ]]; then
     echo "vps-deploy: recreating services on networks whose definition changed: ${netrecreate[*]}"
-    compose_up --force-recreate "${netrecreate[@]}" || return 1
+    compose_up --force-recreate "${nodeps[@]}" "${netrecreate[@]}" || return 1
   fi
-{% if deploy_release_tree | default(false) | bool %}
-  # The first deploy from a release replaces a checkout: recreate everything
-  # once, so no container keeps a mount opened in the old checkout.
-  if [[ "$1" == none ]]; then
+  if [[ -n "${held[*]:-}" ]]; then
+    # Only the named services, and none of their dependencies, so that
+    # compose neither replaces nor starts a held service for another's sake.
+    if [[ -n "${include[*]:-}" ]]; then
+      if [[ "$first_switch" == 1 ]]; then
+        compose_up --force-recreate --no-deps "${include[@]}" || return 1
+      else
+        compose_up --no-deps "${include[@]}" || return 1
+      fi
+    fi
+  elif [[ "$first_switch" == 1 ]]; then
+    # The first deploy from a release replaces a checkout: recreate everything
+    # once, so no container keeps a mount opened in the old checkout.
     compose_up --force-recreate || return 1
   else
     compose_up || return 1
   fi
-{% else %}
-  compose_up || return 1
-{% endif %}
   if [[ -n "${recreate[*]:-}" ]]; then
     echo "vps-deploy: recreating services whose mounted files changed: ${recreate[*]}"
-    compose_up --force-recreate "${recreate[@]}" || return 1
+    compose_up --force-recreate "${nodeps[@]}" "${recreate[@]}" || return 1
   fi
 }
 # Each container's log lines live with the container (Docker's local
@@ -871,4 +916,11 @@ if [[ "$probe_rc" -ne 0 ]]; then
     echo "vps-deploy: the deploy is live, but the post-deploy probes failed (see above)." >&2
   fi
   exit "$probe_rc"
+fi
+# Services a pre-deploy check held back: the rest of the deploy is live, and
+# vps-deploy-precheck has sent the one alert. Exit 4 tells auto-deploy that
+# the alert has gone, so the unit does not fail into a second one.
+if [[ -n "${precheck_held[*]:-}" ]]; then
+  echo "vps-deploy: the deploy is live, except for these services, which their pre-deploy check held back: $(printf '%s\n' "${precheck_held[@]}" | sort -u | tr '\n' ' ')" >&2
+  exit 4
 fi

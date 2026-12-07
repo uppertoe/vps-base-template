@@ -8,6 +8,13 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
+  // Renovate never merges by itself: when a pull request marked for
+  // automerge is green, it only comments. The Renovate Automerge workflow
+  // merges, once every check in its REQUIRED_CHECKS list has passed on the
+  // current head, so that gate is the only merge path. Without this,
+  // Renovate's own run merged whatever every check it could see had passed,
+  // including a pull request whose required check had never run.
+  "automergeType": "pr-comment",
   "docker": {
     "pinDigests": true,
   },

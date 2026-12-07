@@ -23,6 +23,12 @@
    14 days for a release. A warning never fails the check, because the server's Renovate
    config is its own; UPGRADING.md (2026-12-07) gives the rules to use.
 
+4. Renovate must not merge by itself (2026-12-07). Renovate's own run merges
+   a pull request marked for automerge once every check it can see has
+   passed, which skips Renovate Automerge's REQUIRED_CHECKS. A config that
+   automerges anything is warned about, on stderr, unless its top-level
+   automergeType is "pr-comment" and no packageRule sets another.
+
 The config is JSON5 as Renovate writes it: comments and trailing commas are
 removed before parsing. Exits 1 with one line per problem.
 """
@@ -113,6 +119,23 @@ def actions_warnings(path, config):
     return warnings
 
 
+def merge_path_warnings(path, config):
+    """Configs that let Renovate merge by itself, around the named-check gate."""
+    rules = [r for r in config.get("packageRules") or [] if isinstance(r, dict)]
+    automerges = config.get("automerge") is True or any(r.get("automerge") is True for r in rules)
+    if not automerges:
+        return []
+    others = [r.get("description") or r.get("groupName") or "a packageRule"
+              for r in rules if r.get("automergeType") not in (None, "pr-comment")]
+    if config.get("automergeType") == "pr-comment" and not others:
+        return []
+    where = f" (also set in: {', '.join(others)})" if others else ""
+    return [f"{path}: Renovate may merge by itself{where}. Its own run merges once every check it "
+            "can see has passed, which skips Renovate Automerge's REQUIRED_CHECKS; set "
+            "\"automergeType\": \"pr-comment\" at the top of the config, and in no packageRule "
+            "another value, so that only the gate merges (UPGRADING.md, 2026-12-07)."]
+
+
 def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__.strip())
@@ -161,7 +184,7 @@ def main(argv):
                 "shared-files drift check; add \"" + wf + "\" to ignorePaths "
                 "(the scaffold keeps its action digests current).")
 
-    for w in actions_warnings(path, config):
+    for w in actions_warnings(path, config) + merge_path_warnings(path, config):
         print(f"check-renovate-config: warning: {w}", file=sys.stderr)
     for p in problems:
         print(f"check-renovate-config: {p}")

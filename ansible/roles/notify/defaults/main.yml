@@ -155,6 +155,7 @@ notify_job_result_units:
   - vps-notify-retry.service
   - vps-notify-selftest.service
   - vps-log-digest.service
+  - backbar-monitor-collector.service
   - vps-trim-report.service
   - vps-job-freshness.service
 

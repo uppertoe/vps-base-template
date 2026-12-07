@@ -104,7 +104,14 @@ gateway_chain: true        # run the gateway's end-to-end suite against apps/aut
 gateway_ref: <commit>      # of uppertoe/vps-scaffold-auth; bump with the gateway image
 image_provenance: true     # first-party digests must come from their source repo's main
 secrets_sops: true         # secrets/*.sops must be encrypted; no env file tracked
+declarations_enforced: false   # a host an image declares beyond its scaffold-egress marker warns; true holds the image back
+image_signing_enforced: false  # a first-party image with no declaration warns; true holds it back
 ```
+
+`declarations_enforced` and `image_signing_enforced` are read by the app
+declaration check, in CI and before each deploy on the box (docs/04, "What an
+app may declare"). The CI step reads each first-party image's label from the
+registry and fails the pull request on anything the box would hold back.
 
 The forward-auth test runs whenever `apps/auth/auth.caddy` exists. The
 template consistency check requires the gateway app (`apps/auth/` and its

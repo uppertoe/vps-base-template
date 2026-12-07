@@ -33,6 +33,11 @@
 # a changed mount (--force) and, on the first switch to a release, all of
 # them (--all-due). Anything that cannot be read counts as due.
 #
+# A service the caller has already held back (--skip; vps-deploy passes the
+# services whose image's declaration was refused) is never checked: its check
+# would start the held image against the service's mounts and volumes. It is
+# left out of the output too, because the caller holds it already.
+#
 # Two cases go ahead unchecked, with a warning. An image that does not know
 # its check yet (Go's "flag provided but not defined" for the first argument,
 # exit status 2) is deployed as it would be without the label. A service on a
@@ -41,7 +46,7 @@
 # container; the deploy recreates it as before.
 #
 # Usage, from the stack directory (vps-deploy's bring_up):
-#   vps-deploy-precheck --commit SHA [--all-due] [--force SVC]... [--network-changed SVC]...
+#   vps-deploy-precheck --commit SHA [--all-due] [--force SVC]... [--network-changed SVC]... [--skip SVC]...
 # Prints the services to hold back, one per line, and exits 0. Exits 1, with
 # a message on stderr, when the compose configuration cannot be read; compose
 # up could not run either, and vps-deploy stops.
@@ -97,7 +102,7 @@ def docker(*args, timeout=120):
 
 
 def parse_args(argv):
-    opts = {"commit": "", "all_due": False, "force": set(), "network_changed": set()}
+    opts = {"commit": "", "all_due": False, "force": set(), "network_changed": set(), "skip": set()}
     it = iter(argv)
     for a in it:
         if a == "--commit":
@@ -108,8 +113,10 @@ def parse_args(argv):
             opts["force"].add(next(it, ""))
         elif a == "--network-changed":
             opts["network_changed"].add(next(it, ""))
+        elif a == "--skip":
+            opts["skip"].add(next(it, ""))
         else:
-            log("usage: vps-deploy-precheck --commit SHA [--all-due] [--force SVC]... [--network-changed SVC]...")
+            log("usage: vps-deploy-precheck --commit SHA [--all-due] [--force SVC]... [--network-changed SVC]... [--skip SVC]...")
             sys.exit(2)
     return opts
 
@@ -306,6 +313,11 @@ def main(argv):
         svc = services[name]
         app = owner.get(name, name)
         entry = {"time": now, "commit": opts["commit"], "app": app, "service": name}
+        if name in opts["skip"]:
+            log(f"{name}: already held back by the deploy; its check was not run.")
+            entry.update(result="skipped-held")
+            entries.append(entry)
+            continue
         args = (marked[name] or "").split()
         if not PLAIN_NAME.fullmatch(name) or not args or len(args) > 16 \
                 or not all(PLAIN_ARG.fullmatch(a) for a in args):
@@ -365,6 +377,7 @@ def main(argv):
     # fail the same way.
     for app in held_apps:
         held.update(n for n, a in owner.items() if a == app and n in services)
+    held -= opts["skip"]
     record(entries)
     if held_apps:
         notify(opts["commit"], held_apps)

@@ -1,6 +1,6 @@
 id: CRM-010
 title: Restoring a backup never writes outside its target, and never makes a file setuid-root that was not
-status: defect-confirmed
+status: fix-verified
 severity: medium
 confirmed_by: the pinned restic version against the release notes' affected versions, read on 2026-12-07
 severity_note: >-
@@ -43,9 +43,29 @@ verification:
   documented_in_source:
     - {repo: uppertoe/vps-base-template, path: ansible/roles/backup/defaults/main.yml, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, says: "backup_restic_version 0.17.3"}
     - {repo: uppertoe/vps-base-template, path: ansible/roles/backup/files/restore-drill.sh, at: b0b3fbe9b0d1429d0a49d7df0e0a2d9c53c66db7, says: "restic restore latest --tag ... --target scratch"}
-  test_present: []
-  test_executed_against: []
-verification_level: documented_in_source
+  test_present:
+    - {repo: uppertoe/vps-base-template, path: backup/tests/integration/run_tests.sh, at: "PR #374 head 6c61be1", tests: [test_restore_drill_refuses_crafted_snapshot, test_restore_stays_inside_target, test_restic_version_floor]}
+  test_executed_against:
+    - target: "Machine@6c61be1 (PR #374, deps/restic-0.20): restic 0.20.0 and, for contrast, 0.17.3, both linux/arm64 release binaries whose SHA-256 matches the pins (0.20.0 1188dade..., 0.17.3 db27b803...)"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        The regression-mining lead's own oracle, not the PR's tests: the PR's
+        crafted repository restored as root in a throwaway Ubuntu 24.04
+        container, with a canary folder beside the target, comparing the
+        canary's listing and hashes before and after. 0.17.3 exited 0 and
+        changed the canary; 0.20.0 refused the snapshot (exit 1) and left
+        the canary unchanged. The fix is effective; the pin is not on main
+        until #374 merges.
+    - target: "Machine@c4dcd56 (main, #374 merged)"
+      result: pass
+      date: 2026-12-08
+      how: >-
+        On main the role pins restic 0.20.0 with a floor of 0.20.0 and the
+        checksums the lead's oracle checked the binaries against; the oracle
+        (the crafted snapshot restored as root beside a canary) refused the
+        snapshot with 0.20.0 and changed the canary with 0.17.3.
+verification_level: test_executed
 findings:
   - id: CRM-010-F1
     severity: medium
@@ -54,7 +74,11 @@ findings:
       0.20.0, with its checksums, closes the upstream fault; the detail is
       in the private record.
     routed_to: the dep-bumps agent, 2026-12-07
-    state: open
+    state: fixed and verified on main, 2026-12-08
+fix:
+  fixed_by: the dep-bumps agent (Machine #374)
+  verified_by: the regression-mining lead
+  at: Machine@c4dcd56
 owner: the dep-bumps agent (assigned 2026-12-07; restic 0.20.0 with this entry's acceptance spec, independently reviewed)
 next:
-  - "Acceptance test for the fix, black box: a version floor (backup_restic_version >= 0.20.0, with checksums pinned), and a drill run on a drill box whose scratch target sits beside a canary folder, against a synthetic repository built by restic itself, asserting that nothing outside the target changes and that no restored file is setuid unless the snapshot recorded it. The crafted-tree case is checked by reading restic's own regression test for #22180 rather than by building one here."
+  - None; the drill and rebuilds restore with 0.20.0 once servers apply the host play.

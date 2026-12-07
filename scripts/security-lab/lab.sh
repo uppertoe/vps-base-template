@@ -29,6 +29,27 @@
 #                   to a claimed address, which must not admit, then to the
 #                   peer address Caddy really connects from, which must, so
 #                   that the check is shown able to see an admission
+#   lab.sh assertions [--expiry]
+#                   handbook case HB-007 (register CRM-007): from a throwaway
+#                   container on the gateway's and Drafts' networks, send
+#                   Drafts the identity headers with a valid assertion and
+#                   with each kind of wrong one, without Caddy; only the
+#                   valid one may reach the handler. Then the negative
+#                   control: Drafts in warn mode, where the same oracle must
+#                   see wrong assertions admitted. --expiry also waits for
+#                   an assertion to expire (about two minutes)
+#   lab.sh handbook CASE
+#                   a check from the owner's reviewer handbook, with its
+#                   negative control: hb009 (each answer comes from the
+#                   intended service for the intended person, under
+#                   concurrent reused connections; control: Drafts' probes
+#                   pointed at Noticeboard), hb011 (sign-out ends the session
+#                   on the gateway; control: the sign-out skipped), hb012
+#                   (identity-bearing answers forbid a shared cache;
+#                   control: Drafts' answers marked public), hb026 (the
+#                   static site's signed-in section leaks into nothing a
+#                   network reader can fetch; control: the section's guard
+#                   loosened). Each control must make the check fail
 #   lab.sh down     stop the lab and delete its containers, volumes, networks
 #                   and server repo; the built images and caches stay, and
 #                   SECLAB_PURGE=1 removes those too
@@ -48,6 +69,9 @@
 #                   this repository, which git ignores)
 #   SECLAB_PROJECT  the Compose project name (default seclab), so that a
 #                   second lab can run beside another
+#   SECLAB_SITE_COMMIT
+#                   the static site template's commit to build the lab's
+#                   site from, to check a change to it before it is pinned
 #   SECLAB_REBUILD  1 rebuilds the apps and the site even when they are current
 #
 # Needs Docker with Compose v2.24 or later, Go, git, curl and python3.
@@ -71,7 +95,7 @@ APP_TEMPLATE=https://github.com/uppertoe/vps-app-template.git
 APP_TEMPLATE_COMMIT=8dc47f47ef292d5b2180a39bbfd358182c9d388c
 KIT_VERSION=v0.14.0
 SITE_TEMPLATE=https://github.com/uppertoe/vps-static-site-template.git
-SITE_TEMPLATE_COMMIT=ade032352e09ce54ffdbd8fdb7f8cbf89af2e114
+SITE_TEMPLATE_COMMIT=${SECLAB_SITE_COMMIT:-3ee8c62a03dc2ad06b7e1fde2ad2ffe3564aaea7}
 GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 # The gateway commit whose cmd/softpasskey status names; it matches the
 # containment suite's pinned image and catalogue.
@@ -368,6 +392,137 @@ smoke() {
   labctl smoke -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt"
 }
 
+# with_snippet_change FILE SED runs the rest of the arguments' check with a
+# scratch change to one of the lab's Caddy snippets, then restores it.
+snippet_change() {
+  local file=$1 expr=$2
+  cp "$file" "$file.lab-orig"
+  sed -i.bak "$expr" "$file" && rm -f "$file.bak"
+  cmp -s "$file" "$file.lab-orig" && die "the negative control changed nothing in $file"
+  (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the negative control"
+  compose up -d --wait --force-recreate caddy >/dev/null || die "Caddy did not restart"
+}
+snippet_restore() {
+  local file=$1
+  mv "$file.lab-orig" "$file"
+  (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the restored snippet"
+  compose up -d --wait --force-recreate caddy >/dev/null || die "Caddy did not restart"
+}
+
+# network_grant APP sets the lab network to Caddy's peer address and gives
+# it APP's user role, so that a request from this computer is a reader
+# admitted by its network; network_ungrant points the network at a
+# documentation address again.
+network_grant() {
+  local app=$1 env=$SRV/apps/auth/.env peer
+  curl -s -o /dev/null --cacert "$SRV/lab/root.crt" --resolve "drafts.$DOMAIN:$PORT:127.0.0.1" "$(url drafts /probe/user/x)"
+  peer=$(compose logs --no-log-prefix auth 2>/dev/null | grep '"msg":"decision"' | tail -1 | sed -n 's/.*"client":"\([^"]*\)".*/\1/p')
+  [[ -n $peer ]] || die "could not read the peer address from the gateway's decision log"
+  # Caddy reaches the gateway from whichever of its networks Docker routes the
+  # published port through, which can change when Caddy is recreated (as a
+  # negative control does), so the range is the private block the peer is in.
+  [[ $peer == 172.* ]] || die "the peer address $peer is not in Docker's 172.16.0.0/12 pool"
+  sed -i.bak '/^NETWORK_RANGES=/d' "$env" && rm -f "$env.bak"
+  printf 'NETWORK_RANGES=lab=172.16.0.0/12\n' >>"$env"
+  printf '{"grants":[{"app":"%s","role":"user","kind":"network","ref":"lab"}]}\n' "$app" >"$SRV/lab/network-seed.json"
+  chmod go+r "$SRV/lab/network-seed.json"
+  compose stop auth >/dev/null 2>&1
+  compose run --rm --no-deps -e SEED_ALLOW=lab -v "$SRV/lab/network-seed.json:/seed.json:ro" auth -seed /seed.json >/dev/null 2>&1 \
+    || die "the gateway's -seed refused the network grant"
+  compose up -d --wait --force-recreate auth >/dev/null || die "the gateway did not restart"
+}
+network_ungrant() {
+  local env=$SRV/apps/auth/.env
+  sed -i.bak '/^NETWORK_RANGES=/d' "$env" && rm -f "$env.bak"
+  printf 'NETWORK_RANGES=lab=192.0.2.1/32\n' >>"$env"
+  compose up -d --wait --force-recreate auth >/dev/null || die "the gateway did not restart"
+}
+
+# handbook_check CASE runs a handbook check and its negative control.
+handbook_check() {
+  running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
+  [[ -x $LAB/bin/labctl ]] || build_labctl
+  local c=${1:-} rc=0 ctl=0 drafts=$SRV/apps/drafts/drafts.caddy hb=$SRV/apps/handbook/handbook.caddy
+  local args=(-state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt")
+  case $c in
+    hb009)
+      echo "HB-009: proxy connection isolation"
+      labctl isolation "${args[@]}" -n 2000 -workers 16 || rc=$?
+      echo "HB-009 negative control: Drafts' probe routes sent to Noticeboard"
+      snippet_change "$drafts" '/path \/probe\//,/}/ s/ drafts:8080$/ noticeboard:8080/'
+      labctl isolation "${args[@]}" -n 300 -workers 8 | tail -1 || ctl=$?
+      snippet_restore "$drafts" ;;
+    hb011)
+      echo "HB-011: sign-out and switching accounts (the server's part)"
+      labctl sessions "${args[@]}" || rc=$?
+      echo "HB-011 negative control: the sign-out skipped"
+      labctl sessions "${args[@]}" -skip-sign-out >"$LAB/hb011-control.log" || ctl=$?
+      grep FAIL "$LAB/hb011-control.log" || true ;;
+    hb012)
+      echo "HB-012: identity-bearing answers forbid a shared cache"
+      labctl cache "${args[@]}" || rc=$?
+      echo "HB-012 negative control: Drafts' answers marked public"
+      # shellcheck disable=SC2016  # a sed expression for Caddy's literal $DOMAIN
+      snippet_change "$drafts" 's/^drafts\.{\$DOMAIN} {$/&\
+	header >Cache-Control "public, max-age=600"/'
+      labctl cache "${args[@]}" >"$LAB/hb012-control.log" || ctl=$?
+      grep -m3 FAIL "$LAB/hb012-control.log" || true
+      snippet_restore "$drafts" ;;
+    hb026)
+      echo "HB-026: the static site's signed-in section, from a reader admitted by its network"
+      network_grant handbook
+      labctl artifacts "${args[@]}" || rc=$?
+      echo "HB-026 negative control: the signed-in section's guard loosened to the site's"
+      snippet_change "$hb" 's/import role_gate_person "handbook" "user"/import role_gate "handbook" "user"/'
+      labctl artifacts "${args[@]}" >"$LAB/hb026-control.log" || ctl=$?
+      grep -m4 FAIL "$LAB/hb026-control.log" || true
+      snippet_restore "$hb"
+      network_ungrant ;;
+    *) die "the handbook checks are hb009, hb011, hb012 and hb026" ;;
+  esac
+  # labctl exits 1 when a check fails and 2 when the harness itself could
+  # not run (an error), which is neither a pass nor a detection.
+  if [[ $rc == 2 || $ctl == 2 ]]; then
+    log "error: the check or its control could not run (exit $rc, control exit $ctl); this is neither a pass nor a detection"
+    return 2
+  fi
+  if [[ $ctl != 1 ]]; then
+    log "the negative control did NOT make the check fail; the check is not doing its job"
+    return 1
+  fi
+  log "the negative control made the check fail, as it should"
+  return "$rc"
+}
+
+# assertions runs HB-007 (see the usage above).
+assertions_check() {
+  running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
+  [[ -x $LAB/bin/labctl ]] || build_labctl
+  local cookie probe=${PROJECT}-hb007 linux=$LAB/bin/labctl-linux rc=0 wait=false
+  [[ ${1:-} == --expiry ]] && wait=true
+  (cd "$HERE/labctl" && CGO_ENABLED=0 GOOS=linux GOARCH=$(docker version -f '{{.Server.Arch}}') go build -trimpath -o "$linux" .) \
+    || die "labctl did not build for Linux"
+  cookie=$(labctl session-cookie -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt") || die "could not sign the member in"
+  docker rm -f "$probe" >/dev/null 2>&1 || true
+  # The Go image the lab builds with is already here; the container only
+  # runs labctl, on the gateway's network and Drafts' network.
+  docker run -d --name "$probe" --network "${PROJECT}_auth_proxy" --entrypoint sleep "$GO_IMAGE" 3600 >/dev/null || die "the probe container did not start"
+  docker network connect "${PROJECT}_drafts_proxy" "$probe" || die "could not join Drafts' network"
+  docker cp "$linux" "$probe:/labctl" >/dev/null
+  echo "HB-007: Drafts in enforce mode (the lab's setting)"
+  docker exec "$probe" /labctl assertions -cookie "$cookie" -wait-expiry="$wait" || rc=1
+  echo "HB-007 negative control: Drafts in warn mode, where the oracle must see wrong assertions admitted"
+  sed -i.bak 's/^GATEWAY_ASSERTION=.*/GATEWAY_ASSERTION=warn/' "$SRV/apps/drafts/.env" && rm -f "$SRV/apps/drafts/.env.bak"
+  compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart"
+  docker network connect "${PROJECT}_drafts_proxy" "$probe" >/dev/null 2>&1 || true
+  docker exec "$probe" /labctl assertions -cookie "$cookie" -expect-reject=false || rc=1
+  sed -i.bak 's/^GATEWAY_ASSERTION=.*/GATEWAY_ASSERTION=enforce/' "$SRV/apps/drafts/.env" && rm -f "$SRV/apps/drafts/.env.bak"
+  compose up -d --wait --force-recreate drafts >/dev/null || die "Drafts did not restart in enforce mode"
+  docker rm -f "$probe" >/dev/null 2>&1 || true
+  log "Drafts is back in enforce mode"
+  return "$rc"
+}
+
 # network_claim runs the CRM-016 check (see the usage above).
 network_claim() {
   running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
@@ -554,6 +709,8 @@ case ${1:-} in
   smoke) smoke ;;
   differential) shift; differential "$@" ;;
   network-claim) network_claim ;;
+  assertions) shift; assertions_check "$@" ;;
+  handbook) shift; handbook_check "$@" ;;
   down) down ;;
-  *) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,77p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

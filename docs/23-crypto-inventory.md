@@ -404,8 +404,8 @@ the entry names.
 | Key or output size | Ed25519; assertions capped at 8 KiB |
 | Library and version | Go crypto/ed25519 with filippo.io/edwards25519 1.2.0 (kit gateway package) |
 | Lifetime and rotation | Each assertion lives 60 seconds; the signing key is rotated over three deployments (the gateway's key-management policy). |
-| Replacement | ML-DSA-87 alongside Ed25519, with a per-app policy that never accepts a downgrade (docs/24). |
-| Blocker | The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4; but an assertion carrying both signatures is about 6.7 KB, close to the kit's 8 KiB cap, and the gateway's inventory still records ML-DSA as waiting on Go. Short lifetimes mean only a live forgery matters. |
+| Replacement | An ML-DSA-87 note in its own header (the gateway's identity contract version 2), with a per-app policy that names one algorithm and never falls back (docs/24). |
+| Blocker | The work, not the library. Go 1.27 added crypto/mldsa with ML-DSA-87 (4,627-byte signatures), and the kit builds with go1.27.4. The gateway's half is in review (vps-scaffold-auth PR 190); the kit must read the second header and key file, accept up to 16 KiB for that note, and take an app's policy. Short lifetimes mean only a live forgery matters. |
 | Verified | Kit at 345f9d3 read; AssertionAlg = "EdDSA", maxAssertion = 8 << 10. src/crypto/mldsa exists at go1.27.0 and go1.27.4 but not at go1.26.0 (read from golang/go on GitHub, 2026-12-07). |
 | Where | uppertoe/vps-app-kit `gateway/assertion.go`<br>uppertoe/vps-scaffold-auth `security/policies/crypto-inventory.md` |
 | Component | kit (`identity-assertion`) |

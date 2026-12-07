@@ -11,9 +11,10 @@ killed or loses its connection still leaves the lock until it times out.
 
 When the host-apply role installs a new pinned Ansible, `ansible-galaxy` now
 runs with a clean environment and the new set's own collection path. Before,
-it inherited the running play's collection path, found the same versions
-there and installed nothing, so the next on-box apply could not resolve
-`community.general.timezone`. The set is checked (every pinned version listed,
+it found the same versions on the running play's collection path, or in a
+system Ansible's site-packages that the venv sees, and installed nothing, so
+the next on-box apply could not resolve `community.general.timezone`. It now
+also passes `--force`. The set is checked (every pinned version listed,
 the site play's modules resolved) before `current` points at it, and a set
 marked complete without its collections is installed again.
 

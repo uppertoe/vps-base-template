@@ -146,10 +146,12 @@
         label: "{{ item.name }} {{ item.version }}"
 
     # --no-deps: the collections the site play needs are all listed and
-    # pinned above; nothing else is fetched. env -i: inherited, the running
-    # play's ANSIBLE_COLLECTIONS_PATH (an on-box apply runs from the previous
-    # pin set) shows ansible-galaxy the same versions already installed, and
-    # it installs nothing into this set. Only this set's own paths are given.
+    # pinned above; nothing else is fetched. ansible-galaxy skips a collection
+    # it finds installed anywhere it looks: on the running play's
+    # ANSIBLE_COLLECTIONS_PATH (an on-box apply runs from the previous pin
+    # set) or in a system Ansible's site-packages, which the venv sees. Then
+    # it installs nothing into this set. env -i gives it only this set's own
+    # paths, and --force installs into this set whatever it finds elsewhere.
     - name: Install the collections from the downloaded files
       ansible.builtin.command:
         argv:
@@ -162,6 +164,7 @@
           - "{{ host_apply_dir }}/bin/ansible-galaxy"
           - collection
           - install
+          - --force
           - --no-deps
           - --offline
           - -p
@@ -178,9 +181,9 @@
         argv: ["{{ host_apply_dir }}/bin/ansible-playbook", --version]
       changed_when: false
 
-    # Before "current" can point here: the set's own Ansible, seeing only the
-    # set's own collections, lists every pinned version and resolves the
-    # modules the site play uses.
+    # Before "current" can point here: the set's own Ansible lists every
+    # pinned version in the set's own directory (not merely somewhere it can
+    # see) and resolves the modules the site play uses.
     - name: List the collections this pin set resolves
       ansible.builtin.command:
         argv:
@@ -203,10 +206,9 @@
       ansible.builtin.assert:
         that:
           - >-
-            (host_apply_collection_list.stdout | from_json).values()
-            | map('dict2items') | flatten
-            | selectattr('key', 'equalto', item.name)
-            | map(attribute='value.version') | select('equalto', item.version) | list | length > 0
+            (host_apply_collection_list.stdout | from_json)
+            .get(host_apply_dir ~ '/collections/ansible_collections', {})
+            .get(item.name, {}).get('version', '') == item.version
         fail_msg: >-
           {{ host_apply_dir }} does not hold {{ item.name }} {{ item.version }}, so
           "current" is left pointing at the previous pin set.

@@ -169,6 +169,9 @@ class PinSetCollections(unittest.TestCase):
         argv = self.task("Install the collections from the downloaded files")["ansible.builtin.command"]["argv"]
         self.assertEqual(argv[:2], ["/usr/bin/env", "-i"])
         self.assertIn("ANSIBLE_COLLECTIONS_PATH={{ host_apply_dir }}/collections", argv)
+        # A system Ansible's bundled collections in site-packages, which the
+        # venv sees, also make ansible-galaxy skip (Molecule, 2026-12-07).
+        self.assertIn("--force", argv)
         self.assertEqual(argv[argv.index("-p") + 1], "{{ host_apply_dir }}/collections")
         self.assertFalse(any(a.startswith("ANSIBLE_CONFIG=") for a in argv))
 
@@ -180,6 +183,9 @@ class PinSetCollections(unittest.TestCase):
             self.assertLess(self.names.index(name), done, name)
         listing = self.task("List the collections this pin set resolves")["ansible.builtin.command"]["argv"]
         self.assertEqual(listing[:2], ["/usr/bin/env", "-i"])
+        # Only the set's own directory counts, not a collection seen elsewhere.
+        check = yaml.safe_dump(self.task("Refuse a pin set that lacks a pinned collection"))
+        self.assertIn("host_apply_dir ~ '/collections/ansible_collections'", check)
         names = [t.get("name") for t in self.tasks]
         self.assertLess(names.index("Install the pinned Ansible"), names.index("Point current at this pin set"))
 

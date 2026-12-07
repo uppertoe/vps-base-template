@@ -32,7 +32,8 @@ jobs:
     name: Verify pipeline state vs record
     # The template has no fleet app secrets and no servers of its own to
     # verify, so the check only means something in a stamped instance.
-    if: github.repository != 'uppertoe/server-instance-template'
+    # The template is named under both owners while it moves to backbar-dev.
+    if: ${{ !contains(fromJSON('["uppertoe/server-instance-template", "backbar-dev/server-instance-template"]'), github.repository) }}
     runs-on: ubuntu-latest
     env:
       # Mapped so a step condition can tell whether the fleet app is set up.

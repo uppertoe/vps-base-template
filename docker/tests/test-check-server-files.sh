@@ -154,6 +154,34 @@ printf '# the gateway key\nkid1 AAAA\n' > "$srv/apps/auth-markbot/signing-keys.p
 expect_pass "a gateway key set with a key line passes" run
 rm -rf "$srv/.generated" "$srv/apps"
 
+# The workflow callers name the scaffold repository in the server's
+# .gitmodules, in each URL form the release tree accepts, and the scaffold's
+# home when .gitmodules names no GitHub repository.
+commit="$(git -C "$srv/scaffold" rev-parse HEAD)"
+caller="$srv/.github/workflows/ci.yml"
+if grep -qF "uses: uppertoe/vps-base-template/.github/workflows/server-ci.yml@$commit" "$caller"; then
+  ok "without a GitHub URL in .gitmodules, the callers name the scaffold's home"
+else bad "without a GitHub URL in .gitmodules, the callers name the scaffold's home"; grep uses: "$caller"; fi
+for url in https://github.com/backbar-dev/vps-base-template.git git@github.com:backbar-dev/vps-base-template.git \
+           ssh://git@github.com/backbar-dev/vps-base-template https://github.com/backbar-dev/vps-base-template; do
+  printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = %s\n' "$url" > "$srv/.gitmodules"
+  if out="$(run 2>&1)"; then bad "a caller naming the old owner is drift once .gitmodules names another ($url)"
+  elif grep -qF "differs: .github/workflows/ci.yml (it does not name backbar-dev/vps-base-template" <<<"$out"; then
+    ok "a caller naming the old owner is drift, with the reason ($url)"
+  else bad "a caller naming the old owner is drift, with the reason ($url)"; echo "$out"; fi
+  run --fix >/dev/null
+  if grep -qF "uses: backbar-dev/vps-base-template/.github/workflows/server-ci.yml@$commit" "$caller" \
+     && ! grep -rqF "uppertoe/vps-base-template" "$srv/.github/workflows"; then
+    expect_pass "--fix names the .gitmodules repository in every caller, and the check then passes ($url)" run
+  else bad "--fix names the .gitmodules repository in every caller ($url)"; grep -r uses: "$srv/.github/workflows"; fi
+  printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = git@github.com:uppertoe/vps-base-template.git\n' > "$srv/.gitmodules"
+  run --fix >/dev/null
+done
+if grep -qF "uses: uppertoe/vps-base-template/.github/workflows/server-ci.yml@$commit" "$caller"; then
+  expect_pass "moving .gitmodules back renders the old owner again, and the check passes" run
+else bad "moving .gitmodules back renders the old owner again"; fi
+rm -f "$srv/.gitmodules"; run --fix >/dev/null
+
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"
 

@@ -256,9 +256,9 @@ elif kex[0] not in PQ_KEX:
 # a tag can be moved to another commit by whoever controls the action's
 # repository (the tj-actions compromise, March 2025). Every action this repo
 # runs, and every one it ships to the servers, is pinned by a full commit SHA.
-# The server-files callers name the scaffold's reusable workflows at
-# SCAFFOLD_COMMIT, which check-server-files.sh turns into the submodule's
-# commit; a local action ("./") and a digest-pinned docker:// image are
+# The server-files callers name the scaffold's reusable workflows as
+# SCAFFOLD_REPO at SCAFFOLD_COMMIT, which check-server-files.sh turns into the
+# repository in the server's .gitmodules and the submodule's commit; a local action ("./") and a digest-pinned docker:// image are
 # pinned already.
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^\s'\"#]+)")
 workflow_files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml")) + \
@@ -274,7 +274,7 @@ for wf in workflow_files:
         if re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref):
             continue
         if (wf.parent.parent.parent.name == "server-files"
-                and re.fullmatch(r"uppertoe/vps-base-template/\.github/workflows/[\w.-]+@SCAFFOLD_COMMIT", ref)):
+                and re.fullmatch(r"SCAFFOLD_REPO/\.github/workflows/[\w.-]+@SCAFFOLD_COMMIT", ref)):
             continue
         problem(wf, f"line {n}: '{ref}' is not pinned by a full commit SHA; pin it as "
                     "owner/repo@<40-hex commit> # <version>")

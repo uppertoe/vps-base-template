@@ -22,7 +22,8 @@ jobs:
     # push — billing minutes to produce a red X. Gate it to the public
     # template repo, mirroring the CodeQL gate: it scans here and is skipped
     # (neutral, not failed) in every private fork — no per-repo cleanup.
-    if: github.repository == 'uppertoe/server-instance-template'
+    # The template is named under both owners while it moves to backbar-dev.
+    if: contains(fromJSON('["uppertoe/server-instance-template", "backbar-dev/server-instance-template"]'), github.repository)
     runs-on: ubuntu-latest
     permissions:
       security-events: write

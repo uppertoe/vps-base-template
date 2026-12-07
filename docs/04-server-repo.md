@@ -327,6 +327,33 @@ the same image (docs/07, "A second gateway for another domain"). Another app
 can adopt the label when its image has a command that loads the settings as
 a start would, exits non-zero on a problem, and neither serves nor writes.
 
+### Whether a failed deploy can go back
+
+When a deploy's acceptance probes fail, the release tree rolls back to the
+previous release (docs/15, "Automatic rollback"), unless going back could
+harm the data. Whether it could is the server repo's declaration, a label on
+each service:
+
+```yaml
+services:
+  myapp:
+    labels:
+      vps-scaffold.deploy.migration: none
+```
+
+| Value | Meaning | When the probes fail after its image changed |
+|---|---|---|
+| `none` | the new version changes nothing in how the data is stored | rolled back |
+| `compatible` | it changes the schema, and the previous version still reads it (expand now, contract in a later release) | rolled back |
+| `incompatible` | the previous version cannot read what the new one writes | stays live, held, with an alert |
+| (not set) | not known | stays live, held, with an alert that says how to declare it |
+
+An app built from vps-app-template without migrations declares `none`. An
+app with migrations declares `compatible` only when the previous release
+has been tested against the migrated data. On a server that uses the
+deploy engine, the same label decides whether the app is switched without
+downtime.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server

@@ -85,9 +85,10 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    them (docs/04, "A pre-deploy check"). Once the containers are
    healthy, the acceptance probes ask the local Caddy for every site in the
    release's access table (docs/05, "Acceptance probes"). A failed probe
-   makes the deploy exit non-zero; when the deploy changed no image or app
-   hook it is also rolled back (§4, "Automatic rollback"), otherwise the release stays
-   live and the alert says why.
+   makes the deploy exit non-zero; when the deploy changed no app hook, and
+   each service whose image changed declares that the previous version can
+   read its data, it is also rolled back (§4, "Automatic rollback");
+   otherwise the release stays live, held, and the alert says why.
    App hooks run as root from the release and must not write inside it; a
    release never changes after its export.
 9. **Keep three.** The current release and the two most recently deployed
@@ -140,12 +141,21 @@ cause has been fixed outside the repo. The deploy still exits non-zero, so
 `auto-deploy` records the failure as before.
 
 A new image may migrate its data as it starts, and a changed hook may migrate
-it directly, and the previous release may not read the result, so a deploy
-that changed either is never rolled back automatically. Hooks that merely ran
-do not count: they run on every deploy and are idempotent. In practice the
-rollback covers routes, configuration and secrets, and an image bump stays
-alert-only. The deploy stays live, the probes' own alert gives the reason, and
-the operator decides between `sudo vps-deploy --rollback` and a fix forward. The same
+it directly, and the previous release may not read the result. Whether it
+can is declared in the server repo, on each service, with
+`vps-scaffold.deploy.migration` (docs/04):
+- `none` or `compatible`: the previous version reads the data, so a deploy
+  whose only image changes are of such services is rolled back like any
+  other, and the previous image (still on the host) serves again;
+- `incompatible`, or no declaration at all: going back could damage data,
+  which is worse than a failing release that holds and alerts. The deploy
+  stays live, the commit is held so automatic deploys do not apply it again,
+  and the alert names the service and the reason. For a missing declaration
+  it also says how to declare one.
+
+A changed hook stays live and held in the same way. Hooks that merely ran do
+not count: they run on every deploy and are idempotent. The operator decides
+between `sudo vps-deploy --rollback` and a fix forward. The same
 alert-only path, each with its reason in the alert, applies when
 `deploy_probe_rollback` is false, when there is no earlier release, when the
 earlier release no longer verifies, and when the run was itself a rollback or

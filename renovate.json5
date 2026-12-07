@@ -67,6 +67,13 @@
   ],
   "packageRules": [
     {
+      // The canonical server callers name the scaffold as SCAFFOLD_REPO at
+      // SCAFFOLD_COMMIT; check-server-files.sh fills both in on each server,
+      // so there is nothing here for Renovate to look up.
+      "matchDepNames": ["SCAFFOLD_REPO/.github"],
+      "enabled": false,
+    },
+    {
       // ansible/requirements.yml pins the collections the box runs, which
       // host-apply's defaults pin by checksum; the two move together by hand
       // (check-scaffold-invariants.py fails while they differ).

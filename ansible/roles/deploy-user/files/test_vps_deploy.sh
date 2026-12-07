@@ -839,6 +839,21 @@ grep -q -- '--no-deps caddy$' /tmp/docker.log || fail "compose up did not leave 
 grep -q '^notify: Deploy did not update board, notes$' /tmp/notify.log || fail "the alert does not name both apps: $(cat /tmp/notify.log)"
 ok "release tree: two held images give one alert naming both"
 
+# 23c. The stack gate runs first. A stack it refuses is refused with its one
+#      alert, and the declaration check does not run, so the two images that
+#      23b held are not reported a second time.
+: >/tmp/notify.log
+before="$(live)"
+printf 'import sys\nsys.stdin.read()\nprint("ERROR: egress: notes: not internal", file=sys.stderr)\nsys.exit(1)\n' >/tmp/egress-verifier
+echo gate-first >>/srv/work/docker-compose.yml && commit "rt-gate-first"
+if run >/tmp/out.log 2>&1; then fail "a deploy the stack gate refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the stack gate did not keep the running release: $(cat /tmp/out.log)"
+[[ "$(grep -c '^notify: Deploy' /tmp/notify.log)" == 1 ]] || fail "expected the stack gate's alert alone: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy refused: outbound access$' /tmp/notify.log || fail "the stack gate's alert is missing: $(cat /tmp/notify.log)"
+if grep -q 'holding back' /tmp/out.log; then fail "the declaration check ran on a stack the gate refused: $(cat /tmp/out.log)"; fi
+rm -f /tmp/egress-verifier
+ok "release tree: the stack gate refuses before the declaration check, with one alert"
+
 # 24. A check that cannot run at all refuses the deploy before the switch,
 #     with one alert, and the running release is untouched.
 : >/tmp/notify.log

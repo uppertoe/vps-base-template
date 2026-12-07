@@ -13,6 +13,11 @@
 #   scripts/containment/run.sh --ssh DEST [--ssh-opt OPT]...
 #       run on a disposable server over SSH, as an account with sudo
 #       (for example admin@ on the drill box); never on a server that serves
+#   scripts/containment/run.sh --drillbox [--box BOX_JSON] [--type T] [--location L]
+#       make a fresh cloud drill box (scripts/drillbox, docs/maintainers/drill-boxes.md), harden it
+#       with scripts/drillbox/build.sh, run the suite, and delete the box;
+#       with --box, run on a drill box that build.sh has already hardened
+#       (drill-rebuild.sh does this) and leave it to its owner
 #
 #   --out DIR       where the results go (default reports/containment-<time>)
 #   --keep          leave the stack (and with --lima, the VM) in place
@@ -31,6 +36,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 MODE="" VM="" DEST="" KEEP=0 OUT="" TARGET_CLASS="fresh test VM" SOURCES=$HERE/sources.tsv
+BOX_FILE="" BOX_TYPE="" BOX_LOCATION="" DRILL_NAME=""
 SSH_OPTS=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -38,16 +44,21 @@ while [[ $# -gt 0 ]]; do
     --vm) MODE=vm VM=$2; shift ;;
     --ssh) MODE=ssh DEST=$2; shift ;;
     --ssh-opt) SSH_OPTS+=("$2"); shift ;;
+    --drillbox) MODE=drillbox ;;
+    --box) BOX_FILE=$2; shift ;;
+    --type) BOX_TYPE=$2; shift ;;
+    --location) BOX_LOCATION=$2; shift ;;
     --out) OUT=$2; shift ;;
     --keep) KEEP=1 ;;
     --target-class) TARGET_CLASS=$2; shift ;;
     --sources) SOURCES=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift ;;
-    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
-[[ -n $MODE ]] || { echo "run.sh: choose --lima, --vm NAME or --ssh DEST" >&2; exit 2; }
+[[ -n $MODE ]] || { echo "run.sh: choose --lima, --vm NAME, --ssh DEST or --drillbox" >&2; exit 2; }
+[[ -z $BOX_FILE || $MODE == drillbox ]] || { echo "run.sh: --box goes with --drillbox" >&2; exit 2; }
 for c in go python3 tar curl git; do
   command -v "$c" >/dev/null || { echo "run.sh: needs $c" >&2; exit 2; }
 done
@@ -63,6 +74,7 @@ remote() {
   case $MODE in
     lima|vm) limactl shell --workdir / "$VM" sudo bash -c "$1" ;;
     ssh) ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$DEST" sudo bash -c "$(printf '%q' "$1")" ;;
+    drillbox) box_root "$1" ;;
   esac
 }
 box() { remote "bash /root/containment/box.sh $*"; }
@@ -78,6 +90,17 @@ cleanup() {
   if [[ $MODE == lima && $KEEP == 0 ]] && limactl list -q 2>/dev/null | grep -qx "$VM"; then
     limactl delete -f "$VM" >/dev/null 2>&1 && log "deleted the VM $VM"
   fi
+  # A drill box this run made is deleted whatever happened, unless --keep;
+  # its TTL and the reaper are the backstop.
+  if [[ -n $DRILL_NAME ]]; then
+    if [[ $KEEP == 1 ]]; then
+      log "the drill box $DRILL_NAME is kept (--keep); delete it with: scripts/drillbox/drillbox down --name $DRILL_NAME"
+    elif "$REPO/scripts/drillbox/drillbox" down --name "$DRILL_NAME" >>"$OUT/run.log" 2>&1; then
+      log "deleted the drill box $DRILL_NAME"
+    else
+      log "could not delete the drill box $DRILL_NAME: run scripts/drillbox/drillbox down --name $DRILL_NAME"
+    fi
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
@@ -87,6 +110,24 @@ if [[ $MODE == lima ]]; then
   log "building the VM $VM with the scaffold (cis-scan.sh --build-only); this takes a while"
   CIS_SCAN_VM=$VM CIS_SCAN_OUT=$OUT/build bash "$REPO/scripts/cis/cis-scan.sh" --build-only --no-v2 \
     >>"$OUT/run.log" 2>&1 || fail "the VM build failed: see $OUT/build"
+fi
+
+if [[ $MODE == drillbox ]]; then
+  # shellcheck source=scripts/drillbox/lib.sh
+  source "$REPO/scripts/drillbox/lib.sh"
+  if [[ -z $BOX_FILE ]]; then
+    DRILL_NAME=containment-$(date +%m%d-%H%M%S)
+    log "making the drill box $DRILL_NAME"
+    "$REPO/scripts/drillbox/drillbox" up --name "$DRILL_NAME" ${BOX_TYPE:+--type "$BOX_TYPE"} ${BOX_LOCATION:+--location "$BOX_LOCATION"} --ttl 3h \
+      >"$OUT/box.json" 2>>"$OUT/run.log" || fail "the drill box was not made: see $OUT/run.log"
+    log "hardening the drill box with the scaffold (build.sh); this takes a while"
+    bash "$REPO/scripts/drillbox/build.sh" "$OUT/box.json" "$OUT/build" >>"$OUT/run.log" 2>&1 \
+      || fail "the drill box build failed: see $OUT/build"
+    BOX_FILE=$OUT/box.json
+  fi
+  BOX_AS="admin"
+  box_load "$BOX_FILE" || fail "could not read $BOX_FILE"
+  [[ $TARGET_CLASS != "fresh test VM" ]] || TARGET_CLASS="fresh cloud drill box"
 fi
 
 ARCH=$(remote 'uname -m' | tr -d '\r') || fail "could not reach the box"

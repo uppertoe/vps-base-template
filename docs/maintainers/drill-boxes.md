@@ -1,0 +1,209 @@
+# Drill boxes
+
+Drill boxes are disposable cloud servers for developing Backbar itself. Each
+drill makes a fresh Ubuntu 24.04 server from the provider's blank image,
+builds it from nothing with this scaffold, runs its checks, and deletes it.
+No box lives long enough to drift or need patching, so every drill is a
+rebuild from a clean start.
+
+This is maintainer tooling. People building apps with Backbar, and
+organisations running it, do not need it. Nothing in setup, provisioning or
+the app template asks for a cloud token, and commissioning a server stays the
+same on any provider.
+
+The tool is `scripts/drillbox/drillbox`, with its Go source in `scripts/drillbox/tool`. Hetzner Cloud is its only provider so far.
+
+## The one-off setup
+
+The owner does these steps once. They were done on 2026-12-07.
+
+1. Open a Hetzner Cloud account at console.hetzner.com.
+2. Create a project named `backbar-drills`. Hetzner issues API tokens per
+   project, so a token from this project can reach nothing else in the
+   account.
+3. In that project, open Security, then API tokens, and generate a token
+   with Read & Write permission. Hetzner shows the token only once.
+4. From the root of this repository, run:
+
+   ```bash
+   scripts/drillbox/drillbox store-token
+   ```
+
+   Paste the token at the hidden prompt. The tool checks it with one
+   read-only call, which lists the project's servers, and then saves it to
+   `~/.config/backbar/hcloud-token` with mode 0600. If Hetzner refuses the
+   token, nothing is saved. To keep the token encrypted with SOPS instead,
+   add `--sops <age recipient>`, which saves it to
+   `~/.config/backbar/hcloud-token.sops.json`. A token can also be piped in
+   from a password manager, for example
+   `op read op://Private/hcloud/token | scripts/drillbox/drillbox store-token`.
+
+The token is never a command-line argument and is never printed. The tool
+reads it from `HCLOUD_TOKEN`, from the 0600 file (and refuses a file that
+anyone else can read), or from the SOPS file, and sends it only to
+`api.hetzner.cloud`.
+
+5. Install the reaper on the fleet runner, as "The reaper" below describes.
+
+## Running a drill
+
+```bash
+make drill-rebuild                          # every stage, then delete the box
+scripts/drillbox/drill-rebuild.sh --stages provision,witness,audit-live
+scripts/drillbox/drill-rebuild.sh --list-stages
+```
+
+The drill programme is a sequence of named stages. A run can take any of
+them, and each one ends as pass, fail or skip in the report, with its reason.
+
+| Step | Stage | What it shows |
+| ---: | --- | --- |
+| 1 | `provision` | A fresh box passes image verification, bootstrap, the first site play and a reboot. |
+| 2 | `witness` | From outside the box, admin signs in with the run's key, root and passwords are refused, only SSH answers, and systemd has no failed unit. |
+| 3 | `audit-live` | The live-state checks pass. |
+| 3 | `audit-smoke` | The smoke test's results are recorded. A drill box has no stack deployed, so its stack checks fail, and this stage never fails the drill. |
+| 3 | `audit-cis` | The pinned OpenSCAP scan matches `ansible/cis/expected-results.tsv`. |
+| 3 | `containment` | Every probe of the containment suite is denied. |
+| 4 | `txn-change` | Transactional SSH and firewall changes roll back. This stage skips until #319 merges. |
+| 5 | `interrupted-deploy` | A deploy cut off part-way recovers by itself. This stage skips until #295 and #296 merge. |
+| 6 | `blue-green` | Blue/green deploys drop no request. This stage skips until #295 merges. |
+| 7 | `userns-remap` | userns-remap works on a clean install. This stage skips until #315 merges. |
+| 8 | `restore` | The whole install is destroyed and restored from backup. This stage skips until a throwaway backup target is built. |
+| 9 | `revoked-credentials` | A restored gateway does not revive revoked credentials. This stage skips until the gateway's fix lands. |
+| 10 | `soak` | The box is left alone for some days and then measured. |
+
+A run that makes its own box deletes it on exit, whatever happened, unless
+`--keep` is given. The results go to `reports/drill-rebuild-<time>/`, with
+`report.json`, `report.md` and each stage's log. The data in every stage is
+synthetic, and each credential is made for the run and thrown away: the run's
+SSH key, the deploy key, the containment suite's secrets and the throwaway
+inventory.
+
+The provision stage leaves `vps_drill_box` unset, because the throwaway
+inventory names no production endpoint at all, and because the drill marker
+blocks container egress, which would let the containment suite's egress
+probes pass for the wrong reason. `--drill-marker` sets it when a drill needs
+it.
+
+A soak starts with `--soak-days N` (1 to 13). The first run records the start
+on the box and leaves the box running; a later run measures it:
+
+```bash
+scripts/drillbox/drill-rebuild.sh --soak-days 7 --stages provision,soak
+scripts/drillbox/drill-rebuild.sh --box reports/drill-rebuild-<time>/box.json --stages soak
+```
+
+The containment suite and the security lab can each run on a drill box by
+themselves:
+
+```bash
+make containment-drillbox
+scripts/security-lab/lab.sh up --drillbox lab1      # then status, smoke, down
+```
+
+The security lab on a drill box listens on the box's 127.0.0.1 only, and
+`lab.sh` prints the SSH tunnel that brings the port to this computer.
+
+### A dry run without a cloud account
+
+`scripts/drillbox/lima-box.sh` makes a Lima VM that stands in for a drill
+box, so that every stage after `up` can be tried on this computer:
+
+```bash
+scripts/drillbox/lima-box.sh up dry1
+scripts/drillbox/drill-rebuild.sh --box ~/.local/state/backbar/drillbox/lima-dry1/box.json
+scripts/drillbox/lima-box.sh down dry1
+```
+
+## The limits
+
+drillbox touches only servers and SSH keys labelled `backbar-drill=1`. Every
+list asks Hetzner for that label, and every delete checks the label again on
+the resource itself, so a mistake in a query still cannot reach any other
+server. The tests check this against a mock that ignores the label filter.
+
+| Limit | Value |
+| --- | --- |
+| Drill servers at once | 3, which `--max-servers` can lower, or raise to 5 at most |
+| Lifetime (TTL) | 12 hours at most; 14 days at most for a soak box (`--soak`) |
+| Server types | The small types `cpx12`, `cpx22`, `cx23`, `cax11` and `cpx11`, each only where Hetzner offers it at the time |
+| Locations | `hel1`, `nbg1`, `fsn1`, `ash` and `hil` |
+
+The default is a `cpx12` in Helsinki (`hel1`), which has one vCPU and 2 GB,
+like the smallest production server. In December 2026 Hetzner had deprecated
+`cx22` and `cpx11` in Europe and had sold out of `cx23` and `cax11`, so
+`drillbox up` asks Hetzner what is offered before it creates anything.
+
+## The reaper
+
+Four things stand between a forgotten drill box and an open-ended bill.
+
+1. Every drill script runs `drillbox down` from an EXIT trap, so the box is
+   deleted when the script ends, fails or is interrupted.
+2. The fleet's self-hosted runner runs `drillbox reap` every hour. This is
+   the reaper's main home, because the runner does not sleep. The owner
+   installs it once, in the private repository whose workflows the runner
+   serves: copy `scripts/drillbox/fleet-reap.yml` to that repository's
+   `.github/workflows/drillbox-reap.yml`, add the runner's own label to
+   `runs-on`, and add the drill project's token as the repository secret
+   `HCLOUD_DRILL_TOKEN`. The workflow must not go in this repository, which
+   is public, because a self-hosted runner holding a token must never run
+   workflows that a public repository's pull requests can start.
+3. `scripts/drillbox/install-reaper.sh` installs the same hourly reap on a
+   maintainer's laptop, as a launchd agent on macOS or a systemd user timer
+   on Linux. This laptop timer runs only while the laptop is awake.
+4. Each box powers itself off at its expiry, through a systemd timer that
+   cloud-init installs at first boot (and a scheduled shutdown for the first
+   boot). Hetzner still bills a stopped server until it is deleted, so the
+   power-off stops the box doing anything but does not stop the cost.
+
+`drillbox reap` deletes every drill server past its expiry, and every drill
+server with no readable expiry. It also deletes drill SSH keys that no live
+drill server uses. `drillbox reap --dry-run` says what it would delete, and
+`drillbox list` shows the drill servers and when each one expires.
+
+## What Hetzner does not do
+
+Hetzner Cloud has no server expiry and no spending cap. Its cost alerts are
+a convenience and do not stop spending. A server is billed by the hour,
+rounded up, from creation until it is deleted, whether it is running or
+stopped. A primary IPv4 address is billed separately. Each account has
+resource limits, shown on the project's Limits tab and raised only by a
+request to Hetzner; the default limit on projects is 20. The server limit on
+a new account works as a natural ceiling behind the tool's own limit of
+three. (Hetzner's billing and cloud FAQs, docs.hetzner.com, read on
+2026-12-07.)
+
+## Cost
+
+Check Hetzner's current price before relying on these figures. In December
+2026 a `cpx12` in Helsinki cost about US$0.019 an hour, and its IPv4 address
+about US$0.001 an hour, both including GST. At those prices a three-hour
+drill costs about six cents, and a 13-day soak, whose box lives 14 days, about seven dollars.
+The first real run on 2026-12-07 made one box, signed in to it and deleted
+it within two minutes, and was billed as one hour, about two cents.
+
+## The yearly rebuild drill stays with a person
+
+Drill boxes test the platform. The yearly rebuild drill restores a real
+production server onto a fresh RackNerd server from its recovery set and
+backups (docs/09-recovery.md), and a person still runs it.
+
+## Adding a provider
+
+Everything after `drillbox up` needs only the box's address and SSH, so a
+second cloud is one more adapter in `scripts/drillbox/tool`. An adapter implements
+the `provider` interface in `provider.go`: upload, list and delete an SSH key;
+create, read, list and delete a server; and validate a server type and
+location. It must keep to three rules, which the Hetzner tests check: a list
+returns only what carries every label asked for, deleting something already
+gone succeeds, and validation refuses any type outside the adapter's
+allow-list of small types. Register the adapter in `newProvider`, and select
+it with `DRILLBOX_PROVIDER`.
+
+Vultr and DigitalOcean both take cloud-init user data and an SSH key at
+creation. Vultr has labels as tags on instances, and DigitalOcean has tags on
+droplets and none on SSH keys, so a DigitalOcean adapter would match its keys
+by name (`backbar-drill-<run>`) and treat a key without a live droplet as an
+orphan. Each provider's token belongs in a project or team of its own, as
+Hetzner's does.

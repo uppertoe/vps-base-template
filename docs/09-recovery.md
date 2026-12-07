@@ -134,6 +134,9 @@ After a drill, destroy the drill box at the provider, delete the drill branch
 key from the repository's deploy keys. `restore.sh` prints these steps at the
 end.
 
+An organisation that wants its drill box made and deleted for it can use the
+maintainers' disposable drill boxes if it wishes (docs/maintainers/drill-boxes.md).
+
 The annotated manual steps below are the reference, and exactly what
 `restore.sh` executes in order (the "order matters" note is why the
 orchestrator enforces it).

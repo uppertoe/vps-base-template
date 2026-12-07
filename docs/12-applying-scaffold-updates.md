@@ -141,7 +141,13 @@ maintenance window. In order, it:
    - a changed scaffold file is listed in
      `ansible/host-apply-needs-person.tsv`: the SSH, PAM, sudoers, account,
      Docker daemon and firewall settings, each with its reason, because a
-     mistake there can lock everyone out;
+     mistake there can lock everyone out. When these files are the only
+     reason, the server first asks a check run (`--check -v`) whether the
+     roles they belong to change anything on this server. If no task in
+     those roles would change, and none was skipped for a reason other than
+     a false condition, the change is applied unattended. Otherwise the
+     alert names the tasks, and the decision is kept for that scaffold so the
+     check run is not repeated each night;
    - `ansible/inventory.yml` or `secrets/host/` changed in the server repo
      since the commit the last play applied (`/var/lib/vps-site-applied-repo`);
    - the inventory fails `scripts/check-inventory.sh`;

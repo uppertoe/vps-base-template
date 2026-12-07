@@ -360,7 +360,8 @@ class Plan(Repo):
     def test_a_classified_yes_change_may_apply(self):
         self.write("ansible/roles/x/tasks/main.yml", "---\n# c\n")
         self.notes(**{"2026-12-05-two": TWO})
-        self.assertEqual(self.plan(self.base, self.commit("two")), {"reasons": [], "actions": []})
+        self.assertEqual(self.plan(self.base, self.commit("two")),
+                         {"reasons": [], "actions": [], "gated": [], "gated_roles": []})
 
     def test_a_no_note_needs_a_person_and_names_the_action(self):
         self.notes(**{"2026-12-05-two": TWO_NO})
@@ -383,7 +384,27 @@ class Plan(Repo):
         self.write("ansible/roles/ssh-hardening/tasks/main.yml", "---\n")
         self.notes(**{"2026-12-05-two": TWO})
         d = self.commit("ssh")
-        self.assertTrue(any("SSH settings" in r for r in self.plan(self.base, d)["reasons"]))
+        out = self.plan(self.base, d)
+        self.assertTrue(any("SSH settings" in r for r in out["reasons"]))
+        # The reason is gated only, and names the role a check run is asked about.
+        self.assertEqual(out["gated"], out["reasons"])
+        self.assertEqual(out["gated_roles"], ["ssh-hardening"])
+
+    def test_a_gated_file_outside_a_role_asks_about_every_role(self):
+        self.write("ansible/host-apply-needs-person.tsv", "# c\nansible/group_vars/all.yml\tplay-wide settings\n")
+        self.base = self.commit("list")
+        self.write("ansible/group_vars/all.yml", "---\nx: 1\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        d = self.commit("vars")
+        self.assertEqual(self.plan(self.base, d)["gated_roles"], ["ALL"])
+
+    def test_a_no_note_beside_a_gated_file_is_not_gated_only(self):
+        self.write("ansible/roles/ssh-hardening/tasks/main.yml", "---\n")
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        d = self.commit("both")
+        out = self.plan(self.base, d)
+        self.assertEqual(len(out["gated"]), 1)
+        self.assertGreater(len(out["reasons"]), len(out["gated"]))
 
     def test_a_rollback_needs_a_person(self):
         self.write("docs.md", "x\n")

@@ -99,8 +99,15 @@ trap on_exit EXIT
 # --- 0/11 preflight + gates ------------------------------------------------
 stage "0/11 Preflight + gates"
 require_repo_root
-require_inventory
 require_cmd ansible-playbook ansible-galaxy ssh scp git python3 openssl sops age-keygen base64
+# A tracked inventory (ansible/inventory.yml and secrets/host/vars.env.sops,
+# docs/05) is the source; the INI ansible/hosts the plays read is rebuilt from
+# it on every run, so the two never disagree (backbar.run, 2026-12-07). The
+# file is local and gitignored, so a dry run builds it too.
+if inventory_is_tracked; then
+  inventory_from_tracked
+fi
+require_inventory
 ensure_galaxy
 HOST_ALIAS="${HOST_ARG:-$(inv_host_alias)}"
 [[ -n "$HOST_ALIAS" ]] || die "no host found in ansible/hosts"

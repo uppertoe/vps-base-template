@@ -18,5 +18,6 @@ docs/04 "Whether a failed deploy can go back"):
 
 **Operator actions.** None. No server declares the label yet, so until
 apps declare it, a failing image change stays live as before, and is now
-also held. Declare `none` on the apps whose data the previous version
-still reads, to let their failed deploys go back by themselves.
+also held. To let an app's failed deploys go back by themselves, declare
+`compatible` when each release keeps its data readable by the release
+before it, or `none` when the app keeps no data.

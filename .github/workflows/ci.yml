@@ -499,6 +499,10 @@ jobs:
       - name: Run the deploy probe checks
         if: steps.scope.outputs.run == 'true'
         run: bash ansible/roles/deploy-user/files/test_vps_deploy_probes.sh
+      # The engine's gateway smoke test, against stub docker and curl.
+      - name: Run the deploy smoke checks
+        if: steps.scope.outputs.run == 'true'
+        run: bash ansible/roles/deploy-user/files/test_vps_deploy_smoke.sh
       # The pre-deploy check runner, against a stub docker: python3 only.
       - name: Run the pre-deploy check runner tests
         run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py

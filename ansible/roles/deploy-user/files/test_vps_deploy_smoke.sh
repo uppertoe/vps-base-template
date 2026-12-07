@@ -78,6 +78,12 @@ grep -q 'from before the smoke session' "$work/out.log" || fail "the older gatew
 [[ ! -s "$CURL_LOG" ]] || fail "curl ran with an older gateway"
 ok "a gateway built before the smoke session is skipped cleanly"
 
+# 2b. Exit 2 for any other usage error is a failure, not a skip.
+MINT_OUT="" MINT_RC=2 MINT_ERR="flag provided but not defined: -something-else" run
+[[ $rc -eq 1 ]] || fail "exit 2 with another usage error was skipped (rc $rc)"
+grep -q 'refused the smoke-session command (exit 2)' "$work/out.log" || fail "the usage error was not reported: $(cat "$work/out.log")"
+ok "exit 2 is a skip only when the gateway does not know -smoke-session"
+
 # 3. The gateway refuses or does not answer (exit 1).
 MINT_OUT="" MINT_RC=1 MINT_ERR="smoke-session: the gateway did not answer" run
 [[ $rc -eq 1 ]] || fail "a refused mint should fail, got $rc"

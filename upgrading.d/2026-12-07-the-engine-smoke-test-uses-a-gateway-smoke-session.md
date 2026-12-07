@@ -18,7 +18,8 @@ the shell path is not affected.
 
 **Operator actions.** None. An administrator who keeps a smoke hook of
 their own at that path sets `deploy_engine_smoke: none` before the play,
-which then leaves the path alone. The change touches `deploy-user/tasks`
+which then leaves the path alone; without that setting, the play stops and
+says so rather than replace the hook. The change touches `deploy-user/tasks`
 and `deploy-user/defaults`, which `ansible/host-apply-needs-person.tsv`
 lists. On a server that stays on the shell path, the check run shows that
 the play changes nothing, so `vps-host-apply` applies it without a person.

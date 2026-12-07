@@ -186,7 +186,8 @@ deploy_engine_verify_external: true
 # role's hook, which asks the gateway for a smoke session that every guard
 # refuses and checks the sign-in page and one gated site through Caddy; a
 # server with no gateway, or one built before the smoke session, is skipped.
-# none: the path is left to the administrator (an own hook, or none).
+# none: the path is left to the administrator (an own hook, or none). With
+# gateway, the play refuses to replace a hook it did not install.
 deploy_engine_smoke: gateway
 
 # The server repo's GitHub URL. Empty: read from the existing checkout's

@@ -408,6 +408,29 @@
 # never in place without it. The binary must match the checksum committed in
 # this scaffold commit's deployd/SHA256SUMS: the release download is only the
 # transport, and a reviewed, signed commit is the trust.
+# The engine's smoke hook, read before the engine block: the role installs
+# its own hook (docs/deploy-engine.md, "Verification") and must know whether
+# the file there is one it installed, which carries its marker line.
+- name: Look at the engine's smoke hook
+  ansible.builtin.stat:
+    path: /etc/vps-scaffold/deploy-smoke
+    follow: false
+    get_checksum: false
+  register: deploy_smoke_hook
+
+- name: Read the smoke hook's marker line
+  ansible.builtin.slurp:
+    src: /etc/vps-scaffold/deploy-smoke
+  register: deploy_smoke_hook_content
+  when: deploy_smoke_hook.stat.exists and deploy_smoke_hook.stat.isreg
+
+- name: Note whether the smoke hook is this role's
+  ansible.builtin.set_fact:
+    deploy_smoke_hook_is_ours: >-
+      {{ deploy_smoke_hook.stat.exists and deploy_smoke_hook.stat.isreg
+         and ('# vps-scaffold-role-hook: deploy-user vps-deploy-smoke'
+              in (deploy_smoke_hook_content.content | b64decode)) }}
+
 - name: Deploy engine
   when: deploy_engine == 'deployd'
   block:
@@ -553,6 +576,17 @@
     # from the gateway, refused by every guard, and two requests through
     # Caddy. A server with no gateway, or one built before the smoke session,
     # is skipped by the hook itself.
+    - name: Keep an administrator's own smoke hook
+      ansible.builtin.assert:
+        that:
+          - not deploy_smoke_hook.stat.exists or (deploy_smoke_hook_is_ours | bool)
+        fail_msg: >-
+          /etc/vps-scaffold/deploy-smoke is a smoke hook this role did not
+          install. Set deploy_engine_smoke: none to keep it, or move it aside
+          so that the play installs the gateway smoke test
+          (docs/deploy-engine.md, "Verification").
+      when: deploy_engine_smoke == 'gateway'
+
     - name: Install the gateway smoke test as the engine's smoke hook
       ansible.builtin.copy:
         src: vps-deploy-smoke
@@ -562,15 +596,9 @@
         mode: "0750"
       when: deploy_engine_smoke == 'gateway'
 
-# deploy_engine_smoke: none leaves /etc/vps-scaffold/deploy-smoke to the
-# administrator, and removes it only when it is still this role's own hook.
-- name: Look at the engine's smoke hook
-  ansible.builtin.stat:
-    path: /etc/vps-scaffold/deploy-smoke
-    checksum_algorithm: sha1
-  register: deploy_smoke_hook
-  when: deploy_engine != 'deployd' or deploy_engine_smoke != 'gateway'
-
+# The engine switched off, or deploy_engine_smoke: none, removes the hook
+# only while it is one this role installed (any version: the file carries
+# the role's marker line); an administrator's own hook stays.
 - name: Remove this role's smoke hook when it is not wanted
   ansible.builtin.file:
     path: /etc/vps-scaffold/deploy-smoke
@@ -578,7 +606,7 @@
   when:
     - deploy_engine != 'deployd' or deploy_engine_smoke != 'gateway'
     - deploy_smoke_hook.stat.exists
-    - deploy_smoke_hook.stat.checksum == (lookup('file', role_path ~ '/files/vps-deploy-smoke', rstrip=false) | hash('sha1'))
+    - deploy_smoke_hook_is_ours | bool
 
 - name: Retire the boot-time finish when the shell deploys
   when: deploy_engine != 'deployd'

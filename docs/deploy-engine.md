@@ -285,8 +285,11 @@ with no `auth` service, or a gateway built before the smoke session, is
 skipped with a line in the log.
 
 An administrator who wants a hook of their own sets
-`deploy_engine_smoke: none`; the play then leaves the path alone, and
-removes it only while it is still the play's own hook. A hook must be a
+`deploy_engine_smoke: none`, and the play then leaves the path alone. With
+the setting at `gateway`, the play refuses to replace a hook it did not
+install and says how to keep it. The play's own hook carries a marker line,
+and the play removes that hook, whatever its version, when the engine is
+switched off or the setting is `none`. A hook must be a
 root-owned executable that no one else can write, in a directory no one
 else can write, and the engine refuses anything else rather than run it as
 root.

@@ -1,4 +1,5 @@
 #!/bin/bash
+# vps-scaffold-role-hook: deploy-user vps-deploy-smoke
 # vps-deploy-smoke: the deploy engine's smoke test against the gateway
 # (docs/deploy-engine.md, "Verification"). Managed by Ansible (deploy-user role), which
 # installs it as /etc/vps-scaffold/deploy-smoke when deploy_engine_smoke is
@@ -51,8 +52,13 @@ rc=0; minted="$(docker exec "$container" /app -smoke-session 2>"$errfile" </dev/
 case "$rc" in
   0) ;;
   2) minted=""
-     say "the gateway is a build from before the smoke session (it does not know -smoke-session); skipped."
-     exit 0 ;;
+     # Go's flag package exits 2 for any usage error; only the unknown flag
+     # itself means a gateway built before the smoke session.
+     if grep -qF 'flag provided but not defined: -smoke-session' "$errfile"; then
+       say "the gateway is a build from before the smoke session (it does not know -smoke-session); skipped."
+       exit 0
+     fi
+     fail "the gateway refused the smoke-session command (exit 2): $(head -n1 "$errfile" | cut -c1-300)" ;;
   *) minted=""
      fail "the gateway did not issue a smoke session (exit $rc): $(head -n1 "$errfile" | cut -c1-300)" ;;
 esac

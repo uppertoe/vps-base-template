@@ -261,7 +261,14 @@ the review, the init held `CHOWN` and `DAC_OVERRIDE` only, the compose
 audit passed every container (its volumes mounted by its app alone among
 the new controls), and the renderer and the deploy's check of the resolved
 stack each refused the witness's volume when it was given another app's
-volume by `name:` or a host directory through `driver_opts`.
+volume by `name:` or a host directory through `driver_opts`. After the
+re-review, on a fresh VM rebased onto main, the run denied 38 of 40, and the
+deploy's check refused a service of the probe that ran as the witness's uid
+under the witness's label and mounted its volume, and one that took the
+witness's volumes with `volumes_from`; forced up anyway, that service failed
+the compose audit's uid control. With `userns-remap` on the same VM the run
+denied 39 of 40, leaving only F5, and `privilege.kernel-interfaces` was
+denied under the owner's rule: `cgroup.procs` opened, and no limit file did.
 
 With `userns-remap`, the stack (Caddy on 80 and 443, the gateway, the
 kit-style witness, ntfy with its loopback port, and the probe) came up

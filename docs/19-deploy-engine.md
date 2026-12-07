@@ -88,10 +88,15 @@ When the interrupted run had begun to activate, reconcile also writes a
 durable marker, `journal/converge`, naming it. Only a later run that brings
 the stack up clears the marker, so a run that fails early (the fetch at
 boot, the disk check, the pull, a gate) cannot make the interruption
-forgotten. `auto-deploy` and a oneshot after `docker.service` at boot run
-`vps-deploy --auto` whenever a record is unfinished, the marker is set, or
-the live release differs from the last deployed commit, even when the
-branch has not moved. When the tip is held after a rollback, that run
+forgotten. A shell deploy that records its commit also clears the marker,
+because the shell brings up the whole live release. `auto-deploy` and a
+oneshot after `docker.service` at boot run `vps-deploy --auto` whenever a
+record is unfinished or the marker is set, even when the branch has not
+moved. `auto-deploy` acts on these two files only while `deploy_engine` is
+`deployd` and `deploy-engine-off` is absent. It also runs a deploy when the
+live release differs from the last deployed commit, once for each such
+pair of commits, so a fault that recurs sends one alert rather than one an
+hour. When the tip is held after a rollback, that run
 brings the live release up again in its place and leaves the hold as it
 is; a failing candidate in such a run, or in a `--rollback`, holds nothing
 new.

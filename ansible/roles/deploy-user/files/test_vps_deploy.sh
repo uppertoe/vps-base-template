@@ -551,7 +551,15 @@ ok "without deploy_engine: deployd on the release tree, the wrapper never hands 
 
 # 22. auto-deploy (release tree): it runs a deploy when the branch moved, and
 #     also when the engine left a deploy unfinished although the branch did
-#     not move; exit 4 (live, an app held back) is not a failure.
+#     not move; exit 4 (live, an app held back) is not a failure. The
+#     engine's files count only while the engine deploys and is switched on,
+#     the shell path clears the bring-up marker, and a live release never
+#     brought up is retried once for each pair of commits.
+mkdir -p /var/lib/vps-deploy/journal && echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+run >/tmp/out.log 2>&1 || fail "the shell path did not deploy with the bring-up marker present: $(cat /tmp/out.log)"
+[[ ! -e /var/lib/vps-deploy/journal/converge ]] || fail "the shell path left the engine's bring-up marker after recording the deploy"
+section_env="$(cat /etc/vps-scaffold/release.env)"; echo DEPLOY_ENGINE=deployd >>/etc/vps-scaffold/release.env
+rm -f /var/lib/vps-deploy/auto-retry
 mv /usr/local/sbin/vps-release /usr/local/sbin/vps-release.real
 mv /usr/local/sbin/vps-deploy /usr/local/sbin/vps-deploy.real
 cat >/usr/local/sbin/vps-release <<'STUB'
@@ -596,9 +604,31 @@ rm -f /var/lib/vps-deploy/journal/converge
 echo $A2 >/var/lib/vps-deploy/last-deployed
 autodeploy || fail "auto-deploy failed with the live release not last brought up: $(cat /tmp/ad-out.log)"
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "a live release that was never brought up was not finished"
+autodeploy || fail "auto-deploy failed after a successful retry: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy retried a pair it had already retried"
+rm -f /var/lib/vps-deploy/auto-retry
+echo 1 >/tmp/ad-rc
+if autodeploy; then fail "a failed retry of a live release never brought up did not fail auto-deploy"; fi
+grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "the retry did not run"
+autodeploy || fail "auto-deploy failed after its one retry: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy retried the same live and last-deployed pair twice"
+rm -f /tmp/ad-rc
 echo $A1 >/var/lib/vps-deploy/last-deployed
 autodeploy || fail "auto-deploy failed with nothing to do: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "auto-deploy deployed with the live release last brought up and nothing new"
+# The reviewer's case: the marker with everything else caught up, and the
+# engine switched off or not the deploy path. Nothing runs.
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/converge
+touch /etc/vps-scaffold/deploy-engine-off
+autodeploy || fail "auto-deploy failed with the marker and the engine off: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy redeployed for the bring-up marker with the engine switched off"
+rm -f /etc/vps-scaffold/deploy-engine-off
+sed -i 's/^DEPLOY_ENGINE=.*/DEPLOY_ENGINE=shell/' /etc/vps-scaffold/release.env
+echo 20261207T000000Z-0123abcd >/var/lib/vps-deploy/journal/current
+autodeploy || fail "auto-deploy failed with the engine's files and deploy_engine: shell: $(cat /tmp/ad-out.log)"
+[[ ! -s /tmp/ad.log ]] || fail "auto-deploy redeployed for the engine's files with deploy_engine: shell"
+sed -i 's/^DEPLOY_ENGINE=.*/DEPLOY_ENGINE=deployd/' /etc/vps-scaffold/release.env
+rm -f /var/lib/vps-deploy/journal/converge /var/lib/vps-deploy/journal/current
 # A held tip with nothing unfinished is skipped, as before.
 rm -f /var/lib/vps-deploy/journal/current /tmp/ad-rc
 echo $A2 >/tmp/ad-remote; echo $A2 >/tmp/ad-held
@@ -606,8 +636,9 @@ autodeploy || fail "a held tip failed auto-deploy: $(cat /tmp/ad-out.log)"
 [[ ! -s /tmp/ad.log ]] || fail "a held tip was deployed with nothing unfinished"
 rm -f /tmp/ad-current /tmp/ad-remote /tmp/ad-held
 if [[ -n "$section_last" ]]; then echo "$section_last" >/var/lib/vps-deploy/last-deployed; else rm -f /var/lib/vps-deploy/last-deployed; fi
+printf '%s\n' "$section_env" >/etc/vps-scaffold/release.env; rm -f /var/lib/vps-deploy/auto-retry
 mv -f /usr/local/sbin/vps-release.real /usr/local/sbin/vps-release
 mv -f /usr/local/sbin/vps-deploy.real /usr/local/sbin/vps-deploy
-ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, and reads exits 4 and 5 rightly"
+ok "auto-deploy finishes an unfinished deploy (a record, the bring-up marker, or a live release never brought up) without a new commit, retries a never-brought-up release once, ignores the engine's files when the engine is off, and reads exits 4 and 5 rightly"
 
 echo "all vps-deploy checks passed"

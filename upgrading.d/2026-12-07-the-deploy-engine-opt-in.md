@@ -19,14 +19,19 @@ creating `/etc/vps-scaffold/deploy-engine-off`, and the engine a play
 replaces is kept as `/usr/local/sbin/vps-deployd.prev`. The play then
 downloads the engine and installs it only if it matches
 `deployd/SHA256SUMS` in this scaffold commit. The release-tree settings
-gain four `DEPLOY_*` lines in `/etc/vps-scaffold/release.env`, which the
+gain five `DEPLOY_*` lines in `/etc/vps-scaffold/release.env`, which the
 shell wrapper ignores.
 
 **On every server, engine or not:** `auto-deploy` now also runs a deploy
 when the live release is not the commit last brought up
 (`/var/lib/vps-deploy/last-deployed`), which happens only when a deploy
-stopped between its switch and its bring-up. On a server that stays on the
-shell nothing else changes.
+stopped between its switch and its bring-up. `auto-deploy` makes that
+retry once for each pair of live and last-deployed commits and records the
+pair in `/var/lib/vps-deploy/auto-retry`, so a fault that recurs sends one
+alert rather than one at every timer run. A shell deploy also removes the
+engine's bring-up marker once it has recorded its commit, and `auto-deploy`
+ignores the engine's journal files unless the engine deploys and is not
+switched off. On a server that stays on the shell nothing else changes.
 
 **Operator actions.** None for a server that stays on the shell. The change
 touches `deploy-user/tasks`, `deploy-user/defaults` and

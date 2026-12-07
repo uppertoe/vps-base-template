@@ -165,6 +165,11 @@ rewind_guard() {  # rewind_guard NEW_HEAD
 record_deployed() {  # record_deployed HEAD
   install -d -m 0700 -o root -g root /var/lib/vps-deploy
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
+  # The shell has brought up the whole live release, which is all the engine's
+  # bring-up marker asks for (docs/19), so the marker is removed. Otherwise a
+  # shell deploy, with the engine switched off or broken, would leave it and
+  # auto-deploy would run the deploy again on every tick.
+  rm -f /var/lib/vps-deploy/journal/converge
 }
 
 {% if deploy_release_tree | default(false) | bool %}

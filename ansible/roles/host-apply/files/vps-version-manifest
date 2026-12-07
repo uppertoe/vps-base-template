@@ -156,8 +156,9 @@ def without_credentials(url):
     image's source label is set by whoever built the image, and the manifest
     is read by Monitor's collector. The address is cut as text, never parsed,
     so a malformed port or host cannot raise, and IPv6 brackets and the port
-    stay as written. A value whose shape is unclear, such as one with an "@"
-    before its first "/" and no "scheme://", is withheld whole."""
+    stay as written. A value that does not start with an exact "scheme://"
+    and holds an "@" anywhere (u:tok@host, //tok@host, https:/tok@host) is
+    withheld whole."""
     if not url:
         return url
     if any(ord(c) < 0x20 or c == "\\" for c in url):
@@ -166,7 +167,7 @@ def without_credentials(url):
     if m:
         scheme, authority, rest = m.groups()
         return scheme + authority.rpartition("@")[2] + rest
-    if "@" in re.split(r"[/?#]", url, maxsplit=1)[0]:
+    if "@" in url:
         return WITHHELD
     return url
 

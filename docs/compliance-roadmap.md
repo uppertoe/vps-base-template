@@ -135,7 +135,9 @@ the box itself is down (documented limitation in `apps/ntfy/README.md`).
 
 **Scaffold change**
 - Ship a small `notify`-role timer that curls an external monitor
-  (Gatus / Healthchecks) on a schedule. Var `notify_deadman_url`;
+  (Gatus / Uptime Kuma) on a schedule. Var `notify_deadman_url`; since
+  December 2026 the CloudWatch heartbeat (`notify_heartbeat_cloudwatch`) is
+  the recommended monitor;
   opt-in but first-class. Closes the one hole the self-hosted alerting model
   otherwise has.
 

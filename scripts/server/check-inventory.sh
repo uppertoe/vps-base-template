@@ -217,8 +217,14 @@ for h, vs in sorted(hosts.items()):
     key = val(vs, "deploy_user_public_key", "")
     if not (isinstance(key, str) and re.match(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+|sk-\S+) \S+", key.strip())):
         err(f"{where}: deploy_user_public_key must be the literal deploy public key; its default reads a file on the controller, which an on-box play does not have")
-    if not present(vs, "notify_deadman_url") and not on(val(vs, "notify_deadman_accept_none", False)):
-        err(f"{where}: set notify_deadman_url, or notify_deadman_accept_none: true")
+    if (not present(vs, "notify_deadman_url") and not on(val(vs, "notify_heartbeat_cloudwatch", False))
+            and not on(val(vs, "notify_deadman_accept_none", False))):
+        err(f"{where}: set notify_heartbeat_cloudwatch: true (scripts/heartbeat-setup.py), or notify_deadman_url, "
+            "or notify_deadman_accept_none: true")
+    if on(val(vs, "notify_heartbeat_cloudwatch", False)):
+        for k in ("notify_heartbeat_aws_access_key_id", "notify_heartbeat_aws_secret_access_key"):
+            if not present(vs, k):
+                err(f"{where}: notify_heartbeat_cloudwatch is true but {k} is not set (it belongs in secrets/host/vars.env.sops)")
     if not present(vs, "notify_ntfy_url") and not on(val(vs, "notify_alerts_accept_none", False)):
         err(f"{where}: set notify_ntfy_url, or notify_alerts_accept_none: true")
     if on(val(vs, "log_export_enabled", True)):

@@ -321,8 +321,9 @@ check_outside_services() {
   [[ -f ansible/hosts ]] || { gate_fail "the inventory comes first (above)."; return; }
   local v
   v="$(inv_get notify_deadman_url)"
-  if is_placeholder "$v" && [[ "$(inv_get notify_deadman_accept_none)" != "true" ]]; then
-    gate_fail "a person creates a heartbeat check at a hosted monitor (healthchecks.io's free tier: period 5 minutes, grace 15), sets it to alert by email or phone, and gives you its ping URL for notify_deadman_url in ansible/hosts."
+  if is_placeholder "$v" && [[ "$(inv_get notify_heartbeat_cloudwatch)" != "true" ]] \
+     && [[ "$(inv_get notify_deadman_accept_none)" != "true" ]]; then
+    gate_fail "the server needs a dead-man heartbeat. Run scripts/heartbeat-setup.py setup --server <inventory host name> (docs/03, Step 10); a person scans the QR code it shows into the ntfy app. Then set notify_heartbeat_cloudwatch=true in ansible/hosts."
   elif deadman_is_ip_literal "$v"; then
     gate_fail "notify_deadman_url points at an IP address. Use a hosted receiver, so a home or office line dropping does not page a false outage."
   fi

@@ -267,7 +267,8 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
 - A drill box receives its re-keyed secrets from a signed drill branch
   (owner decision, 2026-12-06). `restore.sh --drill` commits the re-key and
   the drill settings (`deploy_branch`, `vps_drill_box`, the backup timers
-  off, container egress blocked and the dead-man URL blank) to
+  off, container egress blocked, the dead-man URL blank and the CloudWatch
+  heartbeat off) to
   `drill/<date>`, pushes only that branch, and the box deploys it through
   this release tree. `main` never names a drill box's key, so production
   keeps decrypting its own secrets, and the drill runs the same code a real

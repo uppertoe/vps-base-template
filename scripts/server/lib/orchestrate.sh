@@ -242,8 +242,9 @@ validate_gates() {
   fi
 
   v="$(inv_get notify_deadman_url)"
-  if is_placeholder "$v" && [[ "$(inv_get notify_deadman_accept_none)" != "true" ]]; then
-    gate_fail "notify_deadman_url is unset in ansible/hosts. A person must create a check at a hosted heartbeat service (healthchecks.io's free tier, for example), set its alerts to email or phone (never to this server's ntfy), and put its ping URL here. Waiving it with notify_deadman_accept_none=true leaves the server's own death unreported; ask the person before doing that."
+  if is_placeholder "$v" && [[ "$(inv_get notify_heartbeat_cloudwatch)" != "true" ]] \
+     && [[ "$(inv_get notify_deadman_accept_none)" != "true" ]]; then
+    gate_fail "notify_heartbeat_cloudwatch is not true and notify_deadman_url is unset in ansible/hosts, so the server has no dead-man heartbeat. Run scripts/heartbeat-setup.py setup --server <inventory host name> (docs/03, Step 10), which makes the CloudWatch alarm and writes the heartbeat's key into secrets/host/vars.env.sops, and set notify_heartbeat_cloudwatch=true in ansible/hosts. An estate with its own monitor sets notify_deadman_url instead. Waiving it with notify_deadman_accept_none=true leaves the server's own death unreported; ask the person before doing that."
   elif deadman_is_ip_literal "$v"; then
     warn "notify_deadman_url points at an IP address ($(url_host "$v")). A receiver on a home or office line pages false outages when that line drops; a hosted receiver is recommended (docs/03-provisioning-a-server.md)."
   fi

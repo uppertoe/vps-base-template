@@ -365,7 +365,9 @@ Newer scaffold versions **refuse to provision** a box that is missing a control
 rather than silently shipping without it. If `site-quick` stops with a `fail:`
 message, it is telling you an operator action:
 
-- `notify_deadman_url` unset → set it, or `notify_deadman_accept_none: true`
+- no dead-man's switch → set `notify_heartbeat_cloudwatch: true` after
+  `heartbeat-setup.py setup` (docs/03, Step 10), or set `notify_deadman_url`,
+  or `notify_deadman_accept_none: true`
 - `notify_ntfy_url` unset → set it, or `notify_alerts_accept_none: true`
 - `log_export_s3_uri` unset (with export enabled) → set it, or
   `log_export_accept_none: true`

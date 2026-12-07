@@ -153,7 +153,7 @@ fi
 # The drill settings, written into the tracked inventory on the drill branch.
 # vps_drill_box makes the site play write /etc/vps-scaffold/drill-box, which
 # keeps the backup timers, the deploy-trigger subscriber, log export and the
-# dead-man heartbeat off and blocks container egress for the life of the box,
+# dead-man heartbeats off and blocks container egress for the life of the box,
 # whatever a later inventory says (docs/09). The settings below say the same
 # in the inventory, so the box is isolated even before the marker exists.
 DRILL_SETTINGS=(
@@ -163,6 +163,7 @@ DRILL_SETTINGS=(
   docker_firewall_block_egress=true
   notify_deadman_url=
   notify_deadman_accept_none=true
+  notify_heartbeat_cloudwatch=false
   deploy_push_trigger=false
   log_export_s3_uri=
   log_export_accept_none=true
@@ -458,7 +459,7 @@ if ((STOP_BEFORE_DEPLOY)); then
     }
     if [[ "$MODE" == drill ]]; then
       report_isolation "the drill-box marker is present" 'sudo -n test -e /etc/vps-scaffold/drill-box'
-      for u in deploy-trigger.service log-export.timer vps-deadman.timer backup.timer backup-verify.timer; do
+      for u in deploy-trigger.service log-export.timer vps-deadman.timer vps-heartbeat.timer backup.timer backup-verify.timer; do
         report_isolation "$u is not running" "! sudo -n systemctl is-active --quiet $u"
       done
       report_isolation "container egress is blocked" "sudo -n grep -q '^# Container egress is BLOCKED' /usr/local/sbin/vps-scaffold-docker-firewall"

@@ -164,7 +164,8 @@ class Unit(unittest.TestCase):
                 "ProtectClock": "yes", "ProtectProc": "invisible", "ProcSubset": "pid",
                 "RestrictNamespaces": "yes", "RestrictSUIDSGID": "yes", "LockPersonality": "yes",
                 "ReadWritePaths": "-/var/lib/backbar-monitor/external-records", "UMask": "0022",
-                "IPAddressAllow": "127.0.0.53", "LimitFSIZE": "2M"}
+                "IPAddressAllow": "127.0.0.53", "LimitFSIZE": "2M",
+                "StateDirectory": "availability-fetch", "StateDirectoryMode": "0700"}
         for k, v in want.items():
             self.assertEqual(self.s.get(k), v, k)
         self.assertIn("SystemCallFilter=@system-service", self.text)
@@ -219,9 +220,9 @@ class Bookkeeping(unittest.TestCase):
         self.assertIn("backbar.uptime-history/1", readme)
         self.assertIn("untrusted", readme)
 
-    def test_no_state_directory(self):
-        unit_text = self.read("ansible", "roles", "availability-fetch", "files", "availability-fetch.service")
-        self.assertNotIn("StateDirectory", unit_text)
+    def test_state_is_excluded_from_aide(self):
+        self.assertIn("  - /var/lib/availability-fetch\n",
+                      self.read("ansible", "roles", "baseline-hardening", "defaults", "main.yml"))
 
     def test_credential_template_carries_every_setting(self):
         t = self.read("ansible", "roles", "availability-fetch", "templates", "availability.json.j2")

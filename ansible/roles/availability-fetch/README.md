@@ -64,6 +64,12 @@ A malformed entry is dropped, so its slot counts as not checked. Only each
 check's time and status are read; latencies and the pages' URLs are never
 copied.
 
+The history is public and can be rewritten, so the job also keeps its own
+30-day copy in `/var/lib/availability-fetch` (mode 0700, excluded from AIDE):
+one entry a check interval for each page, a failure winning. A failure the
+job has once seen stays counted for 30 days, even if the public file later
+drops it or rewrites it as answered.
+
 ## How the record is judged
 
 The figures cover the checks in the last 30 days, or the shorter period the

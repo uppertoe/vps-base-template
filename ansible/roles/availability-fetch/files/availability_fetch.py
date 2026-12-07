@@ -20,7 +20,11 @@ The history (backbar.uptime-history/1):
                                "checks": [["2026-12-08T10:07:00Z", 200, 183], ...]}}}
 
 Only each check's time and status are read: a check is answered when its
-status is exactly 200. Latencies and URLs are never copied. On any failure
+status is exactly 200. Latencies and URLs are never copied. The history is
+public and can be rewritten, so the fetcher keeps its own 30-day copy in
+/var/lib/availability-fetch, one entry a check interval for each page, a
+failure winning: a failure it has once seen stays counted for 30 days even
+if the public file later drops it or rewrites it as answered. On any failure
 the previous record is left as it was, a fixed sentence is printed and the
 run exits 1; the record then goes stale on Monitor once its freshness limit
 passes, so a broken fetch never looks green.
@@ -46,6 +50,9 @@ HERE = "/usr/local/lib/availability-fetch"
 OUT_DIR = "/var/lib/backbar-monitor/external-records"
 OUT_NAME = "availability.json"
 CREDENTIAL = "availability"
+STATE_DIR = "/var/lib/availability-fetch"
+STATE_NAME = "history.json"
+STATE_SCHEMA = "availability-fetch-state/1"
 
 MAX_BODY = 1 << 20          # 1 MiB
 MAX_CHECKS = 10000          # a target: 30 days at 300 s is 8,640
@@ -281,6 +288,48 @@ def load_history(body, settings):
     return out
 
 
+# ------------------------------------------------------------------ the state
+
+def load_state(state_dir, settings):
+    """The kept checks, {target: {slot start: ok}}, for the configured
+    targets and interval only; anything unreadable starts afresh."""
+    iv = settings["interval"]
+    try:
+        with open(os.path.join(state_dir, STATE_NAME), encoding="utf-8") as f:
+            s = json.load(f)
+        if s.get("schema") != STATE_SCHEMA or s.get("interval") != iv:
+            return {}
+        out = {}
+        for k in settings["targets"]:
+            out[k] = {}
+            for e, o in s.get("targets", {}).get(k, []):
+                if isinstance(e, int) and not isinstance(e, bool) and o in (0, 1):
+                    slot = e // iv * iv
+                    out[k][slot] = out[k].get(slot, True) and bool(o)
+        return out
+    except (OSError, ValueError, RecursionError, TypeError, AttributeError):
+        return {}
+
+
+def merge(kept, target, pairs, now, interval):
+    """Fold fetched checks into the kept ones, one entry per interval slot
+    (keyed by the slot's start), a failure in a slot winning over a success;
+    anything outside the window is dropped."""
+    k = kept.setdefault(target, {})
+    for t, ok in pairs:
+        e = int(t.timestamp()) // interval * interval
+        k[e] = k.get(e, True) and ok
+    lo, hi = (now - WINDOW).timestamp(), (now + FUTURE_SLACK).timestamp()
+    for e in [e for e in k if not lo <= e <= hi]:
+        del k[e]
+
+
+def save_state(state_dir, settings, kept):
+    doc = {"schema": STATE_SCHEMA, "interval": settings["interval"],
+           "targets": {k: sorted([e, int(o)] for e, o in kept.get(k, {}).items()) for k in settings["targets"]}}
+    write_file(os.path.join(state_dir, STATE_NAME), json.dumps(doc, separators=(",", ":")).encode(), 0o600)
+
+
 def clean(pairs, interval, now):
     """Sorted (time, ok) pairs in the window. Checks closer together than
     half the interval are one check, failed if any of them failed."""
@@ -419,16 +468,20 @@ def check_record(rec, settings, now, validator):
 def write(rec, out_dir=OUT_DIR):
     """Write availability.json atomically, 0644; on failure the previous file
     is untouched and no temporary file is left."""
-    data = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode()
+    write_file(os.path.join(out_dir, OUT_NAME), (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode(), 0o644)
+
+
+def write_file(path, data, mode):
+    out_dir = os.path.dirname(path)
     fd, tmp = None, None
     try:
-        fd, tmp = tempfile.mkstemp(prefix=".availability-", dir=out_dir)
-        os.fchmod(fd, 0o644)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=out_dir)
+        os.fchmod(fd, mode)
         os.write(fd, data)
         os.fsync(fd)
         os.close(fd)
         fd = None
-        os.replace(tmp, os.path.join(out_dir, OUT_NAME))
+        os.replace(tmp, path)
         tmp = None
         dfd = os.open(out_dir, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -447,11 +500,18 @@ def write(rec, out_dir=OUT_DIR):
                 pass
 
 
-def run(cred_path, out_dir=OUT_DIR, now=None, connect=None, getaddrinfo=socket.getaddrinfo, validator=None):
+def run(cred_path, out_dir=OUT_DIR, state_dir=STATE_DIR, now=None, connect=None, getaddrinfo=socket.getaddrinfo,
+        validator=None):
     now = now or dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     settings = read_settings(cred_path)
     body = fetch(settings, connect=connect, getaddrinfo=getaddrinfo)
-    per_target = load_history(body, settings)
+    fetched = load_history(body, settings)
+    kept = load_state(state_dir, settings)
+    for target in settings["targets"]:
+        merge(kept, target, fetched[target], now, settings["interval"])
+    save_state(state_dir, settings, kept)
+    per_target = {k: [(dt.datetime.fromtimestamp(e, dt.timezone.utc), ok) for e, ok in kept.get(k, {}).items()]
+                  for k in settings["targets"]}
     try:
         rec = build_record(settings["interval"], per_target, now, settings)
     except Refused:

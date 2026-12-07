@@ -149,6 +149,8 @@ baseline_aide_exclude_paths:
   - /var/lib/update-notifier
   # The Monitor collector's snapshots and state, rewritten every 30 seconds.
   - /var/lib/backbar-monitor
+  # The availability fetcher's copy of the uptime history, every 5 minutes.
+  - /var/lib/availability-fetch
   # Regenerable package/firmware metadata rewritten by apt-daily (metadata
   # refresh only, no dpkg op, so the DPkg::Post-Invoke re-baseline never
   # fires) and by fwupd-refresh.timer: PackageKit/transactions.db,

@@ -359,6 +359,69 @@ class Greener(unittest.TestCase):
         self.assertLessEqual(measures(rec)["period_days"], 30)
 
 
+def run_with(per_target, now=NOW, state=None):
+    d = tempfile.mkdtemp()
+    out = os.path.join(d, "out")
+    os.mkdir(out)
+    state = state or tempfile.mkdtemp()
+    conn = FakeConn(FakeResponse(200, body_of(history(per_target))))
+    rec = af.run(write_cred(d), out_dir=out, state_dir=state, now=now, connect=lambda: conn, validator=VALIDATOR)
+    return rec, state
+
+
+class KeptCopy(unittest.TestCase):
+    """The public file can be rewritten; a failure once seen stays counted."""
+
+    def outage_month(self):
+        return checks(status=lambda i: 502 if 2000 <= i < 2008 else 200)
+
+    def test_a_failure_later_dropped_is_still_counted(self):
+        full = self.outage_month()
+        rec, state = run_with(both(full))
+        self.assertEqual(rec["outcome"], "fail")
+        dropped = [c for c in full if c[1] == 200]
+        rec, _ = run_with(both(dropped), now=NOW + dt.timedelta(minutes=5), state=state)
+        self.assertEqual(rec["outcome"], "fail")
+        self.assertEqual(rec["counts"]["fail"], 16)
+
+    def test_a_failure_later_rewritten_to_200_is_still_counted(self):
+        full = self.outage_month()
+        rec, state = run_with(both(full))
+        rewritten = [[c[0], 200, c[2]] for c in full]
+        rec, _ = run_with(both(rewritten), now=NOW + dt.timedelta(minutes=5), state=state)
+        self.assertEqual(rec["outcome"], "fail")
+
+    def test_the_failure_ages_out_after_30_days(self):
+        rec, state = run_with(both(self.outage_month()))
+        later = NOW + dt.timedelta(days=31)
+        rec, _ = run_with(both(checks(end=later)), now=later, state=state)
+        self.assertEqual(rec["outcome"], "pass")
+
+    def test_dense_or_padded_history_keeps_the_state_small(self):
+        # Checks every 60 s against a 900 s interval, five pages, 30 days.
+        kept = {}
+        dense = [(dt.datetime.strptime(c[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc), True)
+                 for c in checks(n=30 * 24 * 60, interval=60)]
+        names = ["a", "b", "c", "d", "e"]
+        for k in names:
+            af.merge(kept, k, dense, NOW, IV)
+        d = tempfile.mkdtemp()
+        af.save_state(d, dict(settings(), targets=names), kept)
+        size = os.path.getsize(os.path.join(d, af.STATE_NAME))
+        self.assertLess(size, 512 * 1024, size)
+        self.assertLessEqual(max(len(v) for v in kept.values()), MONTH + 2)
+
+    def test_state_is_private_and_resets_on_new_settings(self):
+        _, state = run_with(both(checks(n=10)))
+        self.assertEqual(os.listdir(state), [af.STATE_NAME])
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(state, af.STATE_NAME)).st_mode), 0o600)
+        self.assertEqual(af.load_state(state, dict(settings(), interval=600)), {})
+        self.assertNotEqual(af.load_state(state, settings()), {})
+        with open(os.path.join(state, af.STATE_NAME), "w") as f:
+            f.write("[" * 100000)
+        self.assertEqual(af.load_state(state, settings()), {})
+
+
 class Record(unittest.TestCase):
     def test_validate_copy_is_pinned(self):
         with open(os.path.join(HERE, "validate.py"), "rb") as f:
@@ -419,7 +482,8 @@ class Main(unittest.TestCase):
         conn = FakeConn(response, raise_on)
         o, e = io.StringIO(), io.StringIO()
         orig = af.run
-        af.run = lambda path: orig(path, out_dir=out, now=NOW, connect=None if getaddrinfo else (lambda: conn),
+        af.run = lambda path: orig(path, out_dir=out, state_dir=d, now=NOW,
+                                   connect=None if getaddrinfo else (lambda: conn),
                                    getaddrinfo=getaddrinfo or socket.getaddrinfo, validator=VALIDATOR)
         os.environ["CREDENTIALS_DIRECTORY"] = d
         try:
@@ -485,7 +549,7 @@ class Write(unittest.TestCase):
         with open(os.path.join(d, "availability.json"), "rb") as f:
             before = f.read()
         with self.assertRaises(af.Refused):
-            af.run(write_cred(tempfile.mkdtemp()), out_dir=d, now=NOW,
+            af.run(write_cred(tempfile.mkdtemp()), out_dir=d, state_dir=tempfile.mkdtemp(), now=NOW,
                    connect=lambda: FakeConn(FakeResponse(500, b"")), validator=VALIDATOR)
         with open(os.path.join(d, "availability.json"), "rb") as f:
             self.assertEqual(f.read(), before)

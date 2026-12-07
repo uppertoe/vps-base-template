@@ -12,8 +12,8 @@ as root on the server. restic 0.20.0 refuses such a snapshot, and the drill
 then reports that service as failed.
 
 The repositories keep their format (version 2), so restic 0.17.3 and 0.20.0
-read the same repositories, and nothing is converted. Three changes in
-restic 0.19 and 0.20 reach the backup scripts, and each is handled here:
+read the same repositories, and nothing is converted. Four changes in
+restic 0.19 and 0.20 reach the backup scripts, and each is handled here or needs nothing:
 
 - restic now exits 3 when a path on its command line does not exist. An
   OPTIONAL service whose `BACKUP_PATHS` names a missing path now leaves that
@@ -21,6 +21,10 @@ restic 0.19 and 0.20 reach the backup scripts, and each is handled here:
 - restic no longer applies an exclude to a path named on its command line. A
   SQLite database named directly in `BACKUP_PATHS` is now taken off the
   command line, and its consistent staged copy stands in for it, as before.
+- restic now stops when it cannot create its cache directory, where 0.17.3
+  only warned. The role creates `/var/cache/restic` for root, so the
+  scheduled jobs are unaffected; a person running the scripts as another
+  user sets `RESTIC_CACHE_DIR` to a directory that user can write.
 - `prune` repacks small pack files more readily, so the weekly verify may
   upload a little more on its first run.
 

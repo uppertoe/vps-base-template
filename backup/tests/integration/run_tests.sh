@@ -217,6 +217,11 @@ setup() {
   # the tests run as a normal user, so every backup and restore stages here.
   SQLITE_STAGING_DIR="$(mktemp -d)"
   export SQLITE_STAGING_DIR
+  # The scripts keep restic's cache in root's /var/cache/restic by default.
+  # restic 0.20 stops when it cannot create its cache directory (0.17 only
+  # warned), so the tests, which run as a normal user, keep it here.
+  RESTIC_CACHE_DIR="$(mktemp -d)"
+  export RESTIC_CACHE_DIR
 
   # Start PostgreSQL container — POSTGRES_USER becomes the superuser,
   # which allows it to CREATE/ALTER/DROP databases in the tests below.
@@ -265,6 +270,7 @@ teardown() {
   [[ -n "$RESTIC_REPO_DIR" ]] && rm -rf "$RESTIC_REPO_DIR"
   [[ -n "$CONFIG_DIR" ]] && rm -rf "$CONFIG_DIR"
   [[ -n "${SQLITE_STAGING_DIR:-}" ]] && rm -rf "$SQLITE_STAGING_DIR"
+  [[ -n "${RESTIC_CACHE_DIR:-}" ]] && rm -rf "$RESTIC_CACHE_DIR"
   echo "Done."
 }
 

@@ -17,6 +17,13 @@ on:
     - cron: "29 3 * * *"   # daily, 03:29 UTC
   workflow_dispatch:
 
+# A new push to a pull request cancels that pull request's older run, which
+# it supersedes. Runs on main, the schedule and runs by hand are never
+# cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 

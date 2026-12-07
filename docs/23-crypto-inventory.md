@@ -52,11 +52,11 @@ A fact that has not been checked is marked "Not verified" in its entry.
 <!-- crypto:summary:begin -->
 | Exposure | Vulnerable | Hybrid | Symmetric | Not applicable | Below ASD's target |
 |---|---|---|---|---|---|
-| In transit | 3 | 4 | 1 | 1 | 8 |
+| In transit | 2 | 5 | 1 | 1 | 8 |
 | At rest | 1 | 1 | 5 | 0 | 2 |
 | Signatures | 8 | 0 | 0 | 0 | 8 |
 | Integrity | 0 | 0 | 7 | 1 | 6 |
-| **All** | **12** | **5** | **13** | **2** | **24** |
+| **All** | **11** | **6** | **13** | **2** | **24** |
 <!-- crypto:summary:end -->
 
 ## What this means in practice
@@ -134,23 +134,6 @@ the entry names.
 | Where | `ansible/roles/log-export/files/log-export.sh` |
 | Component | scaffold (`tls-host-outbound`) |
 
-#### Backup transport to S3
-
-| | |
-|---|---|
-| Post-quantum status | **Vulnerable**; ASD's long-term target: below |
-| Purpose | Confidentiality of the backup upload; the payload is already encrypted by restic. |
-| Algorithm | TLS 1.3 from Go's crypto/tls. |
-| Key or output size | X25519, or a hybrid if the build offers one the endpoint accepts. |
-| Library and version | restic 0.17.3, built with Go 1.23.3. |
-| Lifetime and rotation | Ephemeral, per connection. |
-| Replacement | A restic built with Go 1.24 or later, which offers X25519MLKEM768 by default. |
-| Blocker | The pinned restic. Go 1.23 offers only the pre-standard Kyber draft, which S3 is unlikely to accept. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key. |
-| Verified | restic version on a production server, 2026-12-07. |
-| Not verified | The group restic 0.17.3 actually negotiates with S3. |
-| Where | `ansible/roles/backup/defaults/main.yml` |
-| Component | scaffold (`tls-restic`) |
-
 #### App outbound HTTPS and SMTP (kit)
 
 | | |
@@ -200,6 +183,23 @@ the entry names.
 | Verified | The live-state sshd check fails unless the running sshd lists a hybrid first, for deploy and admin as well; check-scaffold-invariants.py fails unless the pin starts with one. sshd -T on a production server lists sntrup761x25519-sha512@openssh.com first, 2026-12-07. devsec's vars/main.yml at 11.0.0 read from GitHub. |
 | Where | `ansible/roles/ssh-hardening/tasks/main.yml`<br>`ansible/group_vars/all.yml`<br>`scripts/cis/live-state.sh` |
 | Component | scaffold (`ssh-kex`) |
+
+#### Backup transport to S3
+
+| | |
+|---|---|
+| Post-quantum status | **Hybrid**; ASD's long-term target: below |
+| Purpose | Confidentiality of the backup upload; the payload is already encrypted by restic. |
+| Algorithm | TLS 1.3 from Go's crypto/tls, whose default groups put X25519MLKEM768 first. |
+| Key or output size | ML-KEM-768 with X25519 where the endpoint accepts it, otherwise X25519. |
+| Library and version | restic 0.20.0, built with Go 1.27.4. |
+| Lifetime and rotation | Ephemeral, per connection. |
+| Replacement | X25519MLKEM1024 or ML-KEM-1024 alone, once Go offers it. |
+| Blocker | Go negotiates ML-KEM-768 only. The risk is small, because the payload is restic ciphertext and SigV4 never sends the secret key. |
+| Verified | restic version of the pinned 0.20.0 release build reported go1.27.4, 2026-12-07. Until a server's host play installs the new pin it runs restic 0.17.3 (Go 1.23.3), which offers only the pre-standard Kyber draft. |
+| Not verified | The group restic 0.20.0 actually negotiates with S3. |
+| Where | `ansible/roles/backup/defaults/main.yml` |
+| Component | scaffold (`tls-restic`) |
 
 #### Browser-facing TLS key exchange
 
@@ -310,12 +310,12 @@ the entry names.
 | Purpose | Encrypts and authenticates every backup in S3. |
 | Algorithm | AES-256-CTR with Poly1305-AES; the master key is unlocked by a password through scrypt; blobs are named by SHA-256. |
 | Key or output size | 256-bit AES key, 128-bit Poly1305-AES keys |
-| Library and version | restic 0.17.3 |
+| Library and version | restic 0.20.0 |
 | Lifetime and rotation | The repository master key lives as long as the repository; the password is in secrets/backup and can be changed with restic key passwd. |
 | Replacement | None. |
 | Blocker | None. |
 | Verified | restic's doc/design.rst at v0.20.0, 2026-12-07. |
-| Not verified | That 0.17.3 uses the same construction; the repository format has not changed since, but the older document was not read. |
+| Not verified | That the repositories' 0.17.3-era data uses the same construction; the repository format (version 2) has not changed since, but the older document was not read. |
 | Where | `ansible/roles/backup/defaults/main.yml` |
 | Component | scaffold (`restic-repo`) |
 

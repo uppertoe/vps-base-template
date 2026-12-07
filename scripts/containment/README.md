@@ -248,13 +248,20 @@ app, and then with `"userns-remap": "default"` added to daemon.json as well.
 |---|---|---|---|---|---|
 | main, shared uid 65532 | 30 of 38 | allowed | allowed | (not yet a probe) | — |
 | A uid for each app | 32 of 39 | allowed | denied | denied | — |
+| A uid for each app and enforced outbound access, after the review of 2026-12-07 | 36 of 40 | allowed | denied | denied | the four egress probes denied as well |
 | A uid for each app, with `userns-remap` | 32 of 39 | denied | denied | denied | `privilege.kernel-interfaces` allowed (below) |
 
-With a uid for each app, the probe (uid 61001) could neither list nor read
-the witness's volume (uid 61002) when it was mounted into the probe's
+With a uid for each app, the probe (uid 61001 in the first run, 60579 after
+the review moved the range) could neither list nor read the witness's
+volume (61002, then 60580) when it was mounted into the probe's
 container. The same container run as the witness's uid read the database,
 which is what a shared uid allows today. Each app's one-shot init took
-about a second, and changed one file the first time and none after.
+about a second, and changed one file the first time and none after. After
+the review, the init held `CHOWN` and `DAC_OVERRIDE` only, the compose
+audit passed every container (its volumes mounted by its app alone among
+the new controls), and the renderer and the deploy's check of the resolved
+stack each refused the witness's volume when it was given another app's
+volume by `name:` or a host directory through `driver_opts`.
 
 With `userns-remap`, the stack (Caddy on 80 and 443, the gateway, the
 kit-style witness, ntfy with its loopback port, and the probe) came up

@@ -239,10 +239,9 @@ Three alerts still say when the host layer is behind:
   pointer, and repeated weekly by `scaffold-drift-check` while the deployed
   scaffold differs from the applied one, but only when a person is needed:
   `vps-host-apply --plan` is anything but `auto` (a note says
-  `Auto-apply: no`, a person-gated file changed, the apply is held, off or
+  `Auto-apply: no`, a person-gated file changed, the apply is off or
   waiting a week after repeated failures, or the server deploys from a
-  checkout). When the server will
-  apply the scaffold itself in the window, both write the status sentence to
+  checkout). When the server will apply the scaffold itself in the window, both write the status sentence to
   their journal instead of alerting. The alert says why a person must act.
 - **"Host apply on hold for N days"**, sent weekly by `scaffold-drift-check`
   once `/etc/vps/host-auto-apply.hold` is two weeks old and the deployed

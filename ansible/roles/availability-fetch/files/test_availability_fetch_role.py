@@ -107,6 +107,10 @@ class Settings(unittest.TestCase):
         rc, log = self.run_validate(availability_fetch_endpoint_secret=u, availability_fetch_bearer_token="has space")
         self.assertNotEqual(rc, 0)
         self.assertNotIn("has space", log)
+        rc, log = self.run_validate(availability_fetch_endpoint_secret=u, availability_fetch_bearer_token="tooshort")
+        self.assertNotEqual(rc, 0)
+        rc, _ = self.run_validate(availability_fetch_endpoint_secret=u, availability_fetch_bearer_token="x" * 16)
+        self.assertEqual(rc, 0)
         rc, _ = self.run_validate(availability_fetch_endpoint_secret=u, availability_fetch_scope_name="<b>")
         self.assertNotEqual(rc, 0)
 
@@ -155,7 +159,7 @@ class Unit(unittest.TestCase):
                 "ProtectClock": "yes", "ProtectProc": "invisible", "ProcSubset": "pid",
                 "RestrictNamespaces": "yes", "RestrictSUIDSGID": "yes", "LockPersonality": "yes",
                 "ReadWritePaths": "-/var/lib/backbar-monitor/external-records", "UMask": "0022",
-                "IPAddressAllow": "127.0.0.53"}
+                "IPAddressAllow": "127.0.0.53", "LimitFSIZE": "2M"}
         for k, v in want.items():
             self.assertEqual(self.s.get(k), v, k)
         self.assertIn("SystemCallFilter=@system-service", self.text)

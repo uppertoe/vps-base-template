@@ -55,6 +55,9 @@ MAX_INTERVAL = 900
 WINDOW = dt.timedelta(days=30)
 FUTURE_SLACK = dt.timedelta(minutes=5)
 PASS_COVERAGE = 0.95
+# A pass needs at least this much history: a truncated history (the last
+# hour, or the newest check alone) can hide an outage, so it is never a pass.
+MIN_PASS_PERIOD = dt.timedelta(days=7)
 TIMEOUT = 20
 STRICT_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
@@ -108,7 +111,8 @@ def read_settings(path):
     if not isinstance(s, dict) or set(s) - {"url", "token", "scope_name"}:
         raise Refused("config")
     token = s.get("token") or ""
-    if not isinstance(token, str) or len(token) > 4096 or not all(0x21 <= ord(c) <= 0x7e for c in token):
+    if (not isinstance(token, str) or len(token) > 4096 or (token and len(token) < 16)
+            or not all(0x21 <= ord(c) <= 0x7e for c in token)):
         raise Refused("config")
     name = s.get("scope_name") or "the server"
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 ,'()-]{1,59}", name):
@@ -312,12 +316,15 @@ def build_record(interval, checks, now, scope_name):
 
     if failed:
         outcome = "fail"
-    elif coverage >= PASS_COVERAGE:
+    elif coverage >= PASS_COVERAGE and newest - first >= MIN_PASS_PERIOD:
         outcome = "pass"
     else:
         outcome = "unknown"
     rec = dict(base, id="external.availability." + newest.strftime("%Y-%m-%d"), observed_at=iso(newest), outcome=outcome)
-    if outcome == "unknown":
+    if outcome == "unknown" and newest - first < MIN_PASS_PERIOD:
+        rec["reason"] = ("Every check that was made answered, but the checker's history covers less than "
+                         "seven days, which is too short to call the server available.")
+    elif outcome == "unknown":
         rec["reason"] = ("Every check that was made answered, but too many checks are missing from the "
                          "checker's history to call the period available.")
     else:

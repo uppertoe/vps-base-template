@@ -125,7 +125,7 @@ class Url(unittest.TestCase):
         d = tempfile.mkdtemp()
         p = os.path.join(d, "c")
         for bad in ({"url": "http://x.example/"}, {"url": CANARY_URL, "extra": 1},
-                    {"url": CANARY_URL, "token": "has space"}, {"url": CANARY_URL, "scope_name": "<b>"}, []):
+                    {"url": CANARY_URL, "token": "has space"}, {"url": CANARY_URL, "token": "short"}, {"url": CANARY_URL, "scope_name": "<b>"}, []):
             with open(p, "w") as f:
                 json.dump(bad, f)
             with self.assertRaises(af.Refused):
@@ -330,8 +330,27 @@ class Greener(unittest.TestCase):
     def test_a_short_history_says_what_it_covers(self):
         rec = build(history(n=288))  # one day
         self.assert_honest(rec)
-        self.assertEqual(rec["outcome"], "pass")
+        self.assertEqual(rec["outcome"], "unknown")
         self.assertAlmostEqual(measures(rec)["period_days"], 1.0, places=1)
+
+    def test_a_truncated_history_never_passes(self):
+        # A month with a 25-hour outage fails; no tail of it may pass.
+        outage = range(4000, 4300)
+        full = history(ok=lambda i: i not in outage)
+        self.assertEqual(build(full)["outcome"], "fail")
+        for keep in (1, 12, 288, 288 * 6):
+            h = history(ok=lambda i: i not in outage)
+            h["checks"] = h["checks"][-keep:]
+            rec = build(h)
+            self.assert_honest(rec)
+            self.assertNotEqual(rec["outcome"], "pass", keep)
+
+    def test_exactly_the_minimum_period_passes(self):
+        n = int(af.MIN_PASS_PERIOD.total_seconds() // 300) + 1
+        rec = build(history(n=n))
+        self.assert_honest(rec)
+        self.assertEqual(rec["outcome"], "pass")
+        self.assertEqual(build(history(n=n - 1))["outcome"], "unknown")
 
     def test_a_dense_last_hour_does_not_hide_a_gappy_month(self):
         h = history(n=8640)

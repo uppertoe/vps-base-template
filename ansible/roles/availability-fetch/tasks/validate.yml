@@ -11,7 +11,7 @@
       # https://host[:443]/path, with no user, query or fragment.
       - availability_fetch_endpoint_secret is match('^https://[A-Za-z0-9.-]+(:443)?(/[A-Za-z0-9._~!$&()*+,;=:@%/-]*)?$')
       - availability_fetch_bearer_token | default('') is string
-      - availability_fetch_bearer_token | default('') is match('^[!-~]{0,4096}$')
+      - availability_fetch_bearer_token | default('') is match('^([!-~]{16,4096})?$')
       - availability_fetch_scope_name is string
       - availability_fetch_scope_name is match("^[A-Za-z][A-Za-z0-9 ,'()-]{1,59}$")
       # Monitor's collector reads the external folder from v0.4.0.

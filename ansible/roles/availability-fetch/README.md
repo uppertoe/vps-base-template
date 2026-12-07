@@ -47,7 +47,7 @@ the following.
 - Publish its history at one stable `https://` URL on port 443, with no
   query string, answering `200` with `Content-Type: application/json`,
   uncompressed, in at most 1 MiB. Redirects are refused. A read-only bearer
-  token is optional.
+  token of at least 16 characters is optional.
 - Answer in this format, `backbar.availability-history/1`:
 
       {"schema": "backbar.availability-history/1",
@@ -73,7 +73,8 @@ history covers, which the record states.
 - **Interval.** If the spacing between checks does not match the stated
   interval, the history is refused.
 - **Outcome.** The record is a pass only when no check failed and at least
-  95 per cent of the expected checks were made. It is a fail when any check
+  95 per cent of the expected checks were made over at least seven days, so
+  a truncated history is never a pass. It is a fail when any check
   failed. Otherwise the result is unknown, with a reason.
 - **Copied fields.** Only `at`, `ok` and `interval_seconds` are copied into
   the figures. Latency and any other field are never copied, because they

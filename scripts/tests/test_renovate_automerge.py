@@ -16,6 +16,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -75,6 +76,10 @@ print(text)
 '''
 
 
+def iso_days_ago(days):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+
+
 def check(cid, name, suite, conclusion="success", status="completed", sha=HEAD, app=ACTIONS):
     return {"id": cid, "name": name, "status": status,
             "conclusion": conclusion if status == "completed" else None,
@@ -82,7 +87,8 @@ def check(cid, name, suite, conclusion="success", status="completed", sha=HEAD, 
 
 
 def base_state():
-    pr = {"number": 7, "user": {"login": BOT}, "head": {"sha": HEAD}, "base": {"sha": OLD},
+    pr = {"number": 7, "user": {"login": BOT}, "head": {"sha": HEAD, "ref": BRANCH}, "base": {"sha": OLD},
+          "created_at": iso_days_ago(1), "labels": [],
           "body": "Release notes\n\n### Configuration\n\n🚦 **Automerge**: Enabled.\n"}
     return {
         "pr": pr,
@@ -202,6 +208,21 @@ def cases():
         s["required"] = "\n"
     yield "an empty REQUIRED_CHECKS", with_checks(b, empty_list), False
 
+    def staged_young(s):
+        s["pr"]["labels"] = [{"name": "staged-by-pr-age"}]
+        s["pr"]["created_at"] = iso_days_ago(3)
+    yield "a staged digest open 3 days of 14", with_checks(b, staged_young), False
+
+    def staged_old(s):
+        s["pr"]["labels"] = [{"name": "staged-by-pr-age"}]
+        s["pr"]["created_at"] = iso_days_ago(15)
+    yield "a staged digest open 15 days, every check passed", with_checks(b, staged_old), True
+
+    def staged_old_failing(s):
+        staged_old(s)
+        set_check("ci / Static Checks", conclusion="failure")(s)
+    yield "a staged digest open 15 days with a failed check", with_checks(b, staged_old_failing), False
+
     def gateway(s):
         s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": ""}]
     yield "it changes the sign-in gateway", with_checks(b, gateway), False
@@ -285,6 +306,41 @@ def run_table(step, table, want_ping):
     return failures
 
 
+def staged_listing(workflow):
+    """Run the staged job's listing against a table of open pull requests."""
+    wf = yaml.safe_load(workflow.read_text())
+    step = wf["jobs"]["staged"]["steps"][0]
+    other = dict(base_state()["pr"], number=8, head={"sha": "d" * 40, "ref": "renovate/x"})
+    prs = [
+        dict(base_state()["pr"], number=1, head={"sha": "1" * 40, "ref": "renovate/old"},
+             labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(20)),
+        dict(base_state()["pr"], number=2, head={"sha": "2" * 40, "ref": "renovate/young"},
+             labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(5)),
+        dict(other, labels=[], created_at=iso_days_ago(30)),
+        dict(base_state()["pr"], number=9, user={"login": "someone"}, head={"sha": "9" * 40, "ref": "renovate/fake"},
+             labels=[{"name": "staged-by-pr-age"}], created_at=iso_days_ago(30)),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        (d / "bin").mkdir()
+        gh = d / "bin" / "gh"
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        (d / "payloads.json").write_text(json.dumps({"paths": {f"repos/{REPO}/pulls": prs}}))
+        out = d / "out"
+        env = dict(os.environ, REPO=REPO, BOT=BOT, GH_TOKEN="x", STAGE_DAYS=step["env"]["STAGE_DAYS"],
+                   FAKE_GH_DIR=str(d), GITHUB_OUTPUT=str(out), PATH=f"{d / 'bin'}:{os.environ['PATH']}")
+        proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+        line = out.read_text().strip() if out.exists() else ""
+    got = json.loads(line.split("=", 1)[1]) if line.startswith("prs=") else None
+    ok = proc.returncode == 0 and got == [{"branch": "renovate/old", "sha": "1" * 40}]
+    print(f"{'ok  ' if ok else 'FAIL'} {workflow.relative_to(ROOT)}: the daily listing names only Renovate's "
+          f"staged pull request open 14 days or more: {got}")
+    if not ok:
+        print("  stderr:", proc.stderr.strip())
+    return 0 if ok else 1
+
+
 def main():
     server_wf, step = step_of(WORKFLOW)
     scaffold_wf, scaffold_step = step_of(SCAFFOLD_WORKFLOW)
@@ -306,6 +362,12 @@ def main():
     full = sorted(listed) == sorted(names)
     print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
     failures += 0 if full else 1
+
+    failures += staged_listing(WORKFLOW) + staged_listing(SCAFFOLD_WORKFLOW)
+    same_staged = (yaml.safe_load(WORKFLOW.read_text())["jobs"]["staged"]
+                   == yaml.safe_load(SCAFFOLD_WORKFLOW.read_text())["jobs"]["staged"])
+    print(f"{'ok  ' if same_staged else 'FAIL'} the scaffold's staged job is the servers'")
+    failures += 0 if same_staged else 1
 
     if failures:
         print(f"{failures} case(s) failed")

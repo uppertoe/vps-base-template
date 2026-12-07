@@ -3,8 +3,9 @@
   // server-instance-template. This repo ships only THIRD-PARTY images (Trivy
   // scanner, Caddy base) and GitHub Actions. Image digest bumps automerge once
   // CI passes. GitHub Actions releases, and releases of the images workflows
-  // run, wait 14 days and then automerge; a digest update of either, which
-  // cannot be dated, is merged by a person (the rules below).
+  // run, wait 14 days and then automerge. A digest update of a workflow
+  // image is staged by its pull request's age; a moved Actions tag is
+  // escalated to a person (the rules below).
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
   "labels": ["dependencies"],
@@ -100,19 +101,20 @@
       // lines) run with that workflow's token and secrets on every server,
       // so they are workflow tooling and are staged like an action update
       // (the rules at the end). A digest update, a rebuild of the same tag,
-      // cannot be staged by age: Renovate gives a Docker digest no release
-      // timestamp ("digest update of <image> has no releaseTimestamp to age
-      // against"), so a minimumReleaseAge on it either waits for ever, as
-      // the third-party digest group did from July to September 2026, or,
-      // with timestamp-optional, does not wait at all. It is held in its own
-      // group for a person, which also keeps it from holding back the image
+      // cannot be staged by release age: Renovate gives a Docker digest no
+      // release timestamp ("digest update of <image> has no releaseTimestamp
+      // to age against"). It is staged by the age of its pull request
+      // instead: the label staged-by-pr-age makes Renovate Automerge hold it
+      // until the pull request has been open 14 days and every named check
+      // has passed. Its own group keeps it from holding back the image
       // digests above.
-      "description": "Digest updates of images that workflows run: own group, read by a person",
+      "description": "Digest updates of images that workflows run: staged 14 days by pull request age",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**", "server-files/.github/workflows/**"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "groupName": "workflow tool image digests",
-      "automerge": false,
+      "addLabels": ["staged-by-pr-age"],
+      "automerge": true,
     },
     {
       "description": "Releases of images that workflows run: 14-day wait, then automerge, each on its own",

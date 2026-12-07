@@ -159,6 +159,30 @@ deploy_release_keep: 3
 # failed deploy live and leave the rollback to an administrator (the alert
 # then says so). Written to /etc/vps-scaffold/release.env as PROBE_ROLLBACK.
 deploy_probe_rollback: true
+# --- The deploy engine (docs/deploy-engine.md) ----------------------------
+# shell: vps-deploy runs the deploy itself, as it always has. deployd:
+# vps-deploy takes the heavy-operation lock and waits for apt as before, then
+# hands the run to /usr/local/sbin/vps-deployd (the journal, the plan,
+# blue/green relays and layered verification). deployd needs the release tree.
+deploy_engine: shell
+# The engine binary is downloaded from this scaffold's GitHub release
+# deployd-v<deployd/VERSION> and installed only when it matches the checksum
+# in deployd/SHA256SUMS of the scaffold commit the play runs from. A server
+# that cannot reach GitHub sets this to a copy on the controller instead,
+# which must match the same checksum.
+deploy_engine_binary_src: ""
+deploy_engine_release_url: "https://github.com/uppertoe/vps-base-template/releases/download"
+# Free space a deploy needs before the pull and before the new containers
+# start, on Docker's root, /opt/deploy-releases and /var/lib/vps-deploy.
+deploy_engine_min_free_mb: 1024
+deploy_engine_min_free_inodes: 50000
+# Memory kept free when a blue/green candidate starts; without it the app is
+# brought up stop-first, and the alert says so.
+deploy_engine_memory_reserve_mb: 128
+# Check each site through public DNS with the certificate verified after a
+# deploy. Switch off only for a server whose names do not resolve publicly.
+deploy_engine_verify_external: true
+
 # The server repo's GitHub URL. Empty: read from the existing checkout's
 # origin, then from /etc/vps-scaffold/release.env.
 deploy_repo_url: ""

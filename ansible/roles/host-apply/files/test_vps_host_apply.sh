@@ -82,6 +82,12 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
 grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
+echo "TASK [ssh-hardening : Set the sshd options] ****"
+if [[ -e /etc/vps/stub-gated-change && $check -eq 1 ]]; then
+  echo "changed: [myserver] => {\"changed\": true}"
+else
+  echo "ok: [myserver] => {\"changed\": false}"
+fi
 echo "TASK [demo task] ****"
 echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
@@ -134,6 +140,7 @@ commit() { g "$1" add -A; g "$1" commit -qm "$2"; g "$1" rev-parse HEAD; }
 # The scaffold: the real notes parser, inventory check and needs-person list.
 mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks"
 cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
+mkdir -p "$scaf/scripts/host"; cp "$ROOT/scripts/host/gated-changes.py" "$scaf/scripts/host/"
 cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
 cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
@@ -184,7 +191,7 @@ applied() { echo "$1" > /var/lib/vps-site-applied; echo "$2" > /var/lib/vps-site
 HA=/usr/local/sbin/vps-host-apply
 run() { "$HA" "$@" >/dev/null 2>&1 || true; }
 plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
-reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/host-auto-apply.hold; }
+reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-gated-change /etc/vps/host-auto-apply.hold; }
 # grep reads the whole journal (no -q): an early exit would end journalctl with
 # SIGPIPE, which pipefail reports as a failure once the journal is long.
 journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -- "$1" >/dev/null; }
@@ -228,6 +235,25 @@ reset; release_for "$c4" "$r2"; applied "$c3" "$r2"
 reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
 [[ "$($HA --status)" == *"SSH daemon settings"* ]] && ok || bad "an SSH change should need a person: $($HA --status)"
 [[ "$($HA --status)" != *"rotate the widget key"* ]] && ok || bad "a note the applied scaffold has was asked again"
+
+# 5b. A listed path whose check run shows no change on this server applies
+#     unattended; one whose check run shows a change asks a person once.
+reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
+[[ "$($HA --plan)" == auto ]] && ok || bad "plan for a gated change before its check run: $($HA --plan)"
+[[ "$($HA --status)" == *"once a check run shows"* ]] && ok || bad "status for a gated change: $($HA --status)"
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "a gated change that changes nothing here was not applied"
+grep -q -- '--check -v' "$PLAYLOG" && ok || bad "the gate's check run was not verbose"
+grep -q "Host play needs you" "$NOTES" && bad "a gated no-op asked for a person" || ok
+reset; release_for "$c5" "$r2"; applied "$c4" "$r2"; touch /etc/vps/stub-gated-change
+run; run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c4" ]] && ok || bad "a gated change that changes this server was applied"
+[[ "$(grep -c '^ARGS' "$PLAYLOG")" -eq 1 ]] && ok || bad "expected one check run and no real run, got $(grep -c '^ARGS' "$PLAYLOG")"
+[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -q "ssh-hardening : Set the sshd options" "$NOTES" && ok || bad "no single 'needs you' alert naming the task: $(cat "$NOTES")"
+[[ "$($HA --plan)" == person ]] && ok || bad "plan after the check run asked for a person: $($HA --plan)"
+run --notes-done
+[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "--notes-done did not apply the gated change"
+[[ ! -e /var/lib/vps-host-apply/gate-decision ]] && ok || bad "the gate's decision outlived the apply"
 
 # 6. A changed inventory needs a person; --notes-done applies it.
 reset; release_for "$c3" "$r3"; applied "$c2" "$r2"

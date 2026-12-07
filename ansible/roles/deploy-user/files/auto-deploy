@@ -19,11 +19,37 @@ export VPS_DEPLOY_BY=auto-deploy
 if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; then
   local_head="$(/usr/local/sbin/vps-release current)"
   remote_head="$(/usr/local/sbin/vps-release fetch)"
-  [[ "$local_head" == "$remote_head" ]] && exit 0
+  # A deploy that was not finished is finished now, even when the branch has
+  # not moved (docs/deploy-engine.md, "The journal and reconcile").
+  unfinished=0
+  # The engine left a record or its bring-up marker. These are acted on only
+  # while the engine deploys and is not switched off: the shell path cannot
+  # clear a record, and a retry every tick would redeploy for nothing.
+  if grep -qx 'DEPLOY_ENGINE=deployd' /etc/vps-scaffold/release.env 2>/dev/null \
+     && [[ ! -e /etc/vps-scaffold/deploy-engine-off ]] \
+     && [[ -e /var/lib/vps-deploy/journal/current || -e /var/lib/vps-deploy/journal/converge ]]; then
+    unfinished=1
+  fi
+  # The live release is not the commit last brought up
+  # (/var/lib/vps-deploy/last-deployed, root's record): a deploy stopped
+  # between its switch and its bring-up. This is retried once for each pair
+  # of live and last-deployed commits, so a fault that recurs sends one alert
+  # rather than one on every tick; root's stamp records the pair tried.
+  retry_stamp=/var/lib/vps-deploy/auto-retry; retry_pair=""
+  last_deployed="$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)"
+  if [[ "$local_head" =~ ^[0-9a-f]{40}$ && "$last_deployed" =~ ^[0-9a-f]{40}$ && "$local_head" != "$last_deployed" ]] \
+     && [[ "$(cat "$retry_stamp" 2>/dev/null || true)" != "$local_head $last_deployed" ]]; then
+    unfinished=1; retry_pair="$local_head $last_deployed"
+  fi
+  [[ "$local_head" == "$remote_head" && $unfinished == 0 ]] && exit 0
   # After `vps-deploy --rollback`, the commit rolled back from is held until a
   # new commit reaches the branch; the rollback message said so.
-  [[ "$(/usr/local/sbin/vps-release held)" == "$remote_head" ]] && exit 0
+  [[ "$(/usr/local/sbin/vps-release held)" == "$remote_head" && $unfinished == 0 ]] && exit 0
   rc=0; /usr/local/sbin/vps-deploy --auto || rc=$?
+  # The retry is spent once a deploy has run; a wait for the lock (75) is not one.
+  if [[ -n "$retry_pair" && $rc -ne 75 ]]; then
+    (umask 077; printf '%s\n' "$retry_pair" >"$retry_stamp.tmp") && mv -f "$retry_stamp.tmp" "$retry_stamp"
+  fi
   [[ $rc -eq 3 ]] && exit 0
   # 75: the deploy waited for the heavy-operation lock and changed nothing;
   # vps-deploy has sent its own alert, so the unit does not fail into a second.
@@ -34,6 +60,8 @@ if [[ -f /etc/vps-scaffold/release.env && -x /usr/local/sbin/vps-release ]]; the
   [[ $rc -eq 4 ]] && held_note="
 A pre-deploy check held at least one app back, as the earlier alert says." && rc=0
   [[ $rc -eq 0 ]] || exit "$rc"
+  # Nothing new reached the branch: this run finished an interrupted deploy.
+  [[ "$local_head" == "$remote_head" ]] && exit 0
   mgit() {
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       git --git-dir=/var/lib/vps-deploy/repo.git -c core.hooksPath=/dev/null "$@"

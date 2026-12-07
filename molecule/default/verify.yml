@@ -281,6 +281,27 @@
           - "'xargs' not in (vps_deploy_raw.content | b64decode)"
         msg: "vps-deploy must pass GIT_DIR/GIT_WORK_TREE, refuse program-selecting config keys and stray attributes, run its chmod passes as the deploy account and refuse a rewind (2026-11-03 review)"
 
+    # The deploy engine is opt-in (docs/deploy-engine.md): with the default
+    # deploy_engine: shell, the wrapper never hands over and no engine is
+    # installed.
+    - name: Look for the deploy engine
+      ansible.builtin.stat:
+        path: /usr/local/sbin/vps-deployd
+      register: vps_deployd_stat
+
+    - name: Look for the boot-time finish of an engine deploy
+      ansible.builtin.stat:
+        path: /etc/systemd/system/vps-deploy-resume.service
+      register: vps_deploy_resume_stat
+
+    - name: Assert the default engine is the shell
+      ansible.builtin.assert:
+        that:
+          - "'vps-deployd deploy' not in (vps_deploy_raw.content | b64decode)"
+          - not vps_deployd_stat.stat.exists
+          - not vps_deploy_resume_stat.stat.exists
+        msg: "with deploy_engine: shell (the default) the wrapper must not hand a deploy to vps-deployd, and the role must install neither it nor its boot unit"
+
     - name: Read vps-git-heal
       ansible.builtin.slurp:
         src: /usr/local/sbin/vps-git-heal

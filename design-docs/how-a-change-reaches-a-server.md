@@ -120,6 +120,7 @@ card roles and card pages each app's routes grant.
 
 | What the new image does | What happens |
 |---|---|
+| Was built while one of the app's hard-to-undo decisions was still provisional | The image is held back, with no setting to turn this off. |
 | Declares a higher data class than the server or the app allows | The image is held back. |
 | Lacks card roles or card pages that the server grants it | The image is held back. |
 | Sends information to a host the server has not listed for it | A warning, until the server enforces its outbound lists; then the image is held back. |

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base32"
+	"strings"
 	"testing"
 	"time"
 )
@@ -51,6 +52,56 @@ func TestRefusedByGateway(t *testing.T) {
 	} {
 		if got := l.refusedByGateway(c.r); got != c.want {
 			t.Errorf("refusedByGateway(%v) = %v, want %v", c.r, got, c.want)
+		}
+	}
+}
+
+// The committed corpus parses, its ids are unique, and its escapes decode.
+func TestCorpusParses(t *testing.T) {
+	rows, err := readCorpus("../corpus/request-interpretation.tsv", "lab.example.invalid", 8443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) < 100 {
+		t.Fatalf("the corpus has %d rows", len(rows))
+	}
+	found := false
+	for _, r := range rows {
+		if r.ID == "P-M030" {
+			found = strings.Contains(r.Target, `..\admin`)
+		}
+	}
+	if !found {
+		t.Error(`P-M030's \x5c escape did not decode to a backslash`)
+	}
+}
+
+// Each invariant refuses the outcome that breaks it, and passes the one
+// that keeps it.
+func TestViolations(t *testing.T) {
+	member := corpusRow{ID: "t", Identity: "member"}
+	anon := corpusRow{ID: "t", Identity: "anon"}
+	admin := corpusRow{ID: "t", Identity: "admin"}
+	cases := []struct {
+		row  corpusRow
+		o    outcome
+		want bool
+	}{
+		{member, outcome{Handler: "admin", Email: memberEmail, Roles: []string{"user"}}, true},
+		{admin, outcome{Handler: "admin", Email: adminEmail, Roles: []string{"admin", "user"}}, false},
+		{anon, outcome{Handler: "user"}, true},
+		{member, outcome{Handler: "user", Email: memberEmail, Roles: []string{"user"}}, false},
+		{member, outcome{Handler: "user", Email: adminEmail, Roles: []string{"user"}}, true},
+		{member, outcome{Handler: "user", Email: memberEmail, Roles: []string{"admin"}}, true},
+		{anon, outcome{Handler: "public", Email: memberEmail}, true},
+		{anon, outcome{Handler: "public"}, false},
+		{member, outcome{Marks: []string{"admin-page"}}, true},
+		{admin, outcome{Marks: []string{"admin-page"}}, false},
+		{anon, outcome{Marks: []string{"member-draft"}}, true},
+	}
+	for i, c := range cases {
+		if got := len(violations(c.row, c.o)) > 0; got != c.want {
+			t.Errorf("case %d: violation = %v, want %v (%+v)", i, got, c.want, c.o)
 		}
 	}
 }

@@ -42,8 +42,8 @@ Docker daemon are not changed.
 as usual; a release whose `.generated` was not re-rendered is now refused at
 deploy as well as in CI. To enforce an existing server once its apps are
 moved (docs/04, "Moving an existing app"), add `egress_enforced: true` to its
-`.scaffold-server.yml`. To move an app, follow "Moving an existing app" in docs/04. Leave
-kit apps that call outside hosts open until the kit accepts the proxy's
-address, and mark ntfy `scaffold-egress-open` before setting
-`egress_enforced: true`.
+`.scaffold-server.yml`. To move an app, follow "Moving an existing app" in
+docs/04. A kit app that calls outside hosts needs vps-app-kit v0.15.0 or
+later, whose egress client dials the proxy's address (`VPS_EGRESS_PROXY`).
+Mark ntfy `scaffold-egress-open` before setting `egress_enforced: true`.
 

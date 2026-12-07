@@ -91,7 +91,7 @@ python3 scaffold/scripts/server/register-app.py handover.json
 The script writes `apps/<name>/`: the compose file with the image pinned by
 digest, the `.caddy` snippet and `.env.example` as the app generated them,
 `backup.env.example` when the app has one, and `accounts.yaml`
-([25-handover.md](25-handover.md)) with the accounts the author declared and
+([handover.md](handover.md)) with the accounts the author declared and
 the owner, payer and vault item left for you to fill in. It refuses a
 handover that lists a hard-to-undo decision nobody has confirmed, a role
 mapping that does not match the app's declared roles, a credential's value
@@ -101,6 +101,26 @@ sets a secret. It then lists the steps that remain: the `include:` line, the
 route render, each setting with `set-app-secret.sh`, the backup settings,
 DNS, and the roles to give on the sign-in service's admin pages. Review the
 folder with `git diff` before committing it.
+
+### An existing image
+
+Any other container image, such as an open-source app or an image built
+elsewhere, is added with a short `handover.yaml` written by the server owner
+or an assistant. `register-app.py` reads it as it reads a Gas handover, with
+the same refusals, and writes `apps/<name>/` with the whole CIS §5 block
+filled in:
+
+```bash
+python3 scaffold/scripts/server/register-app.py --check handover.yaml
+python3 scaffold/scripts/server/register-app.py handover.yaml
+```
+
+[adding-an-existing-image.md](adding-an-existing-image.md) describes the
+format, and gives the recipe for making an image meet the rules: running as a
+uid of its own, finding the paths it writes with `docker diff`, a read-only
+root with tmpfs and named volumes, an entrypoint that chowns, a health check
+for an image without curl, and a small wrapper image when nothing else
+works. Uptime Kuma is the worked example.
 
 ### Writing an app's files by hand
 
@@ -353,6 +373,34 @@ the same image (docs/07, "A second gateway for another domain"). Another app
 can adopt the label when its image has a command that loads the settings as
 a start would, exits non-zero on a problem, and neither serves nor writes.
 
+### Whether a failed deploy can go back
+
+When a deploy's acceptance probes fail, the release tree rolls back to the
+previous release (docs/15, "Automatic rollback"), unless going back could
+harm the data. Whether it could is the server repo's declaration, a label on
+each service:
+
+```yaml
+services:
+  myapp:
+    labels:
+      vps-scaffold.deploy.migration: none
+```
+
+| Value | Meaning | When the probes fail after its image changed |
+|---|---|---|
+| `none` | the app never changes how its data is stored (it keeps no data, or only a cache it rebuilds) | rolled back |
+| `compatible` | every release keeps its data readable by the release before it: a schema change is made in two steps, first adding, then removing in a later release | rolled back |
+| `incompatible` | a release may write data the release before it cannot read | stays live, held, with an alert |
+| (not set) | not known | stays live, held, with an alert that says how to declare it |
+
+The label is set once on the service and holds for every release, so it
+describes how the app is built, not one change. An app with migrations
+declares `compatible` only when its releases follow the two-step rule and
+the previous release has been run against the migrated data; otherwise
+`incompatible`, or nothing. On a server that uses the deploy engine, the
+same label decides whether the app is switched without downtime.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server
@@ -548,6 +596,16 @@ enforced:
   IPC namespace (`service:<x>`), any container's (`container:<x>`) or the
   host's.
 - Each egress proxy must equal the one the renderer wrote, exactly.
+- An app's files reach no file outside `apps/<app>/`: every `env_file`,
+  bind-mount source, `configs` or `secrets` file and `extends` file of its
+  services lies under its own folder (a bind mount may also read the
+  rendered `.generated/caddy`, read-only). No such path may carry a
+  `${VARIABLE}`, and neither may an `include:` path; the filled-in stack is
+  checked as well. No service takes another app's volumes with
+  `volumes_from`, or any container's. What an app adds to Caddy is
+  read-only mounts of its own named volumes or of paths under its own
+  folder, and environment; Caddy faces the internet, and an app's snippet
+  could otherwise serve anything Caddy can read.
 
 For an enforced app, each of its services must also join internal networks
 alone: not the project's default network, not a network given a `name:`, and
@@ -586,9 +644,9 @@ that joins an external network, and names the app. Until `egress_enforced`
 is true, each render lists the apps that are not yet enforced.
 
 A kit app reaches its granted hosts through `vps-app-kit/egress`, which
-refuses a private address. Until the kit accepts the proxy's address, a kit
-app with grants is opted in only after a kit release that does; a kit app
-with no outside hosts can be enforced now.
+refuses a private address other than the proxy's, named in
+`VPS_EGRESS_PROXY`. A kit app with grants needs vps-app-kit v0.15.0 or later;
+a kit app with no outside hosts can be enforced with any release.
 
 **Moving an existing app.** Add the `scaffold-egress` marker with every host
 the app calls, and render. Add
@@ -597,6 +655,68 @@ the app calls, and render. Add
 shows as a failed connection in the app's log and never reaches the proxy's
 log. Add the host to the marker if the app needs it. Once every app is
 enforced or carries a recorded exception, set `egress_enforced: true`.
+### A uid for each app
+
+The kit's apps and the sign-in gateway run as uid 65532, the non-root user of
+their base image. Without a user-namespace remap a container's uid is the
+same uid on the host, so a process that escaped one of these containers
+would hold the files of all of them (containment findings F3 and F4). The
+renderer can give each app a uid of its own. Opt an app in with a marker in
+its snippet, or in a comment in its `docker-compose.yml`:
+
+    # scaffold-app-uid -- <why>
+
+Once every app has been moved, set `app_uids: true` in
+`.scaffold-server.yml`, and every app is given one. An app that must keep
+the shared uid carries `# scaffold-app-uid-shared -- <why>` instead.
+
+The renderer does the rest, in `.generated/caddy/app-users.yml`, which
+`networks.yml` includes:
+
+- The app is given the next free uid from 60578 to 61183, above every
+  login account's uid and below the uids systemd gives its dynamic users
+  (`app_uid_base` in `.scaffold-server.yml` moves the start). The uid is
+  recorded in `.generated/caddy/app-uids.tsv` and is never given to another
+  app, even after the app is removed.
+- Each of the app's services that runs as 65532 runs as that uid instead,
+  labelled `vps-scaffold.app=<app>`. Services that run as any other user,
+  such as Postgres or a third-party image with a uid of its own, are left as
+  they are.
+- A one-shot `<app>-uid-init` container, with no network and only the
+  `CHOWN` and `DAC_OVERRIDE` capabilities, as `caddy-init` has, gives the
+  uid every file in the app's named volumes that it does not already own.
+  The app's services start only after it succeeds. After the first run it
+  finds nothing to change, and takes about a second.
+
+The init changes owners as root, so the app's volumes must be its own plain
+named volumes. The renderer refuses a moved app's volume that sets `name:`,
+`external`, `driver` or `driver_opts`, any of which could point the change
+at another app's volume or a host directory. Before every deploy, vps-deploy
+checks the same thing in the stack as compose resolves it, with
+`render-app-uids.py --verify`, and also refuses a volume that another app
+mounts; the server's CI makes the same check, and the compose audit checks
+that each such volume is mounted by its app alone.
+
+The renderer moves only a service whose compose file sets `user: 65532` (or
+`nonroot`). A service that leaves its user to the image is not moved, so on a
+server where an app has a uid of its own, the deploy reads each pulled
+image's user (a name is looked up in the image's own `/etc/passwd`) and
+refuses a service that would run as another app's uid, or that runs as 65532
+by its image's default in an app with a uid of its own: set `user:` in its
+compose file. The rendered `app-services.tsv` lists each service the overlay
+moves; the deploy check and the compose audit both read it, and refuse a
+service that runs as an app's uid or carries its `vps-scaffold.app` label
+without being listed there for that app.
+
+Each render lists the apps that set the same uid in their compose files.
+A host directory bind-mounted into an app is not changed: give it the app's
+uid by hand, as `app-uids.tsv` lists it.
+
+**Moving an existing app.** Add the marker, render, push, and check that the
+app starts. The init container changes the owner of the app's existing
+files on its first run, which is logged in the deploy output. To go back,
+remove the marker; the files then belong to the app's uid and not to 65532,
+so run the same init by hand with 65532 before the app starts.
 
 ### Static-asset caching (fingerprint to cache forever)
 

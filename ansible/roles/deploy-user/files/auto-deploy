@@ -11,6 +11,8 @@
 set -euo pipefail
 
 REPO=/opt/deploy
+# vps-deploy keeps a ledger of deploys a person starts; this one is not.
+export VPS_DEPLOY_BY=auto-deploy
 
 # Release tree (docs/15-release-tree.md): root's mirror is the source of truth,
 # and the commit deployed is the one /opt/deploy points at.

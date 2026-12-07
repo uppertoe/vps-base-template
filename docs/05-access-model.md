@@ -195,8 +195,9 @@ sudo /usr/local/sbin/vps-deploy
    deploy changed (compose recreates image, definition and env changes itself).
 8. Record the deployed commit in `/var/lib/vps-deploy/last-deployed`, then
    run the acceptance probes (`vps-deploy-probes`, below). Under the release
-   tree a failed probe set rolls the deploy back when it changed no image or hook (docs/15
-   "Automatic rollback").
+   tree a failed probe set rolls the deploy back when it changed no hook, and
+   each service whose image changed declares that the previous version can
+   read its data (docs/15 "Automatic rollback").
 9. `docker image prune -af` (reclaim superseded images once the new containers
    are healthy). A failed probe is reported last, as a non-zero exit. When no
    probe failed but a pre-deploy check held an app back, the deploy exits 4.
@@ -244,8 +245,9 @@ A failure prints the failing hosts, sends one notification through
 the failure and the unit's `OnFailure` alert fires as well. What happens to
 the deploy depends on the layout, and the alert always says which:
 
-- Under the release tree, when the deploy changed no image and no
-  `apps/*/deploy.sh` file,
+- Under the release tree, when the deploy changed no `apps/*/deploy.sh`
+  file, and every service whose image changed declares
+  `vps-scaffold.deploy.migration: none` or `compatible`,
   `vps-deploy` rolls back automatically: it switches `/opt/deploy` to the
   previous release, brings it up, runs the probes against it, records it as
   the deployed commit and holds the failed commit, so `auto-deploy` does not

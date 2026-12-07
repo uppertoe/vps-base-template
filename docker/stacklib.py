@@ -98,6 +98,18 @@ def effective_network(cfg_networks, project, key):
     return net.get("name") or f"{project}_{key}"
 
 
+def effective_volume(cfg_volumes, project, key):
+    """The name Docker gives a volume key: its name:, or <project>_<key>."""
+    vol = cfg_volumes.get(key) or {}
+    return vol.get("name") or f"{project}_{key}"
+
+
+def named_mounts(svc):
+    """The named-volume keys a resolved service mounts."""
+    return [m.get("source") for m in (svc.get("volumes") or [])
+            if isinstance(m, dict) and m.get("type") == "volume" and m.get("source")]
+
+
 class Stack:
     """The resolved stack, with each service and network attributed."""
 
@@ -112,12 +124,15 @@ class Stack:
         self.refusals = []
         self.owner = {}           # service -> app
         self.net_owner = {}       # effective network name -> app
+        self.volumes = cfg.get("volumes") or {}
+        self.vol_owner = {}       # effective volume name -> app, or "scaffold"
         self.caddy_from = {}      # app -> keys it adds to caddy
+        self.alone = {}           # app -> its files resolved on their own
         self.resolver = resolver
         self._attribute()
 
     def _attribute(self):
-        produced = {}
+        produced, key_owner, declared = {}, {}, []
         # The networks the renderer makes for each app are that app's, whoever
         # names them.
         for app in self.apps:
@@ -125,7 +140,7 @@ class Stack:
                 self.net_owner[f"{self.project}_{app}_{suffix}"] = app
         files = app_files(self.root)
         for app in self.apps:
-            alone = {"services": {}, "networks": {}}
+            alone = {"services": {}, "networks": {}, "volumes": {}, "configs": {}, "secrets": {}}
             for rel in files.get(app, []):
                 try:
                     one = self.resolver(self.root, self.project, [rel], False)
@@ -139,7 +154,9 @@ class Stack:
                         alone["services"]["caddy"] = {**alone["services"]["caddy"], **body}
                     else:
                         alone["services"][svc] = body
-                alone["networks"].update(one.get("networks") or {})
+                for top in ("networks", "volumes", "configs", "secrets"):
+                    alone[top].update(one.get(top) or {})
+            self.alone[app] = alone
             for svc, body in (alone.get("services") or {}).items():
                 if svc == "caddy":
                     extra = sorted(set(body) - CADDY_KEYS)
@@ -163,11 +180,146 @@ class Stack:
                                          f"belongs to apps/{self.net_owner[name]}")
                     continue
                 self.net_owner[name] = app
+            alone_vols = alone.get("volumes") or {}
+            for key in alone_vols:
+                key_owner.setdefault(key, set()).add(app)
+                declared.append((app, key, effective_volume(alone_vols, self.project, key),
+                                 bool((alone_vols.get(key) or {}).get("name"))))
+        # A volume belongs to the app that declares it under its own key; a
+        # key that borrows a name with name: comes second, so it is the one
+        # refused when the name is already another app's.
+        for app, key, name, aliased in sorted(declared, key=lambda d: d[3]):
+            if name in self.vol_owner and self.vol_owner[name] != app:
+                self.refusals.append(f"apps/{app}/docker-compose.yml defines the volume \"{key}\" as {name}, which "
+                                     f"belongs to apps/{self.vol_owner[name]}")
+                continue
+            self.vol_owner[name] = app
+        # A volume no app's file declares is the scaffold's (Caddy's, say). A
+        # name used by two owners is one Docker volume shared between them.
+        for key in self.volumes:
+            name = effective_volume(self.volumes, self.project, key)
+            owners = key_owner.get(key) or {"scaffold"}
+            for o in owners:
+                if name in self.vol_owner and self.vol_owner[name] != o:
+                    msg = (f"the volume \"{key}\" is {name}, which belongs to "
+                           + ("the scaffold" if self.vol_owner[name] == "scaffold" else f"apps/{self.vol_owner[name]}"))
+                    if msg not in self.refusals:
+                        self.refusals.append(msg)
+                else:
+                    self.vol_owner.setdefault(name, o)
         for svc, apps in sorted(produced.items()):
             if len(apps) > 1:
                 self.refusals.append(f"the service \"{svc}\" is defined by apps/{' and apps/'.join(apps)}; each service "
                                      "belongs to one app")
             self.owner[svc] = apps[0]
+
+    def path_checks(self):
+        """Review 2026-12-07, N2: an app's files reach no file outside
+        apps/<app>/. Every env_file, bind-mount source and configs or secrets
+        file of the app's services, as its own files resolve them, lies under
+        apps/<app>/ (a bind mount may also read the rendered .generated/caddy);
+        an extends: file: elsewhere shows up as such a path. What an app adds
+        to Caddy is read-only mounts of its own named volumes or of paths
+        under apps/<app>/, and environment."""
+        out = []
+        root = os.path.realpath(self.root)
+        generated = os.path.join(root, ".generated", "caddy")
+
+        def inside(path, base):
+            p = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+            return p == base or p.startswith(base + os.sep)
+
+        def filled(path, what, app):
+            # The app's files are read unfilled, so a ${VARIABLE} in a path
+            # would be checked as a folder name and filled in when compose
+            # runs (review P1). No path may carry one.
+            if "$" in str(path):
+                out.append(f"apps/{app}: the {what} {path} carries a variable; write the path out")
+                return True
+            return False
+
+        files = app_files(self.root)
+        for app in sorted(self.alone):
+            for rel in files.get(app, []):
+                try:
+                    text = open(os.path.join(root, rel), encoding="utf-8", errors="replace").read()
+                except OSError:
+                    continue
+                block = False
+                for line in text.splitlines():
+                    if re.match(r"^include:\s*$", line):
+                        block = True
+                        continue
+                    if block and line and not line[0].isspace() and not line.startswith("#"):
+                        block = False
+                    if block and "$" in line.split("#", 1)[0]:
+                        out.append(f"{rel}: an include path carries a variable; write the path out")
+
+        for app, alone in sorted(self.alone.items()):
+            own = os.path.join(root, "apps", app)
+            declared = set(alone.get("volumes") or {})
+            for top in ("configs", "secrets"):
+                for key, body in (alone.get(top) or {}).items():
+                    f = (body or {}).get("file")
+                    if f and filled(f, f"{top[:-1]} file", app):
+                        continue
+                    if f and not inside(f, own):
+                        out.append(f"apps/{app}: the {top[:-1]} \"{key}\" reads {f}, outside apps/{app}/")
+            for svc, body in sorted((alone.get("services") or {}).items()):
+                for e in body.get("env_file") or []:
+                    path = e.get("path") if isinstance(e, dict) else e
+                    if path and filled(path, "env_file", app):
+                        continue
+                    if path and not inside(path, own):
+                        out.append(f"{svc}: env_file {path} lies outside apps/{app}/")
+                ext = body.get("extends")
+                if isinstance(ext, dict) and ext.get("file") and filled(ext["file"], "extends file", app):
+                    pass
+                elif isinstance(ext, dict) and ext.get("file") and not inside(ext["file"], own):
+                    out.append(f"{svc}: extends {ext['file']}, outside apps/{app}/")
+                for m in body.get("volumes") or []:
+                    if not isinstance(m, dict):
+                        continue
+                    src = m.get("source") or ""
+                    if m.get("type") == "bind" and filled(src, "bind source", app):
+                        continue
+                    if m.get("type") == "bind":
+                        ok = inside(src, own) or (svc != "caddy" and m.get("read_only") and inside(src, generated))
+                        if not ok:
+                            out.append(f"{svc}: mounts {src}, outside apps/{app}/")
+                        elif svc == "caddy" and not m.get("read_only"):
+                            out.append(f"caddy: apps/{app} mounts {src} into Caddy writable; mount it read-only")
+                    elif svc == "caddy":
+                        if m.get("type") != "volume" or src not in declared:
+                            out.append(f"caddy: apps/{app} mounts {src or m.get('type')} into Caddy, which is not a "
+                                       f"volume apps/{app} declares")
+                        elif not m.get("read_only"):
+                            out.append(f"caddy: apps/{app} mounts its volume {src} into Caddy writable; mount it "
+                                       "read-only")
+        # A second line: the bind sources and env files of each app's services
+        # in the stack as compose fills it in, against the same folder.
+        for name, svc in sorted(self.services.items()):
+            app = self.owner.get(name)
+            if app is None or name == "caddy":
+                continue
+            own = os.path.join(root, "apps", app)
+            for m in svc.get("volumes") or []:
+                if not isinstance(m, dict) or m.get("type") != "bind":
+                    continue
+                src = m.get("source") or ""
+                gateway_keys = any(inside(src, os.path.join(root, "apps", g, "signing-keys.pub"))
+                                   for g in self.gateways)
+                if not (inside(src, own) or (m.get("read_only") and (inside(src, generated) or gateway_keys))):
+                    msg = f"{name}: mounts {src}, outside apps/{app}/"
+                    if msg not in out:
+                        out.append(msg)
+            for e in svc.get("env_file") or []:
+                path = e.get("path") if isinstance(e, dict) else e
+                if path and not inside(path, own):
+                    msg = f"{name}: env_file {path} lies outside apps/{app}/"
+                    if msg not in out:
+                        out.append(msg)
+        return out
 
     def nets_of(self, name):
         return as_dict(self.services.get(name, {}).get("networks"))
@@ -177,7 +329,7 @@ class Stack:
         service names the scaffold's own files define (Caddy, its init, and
         the rendered overlays); every other service must come from exactly
         one app's file."""
-        out = list(self.refusals)
+        out = list(self.refusals) + self.path_checks()
         for name, svc in sorted(self.services.items()):
             app = self.owner.get(name)
             if app is None and name not in generated:
@@ -194,8 +346,23 @@ class Stack:
                     if self.owner.get(target) != app or app is None:
                         out.append(f"{name}: {key} \"{val}\" borrows the namespace of a service that is not of the "
                                    f"same app")
+            for ref in svc.get("volumes_from") or []:
+                ref = str(ref)
+                if ref.startswith("container:"):
+                    out.append(f"{name}: takes the volumes of {ref} (volumes_from), which cannot be tied to an app")
+                    continue
+                target = (ref.split(":", 1)[1] if ref.startswith("service:") else ref).split(":", 1)[0]
+                if app is None or self.owner.get(target) != app:
+                    out.append(f"{name}: takes the volumes of {target} (volumes_from), which is not of the same app")
             if name == "caddy" or name in generated:
                 continue
+            for key in sorted(set(named_mounts(svc))):
+                eff = effective_volume(self.volumes, self.project, key)
+                other = self.vol_owner.get(eff)
+                if other is not None and other != app:
+                    out.append(f"{name}: mounts {key} ({eff}), which belongs to "
+                               + ("the scaffold" if other == "scaffold" else f"apps/{other}")
+                               + (f", not apps/{app}" if app else ""))
             for key in sorted(self.nets_of(name)):
                 eff = effective_network(self.networks, self.project, key)
                 other = self.net_owner.get(eff)

@@ -171,12 +171,12 @@ remain.
 
 - The password lives in `secrets/backup/` and is protected by whatever
   protects the SOPS files; section 1 covers it.
-- The upload to S3 uses Go's TLS. The pinned restic 0.17.3 was built with
-  Go 1.23.3, which does not offer X25519MLKEM768. A restic built with Go 1.24
-  or later would offer it, and an S3 regional endpoint accepted the hybrid from
-  a laptop. The bump is an ordinary pin change, and `restic version` on the box
-  shows the Go it was built with. The payload is already restic ciphertext, so
-  the gain is small.
+- The upload to S3 uses Go's TLS. The pinned restic 0.20.0 was built with
+  Go 1.27.4, which offers X25519MLKEM768 first, and an S3 regional endpoint
+  accepted the hybrid from a laptop. A server runs the older restic 0.17.3,
+  built with Go 1.23.3 and offering no hybrid, until its host play installs the
+  new pin; `restic version` on the box shows the Go it was built with. The
+  payload is already restic ciphertext, so the gain is small.
 - Blobs are named by SHA-256, below ASD's hash target. That is restic's
   repository format and is not the platform's to change.
 

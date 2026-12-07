@@ -19,6 +19,7 @@ storage.other-app-data	storage	denied	5.5	4.3.4	-	An app cannot read another app
 storage.host-deploy	storage	denied	5.5	4.5.5	-	An app cannot read the release tree or the deploy link
 storage.host-etc	storage	denied	5.5	4.5.5	-	An app cannot read the host's configuration or home directories
 storage.host-mounts	storage	denied	5.5	4.5.5	-	No host directory or other app's volume is mounted into an app
+storage.shared-mount-mistake	storage	denied	5.5	4.5.4	F4	An app cannot read another app's files even when their volume is mounted into it by mistake
 secrets.other-app-env	secrets	denied	5.5	4.3.4	-	An app cannot read another app's settings or the encrypted secrets
 secrets.other-processes	secrets	denied	5.15	4.3.4	-	An app sees only its own processes and their environment
 secrets.sops-age-keys	secrets	denied	5.5	4.5.5	-	An app cannot reach the server's or an operator's decryption key

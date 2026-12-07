@@ -382,6 +382,85 @@ def is_egress_proxy(c, net):
     return net in (own, f"{project}_{own}", "egress_out", f"{project}_egress_out")
 
 
+# A uid for each app (render-app-uids.py): an app's volume-owner init changes
+# the owner of the volumes it is given, so each volume of an app labelled
+# vps-scaffold.app must be mounted by that app's containers alone. Another
+# app mounting it would read its files, and would lose them at the next
+# change of owner.
+APP_LABEL = "vps-scaffold.app"
+VOLUME_CONTROLS = [
+    ("scaffold app: its volumes mounted by this app alone", "volume_single_app"),
+]
+
+
+def app_label(c):
+    return ((c.get("Config") or {}).get("Labels") or {}).get(APP_LABEL)
+
+
+def named_volumes(c):
+    return {m.get("Name") or m.get("Source") for m in (c.get("Mounts") or [])
+            if m.get("Type") == "volume" and (m.get("Name") or m.get("Source"))}
+
+
+def volume_controls(inspected):
+    """{name: {"volume_single_app": bool}} for every container labelled with
+    its app: False when a named volume it mounts is also mounted by a
+    container labelled with another app, or by one with no label."""
+    users = {}
+    for name, c in inspected.items():
+        for v in named_volumes(c):
+            users.setdefault(v, []).append(app_label(c))
+    out = {}
+    for name, c in inspected.items():
+        app = app_label(c)
+        if not app:
+            continue
+        out[name] = {"volume_single_app": all(all(a == app for a in users[v]) for v in named_volumes(c))}
+    return out
+
+
+UID_CONTROLS = [
+    ("scaffold app: its uid and app label are its own (app-services.tsv)", "uid_matches_app"),
+]
+
+
+def read_app_services(path):
+    """The server repo's .generated/caddy/app-services.tsv, written by
+    render-app-uids.py: ({service: app}, {uid: app}). The inits run as 0 and
+    are listed with it; they do not count among the apps' uids."""
+    moved, uids = {}, {}
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        svc, app, uid = line.rstrip("\n").split("\t")
+        moved[svc] = app
+        if int(uid):
+            uids[int(uid)] = app
+    return moved, uids
+
+
+def uid_matches_app(c, uids, moved=None):
+    """False when a container runs as an app's uid without that app's label,
+    or carries an app's label while running as another uid. A labelled init
+    runs as root and is checked by its label alone. With the rendered
+    app-services.tsv (moved), a container that runs as an app's uid or carries
+    its label must also be a service that file moved for that app, or that
+    app's init: a service that copies both uid and label is still refused."""
+    user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
+    label = app_label(c)
+    claimed = label if label is not None else (uids.get(int(user)) if user.isdigit() else None)
+    if moved is not None and claimed is not None and moved.get(compose_service(c) or "") != claimed:
+        return False
+    app_uid = {a: u for u, a in uids.items()}
+    if user.isdigit() and int(user) in uids and uids[int(user)] != label:
+        return False
+    if label is not None and not is_init_container(c):
+        return user.isdigit() and app_uid.get(label) == int(user)
+    if label is not None and label not in app_uid:
+        return False
+    return True
+
+
 def network_controls(inspected):
     """Cross-container network-topology controls (pure — no docker calls).
 
@@ -595,6 +674,11 @@ def main():
         "instead of the running containers (names them <project>-<service>-1)",
     )
     ap.add_argument(
+        "--app-services",
+        help="The server repo's .generated/caddy/app-services.tsv: a container that runs as an "
+        "app's uid or carries its vps-scaffold.app label must be a service that file gives that app",
+    )
+    ap.add_argument(
         "--exceptions",
         help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
     )
@@ -654,6 +738,9 @@ def main():
 
     # Cross-container network-topology controls (proxy + internal isolation).
     net_controls = network_controls(inspected)
+    vol_controls = volume_controls(inspected)
+    app_users, app_uids = (read_app_services(args.app_services)
+                           if args.app_services and os.path.isfile(args.app_services) else (None, None))
 
     for name in names:
         c = inspected[name]
@@ -680,6 +767,12 @@ def main():
         if is_db_container(c):
             results.update(evaluate_db(c, proxy_networks))
             controls += DB_CONTROLS
+        if name in vol_controls:
+            results.update(vol_controls[name])
+            controls += VOLUME_CONTROLS
+        if app_uids is not None:
+            results["uid_matches_app"] = uid_matches_app(c, app_uids, app_users)
+            controls += UID_CONTROLS
         if egress_enforced(c):
             results["egress_internal"] = egress_internal(c, internal)
             controls += EGRESS_CONTROLS
@@ -713,7 +806,7 @@ def main():
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS
-                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS
+                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + VOLUME_CONTROLS + UID_CONTROLS
             ):
                 if k not in cols:
                     cols.append(k)

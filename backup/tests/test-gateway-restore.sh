@@ -269,8 +269,20 @@ rm -f "$W"/config/services/*.env
 echo "--- log-export.sh"
 ledger_default="/var/lib/docker/volumes/deploy_auth_guard/_data/ledger"
 python3 - "$LOG_DEFAULTS" "$ledger_default" <<'PY' && ok "the role exports exactly the guard's ledger directory and never the guard volume's root" || bad "log_export_extra_paths names the ledger and no guard volume root"
-import sys, yaml
-paths = [str(p).rstrip("/") for p in (yaml.safe_load(open(sys.argv[1])) or {}).get("log_export_extra_paths") or []]
+import re, sys
+# Read the one block list without PyYAML, which CI's Python lacks: the items
+# under "log_export_extra_paths:" up to the next top-level key.
+paths, inside = [], False
+for line in open(sys.argv[1]):
+    if re.match(r"^log_export_extra_paths:\s*$", line):
+        inside = True
+        continue
+    if inside:
+        if re.match(r"^\S", line):
+            break
+        m = re.match(r"^\s+-\s+['\"]?([^'\"#\s]+)", line)
+        if m:
+            paths.append(m.group(1).rstrip("/"))
 ledger = sys.argv[2]
 guard_root = "/var/lib/docker/volumes/deploy_auth_guard/_data"
 bad = [p for p in paths if p in (guard_root, "/var/lib/docker/volumes/deploy_auth_guard", "/var/lib/docker/volumes", "/var/lib/docker", "/var/lib", "/var", "")]

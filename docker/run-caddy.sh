@@ -73,7 +73,7 @@ awk -v globals="$mounted_globals" -v sites="$mounted_sites" '
 # Caddy's own uid. The line is written last in the global block, and an
 # admin line in the repo's own global block is dropped. The healthcheck asks it with curl, and the deploy engine
 # reaches it from the host as root through /proc/<pid>/root
-# (docs/19-deploy-engine.md, "Caddy's admin API"). Nothing else can.
+# (docs/deploy-engine.md, "Caddy's admin API"). Nothing else can.
 {
   printf '{\n'
   if [ -n "${ACME_EMAIL:-}" ]; then

@@ -7,6 +7,10 @@
 # When every step is done, it hands over to scripts/provision.sh.
 #
 #   bash scripts/setup.sh                 check every step; exit 0 when all done
+#   bash scripts/setup.sh --json          the same checks, as one JSON object for an
+#                                         assistant: each step's id, state (done, todo
+#                                         or blocked-on-human), what is missing, the
+#                                         remediation, and whether and why a person acts
 #   bash scripts/setup.sh signing         set up SSH commit signing for this repo
 #                                         (a person types the key's passphrase)
 #   bash scripts/setup.sh seal-inventory  store ansible/hosts in secrets/recovery.sops
@@ -175,29 +179,94 @@ case "${1:-}" in
     require_inventory
     HOST_ALIAS="$(inv_host_alias)"; export HOST_ALIAS; DRY_RUN=0; seal_inventory; exit 0 ;;
   gateway-keys) shift; require_repo_root; do_gateway_keys "$@"; exit 0 ;;
+  --json) JSON=1 ;;
   "") ;;
   *) usage >&2; exit 2 ;;
 esac
 
 # --- the checklist -----------------------------------------------------------
-# step <title> <who> <check function...>: run the check; its gate messages
-# become the step's to-do list. who is "you" (the assistant can do it) or
-# "a person" (a human checkpoint).
-PENDING=0 NEXT=""
+# step <id> <title> <who> <check function...>: run the check; its gate
+# messages become the step's to-do list. who is "you" (the assistant can do
+# it) or "a person" (a human checkpoint). step_meta gives each id what the
+# --json output adds: who acts (you, person, or person-then-you), the exact
+# command that settles the step, the doc that explains it, and why a person
+# must act.
+JSON="${JSON:-0}"
+PENDING=0 NEXT="" NEXT_ID="" STEPS_JSON=()
+
+step_meta() {
+  ACTOR=you CMD="" DOC="docs/03-provisioning-a-server.md" WHY=""
+  case "$1" in
+    tools) DOC="docs/01-prerequisites.md" ;;
+    signing) ACTOR=person CMD="bash scripts/setup.sh signing"
+      WHY="The signing key's passphrase belongs to the person, who types it at a terminal." ;;
+    codeowners) ;;
+    encryption-keys) ACTOR=person DOC="secrets/README.md"
+      WHY="The owner and recovery keys belong to people, and only a person keeps the recovery key." ;;
+    recovery-key-offline) ACTOR=person DOC="secrets/README.md"
+      WHY="Only a person can store the recovery key in the password manager." ;;
+    inventory) ACTOR=person-then-you DOC="docs/03-provisioning-a-server.md (Step 1)"
+      WHY="Buying the VPS is a purchase, and the data class is a decision about what the server may hold." ;;
+    domain) CMD="printf '%s' <domain> | bash scripts/set-app-secret.sh --root DOMAIN" ;;
+    outside-services) ACTOR=person
+      WHY="The heartbeat monitor and the AWS account are accounts that a person holds." ;;
+    email) ACTOR=person-then-you CMD="python3 scripts/aws-ses-setup.py"
+      WHY="A person requests SES production access in the AWS console." ;;
+    gateway-keys) CMD="bash scripts/setup.sh gateway-keys" ;;
+    dns) ACTOR=person
+      WHY="DNS records are changed at the domain's DNS host, under a person's account." ;;
+  esac
+}
+
+# json_str <text>: <text> as a JSON string, with control characters removed.
+json_str() {
+  local s
+  s="$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013\014\016-\037')"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\t'/\\t}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/\\r}"
+  printf '"%s"' "$s"
+}
+
 step() {
-  local title="$1" who="$2"; shift 2
-  local before=${#GATE_FAILS[@]}
-  printf '\n%s%s%s\n' "$_C_BOLD" "$title" "$_C_RESET"
-  "$@" 2>/dev/null || true
-  if (( ${#GATE_FAILS[@]} > before )); then
-    PENDING=$((PENDING + 1))
-    [[ -n "$NEXT" ]] || NEXT="$title"
-    printf '  %sTo do (%s):%s\n' "$_C_YELLOW" "$who" "$_C_RESET"
-    local i
-    for (( i = before; i < ${#GATE_FAILS[@]}; i++ )); do printf '    - %s\n' "${GATE_FAILS[$i]}"; done
+  local id="$1" title="$2" who="$3"; shift 3
+  local before=${#GATE_FAILS[@]} i
+  if (( JSON )); then
+    "$@" >/dev/null 2>&1 || true
   else
-    ok "done"
+    printf '\n%s%s%s\n' "$_C_BOLD" "$title" "$_C_RESET"
+    "$@" 2>/dev/null || true
   fi
+  local failed=$(( ${#GATE_FAILS[@]} > before ))
+  if (( failed )); then
+    PENDING=$((PENDING + 1))
+    [[ -n "$NEXT" ]] || { NEXT="$title"; NEXT_ID="$id"; }
+  fi
+  if (( ! JSON )); then
+    if (( failed )); then
+      printf '  %sTo do (%s):%s\n' "$_C_YELLOW" "$who" "$_C_RESET"
+      for (( i = before; i < ${#GATE_FAILS[@]}; i++ )); do printf '    - %s\n' "${GATE_FAILS[$i]}"; done
+    else
+      ok "done"
+    fi
+    return 0
+  fi
+  # A person acts when the step is theirs, or, for a step a person starts
+  # and the assistant finishes, when a message still asks for a person.
+  step_meta "$id"
+  local state="done" human=false missing="" m
+  if (( failed )); then
+    state=todo
+    for (( i = before; i < ${#GATE_FAILS[@]}; i++ )); do
+      m="${GATE_FAILS[$i]}"
+      missing+="${missing:+,}$(json_str "$m")"
+      [[ "$ACTOR" == person-then-you && "$m" == *[Aa]" person "* ]] && human=true
+    done
+    [[ "$ACTOR" == person ]] && human=true
+    [[ "$human" == true ]] && state=blocked-on-human
+  fi
+  local why=null cmd=null
+  [[ "$human" == true && -n "$WHY" ]] && why="$(json_str "$WHY")"
+  [[ -n "$CMD" ]] && cmd="$(json_str "$CMD")"
+  STEPS_JSON+=("{\"id\":$(json_str "$id"),\"title\":$(json_str "${title#"${title%%[! ]*}"}"),\"state\":\"$state\",\"human\":$human,\"why\":$why,\"missing\":[$missing],\"remediation\":{\"command\":$cmd,\"doc\":$(json_str "$DOC")}}")
 }
 
 check_tools() {
@@ -288,19 +357,35 @@ check_dns_step() {
   check_dns "$DOMAIN_VALUE" "$(inv_get ansible_host)" ""
 }
 
-printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
+(( JSON )) || printf '%sSetting up a server: %s%s\n' "$_C_BOLD" "$(basename "$PWD")" "$_C_RESET"
 require_repo_root
-step "1. Tools on this laptop" "you" check_tools
-step "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
-step "3. Code owners" "you" check_codeowners
-step "4. Encryption keys (owner and recovery)" "a person" check_sops_ready
-step "   The recovery key is off this computer" "a person" check_recovery_key_note
-step "5. The VPS, its data class and the inventory" "a person, then you" check_inventory
-step "6. The domain" "you" check_root_settings
-step "7. Dead-man monitor, AWS and off-host logs" "a person" check_outside_services
-step "8. Email for sign-in codes" "a person, then you" check_email
-step "   The sign-in gateway's keys" "you: bash scripts/setup.sh gateway-keys" check_gateway_keys
-step "9. DNS for every site" "a person" check_dns_step
+step tools "1. Tools on this laptop" "you" check_tools
+step signing "2. Signed commits" "a person: bash scripts/setup.sh signing" check_signing
+step codeowners "3. Code owners" "you" check_codeowners
+step encryption-keys "4. Encryption keys (owner and recovery)" "a person" check_sops_ready
+step recovery-key-offline "   The recovery key is off this computer" "a person" check_recovery_key_note
+step inventory "5. The VPS, its data class and the inventory" "a person, then you" check_inventory
+step domain "6. The domain" "you" check_root_settings
+step outside-services "7. Dead-man monitor, AWS and off-host logs" "a person" check_outside_services
+step email "8. Email for sign-in codes" "a person, then you" check_email
+step gateway-keys "   The sign-in gateway's keys" "you: bash scripts/setup.sh gateway-keys" check_gateway_keys
+step dns "9. DNS for every site" "a person" check_dns_step
+
+if (( JSON )); then
+  # One object on stdout. "next" is the first step not done; "then" is what
+  # to run once every step is done.
+  then_json="[]"
+  if (( ! PENDING )); then
+    a="$(inv_host_alias)"
+    then_json="[$(json_str "scripts/provision.sh --dry-run $a"),$(json_str "scripts/provision.sh $a [--aws-* options]")]"
+  fi
+  steps_json="$(IFS=,; printf '%s' "${STEPS_JSON[*]}")"
+  printf '{"schema":1,"repo":%s,"complete":%s,"pending":%d,"next":%s,"steps":[%s],"then":%s}\n' \
+    "$(json_str "$(basename "$PWD")")" "$( (( PENDING )) && echo false || echo true)" "$PENDING" \
+    "$( [[ -n "$NEXT_ID" ]] && json_str "$NEXT_ID" || echo null)" "$steps_json" "$then_json"
+  (( PENDING )) && exit 3
+  exit 0
+fi
 
 printf '\n'
 if (( PENDING )); then

@@ -265,6 +265,11 @@ jobs:
       - name: Provision preflight tests
         run: bash docker/tests/test-provision-preflight.sh
 
+      # setup.sh --json: one object an assistant reads, each step's state,
+      # what is missing, the remediation, and whether a person must act.
+      - name: Setup status JSON tests
+        run: bash docker/tests/test-setup-json.sh
+
       # restore.sh refuses to start without --drill or --real; a drill works
       # on its own branch and leaves main alone (docs/09).
       - name: Restore mode tests

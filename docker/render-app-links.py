@@ -14,7 +14,8 @@ apps/<app>/docker-compose.yml or of one of its apps/<app>/*.caddy snippets:
 
 The caller is another enabled app, the port is the listener's (1 to 65535),
 and the purpose is a short word (^[a-z][a-z0-9-]{0,31}$). Neither party may
-be a gateway (auth, auth-<name>) or Caddy.
+be a gateway (auth, auth-<name>) or Caddy, and no enabled app's folder may
+be named link_..., which is kept for these networks.
 
 The renderer gives each pair of apps that declares at least one link a
 network of its own, link_<a>_<b> (the two folder names in byte order). It is
@@ -132,6 +133,12 @@ def plan(root, apps):
     enabled = set(apps)
     egress = load_sibling("render-egress.py")
     errors, rows, pairs, seen = [], [], {}, {}
+    # An app's own networks are named <app>_<name>, so an app called link_...
+    # would have networks shaped like link networks, refused at every deploy.
+    for app in apps:
+        if app.startswith(PREFIX):
+            errors.append(f"apps/{app}: an app folder may not be named {PREFIX}..., which the scaffold keeps for the "
+                          "networks of declared links; rename the folder")
     for app in apps:
         marks, errs = read_markers(root, app)
         errors += errs

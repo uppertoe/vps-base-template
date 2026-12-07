@@ -14,6 +14,19 @@ image and compares it with the server repo:
   - the hosts the app may reach, from "# scaffold-egress: <hosts> -- <why>";
   - the card roles and card pages the app's snippet grants.
 
+Two settings checks hold an app back too, whatever its image declares:
+
+  - a service whose settings (its resolved environment, the rendered
+    apps/<app>/.env included) set GATEWAY_SENDS_TENANT=true without
+    GATEWAY_ASSERTION=enforce: a tenant claim the app does not verify could
+    be forged. The kit refuses to start such an app as well; this refusal
+    comes earlier and says what to set;
+  - an image labelled org.backbar.gateway.build=demo (the sign-in gateway's
+    demonstration build) on a server whose ansible/inventory.yml does not
+    set provision_demo_server: true, or on one whose provision_data_class
+    is personal or health; or one labelled standard on a server marked as a
+    demonstration server.
+
 It refuses an image built while one of the app's hard-to-undo decisions (the
 organisation's network, the data class, what leaves the server) was still
 marked "provisional: HARD:", which the declaration lists under
@@ -49,6 +62,12 @@ import unicodedata
 from pathlib import Path
 
 LABEL = "org.vps-app-kit.declaration"
+# The sign-in gateway's build, demo or standard, and the inventory line that
+# marks a demonstration server (docs/04 "What an app may declare").
+BUILD_LABEL = "org.backbar.gateway.build"
+BUILDS = ("demo", "standard")
+DEMO_MARKER = "provision_demo_server"
+TENANT_SETTING, ASSERTION_SETTING = "GATEWAY_SENDS_TENANT", "GATEWAY_ASSERTION"
 SCHEMA = 1
 MAX_LABEL = 64 << 10        # the kit refuses to write more
 MAX_INSPECT = 1 << 20       # all of an image's labels, as docker prints them
@@ -69,6 +88,10 @@ MARKER_RE = re.compile(r"^\s*#\s*(scaffold-[a-z-]+):\s*(.*?)\s*$")
 
 class Unreadable(Exception):
     """The declaration is present but not one this check can trust."""
+
+
+class BuildUnreadable(Exception):
+    """The gateway's build label is present but not one this check can trust."""
 
 
 # --- the server repo ---------------------------------------------------------
@@ -92,12 +115,39 @@ def enforced(values, key):
 
 def server_class(root):
     """provision_data_class from ansible/inventory.yml, or None when absent or ambiguous."""
+    found = {v for v in class_lines(root) if v}
+    return found.pop() if len(found) == 1 else None
+
+
+def class_lines(root):
+    """The value of each provision_data_class line in ansible/inventory.yml:
+    public, personal or health, or None for a value that is none of them."""
     path = root / "ansible" / "inventory.yml"
     if not path.is_file():
-        return None
-    found = set(re.findall(r"(?m)^\s*provision_data_class:\s*[\"']?(public|personal|health)[\"']?\s*(?:#.*)?$",
-                           path.read_text(errors="replace")))
-    return found.pop() if len(found) == 1 else None
+        return []
+    out = []
+    for v in re.findall(r"(?m)^\s*provision_data_class:\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace")):
+        v = v.strip("'\"")
+        out.append(v if v in ("public", "personal", "health") else None)
+    return out
+
+
+def demo_class_ok(root):
+    """True when the inventory allows a demonstration build by its data
+    class: it names no class at all, or names exactly public on every line."""
+    lines = class_lines(root)
+    return all(v == "public" for v in lines)
+
+
+def demo_server(root):
+    """True only when ansible/inventory.yml sets DEMO_MARKER to true on every
+    line that names it, and names it at least once. Anything else, an absent
+    or unreadable inventory included, is not a demonstration server."""
+    path = root / "ansible" / "inventory.yml"
+    if not path.is_file():
+        return False
+    found = re.findall(r"(?m)^\s*" + DEMO_MARKER + r":\s*(.*?)\s*(?:#.*)?$", path.read_text(errors="replace"))
+    return bool(found) and all(v in ("true", "'true'", '"true"') for v in found)
 
 
 def no_markers():
@@ -153,24 +203,78 @@ def app_markers(root, app):
     return mk
 
 
-def compose_services(root, use_compose):
-    """{service: image} for the stack, and {service: app folder}."""
+def compose_services(root, use_compose, config_file=None):
+    """{service: image} for the stack, {service: app folder}, and {service:
+    environment} (None when the settings were not resolved: no compose)."""
     owner = {}
-    for f in sorted((root / "apps").glob("*/docker-compose.yml")):
+    # Each app's compose file first, then any other file in its folder (a
+    # file the root includes beside it), which never takes a service from it.
+    files = sorted((root / "apps").glob("*/docker-compose.yml"))
+    files += sorted(f for ext in ("yml", "yaml") for f in (root / "apps").glob(f"*/*.{ext}") if f not in files)
+    for f in files:
         for svc, _ in parse_services(f.read_text(errors="replace")):
-            owner[svc] = f.parent.name
-    if use_compose:
-        r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root,
-                           capture_output=True, text=True, timeout=300)
-        if r.returncode != 0:
-            raise RuntimeError("docker compose config failed: " + r.stderr.strip()[-500:])
-        services = json.loads(r.stdout).get("services") or {}
+            if svc != "caddy":
+                owner.setdefault(svc, f.parent.name)
+    if config_file or use_compose:
+        if config_file:
+            text = Path(config_file).read_text()
+        else:
+            r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=root,
+                               capture_output=True, text=True, timeout=300)
+            if r.returncode != 0:
+                raise RuntimeError("docker compose config failed: " + r.stderr.strip()[-500:])
+            text = r.stdout
+        services = json.loads(text).get("services") or {}
         images = {s: (v or {}).get("image", "") for s, v in services.items()}
+        env = {s: environment_of(v or {}) for s, v in services.items()}
     else:
-        images = {}
+        images, env = {}, None
         for f in sorted((root / "apps").glob("*/docker-compose.yml")):
             images.update(dict(parse_services(f.read_text(errors="replace"))))
-    return images, owner
+    return images, owner, env
+
+
+def environment_of(svc):
+    """A resolved service's environment as {name: value}, from a map or a
+    list of NAME=VALUE strings. A name with no value counts as unset."""
+    raw = svc.get("environment") or {}
+    if isinstance(raw, list):
+        out = {}
+        for item in raw:
+            if isinstance(item, str) and "=" in item:
+                k, v = item.split("=", 1)
+                out[k] = v
+        return out
+    return {k: v for k, v in raw.items() if isinstance(v, str)} if isinstance(raw, dict) else {}
+
+
+def tenant_refusal(service, env):
+    """The refusal for one service's settings, or None. Only the two
+    settings' own values are ever named."""
+    if env.get(TENANT_SETTING) != "true" or env.get(ASSERTION_SETTING) == "enforce":
+        return None
+    return (f"The service {service} sets {TENANT_SETTING}=true without {ASSERTION_SETTING}=enforce, so a tenant "
+            f"claim it does not verify could be forged. Set {ASSERTION_SETTING}=enforce in the app's settings, or "
+            f"remove {TENANT_SETTING}.")
+
+
+def build_refusal(build, demo, class_ok=True):
+    """The refusal for an image's gateway build label against this server, or None."""
+    if build is None:
+        return None
+    if build not in BUILDS:
+        return f"The image's {BUILD_LABEL} label is not demo or standard."
+    if build == "demo" and demo and not class_ok:
+        return ("The image is the sign-in gateway's demonstration build, and this server's provision_data_class "
+                "in ansible/inventory.yml is not public. A demonstration server holds no personal information; "
+                "use the standard build, or record the server's class as public.")
+    if build == "demo" and not demo:
+        return (f"The image is the sign-in gateway's demonstration build, and this server is not marked as a "
+                f"demonstration server ({DEMO_MARKER}: true in ansible/inventory.yml). Use the standard build.")
+    if build == "standard" and demo:
+        return (f"The image is the sign-in gateway's standard build, and this server is marked as a demonstration "
+                f"server ({DEMO_MARKER}: true in ansible/inventory.yml). Use the demonstration build.")
+    return None
 
 
 def parse_services(text):
@@ -223,11 +327,22 @@ def read_capped(cmd):
 
 
 def labels_of(ref, mode, fixture):
-    """The image's label, or None when it has none. Raises RuntimeError when the image cannot be read."""
+    """The image's declaration label, or None when it has none. Raises RuntimeError when the image cannot be read."""
+    return image_labels(ref, mode, fixture)[LABEL]
+
+
+def image_labels(ref, mode, fixture):
+    """{LABEL: value or None, BUILD_LABEL: value or None} for the image; the
+    platforms of a multi-platform image must agree on each. Raises
+    RuntimeError when the image cannot be read and Unreadable when a label
+    is not text. A fixture maps a reference to the declaration text (or
+    null), or to a map of the image's labels."""
     if fixture is not None:
         if ref not in fixture:
             raise RuntimeError("the image is not in the fixture")
-        return fixture[ref]
+        given = fixture[ref]
+        found = [given if isinstance(given, dict) else {LABEL: given}]
+        return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL)}
     if mode == "local":
         out = read_capped(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", "--", by_digest(ref)])
         found = [json.loads(out, parse_constant=refuse_constant)]
@@ -236,17 +351,25 @@ def labels_of(ref, mode, fixture):
         img = json.loads(out, parse_constant=refuse_constant)
         imgs = [img] if isinstance(img, dict) and "config" in img else list((img or {}).values())
         found = [((i or {}).get("config") or {}).get("Labels") for i in imgs]
+    return {key: agreed(found, key) for key in (LABEL, BUILD_LABEL)}
+
+
+def agreed(found, key):
+    """The one value of label key across an image's platforms (each a map of
+    labels, or None), or None when none carries it."""
     values = []
     for labels in found:
         if labels is not None and not isinstance(labels, dict):
             raise Unreadable("the image's labels are not a map")
-        value = (labels or {}).get(LABEL)
+        value = (labels or {}).get(key)
         if value is not None and not isinstance(value, str):
-            raise Unreadable("the label is not text")
+            raise (Unreadable("the label is not text") if key == LABEL
+                   else BuildUnreadable(f"the label {key} is not text"))
         if value not in values:
             values.append(value)
     if len(values) != 1:
-        raise Unreadable("the image's platforms carry different declarations")
+        raise (Unreadable("the image's platforms carry different declarations") if key == LABEL
+               else BuildUnreadable(f"the image's platforms carry different {key} labels"))
     return values[0]
 
 
@@ -408,6 +531,8 @@ def main():
     ap.add_argument("--holds", help="write each refused image here as app<TAB>services<TAB>reason")
     ap.add_argument("--markers-only", action="store_true", help="check the server's own markers and stop")
     ap.add_argument("--owner", action="append", default=[], help="a first-party GitHub owner (repeatable)")
+    ap.add_argument("--compose-config", help="the stack as docker compose config --format json printed it, read "
+                    "instead of running compose; its settings are checked too")
     args = ap.parse_args()
     root = Path(args.root).resolve()
     gha = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -431,11 +556,13 @@ def main():
     egress_on, signing_on = enforced(cfg, "declarations_enforced"), enforced(cfg, "image_signing_enforced")
     owners = {o.lower() for o in re.split(r"[\s,]+", cfg.get("first_party_owners", "").strip()) + args.owner} - {""}
     cls = server_class(root)
+    demo, class_ok = demo_server(root), demo_class_ok(root)
     fixture = None
     if args.labels not in ("local", "registry"):
         fixture = json.loads(Path(args.labels).read_text())
     try:
-        images, owner_of = compose_services(root, use_compose=args.labels == "local")
+        images, owner_of, envs = compose_services(root, use_compose=args.labels == "local",
+                                                  config_file=args.compose_config)
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(f"check-app-declarations: cannot list the stack's images: {e}", file=sys.stderr)
         return 2
@@ -444,6 +571,15 @@ def main():
     for svc, ref in sorted(images.items()):
         by_image.setdefault(ref, []).append(svc)
     holds, quiet = [], []
+    # The settings: a tenant claim needs enforced assertions. Every service
+    # of the app is held, as for an image refusal.
+    for svc, env in sorted((envs or {}).items()):
+        why = tenant_refusal(svc, env)
+        if why:
+            app = owner_of.get(svc, svc)
+            say("error", app, why)
+            svcs = sorted(s for s in images if owner_of.get(s, s) == app)
+            holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], why))
     for ref, svcs in sorted(by_image.items()):
         apps_here = sorted({owner_of[s] for s in svcs if s in owner_of})
         app = next((s for s in svcs if s in markers), apps_here[0] if apps_here else svcs[0])
@@ -464,7 +600,11 @@ def main():
             quiet.extend(svcs)
             continue
         try:
-            text = labels_of(ref, args.labels, fixture)
+            found = image_labels(ref, args.labels, fixture)
+            why = build_refusal(found[BUILD_LABEL], demo, class_ok)
+            if why:
+                refuse.append(why)
+            text = found[LABEL]
             d = parse_declaration(text) if text is not None else None
             if text is None or d is None:
                 why = ("The image carries no declaration" if text is None
@@ -479,9 +619,12 @@ def main():
                 refuse.append(f"A scaffold-data or scaffold-egress marker in apps/{app} is malformed, so the "
                               "image's declaration could not be compared with it.")
             else:
-                refuse, warn = compare(d, app, mk, cls, egress_on)
+                more, warn = compare(d, app, mk, cls, egress_on)
+                refuse += more
         except Unreadable as e:
             refuse.append(f"The image's declaration could not be read: {e}.")
+        except BuildUnreadable as e:
+            refuse.append(f"The image's {BUILD_LABEL} label could not be read: {e}.")
         except Exception as e:  # any other failure holds this image back, never the rest
             detail = clean(str(e))[:120]
             if args.labels == "registry":
@@ -496,6 +639,13 @@ def main():
             holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], " ".join(refuse)))
     if quiet:
         print(f"check-app-declarations: note: images built outside the kit carry no declaration: {', '.join(sorted(set(quiet)))}.")
+    # One line for each app: its services and every reason, joined.
+    merged = {}
+    for app, svcs, why in holds:
+        s, w = merged.setdefault(app, ([], []))
+        s.extend(x for x in svcs if x not in s)
+        w.append(why)
+    holds = [(app, svcs, " ".join(whys)) for app, (svcs, whys) in merged.items()]
     if args.holds:
         with open(args.holds, "w") as f:
             for app, svcs, why in holds:

@@ -1,29 +1,79 @@
 #!/usr/bin/env bash
-# The vps-deployd end-to-end run on a laptop (docs/deploy-engine.md, "Testing"): a Lima VM,
-# the rig (setup.sh), N deploys under continuous traffic, then K deploys
-# killed at random points and reconciled, then the VM is deleted.
+# The vps-deployd end-to-end run (docs/deploy-engine.md, "Testing") on a
+# Hetzner drill box (scripts/drillbox, docs/maintainers/drill-boxes.md): the
+# rig (setup.sh), then the continuity scenarios (continuity.sh: CRM-008,
+# HB-008 and HB-031), then the two negative controls, then the box is deleted.
+# Heavy runs no longer go on a laptop VM.
 #
-#   bash deployd/e2e/run.sh <scaffold-commit> [N=100] [K=10]
+#   bash deployd/e2e/run.sh <scaffold-commit> [--box NAME] [--quick] [--keep]
 #
-# Needs limactl and docker on the laptop. The scaffold commit must be on a
-# branch of uppertoe/vps-base-template on GitHub and carry the admin-socket
-# Caddy. Results are copied to deployd/e2e/results/ (gitignored).
+# --quick runs 5 blue/green and 2 stop-first deploys instead of 50 and 10.
+# --keep leaves the box up (scripts/drillbox/drillbox down --name NAME).
+# The scaffold commit must be on a branch of uppertoe/vps-base-template on
+# GitHub, since the rig's server repo takes it as a submodule. The engine,
+# its deliberately broken twin (-tags e2e_broken) and the load generator are
+# built from this working tree. Results are copied to deployd/e2e/results/
+# (gitignored); each scenario's summary.txt and check.txt say what happened.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 base="$(cd "$here/../.." && pwd)"
-commit="$1" n="${2:-100}" k="${3:-10}"
-vm=deployd-e2e
-arch="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
+commit="${1:?give the scaffold commit}"; shift
+box="deployd-e2e" bg=50 sf=10 keep=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --box) box="$2"; shift 2 ;;
+    --quick) bg=5 sf=2; shift ;;
+    --keep) keep=1; shift ;;
+    *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
+  esac
+done
 GO_IMAGE="$(sed -n 's/^GO_IMAGE="\(.*\)"$/\1/p' "$base/deployd/build.sh")"
+drillbox="$base/scripts/drillbox/drillbox"
 
 mkdir -p "$base/deployd/dist" "$here/results"
-docker run --rm -v "$base/deployd":/src -w /src -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH="$arch" "$GO_IMAGE" \
-  sh -c 'go build -trimpath -o dist/vps-deployd-e2e ./cmd/vps-deployd && go build -trimpath -o dist/loadgen ./e2e/loadgen'
+docker run --rm -v "$base/deployd":/src -w /src -e CGO_ENABLED=0 -e GOOS=linux -e GOARCH=amd64 "$GO_IMAGE" sh -c '
+  go build -trimpath -o dist/vps-deployd-e2e ./cmd/vps-deployd &&
+  go build -trimpath -tags e2e_broken -o dist/vps-deployd-e2e-broken ./cmd/vps-deployd &&
+  go build -trimpath -o dist/loadgen ./e2e/loadgen'
 
-limactl start --name="$vm" --cpus=2 --memory=4 --disk=30 --tty=false template://ubuntu-24.04
-trap 'limactl delete -f "$vm" >/dev/null 2>&1 || true' EXIT
-limactl shell "$vm" sudo bash "$here/setup.sh" "$commit" "$base" "$base/deployd/dist/vps-deployd-e2e"
-limactl shell "$vm" sudo cp "$base/deployd/dist/loadgen" /root/e2e/loadgen
-limactl shell "$vm" sudo bash "$here/deploy-loop.sh" /root/e2e/loadgen "$n"
-limactl shell "$vm" sudo bash "$here/deploy-loop.sh" /root/e2e/loadgen "$k" --kill
-limactl shell "$vm" sudo tar -C /root/e2e -czf - --exclude tpl --exclude server . >"$here/results/e2e-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+"$drillbox" up --name "$box" --ttl 4h >"$here/results/box-$box.json"
+cfg="$HOME/.local/state/backbar/drillbox/$box/ssh_config"
+on() { ssh -F "$cfg" "drill-$box" "$@"; }
+if [[ $keep -eq 0 ]]; then
+  trap '"$drillbox" down --name "$box" >/dev/null 2>&1 || true' EXIT
+fi
+
+# The tree the rig reads (setup.sh, recordsapp, the templates), without .git
+# and without macOS metadata files.
+on 'rm -rf /root/scaffold && mkdir -p /root/scaffold /root/e2e'
+COPYFILE_DISABLE=1 tar -C "$base" --exclude .git --exclude deployd/dist --exclude deployd/e2e/results -czf - . \
+  | on 'tar -xzf - -C /root/scaffold'
+for b in vps-deployd-e2e vps-deployd-e2e-broken loadgen; do
+  on "cat >/root/e2e/$b && chmod 0755 /root/e2e/$b" <"$base/deployd/dist/$b"
+done
+
+on "bash /root/scaffold/deployd/e2e/setup.sh $commit /root/scaffold /root/e2e/vps-deployd-e2e" | tail -3
+C=/root/scaffold/deployd/e2e/continuity.sh L=/root/e2e/loadgen
+status=0
+step() {
+  echo "== $*"
+  # pipefail: the remote scenario's exit is the pipeline's.
+  if ! on "bash $C $L $*" | tail -8; then status=1; fi
+}
+step bluegreen "$bg"
+step stopfirst "$sf"
+step unhealthy
+step hb031-compatible
+# The negative control for the drain: the broken engine must be noticed.
+on 'install -m 0750 /root/e2e/vps-deployd-e2e-broken /usr/local/sbin/vps-deployd'
+step broken 5
+on 'install -m 0750 /root/e2e/vps-deployd-e2e /usr/local/sbin/vps-deployd'
+step reset-records
+step hb031-incompatible
+step reset-records
+step hb031-control
+
+on 'tar -C /root/e2e -czf - --exclude tpl --exclude server --exclude "vps-deployd-*" --exclude loadgen .' \
+  >"$here/results/e2e-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+echo "run.sh: results in $here/results"
+exit "$status"

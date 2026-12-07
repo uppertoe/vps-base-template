@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Check a deploy run's traffic and data against CRM-008's invariants.
+
+    check-continuity.py --log requests.jsonl --dump records-all.json \
+        --journal /var/lib/vps-deploy/journal [--app records] \
+        [--rollback-window] [--forbid-release ID] [--allow-lost]
+
+Inputs:
+  --log      loadgen's request log, one JSON line per request (loadgen -log)
+  --dump     GET /records/all from the records app after the run, once the
+             job queue has had time to finish
+  --journal  vps-deployd's journal directory: each deploy's plan and its
+             steps, including the recreate-start and recreate-end steps that
+             bound a window in which compose may stop the app
+
+The invariants, each reported PASS or FAIL with the evidence:
+  1. availability: no request failed (no answer, 5xx, a cut stream, or a
+     502/503/504 from Caddy) outside a declared window. A window is a
+     recreate-start .. recreate-end span naming the app (or the whole stack)
+     in a deploy whose plan gives the app the stop-first or recreate
+     strategy, plus two seconds; with --rollback-window, the span from a
+     record's rollback-switched step to its end is also a window.
+  2. identity: the rig has no gateway, so every client is anonymous and the
+     check is recorded as not applicable.
+  3. acknowledged writes: every write the app acknowledged (201, or 409 on a
+     retry) is in the dump.
+  4. jobs: no one-shot job ran twice, and every acknowledged fiftieth record
+     has run its job.
+  5. reconciliation: no record is in the dump twice; no read returned a
+     number whose write had not yet started; with --forbid-release, no 2xx
+     came from that release.
+
+Exit 0 when every invariant holds, 1 when one does not, 2 on bad input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import glob
+import json
+import os
+import sys
+
+
+def ts(s: str) -> dt.datetime:
+    # Go writes up to nine fractional digits; Python reads six.
+    s = s.replace("Z", "+00:00")
+    if "." in s:
+        head, rest = s.split(".", 1)
+        frac, tz = rest[:-6], rest[-6:]
+        s = f"{head}.{(frac + '000000')[:6]}{tz}"
+    return dt.datetime.fromisoformat(s)
+
+
+def load_log(path: str) -> list[dict]:
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                # The last line of a log cut by a kill may be partial.
+                print(f"note: request log line {n} is not JSON; skipped", file=sys.stderr)
+                continue
+            e["_start"], e["_end"] = ts(e["start"]), ts(e["end"])
+            out.append(e)
+    return out
+
+
+def windows(journal: str, app: str, rollback: bool) -> list[tuple[dt.datetime, dt.datetime, str]]:
+    found = []
+    for path in sorted(glob.glob(os.path.join(journal, "*.json"))):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(rec, dict) or "history" not in rec:
+            continue
+        strategy = ""
+        for s in (rec.get("plan") or {}).get("services") or []:
+            if s.get("name") == app:
+                strategy = s.get("strategy", "")
+        hist = rec.get("history") or []
+        if strategy in ("stop-first", "recreate"):
+            open_at = None
+            for step in hist:
+                note = step.get("note", "")
+                names = note.replace(" (failed)", "").split()
+                hit = note.startswith("the stack") or app in names
+                if step.get("name") == "recreate-start" and hit:
+                    open_at = ts(step["at"])
+                elif step.get("name") == "recreate-end" and hit and open_at:
+                    found.append((open_at, ts(step["at"]) + dt.timedelta(seconds=2), f"{rec.get('id')} {strategy}"))
+                    open_at = None
+        if rollback:
+            start = next((ts(s["at"]) for s in hist if s.get("name") == "rollback-switched"), None)
+            if start and hist:
+                found.append((start, ts(hist[-1]["at"]) + dt.timedelta(seconds=2), f"{rec.get('id')} rollback"))
+    return found
+
+
+def failed(e: dict) -> str:
+    st = e.get("status", 0)
+    if e.get("error"):
+        return f"error {e['error'][:120]}"
+    if e["kind"] == "write":
+        return "" if st in (201, 409) else f"status {st}"
+    if e["kind"] == "stream":
+        if st != 200:
+            return f"status {st}"
+        return "" if e.get("complete") else f"stream cut after {e.get('lines', 0)} lines"
+    if e["kind"] == "read":
+        return "" if st == 200 else f"status {st}"
+    return "" if 200 <= st < 300 or 300 <= st < 400 or st == 404 else f"status {st}"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--log", required=True)
+    ap.add_argument("--dump", required=True)
+    ap.add_argument("--journal", required=True)
+    ap.add_argument("--app", default="records")
+    ap.add_argument("--rollback-window", action="store_true")
+    ap.add_argument("--forbid-release", action="append", default=[])
+    ap.add_argument("--allow-lost", action="store_true", help="report lost writes but do not fail on them")
+    a = ap.parse_args()
+    try:
+        log = load_log(a.log)
+        with open(a.dump, encoding="utf-8") as f:
+            dump = json.load(f)
+    except (OSError, json.JSONDecodeError, KeyError, ValueError) as err:
+        print(f"check-continuity: cannot read the inputs: {err}", file=sys.stderr)
+        return 2
+    wins = windows(a.journal, a.app, a.rollback_window)
+    ok = True
+
+    def report(n: int, name: str, good: bool, detail: str) -> None:
+        nonlocal ok
+        ok = ok and good
+        print(f"{'PASS' if good else 'FAIL'} {n}. {name}: {detail}")
+
+    # 1. availability
+    bad, excused = [], 0
+    for e in log:
+        why = failed(e)
+        if not why:
+            continue
+        if any(s <= e["_end"] and e["_start"] <= t for s, t, _ in wins):
+            excused += 1
+            continue
+        bad.append((e, why))
+    kinds = collections.Counter(e["kind"] for e in log)
+    streams = [e for e in log if e["kind"] == "stream"]
+    detail = f"{len(log)} requests ({dict(kinds)}), {len(streams)} streams, {len(wins)} declared windows, {excused} failures inside them, {len(bad)} outside"
+    for e, why in bad[:10]:
+        detail += f"\n    {e['start']} {e['kind']} {e['target']} {e.get('client', '')} {e.get('seq', '')}: {why}"
+    report(1, "availability", not bad, detail)
+
+    # 2. identity
+    print("N/A  2. identity: the rig has no gateway; every client is anonymous")
+
+    # 3. acknowledged writes
+    stored = collections.Counter((r[0], int(r[1])) for r in dump.get("records") or [] if r[1] is not None)
+    acked = {(e["client"], e["seq"]) for e in log if e["kind"] == "write" and e.get("status") in (201, 409)}
+    lost = sorted(acked - set(stored))
+    unreadable = dump.get("error")
+    detail = f"{len(acked)} acknowledged, {len(stored)} stored, {len(lost)} missing"
+    if unreadable:
+        detail += f"; the app could not list its records: {unreadable}"
+    for c, s in lost[:10]:
+        detail += f"\n    missing {c} {s}"
+    good = not lost and not unreadable
+    if a.allow_lost and not good:
+        print(f"NOTE 3. acknowledged writes (reported only): {detail}")
+    else:
+        report(3, "acknowledged writes", good, detail)
+
+    # 4. jobs
+    runs = collections.Counter(r[0] for r in dump.get("job_runs") or [])
+    twice = sorted(k for k, n in runs.items() if n > 1)
+    due = {f"{c}:{s}" for c, s in acked if s % 50 == 0}
+    never = sorted(due - set(runs))
+    detail = f"{len(due)} due, {len(runs)} ran, {len(twice)} ran twice, {len(never)} never ran"
+    for k in twice[:10]:
+        detail += f"\n    ran {runs[k]} times: {k}"
+    for k in never[:10]:
+        detail += f"\n    never ran: {k}"
+    report(4, "jobs", not twice and not never, detail)
+
+    # 5. reconciliation
+    dups = sorted(k for k, n in stored.items() if n > 1)
+    first_write = {}
+    for e in log:
+        if e["kind"] == "write":
+            k = (e["client"], e["seq"])
+            if k not in first_write or e["_start"] < first_write[k]:
+                first_write[k] = e["_start"]
+    early = []
+    for e in log:
+        if e["kind"] == "read" and e.get("status") == 200:
+            for s in e.get("seqs") or []:
+                w = first_write.get((e["client"], s))
+                if w is None or w > e["_end"]:
+                    early.append((e, s))
+    forbidden = [e for e in log if e.get("release") in a.forbid_release and 200 <= e.get("status", 0) < 300]
+    detail = f"{len(dups)} duplicated, {len(early)} read before written, {len(forbidden)} answers from a forbidden release"
+    for e, s in early[:10]:
+        detail += f"\n    {e['start']} read {e['client']} returned {s}"
+    for e in forbidden[:5]:
+        detail += f"\n    {e['start']} {e['kind']} answered by {e['release']}"
+    report(5, "reconciliation", not dups and not early and not forbidden, detail)
+
+    print("RESULT", "PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

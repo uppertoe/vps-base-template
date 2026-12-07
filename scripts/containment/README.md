@@ -61,6 +61,18 @@ network namespace off the host, so that a refusal comes from the firewall
 and not from an empty address. The decoy counts only when the host itself
 reaches it; if it cannot be set up, the metadata probe is inconclusive.
 
+## The security lab
+
+The security lab (`make security-lab`, described in `docs/security-lab.md`)
+is this suite's counterpart for the sign-in and access boundary. It runs on
+a laptop's Docker rather than a hardened VM, so that an outside reviewer can
+sign in as seeded people and probe the gateway, the guards, signed identity
+and an app's owned records. The lab assembles its server repo with this
+suite's `lib.sh`, and runs the gateway from this suite's fixture and
+`sources.tsv`, so moving the gateway's pin here moves the lab's as well. A
+change to either pin should be followed by `make security-lab` and the
+lab's smoke test, which CI also runs on such a change.
+
 ## The probes
 
 Each probe makes a safe attempt (an open, a connect, a marker file written

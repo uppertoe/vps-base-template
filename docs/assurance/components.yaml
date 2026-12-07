@@ -89,7 +89,7 @@ components:
       - docs/07-auth.md
       - scripts/server/ci-forward-auth-test.sh
     evidence_external:
-      - uppertoe/vps-scaffold-auth security/asvs/register.yaml
+      - "uppertoe/vps-scaffold-auth [security/asvs/register.yaml](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/security/asvs/register.yaml) and [docs/security-assumptions.md](https://github.com/uppertoe/vps-scaffold-auth/blob/d37e67290188d1d1e98f72223febb10e773abaf8/docs/security-assumptions.md) at d37e672"
     ci:
       - "{asvs_ci}"
       - The forward-auth test, which checks that client-supplied identity headers are stripped
@@ -133,12 +133,17 @@ components:
     external: []
 
   - name: Integrated platform
-    standard: OWASP WSTG, with ZAP against the reference stack (planned)
+    standard: OWASP WSTG, by an outside reviewer in the security lab, a disposable local copy of the sign-in and access boundary; ZAP against the reference stack is planned
     register: none
-    evidence: []
-    ci: []
+    evidence:
+      - docs/security-lab.md
+      - scripts/security-lab/lab.sh
+      - scripts/security-lab/labctl/smoke.go
+    ci:
+      - "The security lab's smoke test: the lab starts, a member signs in through a code read from the captured mail, reaches the owned-records app, and is refused on its admin route"
     box: []
-    person: []
+    person:
+      - make security-lab, which an outside reviewer starts on a laptop to examine the gateway, the guards, signed identity and an app's owned records (docs/security-lab.md); no independent review has been done
     external: []
 
   - name: Supply chain

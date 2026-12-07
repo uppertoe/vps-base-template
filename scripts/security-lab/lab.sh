@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+# lab.sh: the security lab, a disposable copy of Backbar's whole sign-in and
+# access boundary on this computer, for an outside reviewer
+# (docs/security-lab.md). It needs no cloud account and no real domain.
+#
+#   lab.sh up       build what it needs, start the lab, seed it, print status
+#   lab.sh status   print the addresses, the seeded identities and how to
+#                   read the captured mail
+#   lab.sh smoke    sign a member in through a captured code and check the
+#                   boundary from outside (labctl/smoke.go)
+#   lab.sh down     stop the lab and delete its containers, volumes, networks
+#                   and server repo; the built images and caches stay, and
+#                   SECLAB_PURGE=1 removes those too
+#
+# Settings, from the environment:
+#   SECLAB_PORT     the port Caddy listens on, on 127.0.0.1 (default 8443)
+#   SECLAB_DIR      where the lab keeps its files (default .security-lab in
+#                   this repository, which git ignores)
+#   SECLAB_REBUILD  1 rebuilds the apps and the site even when they are current
+#
+# Needs Docker with Compose v2.24 or later, Go, git, curl and python3.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+CONTAINMENT=$REPO/scripts/containment
+LAB=${SECLAB_DIR:-$REPO/.security-lab}
+export SECLAB_PORT=${SECLAB_PORT:-8443}
+PORT=$SECLAB_PORT
+DOMAIN=lab.example.invalid
+PROJECT=seclab
+SRV=$LAB/server
+STATE=$LAB/server/lab/state.json
+
+# What the lab builds from, each pinned. The gateway's image and its guard
+# catalogue are the containment suite's (scripts/containment/fixture and
+# sources.tsv), so the two move together.
+APP_TEMPLATE=https://github.com/uppertoe/vps-app-template.git
+APP_TEMPLATE_COMMIT=8dc47f47ef292d5b2180a39bbfd358182c9d388c
+KIT_VERSION=v0.14.0
+SITE_TEMPLATE=https://github.com/uppertoe/vps-static-site-template.git
+SITE_TEMPLATE_COMMIT=ade032352e09ce54ffdbd8fdb7f8cbf89af2e114
+GO_IMAGE=golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+HUGO_IMAGE=ghcr.io/gohugoio/hugo:v0.168.0@sha256:1fb8fe7f417abd5802d86747d297728aa48078d763159e7dff6559fe3f8bb8e7
+
+log() { printf '%s security-lab: %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+die() { log "$*"; exit 2; }
+
+compose() {
+  docker compose -p "$PROJECT" --project-directory "$SRV" \
+    -f "$SRV/docker-compose.yml" -f "$SRV/docker-compose.lab.yml" "$@"
+}
+running() { [[ -n $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT") ]]; }
+labctl() { "$LAB/bin/labctl" "$@"; }
+url() { printf 'https://%s.%s:%s%s' "$1" "$DOMAIN" "$PORT" "${2:-/}"; }
+rand() { python3 -I -c 'import secrets;print(secrets.token_hex(32))'; }
+
+need() {
+  for c in docker git curl python3 go; do
+    command -v "$c" >/dev/null || die "the lab needs $c"
+  done
+  docker compose version >/dev/null 2>&1 || die "the lab needs Docker Compose v2"
+}
+
+build_labctl() {
+  mkdir -p "$LAB/bin"
+  (cd "$HERE/labctl" && CGO_ENABLED=0 go build -trimpath -o "$LAB/bin/labctl" .) || die "labctl did not build"
+}
+
+# clone_at URL COMMIT DIR checks out COMMIT of URL into DIR, through a local
+# cache of the repository.
+clone_at() {
+  local url=$1 commit=$2 dir=$3 cache
+  cache=$LAB/cache/$(basename "$url" .git).git
+  if [[ ! -d $cache ]]; then
+    git clone -q --bare "$url" "$cache" || return 1
+  fi
+  git -C "$cache" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$cache" fetch -q origin "$commit" || return 1
+  rm -rf "$dir"
+  git clone -q "$cache" "$dir" && git -C "$dir" checkout -q "$commit" || return 1
+  [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]]
+}
+
+# build_app NAME TITLE DATA_CLASS [PATCH] makes an app from the app
+# template as its author would: the template's own init.sh, the kit at
+# KIT_VERSION, the lab's change (PATCH) for the app, the generated Caddy
+# snippet, and the app's tests. Then it builds the image with the
+# template's Dockerfile.
+build_app() {
+  local name=$1 title=$2 class=$3 patch=${4:-} dir stamp
+  dir=$LAB/build/$name
+  stamp="$APP_TEMPLATE_COMMIT $KIT_VERSION $GO_IMAGE ${patch:+$(git hash-object "$patch")}"
+  if [[ ${SECLAB_REBUILD:-0} != 1 && -f $dir/.lab-stamp && $(cat "$dir/.lab-stamp") == "$stamp" ]] \
+    && docker image inspect "seclab-$name:local" >/dev/null 2>&1; then
+    log "the $name image is current"
+    return 0
+  fi
+  log "building $name from vps-app-template at ${APP_TEMPLATE_COMMIT:0:7} on vps-app-kit $KIT_VERSION"
+  clone_at "$APP_TEMPLATE" "$APP_TEMPLATE_COMMIT" "$dir" || die "could not check out vps-app-template"
+  if [[ -n $patch ]]; then cp "$patch" "$dir/.lab.patch"; fi
+  mkdir -p "$LAB/cache/gomod" "$LAB/cache/gobuild"
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GOMODCACHE=/gomod -e GOCACHE=/gobuild \
+    -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
+    -v "$dir:/src" -v "$LAB/cache/gomod:/gomod" -v "$LAB/cache/gobuild:/gobuild" -w /src \
+    "$GO_IMAGE" bash -euo pipefail -c '
+      git config --global --add safe.directory /src
+      scripts/init.sh --offline --yes --name "$0" --title "$1" --subdomain "$0" \
+        --module "github.com/example-owner/$0" --owner example-owner --repo "$0" \
+        --data-class "$2" --organisation "Security lab" --contact "The lab owner" \
+        --contact-email owner@example.invalid >/tmp/init.log 2>&1 || { cat /tmp/init.log; exit 1; }
+      go get "github.com/uppertoe/vps-app-kit@$3" && go mod tidy
+      if [ -f .lab.patch ]; then git apply .lab.patch && rm .lab.patch; fi
+      go run ./cmd/server -caddy > "deploy/apps/$0/$0.caddy"
+      go vet ./... && go test ./... >/tmp/test.log 2>&1 || { cat /tmp/test.log; exit 1; }
+    ' "$name" "$title" "$class" "$KIT_VERSION" || die "$name did not build; see the output above"
+  docker build -q -t "seclab-$name:local" --build-arg "RELEASE_ID=lab-${APP_TEMPLATE_COMMIT:0:7}" "$dir" >/dev/null \
+    || die "the $name image did not build"
+  echo "$stamp" >"$dir/.lab-stamp"
+}
+
+# build_site builds the protected static site from the static site
+# template, with the lab's site.yaml (site/handbook.patch), into www/.
+build_site() {
+  local dir=$LAB/build/handbook
+  log "building the static site from vps-static-site-template at ${SITE_TEMPLATE_COMMIT:0:7}"
+  clone_at "$SITE_TEMPLATE" "$SITE_TEMPLATE_COMMIT" "$dir" || die "could not check out vps-static-site-template"
+  git -C "$dir" apply "$HERE/site/handbook.patch" || die "the site's patch does not apply"
+  # The lab's site has no content editor (cms: false in site.yaml).
+  rm -rf "$dir/static/admin"
+  mkdir -p "$SRV/www"
+  docker run --rm -u "$(id -u):$(id -g)" -e HUGO_CACHEDIR=/tmp/hugo -v "$dir:/src:ro" -v "$SRV/www:/out" -w /src \
+    "$HUGO_IMAGE" build --quiet --environment production --destination /out/handbook --noBuildLock \
+    || die "the static site did not build"
+  chmod -R go+rX "$SRV/www"
+}
+
+# assemble writes the lab's server repo: this scaffold, the lab's fixture,
+# the gateway from the containment suite's fixture, the two apps' deploy
+# files, and throwaway secrets.
+assemble() {
+  # shellcheck source=scripts/containment/lib.sh
+  source "$CONTAINMENT/lib.sh"
+  rm -rf "$SRV"
+  mkdir -p "$SRV/lab" "$SRV/apps"
+  copy_scaffold "$REPO" "$SRV" || die "could not copy the scaffold"
+  cp -R "$HERE/fixture/." "$SRV/"
+  cp -R "$CONTAINMENT/fixture/apps/auth" "$SRV/apps/"
+  fetch_pinned "$CONTAINMENT/sources.tsv" "$SRV" apps/auth/ || die "could not fetch the gateway's catalogue"
+  mark_signin_public "$SRV/apps/auth/auth.caddy" || die "could not mark the sign-in site public"
+  for name in drafts noticeboard; do
+    mkdir -p "$SRV/apps/$name"
+    cp "$LAB/build/$name/deploy/apps/$name/$name.caddy" "$SRV/apps/$name/"
+    # The template's compose file, with the image the lab built.
+    python3 -I - "$LAB/build/$name/deploy/apps/$name/docker-compose.yml" "$SRV/apps/$name/docker-compose.yml" "seclab-$name:local" <<'PY'
+import re, sys
+src, dst, image = sys.argv[1:]
+s, n = re.subn(r"(?m)^(\s+)image: .*$", lambda m: f"{m[1]}image: {image}\n{m[1]}pull_policy: never", open(src).read(), count=1)
+if n != 1:
+    sys.exit(f"{src}: no image line")
+open(dst, "w").write(s)
+PY
+  done
+
+  local gateway_image keys
+  gateway_image=$(sed -n 's/^ *image: *//p' "$SRV/apps/auth/docker-compose.yml" | head -1)
+  keys=$(docker run --rm "$gateway_image" -gen-signing-key) || die "could not make the gateway's signing key"
+  printf '# The security lab gateway'"'"'s signing key, made by lab.sh\n%s\n' "$(sed -n 2p <<<"$keys")" \
+    >"$SRV/apps/auth/signing-keys.pub"
+  labctl mail-certs "$SRV/lab" || die "could not make the lab's mail certificates"
+  rand >"$SRV/lab/setup-code"
+  printf 'DOMAIN=%s\n' "$DOMAIN" >"$SRV/.env"
+  cat >"$SRV/apps/auth/.env" <<EOF
+AUTH_PUBLIC_URL=$(url auth "")
+ADMIN_EMAILS=admin@example.invalid
+DEFAULT_REDIRECT=$(url drafts)
+SESSION_SECRET=$(rand)
+DATA_ENCRYPTION_KEY=$(rand)
+AUTH_SIGNING_KEY=$(sed -n 1p <<<"$keys")
+COOKIE_DOMAIN=.$DOMAIN
+BRAND_NAME=Security lab
+EMAIL_BACKEND=smtp
+EMAIL_FROM=Security lab sign-in <signin@example.invalid>
+SMTP_HOST=mailpit
+SMTP_PORT=1025
+TOTP_ISSUER=Security lab
+TOTP_ENABLED=true
+TOTP_SETUP_CODE=$(cat "$SRV/lab/setup-code")
+PASSKEYS_ENABLED=true
+LOG_DECISIONS=all
+EOF
+  for name in drafts noticeboard; do
+    cat >"$SRV/apps/$name/.env" <<EOF
+PUBLIC_URL=$(url "$name" "")
+AUTH_URL=$(url auth "")
+GATEWAY_ASSERTION=enforce
+GATEWAY_SIGNING_KEYS_FILE=/etc/vps-auth/signing-keys.pub
+EMAIL_BACKEND=off
+EOF
+  done
+  # Readable by the non-root containers, as the deploy wrapper leaves a
+  # release, with the .env files, which only Compose reads, kept private.
+  chmod -R go+rX "$SRV/apps" "$SRV/scaffold" "$SRV/Caddyfile"
+  find "$SRV" -name .env -exec chmod 0600 {} +
+  (cd "$SRV" && bash scaffold/docker/render-caddy-routes.sh >/dev/null) || die "the route renderer refused the lab's apps"
+}
+
+up() {
+  need
+  if running; then
+    log "the lab is already running; lab.sh down stops it"
+    status
+    return 0
+  fi
+  mkdir -p "$LAB"
+  build_labctl
+  build_app drafts "Drafts" personal "$HERE/apps/drafts.patch"
+  build_app noticeboard "Noticeboard" none
+  assemble
+  build_site
+  log "starting Caddy, the gateway, Mailpit and the two apps"
+  compose up -d --wait --wait-timeout 300 || { compose ps; compose logs --tail 40; die "the lab did not start"; }
+  log "waiting for Caddy's local certificate authority and the sign-in page"
+  local ok=""
+  for _ in $(seq 1 90); do
+    if compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$SRV/lab/root.crt" >/dev/null 2>&1 \
+      && curl -fsS -o /dev/null --cacert "$SRV/lab/root.crt" --resolve "auth.$DOMAIN:$PORT:127.0.0.1" "$(url auth /login)" 2>/dev/null; then
+      ok=1
+      break
+    fi
+    sleep 2
+  done
+  [[ -n $ok ]] || { compose logs --tail 40 caddy auth; die "the sign-in page did not answer over TLS"; }
+  log "seeding the identities, their roles and the synthetic records"
+  labctl seed -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt" \
+    -setup-code "$(cat "$SRV/lab/setup-code")" || { compose logs --tail 40 auth; die "seeding failed"; }
+  status
+}
+
+status() {
+  if ! running || [[ ! -f $STATE ]]; then
+    echo "The security lab is not running. Start it with: make security-lab"
+    return 0
+  fi
+  [[ -x $LAB/bin/labctl ]] || build_labctl
+  local secret spki=""
+  secret=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["totp_secret"])' "$STATE")
+  if compose cp caddy:/data/caddy/pki/authorities/local/intermediate.crt "$SRV/lab/intermediate.crt" >/dev/null 2>&1; then
+    spki=$(labctl spki "$SRV/lab/intermediate.crt")
+  fi
+  cat <<EOF
+
+The security lab is running on 127.0.0.1:$PORT. Every name below resolves
+only through the browser command or curl's --resolve, because
+$DOMAIN exists nowhere else.
+
+Addresses:
+  Sign-in gateway        $(url auth /)          (administration: $(url auth /admin/))
+  Drafts (owned records) $(url drafts /)        (members: /drafts; administrators: /admin)
+  Noticeboard (public)   $(url noticeboard /)   (any guest who signs in: /notes)
+  Lab handbook (static)  $(url handbook /)      (signed-in people only: /staff/)
+  Captured mail          $(url mail /)
+
+Seeded identities, all synthetic:
+EOF
+  python3 -I -c '
+import json, sys
+for i in json.load(open(sys.argv[1]))["identities"]:
+    print("  %-26s %s" % (i["email"], i["holds"]))' "$STATE"
+  cat <<EOF
+
+To sign in, enter one of these addresses on the sign-in page, then open the
+captured mail and copy the code from the newest message to that address.
+The captured mail also answers over its API:
+  curl -s --cacert $SRV/lab/root.crt --resolve mail.$DOMAIN:$PORT:127.0.0.1 \\
+    '$(url mail '/api/v1/search?query=to:member@example.invalid')'
+
+The administrator's authenticator key is $secret,
+and its current code is $(labctl totp "$secret"). Print a fresh code with:
+  $LAB/bin/labctl totp $secret
+
+Caddy's root certificate for this lab is $SRV/lab/root.crt.
+A throwaway Chrome profile that resolves the lab's names and accepts its
+certificates, so that passkeys can be tried with the WebAuthn panel's
+virtual authenticator (DevTools, More tools, WebAuthn):
+EOF
+  local chrome='google-chrome'
+  [[ $(uname -s) == Darwin ]] && chrome='open -na "Google Chrome" --args'
+  printf '  %s --user-data-dir=%q \\\n    --host-resolver-rules="MAP *.%s 127.0.0.1"%s\n\n' \
+    "$chrome" "$LAB/chrome-profile" "$DOMAIN" "${spki:+ --ignore-certificate-errors-spki-list=$spki}"
+  echo "Stop the lab with: make security-lab-down"
+}
+
+smoke() {
+  running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
+  [[ -x $LAB/bin/labctl ]] || build_labctl
+  labctl smoke -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt"
+}
+
+down() {
+  if [[ -f $SRV/docker-compose.yml ]]; then
+    compose down -v --remove-orphans >/dev/null 2>&1 || true
+  fi
+  # Containers the lab left from a server repo that is gone.
+  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker rm -f >/dev/null 2>&1 || true
+  docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker volume rm >/dev/null 2>&1 || true
+  docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker network rm >/dev/null 2>&1 || true
+  rm -rf "$SRV"
+  if [[ ${SECLAB_PURGE:-0} == 1 ]]; then
+    docker image rm -f seclab-drafts:local seclab-noticeboard:local >/dev/null 2>&1 || true
+    # Go leaves its module cache read-only.
+    [[ -d $LAB/cache ]] && chmod -R u+w "$LAB/cache"
+    rm -rf "$LAB"
+  fi
+  log "the lab is down"
+}
+
+case ${1:-} in
+  up) up ;;
+  status) status ;;
+  smoke) smoke ;;
+  down) down ;;
+  *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

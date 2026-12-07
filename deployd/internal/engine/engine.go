@@ -933,9 +933,18 @@ func (e *Engine) bringUp(p *plan.Plan, bg []string) error {
 
 // ---- verify --------------------------------------------------------------
 
-type layerFailure struct{ layers []string }
+type layerFailure struct {
+	layers  []string
+	saveErr error // the journal could not record the results
+}
 
-func (l *layerFailure) Error() string { return strings.Join(l.layers, "; ") }
+func (l *layerFailure) Error() string {
+	msg := strings.Join(l.layers, "; ")
+	if l.saveErr != nil {
+		msg += fmt.Sprintf(" (and the journal could not record these results: %v)", l.saveErr)
+	}
+	return msg
+}
 
 func (e *Engine) doVerify() error {
 	r := e.rec
@@ -1057,6 +1066,12 @@ func (e *Engine) doVerify() error {
 	record("negative", strings.Join(neg, "; "), negOK)
 	r.Verifying = res
 	if err := e.save("verified"); err != nil {
+		// The checks' results stand even when the journal cannot record
+		// them: a failed layer is still reported as one, so the decision
+		// after it is made on what failed, with the save error beside it.
+		if len(failed) > 0 {
+			return &layerFailure{layers: failed, saveErr: err}
+		}
 		return err
 	}
 	if len(failed) > 0 {
@@ -1089,8 +1104,13 @@ func (e *Engine) relayReleases() map[string]string {
 func (e *Engine) afterFailedVerify(verr error) error {
 	r, w, p := e.rec, e.W, e.loadPlan()
 	why := verr.Error()
-	localFailed := false
-	if lf, ok := verr.(*layerFailure); ok {
+	// Fail closed: the local probes count as passed only when the error is a
+	// layer failure that names no local layer. Any other error (the journal
+	// could not be saved, say) is treated as though they failed.
+	localFailed := true
+	lf, isLayer := verr.(*layerFailure)
+	if isLayer {
+		localFailed = false
 		for _, l := range lf.layers {
 			if strings.HasPrefix(l, "local:") {
 				localFailed = true
@@ -1102,6 +1122,10 @@ func (e *Engine) afterFailedVerify(verr error) error {
 		prev, _ = w.Releases.Previous()
 	}
 	switch {
+	case !isLayer:
+		// Not known which checks failed: nothing is rolled back, and the run
+		// fails so that auto-deploy alerts as well.
+		outcome = "The deploy is live and has not been rolled back, because the results of the checks after it could not be recorded, so which checks failed is not known. Check the deploy log and sudo vps-deployd status, then choose between sudo vps-deploy --rollback and a fix forward."
 	case !localFailed:
 		// Only the local probes, which say whether the sites answer through
 		// Caddy as their access rules declare, roll a deploy back. The other

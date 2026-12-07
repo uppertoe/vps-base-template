@@ -114,7 +114,7 @@ cases:
     crm: [CRM-019]
     outcome: pass
     observed: 2026-12-08
-    note: "failed on 2026-12-07 (CRM-019); fixed in Block #18 and a downstream homepage built from it, verified 2026-12-08"
+    note: "failed on 2026-12-07 (CRM-019); fixed in Block #18 and a downstream homepage built from it, verified 2026-12-08; the never-signed-out control fails four checks; CI runs both (lab.sh handbook hb014)"
   - hb: HB-015
     title: "Browser full-page vs fragment restoration"
     priority: P1
@@ -166,15 +166,15 @@ cases:
     wave: B
     crm: []
     outcome: pass
-    observed: 2026-12-07
-    note: "under concurrent WAL writes and checkpoints, 20 of 20 snapshot copies were consistent and complete; a naive copy failed 10 of 12 (backup/tests/integration/sqlite-consistency)"
+    observed: 2026-12-08
+    note: "under concurrent WAL writes and checkpoints, 20 of 20 snapshot copies were consistent and complete, in each of two runs; the naive-copy control failed 11 of 12 and 7 of 12 (backup/tests/integration/sqlite-consistency); CI runs both (scripts/security-lab/handbook-fixtures.sh)"
   - hb: HB-022
     title: "Live database backup consistency"
     priority: P0
     wave: B
     crm: [CRM-005]
     outcome: pass
-    observed: 2026-12-07
+    observed: 2026-12-08
     note: "as HB-021; no partial copy is ever promoted"
   - hb: HB-023
     title: "Attachment snapshot consistency"
@@ -189,8 +189,8 @@ cases:
     wave: B
     crm: [CRM-013]
     outcome: pass
-    observed: 2026-12-07
-    note: "Hugo 0.168.0 under the orchestrator flags; re-run on 0.171.1 (scripts/security-lab/hugo-sandbox)"
+    observed: 2026-12-08
+    note: "passes on Hugo 0.171.1 under the orchestrator flags; the open-policy control fails four checks, and 0.168.0 fails the javascript: link check alone (CRM-013); the three file-read checks have no control that can open them (scripts/security-lab/hugo-sandbox, run in CI by handbook-fixtures.sh)"
   - hb: HB-025
     title: "Static build egress"
     priority: P0

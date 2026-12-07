@@ -49,7 +49,13 @@
 #                   control: Drafts' answers marked public), hb026 (the
 #                   static site's signed-in section leaks into nothing a
 #                   network reader can fetch; control: the section's guard
-#                   loosened). Each control must make the check fail
+#                   loosened), hb014 (after signing out, browser history and
+#                   the static site's saved copies show nothing of the
+#                   member's, in a throwaway headless Chrome profile
+#                   (browser-history.py); control: the member never signs
+#                   out). Each control must make the check fail. hb014 needs
+#                   Chrome (CHROME names it) and a python3 with
+#                   websocket-client (HB014_PYTHON names it)
 #   lab.sh down     stop the lab and delete its containers, volumes, networks
 #                   and server repo; the built images and caches stay, and
 #                   SECLAB_PURGE=1 removes those too
@@ -478,7 +484,28 @@ handbook_check() {
       grep -m4 FAIL "$LAB/hb026-control.log" || true
       snippet_restore "$hb"
       network_ungrant ;;
-    *) die "the handbook checks are hb009, hb011, hb012 and hb026" ;;
+    hb014)
+      echo "HB-014: browser history and saved copies after signing out"
+      local py=${HB014_PYTHON:-python3} spki member admin caddy
+      compose cp caddy:/data/caddy/pki/authorities/local/intermediate.crt "$SRV/lab/intermediate.crt" >/dev/null || die "could not read Caddy's intermediate certificate"
+      spki=$(labctl spki "$SRV/lab/intermediate.crt")
+      caddy=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=caddy)
+      [[ -n $caddy ]] || die "the lab's Caddy is not running"
+      # Offline for real: Caddy is stopped and started again around the
+      # offline step, because the DevTools offline setting does not reach
+      # a service worker's own requests.
+      export HB014_OFFLINE="docker stop $caddy >/dev/null" HB014_ONLINE="docker start $caddy >/dev/null && sleep 2"
+      member=$(labctl session-cookie "${args[@]}") || die "could not sign the member in"
+      admin=$(labctl session-cookie "${args[@]}" -as admin) || die "could not sign the administrator in"
+      "$py" -I "$HERE/browser-history.py" "$PORT" "$spki" "$member" "$admin" || rc=$?
+      docker start "$caddy" >/dev/null
+      echo "HB-014 negative control: the member never signs out"
+      member=$(labctl session-cookie "${args[@]}") || die "could not sign the member in"
+      admin=$(labctl session-cookie "${args[@]}" -as admin) || die "could not sign the administrator in"
+      "$py" -I "$HERE/browser-history.py" "$PORT" "$spki" "$member" "$admin" --no-sign-out >"$LAB/hb014-control.log" || ctl=$?
+      docker start "$caddy" >/dev/null
+      grep FAIL "$LAB/hb014-control.log" || true ;;
+    *) die "the handbook checks are hb009, hb011, hb012, hb014 and hb026" ;;
   esac
   # labctl exits 1 when a check fails and 2 when the harness itself could
   # not run (an error), which is neither a pass nor a detection.

@@ -371,7 +371,7 @@ fail() {
   if [[ -n "$log" ]]; then
     # The failing tasks' names and the msg of each fatal line, every secret
     # value replaced. Nothing else from the log leaves the box.
-    excerpt="$(python3 -I - "$log" "$workdir/vars.yml" <<'PY'
+    excerpt="$(python3 -I - "$log" "$workdir/vars.yml" "$workdir/failed-tasks" <<'PY'
 import json, re, sys
 try:
     lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()
@@ -387,7 +387,7 @@ try:
                 values.append(v)
 except (OSError, ValueError):
     pass
-out, task = [], ""
+out, names, task = [], [], ""
 for l in lines:
     if l.startswith("TASK ["):
         task = l.split("[", 1)[1].rsplit("]", 1)[0]
@@ -399,19 +399,30 @@ for l in lines:
         except (ValueError, AttributeError):
             msg = ""
         out.append(f"{task}: {msg}" if msg else task)
+        names.append(task)
     elif l.startswith("ERROR!"):
         out.append(l)
+        names.append(l.split(": ", 1)[0])
 text = "\n".join(x[:300] for x in out[-8:])
 for v in sorted(values, key=len, reverse=True):
     text = text.replace(v, "<secret>")
 print(text)
+# The failing tasks' names alone ("role : task"), one per line, for the kind
+# of failure below: a task name holds " : ", so it cannot be cut from the
+# excerpt's "task: msg" lines.
+try:
+    with open(sys.argv[3], "w", encoding="utf-8") as f:
+        f.write("".join(n + "\n" for n in sorted(set(names))))
+except OSError:
+    pass
 PY
 )" || excerpt=""
   fi
   # The kind of failure: the phase and the failing tasks' names, without
   # their messages, which can carry times or counts that change each night.
   local kind
-  kind="$(printf '%s\n%s\n' "$phase" "$(printf '%s\n' "$excerpt" | sed 's/: .*//' | sort -u)" | sha256sum | cut -c1-12)"
+  kind="$(printf '%s\n%s\n' "$phase" "$(cat "$workdir/failed-tasks" 2>/dev/null)" | sha256sum | cut -c1-12)"
+  rm -f "$workdir/failed-tasks"
   local spent=0 new_kind=1
   if (( f_count >= MAX_FAILURES || f_transient >= MAX_TRANSIENT )); then spent=1; fi
   if grep -qxF "$deployed $kind" "$CLASSES" 2>/dev/null; then new_kind=0; else printf '%s %s\n' "$deployed" "$kind" >> "$CLASSES"; fi

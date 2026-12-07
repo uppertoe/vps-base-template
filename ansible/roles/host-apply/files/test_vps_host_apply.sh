@@ -299,6 +299,14 @@ run
 grep -q "Host play failed" "$NOTES" && grep -q "other task" "$NOTES" && ok || bad "a new kind of failure was not alerted: $(cat "$NOTES")"
 : > "$NOTES"; touch -d '8 days ago' /var/lib/vps-host-apply/last-failed; run
 [[ ! -s "$NOTES" ]] && ok || bad "the new kind was alerted twice"
+# Two different tasks in one role are two kinds: a task header is
+# "role : task", so the kind must not be cut at the role.
+echo "myrole : first task" > /etc/vps/stub-fail
+: > "$NOTES"; touch -d '8 days ago' /var/lib/vps-host-apply/last-failed; run
+grep -q "myrole : first task" "$NOTES" && ok || bad "the first task in a role was not alerted: $(cat "$NOTES")"
+echo "myrole : second task" > /etc/vps/stub-fail
+: > "$NOTES"; touch -d '8 days ago' /var/lib/vps-host-apply/last-failed; run
+grep -q "Host play failed" "$NOTES" && grep -q "myrole : second task" "$NOTES" && ok || bad "a second failing task in the same role was not alerted: $(cat "$NOTES")"
 rm -f /etc/vps/stub-fail
 run --retry
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "--retry did not apply"

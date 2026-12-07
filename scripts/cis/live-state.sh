@@ -393,7 +393,10 @@ firewall_check() {
       done
       # And none may reach the cloud metadata address (docs/08, "Host
       # firewall"), ahead of the outbound port allowlist.
-      iptables -S VPS-SCAFFOLD-DOCKER-USER 2>/dev/null | grep -qE -- '^-A VPS-SCAFFOLD-DOCKER-USER -i br\+ -d 169\.254\.0\.0/16 -j DROP' \
+      # iptables -S prints the destination before the interface
+      # ("-d 169.254.0.0/16 -i br+"); either order is accepted.
+      iptables -S VPS-SCAFFOLD-DOCKER-USER 2>/dev/null \
+        | grep -qE -- '^-A VPS-SCAFFOLD-DOCKER-USER (-i br\+ -d 169\.254\.0\.0/16|-d 169\.254\.0\.0/16 -i br\+) -j DROP' \
         || probs+=("containers can reach the cloud metadata address (no DROP for 169.254.0.0/16 from br+)")
     fi
     grep -qE -- '-A ufw6-before-input .*--icmpv6-type (133|router-solicitation|131|132|141|142|143|144|145|146|147|148|149|151|152|153) ' \

@@ -289,18 +289,18 @@ stage "9/11 ntfy token + notify rewire"
 if ! is_placeholder "$(inv_get notify_ntfy_token)"; then
   skip "notify_ntfy_token already set"
 elif [[ "$DRY_RUN" == "1" ]]; then
-  info "[dry-run] would mint an ntfy token, write it to ansible/hosts, and re-run site-quick"
+  info "[dry-run] would mint an ntfy token, write it to ansible/hosts (and secrets/host/ with a tracked inventory), and re-run site-quick"
 else
   token="$(ssh_box 'c=$(sudo -n docker ps -q --filter label=com.docker.compose.service=ntfy | head -1); [ -n "$c" ] && sudo -n docker exec "$c" ntfy token add admin' 2>/dev/null | grep -Eo 'tk_[A-Za-z0-9]+' | head -1 || true)"
   [[ -n "$token" ]] || die "could not mint an ntfy token: is ntfy running? (ssh $HOST_ALIAS 'sudo docker ps --filter label=com.docker.compose.service=ntfy')"
-  inv_set_hostline notify_ntfy_token "$token"
+  inv_set_secret notify_ntfy_token "$token"
   unset token
   ok "minted + wrote notify_ntfy_token (not shown)"
   ans scaffold/ansible/site-quick.yml
 fi
 
 # --- 10/11 recovery set ----------------------------------------------------
-stage "10/11 Recovery set (inventory sealed into secrets/recovery.sops)"
+stage "10/11 Recovery set (the tracked inventory, or ansible/hosts sealed into secrets/recovery.sops)"
 seal_inventory
 info "The recovery set is this repository plus the recovery age key: confirm the recovery key is in the password manager and not on this laptop."
 

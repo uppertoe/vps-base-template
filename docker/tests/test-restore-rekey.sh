@@ -105,6 +105,8 @@ creation_rules:
       $RECOVERY
 "
 out="$(rekey "$r")" && ok "a rebuild with a secrets/host/ rule re-keys" || bad "a rebuild with a secrets/host/ rule re-keys: $out"
+[[ "$out" =~ re-encrypted\ ([0-9]+)\ of\ ([0-9]+) && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" && "${BASH_REMATCH[1]}" -gt 0 ]] \
+  && ok "the first re-key counts every file it changed" || bad "the first re-key counts every file it changed: $out"
 [[ "$out" == *"(replaced)"* ]] && ok "the old server key is reported replaced" || bad "the old server key is reported replaced: $out"
 [[ "$(grep -c "$NEW" "$r/.sops.yaml")" == 2 ]] && ok "the new key is on the host rule and the general rule" || bad "the new key is on both server rules"
 grep -q "$OLD" "$r/.sops.yaml" && bad "the old server key is gone from .sops.yaml" || ok "the old server key is gone from .sops.yaml"
@@ -124,6 +126,8 @@ decrypts_with new "$r" secrets/recovery.sops && bad "recovery.sops is not encryp
 out="$(rekey "$r")" && ok "a re-run succeeds" || bad "a re-run succeeds: $out"
 [[ "$out" == *"already names the server key"* ]] && ok "a re-run reports the key present" || bad "a re-run reports the key present: $out"
 [[ "$(git -C "$r" log --oneline | wc -l | tr -d ' ')" == 2 ]] && ok "a re-run makes no commit" || bad "a re-run makes no commit"
+[[ "$out" == *"already encrypted to the server key"* && "$out" != *"re-encrypted"* ]] \
+  && ok "a re-run reports no file re-encrypted" || bad "a re-run reports no file re-encrypted: $out"
 
 # --- restore.sh --drill --scaffold: the submodule pointer rides in the commit
 sub="$work/scaffold-src"
@@ -204,6 +208,36 @@ out="$(python3 -I "$scaffold/scripts/server/sops-server-key.py" "$r/.sops.yaml" 
 [[ "$(cat "$r/.sops.yaml")" == "$before" ]] && ok "a refused .sops.yaml is left unchanged" || bad "a refused .sops.yaml is left unchanged"
 out="$(python3 -I "$scaffold/scripts/server/sops-server-key.py" "$r/.sops.yaml" not-a-key)"
 [[ "$out" == error:* ]] && ok "a malformed server key is refused" || bad "a malformed server key is refused"
+
+# --- a tracked inventory: a minted token reaches secrets/host/ ------------
+# provision.sh wrote the ntfy token it minted into ansible/hosts alone, so a
+# server with a tracked inventory lost it at the next build of that file and
+# the box's own host apply never had it (backbar.run, 2026-12-07). With
+# ansible/inventory.yml, inv_set_secret also writes secrets/host/ and
+# commits, and seal_inventory leaves recovery.sops alone.
+r="$work/rebuild"
+mkdir -p "$r/ansible"
+printf 'all: {}\n' > "$r/ansible/inventory.yml"
+printf '[servers]\ntestbox ansible_host=192.0.2.9\n' > "$r/ansible/hosts"
+git -C "$r" add ansible/inventory.yml && git -C "$r" commit -q -m inventory
+commits="$(git -C "$r" rev-list --count HEAD)"
+recovery_before="$(cksum < "$r/secrets/recovery.sops")"
+out="$(
+  cd "$r"
+  export SOPS_AGE_KEY_FILE="$work/owner.txt" HOST_ALIAS=testbox DRY_RUN=0 SERVER_ROOT="$r"
+  # shellcheck disable=SC1091
+  source "$scaffold/scripts/server/lib/orchestrate.sh"
+  inv_set_secret notify_ntfy_token tk_minted_for_test
+  seal_inventory
+)" && ok "the token write and the seal run" || bad "the token write and the seal run: $out"
+grep -q 'notify_ntfy_token=tk_minted_for_test' "$r/ansible/hosts" && ok "the token is in this run's ansible/hosts" || bad "the token is in this run's ansible/hosts"
+(cd "$r" && SOPS_AGE_KEY_FILE="$work/new.txt" sops --decrypt --input-type dotenv --output-type dotenv secrets/host/vars.env.sops 2>/dev/null) | grep -qx 'notify_ntfy_token=tk_minted_for_test' \
+  && ok "the server key reads the token from secrets/host/vars.env.sops" || bad "the server key reads the token from secrets/host/vars.env.sops"
+[[ "$(git -C "$r" rev-list --count HEAD)" == $((commits + 1)) && "$(git -C "$r" log -1 --format=%s)" == *"[skip ci]" ]] \
+  && ok "the token is committed once, marked [skip ci]" || bad "the token is committed once, marked [skip ci]: $(git -C "$r" log -1 --format=%s)"
+[[ "$out" != *tk_minted_for_test* ]] && ok "the token is never printed" || bad "the token is never printed"
+[[ "$(cksum < "$r/secrets/recovery.sops")" == "$recovery_before" && "$out" == *"inventory is tracked"* ]] \
+  && ok "a tracked inventory is not sealed into recovery.sops" || bad "a tracked inventory is not sealed into recovery.sops: $out"
 
 # --- the store type for each secrets file ---------------------------------
 # shellcheck disable=SC1091

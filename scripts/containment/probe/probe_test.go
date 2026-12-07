@@ -168,7 +168,7 @@ func TestRunOnlyAndAlone(t *testing.T) {
 	// The pids probe disturbs its neighbours; the other runs elsewhere
 	// (the witness, and box.sh mistake), so the probe's own run must leave
 	// them out.
-	alone := map[string]bool{"resources.pids": true, "network.egress-undeclared-app": true, "storage.shared-mount-mistake": true}
+	alone := map[string]bool{"resources.pids": true, "network.egress-undeclared-app": true, "storage.shared-mount-mistake": true, "network.internal-dns": true}
 	for _, p := range allProbes() {
 		if p.alone != alone[p.id] {
 			t.Errorf("%s: alone is %v", p.id, p.alone)

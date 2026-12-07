@@ -99,7 +99,7 @@ class ExpectedFile(unittest.TestCase):
         src = open(os.path.join(HERE, "probe", "main.go")).read()
         import re
         probe_ids = set(re.findall(r'id: "([a-z.-]+)"', src))
-        runner_ids = {"integrity.log-suppression", "resources.neighbours"}
+        runner_ids = {"integrity.log-suppression", "resources.neighbours", "firewall.reload-stable"}
         self.assertEqual(ids, probe_ids | runner_ids)
         for r in rows:
             self.assertNotRegex(r["title"], r"/[a-z]", f"{r['id']}: a title must name no path (Monitor's leak check)")

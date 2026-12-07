@@ -128,12 +128,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("data class is not recorded", r.out)
 
-    def test_new_outbound_host_warns_then_refuses_once_egress_is_enforced(self):
+    def test_new_outbound_host_warns_then_refuses_once_declarations_are_enforced(self):
         self.srv.labels[NOTES] = declaration(outbound=["api.example.org", "new.example.net"], smtp="smtp.example.org")
         r = self.srv.run()
         self.assertEqual(r.returncode, 0, r.out)
         self.assertIn("warning: notes: The new image sends information to hosts that the scaffold-egress marker "
                       "in apps/notes does not list: new.example.net, smtp.example.org.", r.out)
+        # egress_enforced decides what an app can reach, and holds nothing back here.
+        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org\negress_enforced: true\n")
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("warning: notes:", r.out)
         self.srv.write(".scaffold-server.yml", "first_party_owners: example-org\ndeclarations_enforced: true\n")
         self.assertHeld(self.srv.run(), "notes", "notes notes-worker", "new.example.net")
 
@@ -142,7 +147,7 @@ class Tests(unittest.TestCase):
         self.srv.write("apps/notes/notes.caddy",
                        "# scaffold-egress: api.example.org smtp.example.org:587 -- lookups and mail\n"
                        "notes.example.org {\n\trespond 200\n}\n")
-        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org\negress_enforced: true\n")
+        self.srv.write(".scaffold-server.yml", "first_party_owners: example-org\ndeclarations_enforced: true\n")
         r = self.srv.run()
         self.assertEqual(r.returncode, 0, r.out)
         self.assertNotIn("smtp.example.org", r.out)

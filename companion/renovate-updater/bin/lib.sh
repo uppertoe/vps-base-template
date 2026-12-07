@@ -89,7 +89,7 @@ alert() {
     log "no ntfy topic in $SECRETS_DIR/ntfy-topic; alert not sent: $title"
     return 0
   fi
-  topic="$(tr -d '[:space:]' <"$SECRETS_DIR/ntfy-topic")"
+  topic="$(tr -d "[:space:]\"'" <"$SECRETS_DIR/ntfy-topic")"
   [[ -s "$SECRETS_DIR/ntfy-token" ]] && token="$(tr -d '[:space:]' <"$SECRETS_DIR/ntfy-token")"
   {
     printf 'url = "%s/%s"\n' "${server%/}" "$topic"

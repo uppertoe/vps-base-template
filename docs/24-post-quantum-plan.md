@@ -242,20 +242,17 @@ than defining its own, and this section records only what the kit must do.
   1 MiB; Caddy's own limit was not checked for this page, and an integration
   test should send a full-size note through the real stack.
 
-### A difference from the rule for release signatures
+### Decided: one algorithm per app for sign-in notes (2026-12-07)
 
-Release signatures (section 2) must carry both a classical and a post-quantum
-signature. The identity contract instead has each app accept one algorithm,
-so an app on `ML-DSA-87` relies on ML-DSA-87 alone. The notes live for a
-minute, and a weakness found in ML-DSA-87 could be met by moving apps back to
-`EdDSA` while the gateway still signs both, but the two rules differ, and the
-owner should confirm the difference is intended.
-
-### Decision for the owner
-
-- Whether an app on version 2 relies on ML-DSA-87 alone, as the contract says,
-  or must check both notes, which would be a change to the contract and cost
-  both verifications on a cache miss.
+Release signatures (section 2) must carry both a classical and a
+post-quantum signature. Sign-in notes follow a different rule, which the owner
+confirmed on 2026-12-07: each app accepts one algorithm, as the gateway's
+contract says, so an app that has moved to `ML-DSA-87` relies on ML-DSA-87
+alone. Two reasons support the difference. A note lives for a minute, so a
+weakness found in ML-DSA-87 can be met by moving apps back to `EdDSA` while
+the gateway still signs both, whereas a release signature protects a commit
+for as long as it is deployed. NSA's CNSA 2.0 suite also accepts pure
+ML-DSA-87 for signatures, without a classical partner.
 
 ## 5. Smaller steps where the platform holds both ends
 

@@ -419,6 +419,39 @@ def volume_controls(inspected):
     return out
 
 
+UID_CONTROLS = [
+    ("scaffold app: its uid and app label agree with app-uids.tsv", "uid_matches_app"),
+]
+
+
+def read_app_uids(path):
+    """app-uids.tsv as {uid: app}."""
+    out = {}
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#") or not line.strip():
+            continue
+        app, _, uid = line.rstrip("\n").partition("\t")
+        if uid.isdigit():
+            out[int(uid)] = app
+    return out
+
+
+def uid_matches_app(c, uids):
+    """False when a container runs as an app's uid without that app's label,
+    or carries an app's label while running as another uid. A labelled init
+    runs as root and is checked by its label alone."""
+    user = str((c.get("Config") or {}).get("User") or "").split(":", 1)[0]
+    label = app_label(c)
+    app_uid = {a: u for u, a in uids.items()}
+    if user.isdigit() and int(user) in uids and uids[int(user)] != label:
+        return False
+    if label is not None and not is_init_container(c):
+        return user.isdigit() and app_uid.get(label) == int(user)
+    if label is not None and label not in app_uid:
+        return False
+    return True
+
+
 def network_controls(inspected):
     """Cross-container network-topology controls (pure — no docker calls).
 
@@ -632,6 +665,11 @@ def main():
         "instead of the running containers (names them <project>-<service>-1)",
     )
     ap.add_argument(
+        "--app-uids",
+        help="The server repo's .generated/caddy/app-uids.tsv: each container's uid and "
+        "vps-scaffold.app label must agree with it",
+    )
+    ap.add_argument(
         "--exceptions",
         help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
     )
@@ -692,6 +730,7 @@ def main():
     # Cross-container network-topology controls (proxy + internal isolation).
     net_controls = network_controls(inspected)
     vol_controls = volume_controls(inspected)
+    app_uids = read_app_uids(args.app_uids) if args.app_uids and os.path.isfile(args.app_uids) else None
 
     for name in names:
         c = inspected[name]
@@ -721,6 +760,9 @@ def main():
         if name in vol_controls:
             results.update(vol_controls[name])
             controls += VOLUME_CONTROLS
+        if app_uids is not None:
+            results["uid_matches_app"] = uid_matches_app(c, app_uids)
+            controls += UID_CONTROLS
         if egress_enforced(c):
             results["egress_internal"] = egress_internal(c, internal)
             controls += EGRESS_CONTROLS
@@ -754,7 +796,7 @@ def main():
             cols = []
             for _, k in (
                 CONTROLS + INIT_CONTROLS + TIER_CONTROLS + PROXY_CONTROLS
-                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + VOLUME_CONTROLS
+                + INTERNAL_NET_CONTROLS + WEB_CONTROLS + DB_CONTROLS + EGRESS_CONTROLS + VOLUME_CONTROLS + UID_CONTROLS
             ):
                 if k not in cols:
                     cols.append(k)

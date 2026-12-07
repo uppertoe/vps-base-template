@@ -410,6 +410,30 @@ def main():
         else:
             print(f"[OK] volume_single_app: {label}")
 
+    # Review 2026-12-07, R3: a container's uid and app label agree with app-uids.tsv.
+    uids = {60578: "alpha", 60579: "beta"}
+    def uc(user, app=None, init=False):
+        labels = {"vps-scaffold.app": app} if app else {}
+        if init:
+            labels["vps-scaffold.audit"] = "init-volume-owner"
+        return {"Config": {"User": user, "Labels": labels}, "HostConfig": {"NetworkMode": "none" if init else "x"}}
+    for label, c, want in [
+        ("an app as its own uid, labelled", uc("60578:60578", "alpha"), True),
+        ("another app's uid with its label", uc("60579:60579", "beta"), True),
+        ("another app's uid, under its own label", uc("60579:60579", "alpha"), False),
+        ("another app's uid, with no label", uc("60579:60579"), False),
+        ("another app's label, as an unlisted uid", uc("65532:65532", "beta"), False),
+        ("an unlisted app, unlabelled", uc("10011:10011"), True),
+        ("an app's init, as root with its label", uc("0:0", "beta", init=True), True),
+        ("an init labelled for an app with no uid", uc("0:0", "gamma", init=True), False),
+    ]:
+        got = cch.uid_matches_app(c, uids)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] uid_matches_app: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] uid_matches_app: {label}")
+
     # The gateway's members network is not a peer app on the app's internal network.
     members = cch.inspected_from_compose(compose_cfg(
         app=dict(HARDENED, networks={"app_proxy": None, "app_members": None}),

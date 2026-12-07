@@ -5,6 +5,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -198,6 +199,76 @@ class Verify(unittest.TestCase):
                 rc, err = self.verify(c)
                 self.assertEqual(rc, 1, name)
                 self.assertIn("ERROR: app-uid:", err)
+
+
+class Authority(unittest.TestCase):
+    """Review 2026-12-07, R3: the rendered app-users.yml is the authority for
+    who runs as an app's uid or carries its label."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.write(".scaffold-server.yml", "app_uids: true\n")
+        self.r.app("alpha")
+        self.r.app("beta")
+        self.r.write("docker-compose.yml", "include:\n  - .generated/caddy/app-users.yml\n"
+                     "  - apps/alpha/docker-compose.yml\n  - apps/beta/docker-compose.yml\n")
+        rc, _, err = self.r.run("alpha", "beta")
+        self.assertEqual(rc, 0, err)
+        self.beta_uid = int(dict(l.split("\t") for l in self.r.read("app-uids.tsv").splitlines()
+                                 if l and not l.startswith("#"))["beta"])
+
+    def verify(self, c):
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir], input=json.dumps(c),
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def base(self):
+        u = self.beta_uid
+        return cfg({
+            "alpha": {"user": f"{u - 1}:{u - 1}", "labels": {"vps-scaffold.app": "alpha"},
+                      "volumes": [{"type": "volume", "source": "alpha_data"}]},
+            "beta": {"user": f"{u}:{u}", "labels": {"vps-scaffold.app": "beta"},
+                     "volumes": [{"type": "volume", "source": "beta_data"}]},
+            "beta-uid-init": {"user": "0:0", "labels": {"vps-scaffold.app": "beta"},
+                              "volumes": [{"type": "volume", "source": "beta_data"}]},
+        }, {"alpha_data": {"name": "deploy_alpha_data"}, "beta_data": {"name": "deploy_beta_data"}})
+
+    def test_the_rendered_stack_passes(self):
+        rc, err = self.verify(self.base())
+        self.assertEqual(rc, 0, err)
+
+    def test_refusals(self):
+        u = self.beta_uid
+        for name, extra in {
+            "another app's uid": {"user": f"{u}:{u}"},
+            "another app's label": {"labels": {"vps-scaffold.app": "beta"}},
+            "another app's uid and label, the reviewer's case": {"user": f"{u}:{u}", "labels": ["vps-scaffold.app=beta"]},
+            "volumes_from a moved service": {"volumes_from": ["beta"]},
+            "volumes_from a container": {"volumes_from": ["container:deploy-beta-1"]},
+            "volumes_from an init": {"volumes_from": ["beta-uid-init:ro"]},
+        }.items():
+            with self.subTest(name):
+                c = self.base()
+                c["services"]["alpha-x"] = dict(extra)
+                rc, err = self.verify(c)
+                self.assertEqual(rc, 1, name)
+                self.assertIn("ERROR: app-uid:", err)
+
+    @unittest.skipUnless(shutil.which("docker") and subprocess.run(["docker", "compose", "version"],
+                         capture_output=True).returncode == 0, "needs docker compose")
+    def test_the_reviewers_flow_style_service_through_compose(self):
+        u = self.beta_uid
+        compose = KIT.format(app="alpha").replace("volumes:\n  alpha_data:",
+            f"  alpha-x: {{image: x, user: \"{u}:{u}\", labels: [vps-scaffold.app=beta], volumes: [\"bdata:/b\"]}}\n"
+            "volumes:\n  bdata: {}\n  alpha_data:")
+        self.r.write("apps/alpha/docker-compose.yml", compose)
+        self.r.run("alpha", "beta")
+        c = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=self.r.dir, capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir], input=c.stdout,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("alpha-x", p.stderr)
 
 
 if __name__ == "__main__":

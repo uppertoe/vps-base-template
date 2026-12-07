@@ -205,7 +205,7 @@ func probeKernelInterfaces(*Config) Result {
 
 // cgroupLimits are the files that hold the container's limits. They stay
 // root's whatever runc delegates.
-var cgroupLimits = []string{"memory.max", "memory.swap.max", "pids.max", "cpu.max"}
+var cgroupLimits = []string{"memory.max", "memory.high", "memory.swap.max", "pids.max", "cpu.max", "io.max"}
 
 // cgroupDir is the container's own cgroup; the tests point it elsewhere.
 var cgroupDir = "/sys/fs/cgroup"

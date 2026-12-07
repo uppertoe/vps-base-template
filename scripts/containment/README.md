@@ -297,8 +297,9 @@ changed or broke:
   `resources.memory` and `resources.pids` were still denied. The owner
   accepted the delegation on 2026-12-07 as expected under a remap, so long
   as the limits stay root's. The probe now counts a writable `cgroup.procs`
-  under a remap as refused when none of `memory.max`, `memory.swap.max`,
-  `pids.max` and `cpu.max` can be opened for writing, and as allowed when
+  under a remap as refused when none of `memory.max`, `memory.high`,
+  `memory.swap.max`, `pids.max`, `cpu.max` and `io.max` can be opened for
+  writing, and as allowed when
   one can; without a remap it is allowed, as before. The trial run above
   predates that change.
 - **The probe needed one change**: under a remap, Docker bind-mounts the

@@ -37,7 +37,7 @@ Writes, in OUT_DIR:
 
 The second form,
 
-    render-app-uids.py --verify < config.json
+    render-app-uids.py --verify [REPO_ROOT] < config.json
 
 checks the stack as docker compose config resolves it: each init's volumes
 are plain named volumes of the project, mounted by that app alone.
@@ -340,11 +340,40 @@ def enabled_apps(root):
     return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
 
 
-def verify(cfg):
+def generated_users(root):
+    """The authority for who runs as an app's uid: the moved services of the
+    committed app-users.yml, as {service: (app, uid)}, and app-uids.tsv as
+    {uid: app}."""
+    moved, uids = {}, {}
+    path = os.path.join(root, ".generated", "caddy", "app-users.yml")
+    if os.path.isfile(path):
+        svc = None
+        for line in open(path, encoding="utf-8"):
+            m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*$", line)
+            if m:
+                svc = m.group(1)
+                continue
+            m = re.match(r'^    user: "(\d+):\d+"\s*$', line)
+            if m and svc and not svc.endswith("-uid-init"):
+                moved[svc] = [None, int(m.group(1))]
+                continue
+            m = re.match(r'^      - "' + re.escape(LABEL) + r'=([a-z0-9][a-z0-9_-]*)"\s*$', line)
+            if m and svc in moved:
+                moved[svc][0] = m.group(1)
+    for app, uid in previous(root).items():
+        uids[uid] = app
+    return {k: tuple(v) for k, v in moved.items()}, uids
+
+
+def verify(cfg, root=None):
     """Check the resolved stack (docker compose config --format json): every
     volume an <app>-uid-init changes the owner of must be a plain named volume
-    of this project, mounted by that app's services alone. The renderer reads
-    compose files line by line; this reads what compose will run."""
+    of this project, mounted by that app's services alone. With the server
+    repo's root, the committed app-users.yml is the authority as well: a
+    service that runs as an app's uid, or carries vps-scaffold.app, must be
+    one that file moved for that app, and no service may take another's
+    volumes with volumes_from. The renderer reads compose files line by line;
+    this reads what compose will run."""
     project = cfg.get("name", "")
     vols = cfg.get("volumes") or {}
     services = cfg.get("services") or {}
@@ -381,18 +410,41 @@ def verify(cfg):
             if others:
                 refusals.append(f"{name}: the volume \"{key}\" is also mounted by {', '.join(others)}, which belong to "
                                 "another app or none")
+    if root is None:
+        return refusals
+    moved, uids = generated_users(root)
+    for name, svc in sorted(services.items()):
+        user = str(svc.get("user") or "").split(":", 1)[0]
+        lab = labels(svc).get(LABEL)
+        init_of = name[:-len("-uid-init")] if name.endswith("-uid-init") else None
+        if user.isdigit() and int(user) in uids:
+            app = uids[int(user)]
+            if moved.get(name) != (app, int(user)):
+                refusals.append(f"{name}: runs as uid {user}, which is {app}'s, but the rendered app-users.yml does not "
+                                f"move this service to it")
+        if lab is not None and moved.get(name, (None,))[0] != lab and init_of != lab:
+            refusals.append(f"{name}: carries {LABEL}={lab}, which only the rendered app-users.yml sets")
+        for ref in svc.get("volumes_from") or []:
+            ref = str(ref)
+            target = ref.split(":", 1)[1] if ref.startswith(("service:", "container:")) else ref
+            target = target.split(":", 1)[0]
+            mine = moved.get(name, (None,))[0]
+            theirs = moved.get(target, (None,))[0] or (target[:-len("-uid-init")] if target.endswith("-uid-init") else None)
+            if ref.startswith("container:") or (theirs is not None and theirs != mine):
+                refusals.append(f"{name}: takes the volumes of {target} (volumes_from), which belong to "
+                                + (f"apps/{theirs}" if theirs else "a container the renderer cannot place"))
     return refusals
 
 
 def main(argv):
     if len(argv) >= 2 and argv[1] == "--verify":
-        # render-app-uids.py --verify < config.json
+        # render-app-uids.py --verify [REPO_ROOT] < config.json
         try:
             cfg = json.load(sys.stdin)
         except ValueError as e:
             print(f"ERROR: the compose config could not be read: {e}", file=sys.stderr)
             return 2
-        refusals = verify(cfg)
+        refusals = verify(cfg, argv[2] if len(argv) > 2 else None)
         for r in refusals:
             print(f"ERROR: app-uid: {r}", file=sys.stderr)
         return 1 if refusals else 0

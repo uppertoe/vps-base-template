@@ -1,7 +1,7 @@
 id: CRM-004
 title: The time the sign-in flow takes does not show whether an address is known
-status: no-defect-found
-severity: null
+status: defect-confirmed
+severity: low
 upstream:
   - project: Django
     advisory: Django security release 2024-07-09
@@ -47,18 +47,26 @@ verification:
         every relay and step, so the probe detects what it is for.
 verification_level: test_executed
 findings:
-  - id: CRM-004-O1
-    severity: info
+  - id: CRM-004-F1
+    severity: low
     summary: >-
       /request takes about 25 to 50 microseconds longer for a decoy than for
       an address that may sign in, consistently at every relay (KS p below
       1e-70 in process). This is below the agreed 2 ms floor, and the rate
       limits stand in the way of the many thousands of requests a network
       measurement would need. /verify-code cannot be told apart. The cause
-      is not confirmed; it is left to the Interlock owner session.
-    routed_to: the Interlock owner session, in PR #205's description, 2026-12-07
-    state: open
+      was confirmed by the Interlock owner session on 2026-12-07: loginRole
+      (and currentRole on the code-alert path) returned early for staff
+      domains and ADMIN_EMAILS, skipping a list read every other address
+      takes, so an administrator's off-domain address is distinguishable
+      by about 25 to 90 microseconds (a few hundred samples over loopback,
+      an estimated 2,000 to 5,000 from a nearby machine, 50,000 to 100,000
+      over the internet). The agreed 2 ms floor hid it; the probe's
+      statistics found it.
+    routed_to: the Interlock owner session, which is opening fix/signin-timing-equal (with a call-count test in CI); found alongside it, fix/ratelimit-ipv6-prefix (per-IP limits keyed by the full IPv6 address, so a /64 had no cap)
+    state: fix in progress by the Interlock owner session; to be verified independently by the regression-mining lead
 owner: the Interlock owner session
 next:
-  - The Interlock owner session decides on CRM-004-O1 and reviews PR #205.
+  - Once fix/signin-timing-equal lands, re-run TestTimingProbe in process at N=400 and N=2000 and record that the /request difference is no longer significant.
+  - "#205 now uses a 10 microsecond floor in process (TIMING_FLOOR_US); on unfixed main it fails on /request at every relay (p below 1e-30), as it should."
   - A run against the security lab, through Caddy and TLS, would add the network's jitter; the in-process run is the stricter one.

@@ -65,7 +65,7 @@ findings:
       only when no retained snapshot names them).
     routed_to: lead-living-demo (capability C11, Circuit uploads), 2026-12-07
     state: open
-owner: the owner chooses the backup fix; Circuit's C11 builder implements (not yet assigned)
+owner: Circuit's C11 builder (not yet assigned); the owner chose option (a) on 2026-12-07
 acceptance_test_spec: >-
   Sent to the uploads owner on 2026-12-07, before uploads are built. In
   brief: T1, a race harness that, while a backup runs, deletes records
@@ -83,4 +83,5 @@ acceptance_test_spec: >-
   name another record's file. T4, a crash between "file flushed" and "row
   added" leaves an orphan the sweep removes, never a row without a file.
 next:
-  - The uploads owner chooses the fix; this register verifies it with T1 to T4 once uploads are built.
+  - "The owner chose option (a) on 2026-12-07: a deleted file's bytes are kept until every snapshot that might name them has aged out, and only then does the sweep remove them. lead-living-demo recorded T1 to T4 and CRM-006's limits as C11's acceptance tests."
+  - This register verifies the fix with T1 to T4 once uploads are built; T1 must fail on the design as first written.

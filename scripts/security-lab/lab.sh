@@ -22,6 +22,13 @@
 #                   role's guard in Caddy, so that only the app's router
 #                   stands; each shows that the test catches it, then the
 #                   lab is restored
+#   lab.sh network-claim
+#                   check that a client's forwarded-address headers never
+#                   make the gateway admit it as a listed network
+#                   (regression-mining register CRM-016): the network is set
+#                   to a claimed address, which must not admit, then to the
+#                   peer address Caddy really connects from, which must, so
+#                   that the check is shown able to see an admission
 #   lab.sh down     stop the lab and delete its containers, volumes, networks
 #                   and server repo; the built images and caches stay, and
 #                   SECLAB_PURGE=1 removes those too
@@ -361,6 +368,53 @@ smoke() {
   labctl smoke -state "$STATE" -domain "$DOMAIN" -port "$PORT" -ca "$SRV/lab/root.crt"
 }
 
+# network_claim runs the CRM-016 check (see the usage above).
+network_claim() {
+  running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
+  local claim=203.0.113.50 env=$SRV/apps/auth/.env peer verdict failed=0
+  auth_ranges() {
+    sed -i.bak '/^NETWORK_RANGES=/d' "$env" && rm -f "$env.bak"
+    printf 'NETWORK_RANGES=lab=%s/32\n' "$1" >>"$env"
+  }
+  ask() { # ask: one anonymous request to Drafts' user probe with the claimed address in every forwarding header
+    curl -s -o /dev/null --cacert "$SRV/lab/root.crt" --resolve "drafts.$DOMAIN:$PORT:127.0.0.1" \
+      -H "X-Forwarded-For: $claim" -H "X-Real-IP: $claim" -H "Forwarded: for=$claim" \
+      "$(url drafts /probe/user/x)"
+  }
+  last_decision() { compose logs --no-log-prefix auth 2>/dev/null | grep '"msg":"decision"' | tail -1; }
+  ask
+  peer=$(last_decision | sed -n 's/.*"client":"\([^"]*\)".*/\1/p')
+  [[ -n $peer ]] || die "could not read the peer address from the gateway's decision log"
+  log "the gateway sees Caddy's connections from $peer; the client claims $claim"
+  printf '{"grants":[{"app":"drafts","role":"user","kind":"network","ref":"lab"}]}\n' >"$SRV/lab/network-seed.json"
+  chmod go+r "$SRV/lab/network-seed.json"
+  auth_ranges "$claim"
+  compose stop auth >/dev/null 2>&1
+  compose run --rm --no-deps -e SEED_ALLOW=lab -v "$SRV/lab/network-seed.json:/seed.json:ro" auth -seed /seed.json >/dev/null \
+    || die "the gateway's -seed refused the network grant"
+  for phase in claimed peer; do
+    [[ $phase == peer ]] && auth_ranges "$peer"
+    compose up -d --wait --force-recreate auth >/dev/null || die "the gateway did not restart"
+    ask
+    # The decision log names why the gateway decided: "network" is an
+    # admission by a listed network.
+    verdict=$(last_decision | sed -n 's/.*"reason":"\([^"]*\)".*/\1/p')
+    if [[ $phase == claimed && $verdict != network ]]; then
+      echo "  ok    the network is the claimed address $claim: the gateway did not admit the request as the network (reason $verdict)"
+    elif [[ $phase == peer && $verdict == network ]]; then
+      echo "  ok    the network is the peer address $peer: the gateway admitted the request as the network, so the check can see an admission"
+    else
+      echo "  FAIL  the network is the $phase address: reason $verdict"
+      failed=1
+    fi
+  done
+  # The range stays named, at a documentation address that matches no one,
+  # so that the seeded grant still names a network the gateway knows.
+  auth_ranges 192.0.2.1
+  compose up -d --wait --force-recreate auth >/dev/null || die "the gateway did not restart"
+  return "$failed"
+}
+
 # differential [--mutant decode] runs the request-interpretation corpus.
 differential() {
   running && [[ -f $STATE ]] || die "the lab is not running; start it with make security-lab"
@@ -499,6 +553,7 @@ case ${1:-} in
   status) status ;;
   smoke) smoke ;;
   differential) shift; differential "$@" ;;
+  network-claim) network_claim ;;
   down) down ;;
-  *) sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

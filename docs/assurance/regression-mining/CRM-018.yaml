@@ -1,7 +1,7 @@
 id: CRM-018
 title: An address's domain is read the same way wherever access depends on it
-status: candidate
-severity: null
+status: defect-confirmed
+severity: low
 upstream:
   - project: oauth2-proxy
     advisory: GHSA-c5c4-8r6x-56w3
@@ -46,10 +46,29 @@ verification:
   documented_in_source:
     - {repo: uppertoe/vps-scaffold-auth, path: internal/server/handlers.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "validEmail requires the parsed address to equal the input"}
     - {repo: uppertoe/vps-scaffold-auth, path: internal/authz/authz.go, at: 046af8fd4fd7e5b4cbe335ba92cdbcd2573e7243, says: "DomainOf takes the last @"}
-  test_present: []
-  test_executed_against: []
-verification_level: documented_in_source
-findings: []
-owner: the Interlock owner session
+  test_present:
+    - {repo: uppertoe/vps-scaffold-auth, path: internal/server/address_shapes_test.go, at: "18274e58da947eba2df9287db02d352f3890774f (PR #206, open)", tests: [TestSignInRefusesAddressShapes, TestLookAlikeDomainsAreNotStaff, TestSpellingsShareTheSendLimits, TestSpellingsShareTheDailyWrongCodeCap]}
+  test_executed_against:
+    - target: "Interlock@18274e58da947eba2df9287db02d352f3890774f (main 148595d plus the tests)"
+      result: fail
+      date: 2026-12-07
+      how: >-
+        go test ./internal/server: every shape but the IP literals was
+        refused, look-alike domains were sent no code, and every spelling
+        shared the per-network limit, the ceiling and the daily cap.
+        user@[127.0.0.1] and user@[IPv6:::1] are accepted by validEmail;
+        those two cases are skipped, naming CRM-018, until the fix lands.
+        SM192 and SM193 are killed by the new tests.
+verification_level: test_executed
+findings:
+  - id: CRM-018-F1
+    severity: low
+    summary: >-
+      validEmail accepts an address with an IP literal for its domain. It
+      matches no domain group unless one lists it, so it admits nothing
+      today, but it is a shape the gateway should refuse.
+    routed_to: the Interlock owner session, which will fix it in a separate PR and remove the skips
+    state: open
+owner: the Interlock owner session (fix); the regression-mining lead verifies
 next:
-  - "Proposed to the Interlock owner session: one table test feeding these shapes to /request and to the domain-group decision, asserting each is refused or matches nothing, and that two spellings of one address share one rate-limit and cap key."
+  - Verify the fix independently once it lands: the two skipped cases must pass with the skips removed.

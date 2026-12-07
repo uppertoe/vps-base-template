@@ -26,6 +26,7 @@ git
 gnupg
 htop
 libpam-pwquality
+linux-image-extra-virtual
 logrotate
 lynis
 openscap-scanner

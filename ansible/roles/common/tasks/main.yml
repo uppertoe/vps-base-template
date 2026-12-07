@@ -808,6 +808,49 @@
     - host_swap_zram_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   block:
+    # zram is in linux-modules-extra, which Ubuntu's minimal cloud images
+    # (Hetzner's, 2026-12-07) leave out: the swap unit then fails on a
+    # dependency and stops the bootstrap. linux-image-extra-virtual brings the
+    # extra modules for the current kernel and keeps them for later kernels.
+    - name: Check whether the kernel can load zram
+      ansible.builtin.command:
+        argv: [modprobe, --dry-run, zram]
+      register: common_zram_modprobe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Install the kernel's extra modules, which hold zram
+      ansible.builtin.apt:
+        name: linux-image-extra-virtual
+        state: present
+      when:
+        - common_zram_modprobe.rc != 0
+        - ansible_facts['distribution'] == 'Ubuntu'
+
+    - name: Check again whether the kernel can load zram
+      ansible.builtin.command:
+        argv: [modprobe, --dry-run, zram]
+      register: common_zram_modprobe_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: common_zram_modprobe.rc != 0
+
+    - name: Settle whether zram can start now
+      ansible.builtin.set_fact:
+        common_zram_loadable: >-
+          {{ common_zram_modprobe.rc == 0
+             or (common_zram_modprobe_after.rc | default(1)) == 0 }}
+
+    - name: Say that zram waits for the next boot
+      ansible.builtin.debug:
+        msg: >-
+          The running kernel cannot load zram, and the extra modules arrive with
+          a newer kernel. The zram swap device starts after the next reboot; the
+          encrypted swap file carries swap until then.
+      when: not (common_zram_loadable | bool)
+
     - name: Install systemd-zram-generator
       ansible.builtin.apt:
         name: systemd-zram-generator
@@ -829,6 +872,7 @@
         name: dev-zram0.swap
         state: started
         daemon_reload: true
+      when: common_zram_loadable | bool
 
 - name: Zram swap removal
   when:

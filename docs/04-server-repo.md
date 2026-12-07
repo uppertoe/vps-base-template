@@ -586,9 +586,9 @@ that joins an external network, and names the app. Until `egress_enforced`
 is true, each render lists the apps that are not yet enforced.
 
 A kit app reaches its granted hosts through `vps-app-kit/egress`, which
-refuses a private address. Until the kit accepts the proxy's address, a kit
-app with grants is opted in only after a kit release that does; a kit app
-with no outside hosts can be enforced now.
+refuses a private address other than the proxy's, named in
+`VPS_EGRESS_PROXY`. A kit app with grants needs vps-app-kit v0.15.0 or later;
+a kit app with no outside hosts can be enforced with any release.
 
 **Moving an existing app.** Add the `scaffold-egress` marker with every host
 the app calls, and render. Add

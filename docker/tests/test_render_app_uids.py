@@ -334,6 +334,36 @@ class InitExact(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class VolumeAlias(InitExact):
+    """Review 2026-12-07, N1: a volume key in another app's file whose name:
+    is this app's volume is the same Docker volume, and is refused by both
+    checks, by the names Docker uses."""
+
+    def test_the_reviewers_alias(self):
+        body = open(os.path.join(self.r.dir, "apps", "alpha", "docker-compose.yml")).read()
+        body = body.replace("  alpha-db:", "  alpha-reader:\n    image: x\n    volumes:\n      - sneakvol:/w:ro\n  alpha-db:")
+        body += "  sneakvol:\n    name: deploy_beta_data\n"
+        self.r.write("apps/alpha/docker-compose.yml", body)
+        text = self.stack()
+        rc, err = self.egress_verify(text)
+        self.assertEqual(rc, 1)
+        self.assertIn("deploy_beta_data, which belongs to apps/beta", err)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", self.r.dir], input=text,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertIn("alpha-reader", p.stderr)
+
+    def test_another_apps_volume_by_its_key_is_refused(self):
+        body = open(os.path.join(self.r.dir, "apps", "alpha", "docker-compose.yml")).read()
+        body = body.replace("  alpha-db:", "  alpha-reader:\n    image: x\n    volumes:\n      - beta_data:/w:ro\n  alpha-db:")
+        body += "  beta_data: {}\n"
+        self.r.write("apps/alpha/docker-compose.yml", body)
+        rc, err = self.egress_verify(self.stack())
+        self.assertEqual(rc, 1)
+        self.assertIn("beta_data", err)
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
 class ImageUsers(unittest.TestCase):
     """Review 2026-12-07, M5: the uid an image chooses, by number or by name,
     is read from the image before the deploy."""

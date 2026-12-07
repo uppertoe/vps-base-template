@@ -306,17 +306,23 @@ def render(root, out_dir, apps):
     server_wide = setting == "true"
     open_apps = []
     seen = {}
+    files = load_stacklib().app_files(root)
     for app in apps:
         mk, errs = read_markers(root, app)
         errors += errs
-        for svc in compose_outline(os.path.join(root, "apps", app, "docker-compose.yml"))[0]:
-            if svc != "caddy" and svc in seen:
-                errors.append(f"the service \"{svc}\" is defined by both apps/{seen[svc]}/docker-compose.yml and "
-                              f"apps/{app}/docker-compose.yml; each service belongs to one app")
-            seen.setdefault(svc, app)
-            if RESERVED.match(svc):
-                errors.append(f"apps/{app}/docker-compose.yml defines \"{svc}\", a name the scaffold keeps for its own "
-                              "services (Caddy, the egress proxies and the volume-owner inits)")
+        # Every file of the app the root includes, so that a service defined
+        # twice is refused here rather than written twice into egress.yml.
+        for rel in files.get(app, [os.path.join("apps", app, "docker-compose.yml")]):
+            if not os.path.isfile(os.path.join(root, rel)):
+                continue
+            for svc in compose_outline(os.path.join(root, rel))[0]:
+                if svc != "caddy" and svc in seen:
+                    errors.append(f"the service \"{svc}\" is defined by both {seen[svc]} and {rel}; each service "
+                                  "belongs to one app, in one file")
+                seen.setdefault(svc, rel)
+                if RESERVED.match(svc):
+                    errors.append(f"{rel} defines \"{svc}\", a name the scaffold keeps for its own services (Caddy's "
+                                  "init, the egress proxies and the volume-owner inits)")
         if errs:
             continue
         if mk["enforce"] or (server_wide and not mk["open"]):

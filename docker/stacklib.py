@@ -98,6 +98,18 @@ def effective_network(cfg_networks, project, key):
     return net.get("name") or f"{project}_{key}"
 
 
+def effective_volume(cfg_volumes, project, key):
+    """The name Docker gives a volume key: its name:, or <project>_<key>."""
+    vol = cfg_volumes.get(key) or {}
+    return vol.get("name") or f"{project}_{key}"
+
+
+def named_mounts(svc):
+    """The named-volume keys a resolved service mounts."""
+    return [m.get("source") for m in (svc.get("volumes") or [])
+            if isinstance(m, dict) and m.get("type") == "volume" and m.get("source")]
+
+
 class Stack:
     """The resolved stack, with each service and network attributed."""
 
@@ -112,12 +124,14 @@ class Stack:
         self.refusals = []
         self.owner = {}           # service -> app
         self.net_owner = {}       # effective network name -> app
+        self.volumes = cfg.get("volumes") or {}
+        self.vol_owner = {}       # effective volume name -> app, or "scaffold"
         self.caddy_from = {}      # app -> keys it adds to caddy
         self.resolver = resolver
         self._attribute()
 
     def _attribute(self):
-        produced = {}
+        produced, key_owner, declared = {}, {}, []
         # The networks the renderer makes for each app are that app's, whoever
         # names them.
         for app in self.apps:
@@ -125,7 +139,7 @@ class Stack:
                 self.net_owner[f"{self.project}_{app}_{suffix}"] = app
         files = app_files(self.root)
         for app in self.apps:
-            alone = {"services": {}, "networks": {}}
+            alone = {"services": {}, "networks": {}, "volumes": {}}
             for rel in files.get(app, []):
                 try:
                     one = self.resolver(self.root, self.project, [rel], False)
@@ -140,6 +154,7 @@ class Stack:
                     else:
                         alone["services"][svc] = body
                 alone["networks"].update(one.get("networks") or {})
+                alone["volumes"].update(one.get("volumes") or {})
             for svc, body in (alone.get("services") or {}).items():
                 if svc == "caddy":
                     extra = sorted(set(body) - CADDY_KEYS)
@@ -163,6 +178,33 @@ class Stack:
                                          f"belongs to apps/{self.net_owner[name]}")
                     continue
                 self.net_owner[name] = app
+            alone_vols = alone.get("volumes") or {}
+            for key in alone_vols:
+                key_owner.setdefault(key, set()).add(app)
+                declared.append((app, key, effective_volume(alone_vols, self.project, key),
+                                 bool((alone_vols.get(key) or {}).get("name"))))
+        # A volume belongs to the app that declares it under its own key; a
+        # key that borrows a name with name: comes second, so it is the one
+        # refused when the name is already another app's.
+        for app, key, name, aliased in sorted(declared, key=lambda d: d[3]):
+            if name in self.vol_owner and self.vol_owner[name] != app:
+                self.refusals.append(f"apps/{app}/docker-compose.yml defines the volume \"{key}\" as {name}, which "
+                                     f"belongs to apps/{self.vol_owner[name]}")
+                continue
+            self.vol_owner[name] = app
+        # A volume no app's file declares is the scaffold's (Caddy's, say). A
+        # name used by two owners is one Docker volume shared between them.
+        for key in self.volumes:
+            name = effective_volume(self.volumes, self.project, key)
+            owners = key_owner.get(key) or {"scaffold"}
+            for o in owners:
+                if name in self.vol_owner and self.vol_owner[name] != o:
+                    msg = (f"the volume \"{key}\" is {name}, which belongs to "
+                           + ("the scaffold" if self.vol_owner[name] == "scaffold" else f"apps/{self.vol_owner[name]}"))
+                    if msg not in self.refusals:
+                        self.refusals.append(msg)
+                else:
+                    self.vol_owner.setdefault(name, o)
         for svc, apps in sorted(produced.items()):
             if len(apps) > 1:
                 self.refusals.append(f"the service \"{svc}\" is defined by apps/{' and apps/'.join(apps)}; each service "
@@ -196,6 +238,13 @@ class Stack:
                                    f"same app")
             if name == "caddy" or name in generated:
                 continue
+            for key in sorted(set(named_mounts(svc))):
+                eff = effective_volume(self.volumes, self.project, key)
+                other = self.vol_owner.get(eff)
+                if other is not None and other != app:
+                    out.append(f"{name}: mounts {key} ({eff}), which belongs to "
+                               + ("the scaffold" if other == "scaffold" else f"apps/{other}")
+                               + (f", not apps/{app}" if app else ""))
             for key in sorted(self.nets_of(name)):
                 eff = effective_network(self.networks, self.project, key)
                 other = self.net_owner.get(eff)

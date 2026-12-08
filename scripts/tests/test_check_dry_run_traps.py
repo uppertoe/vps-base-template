@@ -102,6 +102,70 @@ class DryRunTraps(unittest.TestCase):
                 that: s.stat.exists
         """), [])
 
+    UNIT_ROLE = """
+        - name: Install the timer
+          ansible.builtin.copy:
+            src: x.timer
+            dest: /etc/systemd/system/x.timer
+        - name: Enable the timer
+          ansible.builtin.systemd:
+            name: x.timer
+            enabled: true
+            state: started
+    """
+
+    def test_enabling_a_unit_the_role_installs_is_a_trap(self):
+        found = run(self.UNIT_ROLE)
+        self.assertEqual(len(found), 1)
+        self.assertIn("x.timer", found[0])
+
+    def test_a_loop_of_templated_units_is_a_trap(self):
+        self.assertEqual(len(run("""
+            - name: Install
+              ansible.builtin.template:
+                src: "{{ item }}.j2"
+                dest: "/etc/systemd/system/{{ item }}"
+              loop: [y.service, y.timer]
+            - name: Enable
+              ansible.builtin.systemd:
+                name: "{{ item }}"
+                enabled: "{{ on | bool }}"
+              loop: [y.timer]
+        """)), 1)
+
+    def test_a_check_mode_guard_clears_an_enable(self):
+        self.assertEqual(run(self.UNIT_ROLE + """
+          register: e
+          failed_when: >-
+            e.failed | default(false) and not (ansible_check_mode and
+            'Could not find the requested service' in (e.msg | default('')))
+        """), [])
+
+    def test_disabling_or_a_unit_the_role_does_not_install_is_not_a_trap(self):
+        self.assertEqual(run("""
+            - name: Install
+              ansible.builtin.copy:
+                src: x.timer
+                dest: /etc/systemd/system/x.timer
+            - name: Disable
+              ansible.builtin.systemd:
+                name: x.timer
+                enabled: false
+                state: stopped
+            - name: A packaged unit
+              ansible.builtin.systemd:
+                name: ssh.service
+                enabled: true
+            - name: A drop-in is not the unit
+              ansible.builtin.copy:
+                src: d.conf
+                dest: /etc/systemd/system/p.service.d/d.conf
+            - name: Enable the packaged unit
+              ansible.builtin.systemd:
+                name: p.service
+                enabled: true
+        """), [])
+
     def test_the_scaffold_has_no_traps(self):
         self.assertEqual(traps.find_traps(os.path.abspath(os.path.join(HERE, "..", ".."))), [])
 

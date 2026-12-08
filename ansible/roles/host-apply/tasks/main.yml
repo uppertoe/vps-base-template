@@ -277,6 +277,12 @@
   loop:
     - vps-host-apply.timer
     - vps-conformance.timer
+  register: unit_enable_15
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_15.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_15.msg | default('')))
 
 # The version manifest (docs/12): rewritten after every deploy and site play,
 # for Monitor's collector and the person reading the server. The site play's
@@ -287,6 +293,12 @@
     enabled: true
     state: started
     daemon_reload: "{{ host_apply_units is changed }}"
+  register: unit_enable_16
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_16.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_16.msg | default('')))
 
 # Every play writes the manifest once as well: a play that applies the
 # scaffold already recorded leaves the record unchanged, so the path unit does
@@ -297,3 +309,9 @@
     state: started
     no_block: true
   changed_when: false
+  register: unit_enable_17
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_17.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_17.msg | default('')))

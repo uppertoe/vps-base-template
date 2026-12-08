@@ -308,6 +308,12 @@
         enabled: true
         state: started
         daemon_reload: true
+      register: unit_enable_8
+      # A dry run (--check) writes no unit file, so a unit this play installs for
+      # the first time cannot be found yet; the real run installs and enables it.
+      failed_when: >-
+        unit_enable_8.failed | default(false) and not (ansible_check_mode and
+        'Could not find the requested service' in (unit_enable_8.msg | default('')))
 
     - name: Pin GitHub's SSH host key for root's fetch
       ansible.builtin.copy:
@@ -571,6 +577,12 @@
         name: vps-deploy-resume.service
         enabled: true
         daemon_reload: true
+      register: unit_enable_9
+      # A dry run (--check) writes no unit file, so a unit this play installs for
+      # the first time cannot be found yet; the real run installs and enables it.
+      failed_when: >-
+        unit_enable_9.failed | default(false) and not (ansible_check_mode and
+        'Could not find the requested service' in (unit_enable_9.msg | default('')))
 
     # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
     # from the gateway, refused by every guard, and two requests through
@@ -1129,6 +1141,12 @@
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
+  register: unit_enable_10
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_10.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_10.msg | default('')))
 
 - name: Enable or disable the scaffold-drift timer
   ansible.builtin.systemd:
@@ -1139,6 +1157,12 @@
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
+  register: unit_enable_11
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_11.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_11.msg | default('')))
 
 # --- Push-to-deploy trigger (see defaults for the model) ------------------
 
@@ -1201,6 +1225,12 @@
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
+  register: unit_enable_12
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_12.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_12.msg | default('')))
 
 - name: Restart deploy-trigger on config change
   ansible.builtin.systemd:
@@ -1212,3 +1242,9 @@
     - ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
+  register: unit_enable_13
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_13.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_13.msg | default('')))

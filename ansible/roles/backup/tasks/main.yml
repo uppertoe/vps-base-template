@@ -345,6 +345,12 @@
     enabled: "{{ backup_timers_run }}"
     state: "{{ 'started' if backup_timers_run else 'stopped' }}"
     daemon_reload: true
+  register: unit_enable_1
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_1.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_1.msg | default('')))
 
 - name: Install backup-verify.service
   ansible.builtin.copy:
@@ -370,6 +376,12 @@
     enabled: "{{ backup_timers_run }}"
     state: "{{ 'started' if backup_timers_run else 'stopped' }}"
     daemon_reload: true
+  register: unit_enable_2
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_2.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_2.msg | default('')))
 
 # A backup that silently stops (a timer that no longer fires, a run that
 # hangs) raises no failure of its own; this hourly check notices it
@@ -419,6 +431,12 @@
     enabled: "{{ backup_timers_run }}"
     state: "{{ 'started' if backup_timers_run else 'stopped' }}"
     daemon_reload: true
+  register: unit_enable_3
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_3.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_3.msg | default('')))
 
 - name: Install restore-drill.service
   ansible.builtin.copy:
@@ -450,6 +468,12 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
+  register: unit_enable_4
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_4.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_4.msg | default('')))
 
 - name: Disable restore drill timer when turned off or on a drill box
   ansible.builtin.systemd:

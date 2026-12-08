@@ -19,6 +19,15 @@ The scope is what the site plays run: every role, ansible/tasks/ and the
 site-*.yml playbooks. The audit and image-verify playbooks are never run with
 --check.
 
+A second trap is a systemd task that enables or starts a unit the same role
+installs with copy or template. In --check the copy writes nothing, so on the
+first run after a role gains a unit the unit does not exist, and the systemd
+module fails with "Could not find the requested service" before the real run
+can install it (2026-12-08, monitor-collector on a new server). The task needs
+a guard that names ansible_check_mode; the scaffold's own is a failed_when
+that forgives that one message in a dry run, so a unit already installed still
+reports drift. A task that only disables or stops a unit is not linted.
+
 A stat, find or slurp runs in --check, but it sees the host before the play's
 writes; that case is not linted here.
 
@@ -92,13 +101,62 @@ def load_tasks(root):
     return out
 
 
+UNIT = re.compile(r"[\w@.-]+\.(?:service|timer|path|socket)(?![\w.-])")
+
+
+def role_of(path):
+    m = re.search(r"ansible/roles/([^/]+)/", path)
+    return m.group(1) if m else None
+
+
+def installed_units(tasks):
+    """Units each role writes with copy or template, from dest, src and loop."""
+    units = {}
+    for path, task, _, _ in tasks:
+        role = role_of(path)
+        if role is None or not any(k.rsplit(".", 1)[-1] in ("copy", "template") for k in task):
+            continue
+        text = yaml.safe_dump({k: v for k, v in task.items() if k == "loop"})
+        for body in task.values():
+            if isinstance(body, dict):
+                text += yaml.safe_dump({k: v for k, v in body.items() if k in ("dest", "src")})
+        units.setdefault(role, set()).update(UNIT.findall(text))
+    return units
+
+
+def find_unit_traps(root, tasks):
+    units = installed_units(tasks)
+    traps = []
+    for path, task, _, ctx in tasks:
+        mod = next((k for k in task if k.rsplit(".", 1)[-1] in ("systemd", "systemd_service")), None)
+        role = role_of(path)
+        if mod is None or role is None or not isinstance(task[mod], dict):
+            continue
+        args = task[mod]
+        if args.get("enabled") in (False, "false", "no") and args.get("state") in (None, "stopped"):
+            continue
+        if args.get("enabled") is None and args.get("state") not in ("started", "restarted", "reloaded"):
+            continue
+        named = set(UNIT.findall(yaml.safe_dump({k: v for k, v in task.items() if k in (mod, "loop")})))
+        mine = sorted(named & units.get(role, set()))
+        text = yaml.safe_dump({k: v for k, v in task.items() if k != "name"})
+        if mine and "ansible_check_mode" not in text and not any("ansible_check_mode" in c for c in ctx):
+            traps.append(
+                f"{os.path.relpath(path, root)}: '{task.get('name', '?')}' enables or starts {', '.join(mine)}, "
+                "which this role installs, with no guard for --check. In a dry run the copy writes nothing, so "
+                "systemd cannot find the unit the first time. Register the result and add a failed_when that "
+                "names ansible_check_mode."
+            )
+    return traps
+
+
 def find_traps(root):
     tasks = load_tasks(root)
     skipped = {}
     for path, task, cm, _ in tasks:
         if module_of(task) in SKIPPED_IN_CHECK and "register" in task and cm is not False:
             skipped[task["register"]] = (path, task.get("name", "?"))
-    traps = []
+    traps = find_unit_traps(root, tasks)
     for path, task, _, ctx in tasks:
         mod = module_of(task)
         if mod in CHECKS:
@@ -132,7 +190,7 @@ def main():
         print(f"check-dry-run-traps: {t}")
     if traps:
         return 1
-    print("check-dry-run-traps: no check reads a result that --check skips")
+    print("check-dry-run-traps: no check reads a result that --check skips, and no unit is enabled unguarded")
     return 0
 
 

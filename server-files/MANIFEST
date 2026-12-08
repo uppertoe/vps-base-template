@@ -49,5 +49,3 @@ exact    Caddyfile.local
 block    .gitignore
 seed     .scaffold-server.yml
 optional .github/codeql/codeql-config.yml
-retired  .github/workflows/renovate-merge-ping.yml
-retired  scripts/make-recovery-bundle.sh

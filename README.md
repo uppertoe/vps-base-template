@@ -90,11 +90,7 @@ to run many agents at once without their changes colliding.
 
 ## CI
 
-GitHub Actions runs four jobs on pushes to `main` and on pull requests:
-- lint (shellcheck, python, the renderer and secrets checks, playbook syntax)
-- Molecule `default`
-- Molecule `backup`
-- `backup/tests/integration/run_tests.sh`
+GitHub Actions runs the jobs that `.github/workflows/ci.yml` defines on pushes to `main` and on pull requests.
 
 A separate `Compliance Audits` workflow runs on GitHub-hosted Ubuntu 24.04,
 applies `bootstrap.yml` plus `site-first-run.yml`, then publishes OpenSCAP and

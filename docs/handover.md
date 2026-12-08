@@ -1,4 +1,4 @@
-# 25 — Handing an estate over
+# Handing an estate over
 
 Everything a successor needs is in two places: the server repository, and
 one password-manager vault that the organisation owns. Handing the estate
@@ -15,9 +15,12 @@ The successor then removes the predecessor's access:
    organisation.
 2. Change the password and second factor of each login in the vault, because
    the predecessor may have kept a copy.
-3. Run `bash scripts/rotate.sh --all` (docs/17, credential rotation), which
-   replaces every secret the server makes for itself that `rotation.yaml`
-   lists.
+3. Replace every secret that the server makes for itself, following the
+   rule in [docs/13-secrets.md](13-secrets.md) that a retired or exposed key
+   means rotating every secret it could decrypt. The successor does this by
+   hand for now. A script to do it, `scripts/rotate.sh`, is planned in
+   [pull request 269](https://github.com/uppertoe/vps-base-template/pull/269)
+   and has not merged.
 4. Replace the signing key and the admin SSH key, and put the new ones in
    the vault.
 

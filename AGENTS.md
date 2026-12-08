@@ -34,6 +34,19 @@ The [Backbar charter](https://github.com/uppertoe/vps-base-template/blob/main/do
 - Each new check or behaviour has a test in `docker/tests/` or
   `scripts/tests/`, wired into `.github/workflows/ci.yml` beside its peers.
 
+## Heavy tests run on a test box
+
+Full Go suites, Molecule, the backup integration, end-to-end and performance runs go
+to a disposable Hetzner box, never to the laptop. Quick unit tests stay local.
+
+```bash
+scripts/drillbox/drillbox test . -- bash scripts/drillbox/molecule-on-box.sh default
+scripts/drillbox/drillbox test ~/path/to/repo -- go test ./...
+```
+
+The box is deleted however the command ends, lives 60 minutes at most, and is sent
+no secrets. `drillbox sweep` deletes strays (`docs/maintainers/drill-boxes.md`).
+
 ## Before you finish
 
 Run the checks CI runs that can run on this computer: `shellcheck` on every

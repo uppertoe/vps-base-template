@@ -189,8 +189,10 @@ left=$((cap * 60 - (SECONDS - t0) - 240))
 remote=$(cat <<R
 export PATH=/opt/venv/bin:/usr/local/go/bin:\$PATH HOME=/root DRILLBOX_RESULTS=/root/results DRILLBOX=1 CI=1 GOFLAGS=-buildvcs=false
 cd /root/work
-timeout -k 20 ${left}s bash -c $(printf '%q' "$usercmd")
+setsid -w bash -c 'echo \$\$ >/root/cmd.sid; exec timeout -k 20 ${left}s bash -c "\$1"' _ $(printf '%q' "$usercmd")
 s=\$?
+# A background process the command left would hold the connection open.
+pkill -KILL -s "\$(cat /root/cmd.sid)" 2>/dev/null || true
 echo \$s >/root/results/exit_code
 exit \$s
 R

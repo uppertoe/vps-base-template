@@ -31,12 +31,23 @@ env_names = []
 while a[i] == "-e":
     env_names.append(a[i + 1]); i += 2
 cmd = a[i + 2:]  # after the container id and "ntfy"
+if " ".join(cmd[:2]) in st.get("fail", []):
+    print("simulated failure"); sys.exit(1)
 if cmd[:2] == ["user", "list"]:
-    for u in st["users"]: print("user " + u + " (role: user, tier: none)")
+    for u, d in st["users"].items():
+        print("user %s (role: %s, tier: none)" % (u, d.get("role", "user")))
+        if d.get("role") == "admin":
+            print("- read-write access to all topics (admin role)")
+        for t, p in d["access"].items():
+            print("- %s access to topic %s" % (p, t))
 elif cmd[:2] == ["user", "add"]:
     assert env_names == ["NTFY_PASSWORD"] and os.environ.get("NTFY_PASSWORD"), "password must come from the environment"
     assert os.environ["NTFY_PASSWORD"] not in " ".join(a)
-    st["users"][cmd[-1]] = {"access": {}, "tokens": []}; save()
+    st["users"][cmd[-1]] = {"role": "user", "access": {}, "tokens": []}; save()
+elif cmd[:2] == ["user", "change-role"]:
+    st["users"][cmd[2]]["role"] = cmd[3]; save()
+elif cmd[0] == "access" and cmd[1] == "--reset":
+    st["users"][cmd[2]]["access"] = {}; save()
 elif cmd[0] == "access":
     st["users"][cmd[1]]["access"][cmd[2]] = cmd[3]; save()
 elif cmd[:2] == ["token", "list"]:
@@ -46,6 +57,8 @@ elif cmd[:2] == ["token", "add"]:
     t = "tk_" + ("%08d" % st["counter"]) + "abcdefghijklmnopqrstuvwxyz"[:20]
     st["users"][cmd[2]]["tokens"].append(t); save()
     print("token " + t + " created for user " + cmd[2])
+elif cmd[:2] == ["token", "remove"]:
+    st["users"][cmd[2]]["tokens"].remove(cmd[3]); save()
 else:
     sys.exit(1)
 '''
@@ -107,7 +120,7 @@ class Case(unittest.TestCase):
         for line in self.argv.read_text().splitlines():
             a = json.loads(line)
             if "access" in a:
-                self.assertEqual(a[a.index("access") + 1:], ["gateway-bot", "alerts", "write-only"])
+                self.assertIn(a[a.index("access") + 1:], (["gateway-bot", "alerts", "write-only"], ["--reset", "gateway-bot"]))
             if "user" in a and "add" in a:
                 self.assertIn("gateway-bot", a)
                 self.assertNotIn("--role=admin", a)
@@ -126,6 +139,59 @@ class Case(unittest.TestCase):
         self.set_state({"users": {"gateway-bot": {"access": {"alerts": "read-write", "other": "read-write"}, "tokens": []}}})
         self.run_script()
         self.assertEqual(self.st()["users"]["gateway-bot"]["access"]["alerts"], "write-only")
+
+    def test_extra_tokens_are_pruned_and_only_one_remains(self):
+        self.run_script()
+        keep = self.values()["NTFY_TOKEN"]
+        # Someone minted more through the account API.
+        st = self.st(); st["users"]["gateway-bot"]["tokens"] += ["tk_minted1aaaaaaaaaaaa", "tk_minted2aaaaaaaaaaaa"]; self.set_state(st)  # gitleaks:allow (made-up test values)
+        p = self.run_script()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.st()["users"]["gateway-bot"]["tokens"], [keep])
+        self.assertEqual(self.values()["NTFY_TOKEN"], keep)
+
+    def test_a_replaced_token_leaves_no_old_ones_behind(self):
+        for _ in range(3):
+            st = self.st() if self.state.exists() else {}
+            self.run_script()
+            st = self.st(); st["users"]["gateway-bot"]["tokens"] = ["tk_oldoneaaaaaaaaaaaaaa", "tk_oldtwoaaaaaaaaaaaaaa"]; self.set_state(st)  # gitleaks:allow (made-up test values)
+            p = self.run_script()
+            self.assertEqual(p.returncode, 0, p.stderr)
+            tokens = self.st()["users"]["gateway-bot"]["tokens"]
+            self.assertEqual(len(tokens), 1)
+            self.assertEqual(self.values()["NTFY_TOKEN"], tokens[0])
+
+    def test_a_promoted_user_is_returned_to_a_plain_write_only_user(self):
+        self.run_script()
+        st = self.st(); st["users"]["gateway-bot"]["role"] = "admin"
+        st["users"]["gateway-bot"]["access"] = {"alerts": "write-only", "everything": "read-write"}; self.set_state(st)
+        p = self.run_script()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("repaired", p.stdout)
+        u = self.st()["users"]["gateway-bot"]
+        self.assertEqual((u["role"], u["access"]), ("user", {"alerts": "write-only"}))
+
+    def test_an_extra_grant_alone_is_removed(self):
+        self.run_script()
+        st = self.st(); st["users"]["gateway-bot"]["access"]["other"] = "read-only"; self.set_state(st)
+        self.run_script()
+        self.assertEqual(self.st()["users"]["gateway-bot"]["access"], {"alerts": "write-only"})
+
+    def test_a_transient_failure_never_blanks_a_working_token(self):
+        self.run_script()
+        before = self.out.read_text()
+        for failing in (["user list"], ["token list"], ["user list", "token list"]):
+            st = self.st(); st["fail"] = failing; self.set_state(st)
+            p = self.run_script()
+            self.assertNotEqual(p.returncode, 0, failing)
+            self.assertEqual(self.out.read_text(), before, failing)
+            self.assertEqual(len(self.st()["users"]["gateway-bot"]["tokens"]), 1)
+
+    def test_a_failure_before_any_file_exists_writes_the_address_only(self):
+        self.set_state({"fail": ["user list"], "users": {}})
+        p = self.run_script()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(self.values(), {"NTFY_URL": URL})
 
     def test_without_ntfy_running_only_the_address_is_written(self):
         self.set_state({"running": False, "users": {}})

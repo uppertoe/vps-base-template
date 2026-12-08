@@ -354,6 +354,11 @@ def main():
     print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
     failures += 0 if full else 1
 
+    text = WORKFLOW.read_text()
+    gone = "Container Security" not in text and 'workflows: ["CI"]' in text
+    print(f"{'ok  ' if gone else 'FAIL'} the workflow no longer waits on or mentions Container Security")
+    failures += 0 if gone else 1
+
     failures += staged_listing(WORKFLOW) + staged_listing(SCAFFOLD_WORKFLOW)
     same_staged = (yaml.safe_load(WORKFLOW.read_text())["jobs"]["staged"]
                    == yaml.safe_load(SCAFFOLD_WORKFLOW.read_text())["jobs"]["staged"])
@@ -369,3 +374,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -67,6 +67,30 @@ def write(url, token):
     os.replace(tmp, OUT)
 
 
+def user_state(listing):
+    """Return (role, grants) for gateway-bot from `ntfy user list`, or None if absent."""
+    role, grants, seen = "", [], False
+    for line in listing.splitlines():
+        m = re.match(r"^user (\S+) \(role: (\w+)", line)
+        if m:
+            seen = m.group(1) == USER
+            if seen:
+                role, grants = m.group(2), []
+            continue
+        if seen and line.startswith("- "):
+            g = re.match(r"^- (read-write|read-only|write-only|deny-all) access to (?:topic )?(\S+)", line)
+            grants.append((g.group(1), g.group(2)) if g else ("other", line))
+    return (role, grants) if role else None
+
+
+def fail(msg, url, code=1):
+    """Report a failure and leave a working settings file exactly as it is."""
+    if not os.path.exists(OUT):
+        write(url, "")
+    print("vps-gateway-alerts: " + msg + "; left the settings unchanged", file=sys.stderr)
+    return code
+
+
 def main():
     url = os.environ.get("GATEWAY_ALERTS_URL", "")
     if not URL_RE.match(url):
@@ -79,37 +103,57 @@ def main():
         print("vps-gateway-alerts: ntfy is not running; wrote the address only" if not held else
               "vps-gateway-alerts: ntfy is not running; kept the token")
         return 0
-    rc, listing = docker("exec", box, "ntfy", "token", "list", USER)
-    if held and rc == 0 and held in listing:
-        write(url, held)
-        print("vps-gateway-alerts: the token is current")
-        return 0
     rc, users = docker("exec", box, "ntfy", "user", "list")
     if rc != 0:
-        write(url, "")
-        print("vps-gateway-alerts: could not read ntfy's users; wrote the address only", file=sys.stderr)
-        return 0
-    if not re.search(r"(?m)^user %s\b" % USER, users):
+        return fail("could not read ntfy's users", url)
+    state = user_state(users)
+    if state is None:
         env = dict(os.environ, NTFY_PASSWORD=secrets.token_urlsafe(24))
-        rc, out = docker("exec", "-e", "NTFY_PASSWORD", box, "ntfy", "user", "add", "--role=user", USER, env=env)
+        rc, _ = docker("exec", "-e", "NTFY_PASSWORD", box, "ntfy", "user", "add", "--role=user", USER, env=env)
         if rc != 0:
-            write(url, "")
-            print("vps-gateway-alerts: could not make the ntfy user", file=sys.stderr)
-            return 0
-    # Write-only to one topic and nothing else.
-    rc, _ = docker("exec", box, "ntfy", "access", USER, TOPIC, "write-only")
+            return fail("could not make the ntfy user", url)
+        state = ("user", [])
+    # The user is a plain user with exactly one grant: alerts, write-only.
+    repaired = False
+    if state[0] != "user":
+        rc, _ = docker("exec", box, "ntfy", "user", "change-role", USER, "user")
+        if rc != 0:
+            return fail("could not return gateway-bot to the user role", url)
+        repaired = True
+    if state[1] != [("write-only", TOPIC)]:
+        for cmd in (["access", "--reset", USER], ["access", USER, TOPIC, "write-only"]):
+            rc, _ = docker("exec", box, "ntfy", *cmd)
+            if rc != 0:
+                return fail("could not restrict the ntfy user", url)
+        repaired = True
+    rc, listing = docker("exec", box, "ntfy", "token", "list", USER)
     if rc != 0:
-        write(url, "")
-        print("vps-gateway-alerts: could not restrict the ntfy user; no token was made", file=sys.stderr)
-        return 0
-    rc, out = docker("exec", box, "ntfy", "token", "add", USER)
-    m = TOKEN_RE.search(out)
-    if rc != 0 or not m:
-        write(url, "")
-        print("vps-gateway-alerts: could not make a token", file=sys.stderr)
-        return 0
-    write(url, m.group(0))
-    print("vps-gateway-alerts: made a write-only token for gateway-bot")
+        return fail("could not read ntfy's tokens", url)
+    tokens = TOKEN_RE.findall(listing)
+    if held and held in tokens:
+        keep, made = held, False
+    else:
+        rc, out = docker("exec", box, "ntfy", "token", "add", USER)
+        m = TOKEN_RE.search(out)
+        if rc != 0 or not m:
+            return fail("could not make a token", url)
+        keep, made = m.group(0), True
+    # Only one token may exist. A token can mint more through ntfy's account API,
+    # and those outlive the one that made them, so every other one is removed.
+    pruned = 0
+    for t in tokens:
+        if t != keep:
+            rc, _ = docker("exec", box, "ntfy", "token", "remove", USER, t)
+            pruned += rc == 0
+    write(url, keep)
+    note = []
+    if made:
+        note.append("made a write-only token for gateway-bot")
+    if repaired:
+        note.append("repaired gateway-bot's role or access")
+    if pruned:
+        note.append(f"removed {pruned} other token(s)")
+    print("vps-gateway-alerts: " + ("; ".join(note) if note else "the token is current"))
     return 0
 
 

@@ -322,6 +322,16 @@ class Configuration(unittest.TestCase):
             self.assertEqual(e.check("--notify").returncode, 0)
             self.assertEqual(e.notes_sent(), [])
 
+    def test_a_service_name_that_is_not_a_plain_name_raises_an_alert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = self.backup_env(tmp, {"web": ("", 1)})
+            (pathlib.Path(e.extra["VPS_BACKUP_CONFIG_DIR"]) / "services" / "odd.env").write_text("SERVICE_NAME=my app/x\n")
+            self.assertEqual(e.statuses(), {"backup:odd.env": "overdue", "backup:web": "ok"})
+            self.assertEqual(e.check("--notify").returncode, 0)
+            sent = e.notes_sent()
+            self.assertEqual(len(sent), 1)
+            self.assertIn("SERVICE_NAME", sent[0][1])
+
     def test_backup_freshness_is_gone(self):
         d = defaults()
         self.assertNotIn("backup-freshness.service", d["notify_job_result_units"])

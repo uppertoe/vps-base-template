@@ -103,7 +103,8 @@
 # compose file reads this file with `env_file: required: false`, so a server
 # with no ntfy sends nothing and the gateway still starts. The URL is the
 # public https address of this server's ntfy app, built from DOMAIN in the
-# deployed release's .env; the token is the server's own notify token. The file
+# deployed release's .env; the token belongs to gateway-bot, an ntfy user that may only write to the
+# alerts topic (vps-gateway-alerts). The file
 # is root-only, outside the repository, and never logged.
 - name: Read the server's domain from the deployed release
   ansible.builtin.slurp:
@@ -145,7 +146,7 @@
   environment:
     GATEWAY_ALERTS_URL: "{{ notify_gateway_alerts_url_effective | trim }}"
   register: notify_gateway_alerts
-  changed_when: "'made a write-only token' in notify_gateway_alerts.stdout"
+  changed_when: "'made a write-only' in notify_gateway_alerts.stdout or 'repaired' in notify_gateway_alerts.stdout or 'removed' in notify_gateway_alerts.stdout"
   when:
     - notify_gateway_alerts_enabled | bool
     - (notify_gateway_alerts_url_effective | default('') | trim) is match('^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$')

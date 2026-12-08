@@ -171,7 +171,13 @@ def backup_services(state, now):
     for entry in names:
         env = os.path.join(BACKUP_CONF_DIR, "services", entry)
         service = env_value(env, "SERVICE_NAME")
-        if not service or env_value(env, "OPTIONAL") == "true" or not re.match(r"^[A-Za-z0-9_.-]+$", service):
+        if not service or env_value(env, "OPTIONAL") == "true":
+            continue
+        if not re.match(r"^[A-Za-z0-9_.-]+$", service):
+            results.append({"unit": f"backup:{entry}", "max_age": human(limit), "last_success": None, "source": None,
+                            "status": "overdue", "person_needed": True,
+                            "detail": f"The backup settings in {env} give a service name that is not a plain name, "
+                                      "so its backup cannot be checked. Correct SERVICE_NAME there."})
             continue
         every = env_value(env, "BACKUP_INTERVAL_HOURS")
         svc_limit = max(limit, (int(every) + 2) * 3600) if every.isdigit() else limit

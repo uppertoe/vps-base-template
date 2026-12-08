@@ -66,8 +66,14 @@ built from `DOMAIN` in the deployed release's `.env`, and `NTFY_TOKEN`, which is
 a token of its own. The notify role makes, on the box and without a person, an
 ntfy user `gateway-bot` with write-only access to the `alerts` topic
 (`vps-gateway-alerts`), and keeps its token in that file; it is not the admin
-token, and it can neither read nor subscribe to the topic. A later run keeps
-the token while ntfy still lists it. A gateway's compose file reads it with
+token, and it can neither read nor subscribe to the topic. Each run also
+checks that `gateway-bot` is a plain user with that one grant and corrects it
+otherwise, keeps the token while ntfy still lists it, and removes every other
+token for the user (a token can mint more through ntfy's account API, and those
+outlive it). When ntfy cannot be read, the file is left as it is and the run
+fails. ntfy has no setting to keep write-only users off the account API;
+`ntfy.caddy` could refuse `/v1/account*` to non-admin tokens, which this change
+does not build. A gateway's compose file reads it with
 `env_file` and `required: false`:
 
     env_file:

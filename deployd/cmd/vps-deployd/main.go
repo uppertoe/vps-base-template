@@ -116,6 +116,7 @@ func run(args []string) int {
 	}
 	out := os.Stdout
 	c := config(out)
+	brokenE2E(&c)
 	r := &system.Runner{Out: out}
 	stack := system.NewStack(r)
 	rel := system.NewReleases(r)

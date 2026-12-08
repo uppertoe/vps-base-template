@@ -131,7 +131,7 @@ func (e *Engine) Reconcile() int {
 			blocked = append(blocked, fmt.Sprintf("Caddy sends %s to its candidate %s, and the service container is not ready to take it back", svc, c.name))
 			continue
 		}
-		if err := e.W.Router.Retarget(ip, svc); err != nil {
+		if err := e.retarget(ip, svc); err != nil {
 			blocked = append(blocked, fmt.Sprintf("Caddy refused the move of %s back from its candidate: %v", svc, err))
 			continue
 		}

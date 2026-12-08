@@ -115,6 +115,52 @@ scripts/drillbox/drill-rebuild.sh --box ~/.local/state/backbar/drillbox/lima-dry
 scripts/drillbox/lima-box.sh down dry1
 ```
 
+## Running tests on a box
+
+Full test suites run on a disposable box and not on the laptop. A suite that
+builds a large Go cache or pulls Docker images grows the laptop's disk without
+limit, and several agents running suites together compete for its processor.
+`drillbox test` makes a box, sends the working tree, runs one command there and
+deletes the box:
+
+```bash
+scripts/drillbox/drillbox test REPO [--ref REF] [--max-minutes 60] -- COMMAND...
+scripts/drillbox/drillbox test . -- bash scripts/drillbox/molecule-on-box.sh default
+scripts/drillbox/drillbox test ~/code/vps-scaffold-auth -- go test ./...
+scripts/drillbox/drillbox sweep [--dry-run]
+```
+
+- The box is a `cpx22` (2 vCPU, 4 GB, about US$0.035 an hour in Helsinki, so US$0.04
+  for a run of up to an hour), the cheapest allowed type with the memory Molecule
+  needs. `--type` and `--location` take any other allowed value. A suite that the
+  kernel kills for memory on 4 GB (Interlock's `internal/server` tests do) needs `--type cpx32`
+  (4 vCPU, 8 GB, about US$0.07 an hour).
+- It installs only what the repository needs: Docker for Molecule, compose and
+  `docker/` directories, Go when there is a `go.mod`, Node.js when there are JavaScript files, and a Python virtual
+  environment (`/opt/venv`) when there is a `requirements.txt`. `--need docker,go,python`
+  chooses by hand.
+- It sends the working tree: tracked and untracked files, uncommitted changes
+  included, minus whatever `.gitignore` ignores. `--ref` sends a commit instead.
+  A `.git` directory is made on the box from what was sent.
+- It never sends a secret. `.env` files, `*.sops` files, `secrets/` directories,
+  SSH, cloud and GnuPG directories, key and credential files, a file that begins
+  with a private-key header, and a symlink that points outside the repository stay
+  behind, and each is named on the screen. A repository lists the throwaway test
+  keys its tests need, as exact paths, in `.drillbox-allow` (Machine's lists
+  the Molecule fixtures).
+- The command runs as root in `/root/work`, with Go and the virtual environment on
+  the path and `DRILLBOX_RESULTS` set to a directory whose contents come back. The
+  output streams to the screen and to `output.log`. The exit status is the command's.
+  Results go to `~/.local/state/backbar/drillbox-results/RUN/` (or `--results`).
+- The box is deleted on success, failure, Ctrl-C, a dropped connection and a
+  timeout. Its lifetime is `--max-minutes` (default 60, at most 720), and that is also
+  its expiry label, so the hourly reaper deletes it if the laptop is shut mid-run. The
+  command itself is stopped four minutes before the cap. The cost is printed from the
+  spend ledger, and counts against the monthly budget like any drill box.
+- Test boxes are drill boxes whose run name starts with `t-`, so `drillbox list`
+  shows them. `drillbox sweep` deletes the test boxes that have passed their expiry,
+  and every `drillbox test` starts by running it. `drillbox reap` deletes them too.
+
 ## The performance baseline
 
 At each release tag a maintainer records a short performance baseline. It is a
@@ -162,7 +208,7 @@ server. The tests check this against a mock that ignores the label filter.
 | --- | --- |
 | Drill servers at once | 3, which `--max-servers` can lower, or raise to 5 at most |
 | Lifetime (TTL) | 12 hours at most; 14 days at most for a soak box (`--soak`) |
-| Server types | The small types `cpx12`, `cpx22`, `cx23`, `cax11` and `cpx11`, each only where Hetzner offers it at the time |
+| Server types | The small types `cpx12`, `cpx22`, `cpx32` (for test suites that need 8 GB), `cx23`, `cax11` and `cpx11`, each only where Hetzner offers it at the time |
 | Locations | `hel1`, `nbg1`, `fsn1`, `ash` and `hil` |
 
 The default is a `cpx12` in Helsinki (`hel1`), which has one vCPU and 2 GB,

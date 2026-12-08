@@ -8,9 +8,13 @@
 #   scripts/drillbox/drillbox reap [--dry-run]
 #   scripts/drillbox/drillbox list [--json]
 #   scripts/drillbox/drillbox spend [--json]
+#   scripts/drillbox/drillbox test REPO [--ref REF] -- COMMAND...   (a throwaway box for a heavy test run)
+#   scripts/drillbox/drillbox sweep [--dry-run]                     (delete expired test boxes)
 #   scripts/drillbox/drillbox store-token [--sops AGE_RECIPIENT]
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# test and sweep are shell (test.sh): they use the commands below.
+case ${1:-} in test|sweep) exec bash "$HERE/test.sh" "$@" ;; esac
 command -v go >/dev/null || { echo "drillbox: needs Go" >&2; exit 2; }
 BIN=${XDG_CACHE_HOME:-$HOME/.cache}/backbar/drillbox/drillbox
 mkdir -p "$(dirname "$BIN")"

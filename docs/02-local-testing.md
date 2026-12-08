@@ -10,6 +10,12 @@ Two test layers cover different things:
 
 ---
 
+> **Run the heavy layers on a test box.** The Molecule scenarios and the
+> integration tests build images and fill the disk. `scripts/drillbox/drillbox test .
+> -- bash scripts/drillbox/molecule-on-box.sh default` (or `backup`, `ssh-socket`,
+> `check-fresh`) runs one on a disposable Hetzner box and deletes the box afterwards
+> (`docs/maintainers/drill-boxes.md`, "Running tests on a box").
+
 ## Molecule — role deployment tests
 
 Molecule tests the Ansible roles against real containerised OS images before

@@ -49,6 +49,7 @@ const (
 var fallbackHourlyUSD = map[string]struct{ eu, us float64 }{
 	"cpx12": {0.021, 0.030},
 	"cpx22": {0.034, 0.045},
+	"cpx32": {0.064, 0.100},
 	"cx23":  {0.012, 0.020},
 	"cax11": {0.012, 0.020},
 	"cpx11": {0.020, 0.028},

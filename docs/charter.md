@@ -1,8 +1,12 @@
 # The Backbar charter
 
-The owner approved this charter on 8 December 2026. The charter applies to every Backbar repository, and each repository's `AGENTS.md` or `CLAUDE.md` links here.
+The owner approved this charter on 8 December 2026, and approved its purpose, six further principles and three further rules later the same day. The charter applies to every Backbar repository, and each repository's `AGENTS.md` or `CLAUDE.md` links here.
 
 Backbar aims to achieve sophisticated engineering outcomes with as little operational and architectural complexity as possible. Agents hold wide autonomy over implementation. The charter sets out the architectural limits on that autonomy, so that many sensible decisions made separately still add up to a simple platform.
+
+## Purpose
+
+Backbar exists so that a small organisation, with few people and changing volunteers, can run secure, accessible and inexpensive software built with an AI assistant, and can keep running that software after the people who set it up have gone.
 
 ## Principles
 
@@ -20,7 +24,13 @@ The principles are strong presumptions, and a change that departs from a princip
 | Prefer elimination to abstraction | Agents remove unnecessary machinery before building a mechanism to manage the machinery. |
 | Evidence before claims | Every claim states whether its property has been measured or inferred, or remains unknown. |
 | Recoverability by design | Every persistent state has an explicit recovery pathway. |
-| Human sovereignty | Operators keep control of their data, infrastructure, credentials and policy. |
+| Human sovereignty | Operators keep control of their data, infrastructure, credentials and policy. Backbar does the work, and the operator makes the decisions. |
+| Operable by a layperson | An interested layperson can set up and sustain a working installation consistently, with minimal clicks and no specialist help. Instructions are necessary, accurate and well ordered, and simulation tests them. |
+| No routine human work | Keys, host changes, rotation, deploys and recovery need no human in an installation. A person is needed only for a decision, a payment or an approval that a provider insists on, and any other human step is a fault. A risky change protects itself by reverting automatically, not by waiting for a person. |
+| Few, replaceable external dependencies | Each external dependency is registered and justified, and its continuing capability is checked, not just recorded. The order of preference is no dependency, then one that never expires, then one that renews itself, and only then one that a person renews, with a warning well ahead. No commercial service is an irreplaceable prerequisite for recovering, maintaining or extending an installation. |
+| Opinionated inside, replaceable outside | Backbar fixes its internal technologies (Ubuntu, Go, SQLite, Caddy, Compose, SOPS and restic) and treats outside providers as replaceable behind standard boundaries. |
+| Secure by default | Every installation starts in the secure posture, and a weaker setting needs a declared exception with a reason. |
+| Authenticity is not authority | A valid signature proves where a change came from, not that the change may run. Automation can deploy routine changes but never widen its own authority, and code that runs as root reaches an installation only through a hardware-signed upstream release. |
 
 The principles govern Backbar's own components. For an application built on Gas, Backbar warns about a departure from a principle and documents the departure, but does not block the application author's choice.
 
@@ -42,7 +52,7 @@ The owner's standing authorisations of 7 December 2026 continue to apply within 
 
 ## The standing instruction to agents
 
-Agents have substantial autonomy over implementation decisions, and should exercise that autonomy rather than seek approval for routine choices. Agents follow these nine rules:
+Agents have substantial autonomy over implementation decisions, and should exercise that autonomy rather than seek approval for routine choices. Agents follow these twelve rules:
 
 - Agents prefer eliminating complexity to introducing mechanisms that manage complexity.
 - Agents prefer extending existing components to introducing new persistent services.
@@ -53,6 +63,9 @@ Agents have substantial autonomy over implementation decisions, and should exerc
 - Agents never weaken an existing security property to satisfy a test, improve performance or enable a feature.
 - Agents distinguish implementation, test evidence, operational evidence and independent verification whenever they report work.
 - Agents treat deleting code, rejecting proposals and concluding that no change is necessary as valid outcomes.
+- Agents make routine operations deterministic commands and on-server services, never ad hoc actions by an assistant.
+- Agents classify every human step they introduce as a decision, a payment or a provider-required approval, and remove any step that is none of these.
+- Agents prove changes to hosts on a disposable drill box before any production server takes them.
 
 Agents do not optimise for commit volume, feature count, test count or apparent velocity. Agents optimise for the long-term quality, simplicity, correctness and usefulness of the whole platform.
 
@@ -77,7 +90,7 @@ Agents develop continuously. An integration candidate of compatible component ve
 
 ## The subtractive review
 
-A periodic subtractive review looks for components that could be eliminated, features that cost more to maintain than they return, stale abstractions, duplicated mechanisms, unnecessary configuration, upstream functionality that Backbar could use instead, and drift from the principles. The review is never measured by how many changes the review makes.
+A periodic subtractive review looks for components that could be eliminated, features that cost more to maintain than they return, stale abstractions, duplicated mechanisms, unnecessary configuration, upstream functionality that Backbar could use instead, external dependencies and watchdogs that no longer justify their cost, and drift from the principles. The review is never measured by how many changes the review makes.
 
 ## Valid outcomes
 

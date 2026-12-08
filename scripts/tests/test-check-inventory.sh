@@ -59,6 +59,8 @@ add_host_var 'deploy_access_exceptions: [{name: shared-admin-key, reason: "Drill
 repo; add_host_var 'deploy_restricted_mode: false'; expect 1 "unrestricted-deploy" "unrestricted deploy needs an exception"
 repo; add_host_var 'deploy_restricted_mode: false'; add_host_var 'deploy_access_exceptions: [{name: unrestricted-deploy}]'; expect 1 "needs a reason" "an exception without a reason is refused"
 repo; add_host_var 'deploy_restricted_mode: false'; add_host_var 'deploy_access_exceptions: [{name: unrestricted-deploy, reason: "Single-operator staging box, access reviewed monthly."}]'; expect 0 OK "unrestricted deploy with a declared exception passes"
+repo; add_host_var 'deploy_admin_key_allow_shared: true'; expect 1 "no longer has any effect" "the retired shared-key switch is refused"
+repo; add_host_var 'deploy_restricted_mode: false'; add_host_var 'vps_drill_box: true'; expect 0 OK "a drill box may be unrestricted without an exception"
 repo; add_host_var 'deploy_verify_signature: false'; expect 1 "unsigned-deploy" "unsigned deploys need an exception"
 repo; add_host_var 'deploy_release_tree: false'; expect 1 "checkout-layout" "the checkout layout needs an exception"
 repo; add_host_var 'deploy_access_exceptions: [{name: made-up, reason: "A reason that is long enough."}]'; expect 1 "made-up" "an unknown exception name is refused"

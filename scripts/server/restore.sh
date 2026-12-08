@@ -634,6 +634,9 @@ stage "11/11 Verify (smoke --strict)"
 if [[ "$DRY_RUN" == "1" ]]; then
   info "[dry-run] would run: scripts/post-provision-smoke-test.sh $SSH_TARGET --require-backup --strict${SSH_IDENTITY:+ --identity $SSH_IDENTITY}"
 else
+  # A weak access posture is not a DNS-cutover issue: refuse it outright.
+  bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" --access-only ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"} \
+    || die "the rebuilt server's access posture is weaker than the defaults and no exception is declared (docs/08, Declared access exceptions)"
   bash scripts/post-provision-smoke-test.sh "$SSH_TARGET" --require-backup --strict ${SSH_IDENTITY:+--identity "$SSH_IDENTITY"} || \
     warn "smoke test reported issues — review above (some checks depend on DNS cutover)."
 fi

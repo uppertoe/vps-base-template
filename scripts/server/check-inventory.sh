@@ -256,6 +256,22 @@ for h, vs in sorted(hosts.items()):
             err(f"{where}: the access exception {n} needs a reason of at least a short sentence")
         else:
             names.add(n)
+    # A drill box (docs/maintainers/drill-boxes.md) is disposable and may be built weaker.
+    drill = on(val(vs, "vps_drill_box", False))
+    if drill:
+        names |= set(ACCESS_EXCEPTIONS)
+    for old in ("deploy_admin_key_allow_shared", "deploy_restricted_checkout_ok", "deploy_restricted_unsigned_ok"):
+        if on(val(vs, old, False)) and not drill:
+            err(f"{where}: {old} no longer has any effect. Declare the matching exception in deploy_access_exceptions "
+                "(shared-admin-key, checkout-layout or unsigned-deploy) with a reason, or remove it")
+    # A drill box (docs/maintainers/drill-boxes.md) is disposable and may be built weaker.
+    drill = on(val(vs, "vps_drill_box", False))
+    if drill:
+        names |= set(ACCESS_EXCEPTIONS)
+    for old in ("deploy_admin_key_allow_shared", "deploy_restricted_checkout_ok", "deploy_restricted_unsigned_ok"):
+        if on(val(vs, old, False)) and not drill:
+            err(f"{where}: {old} no longer has any effect. Declare the matching exception in deploy_access_exceptions "
+                "(shared-admin-key, checkout-layout or unsigned-deploy) with a reason, or remove it")
     admin = val(vs, "deploy_admin_public_key", "")
     admin = admin.strip() if isinstance(admin, str) else ""
     if not admin:

@@ -484,6 +484,116 @@
         mode: "0600"
 
 
+# --- What the deploy account no longer needs once releases deploy -----------
+# After the first clean release-tree deploy root holds its own copy of the
+# read-only deploy key, pulls with its own registry login and has no use for
+# the legacy checkout. Leaving them in the deploy account's reach hands it a
+# credential and a tree it could read or steer (2026-12 authority review, F5).
+# Nothing is removed before root's copy exists and a release has deployed.
+- name: Look for the marker of a completed release deploy
+  ansible.builtin.stat:
+    path: /var/lib/vps-deploy/last-deployed
+  register: deploy_last_deployed
+  when: deploy_release_tree | bool
+
+- name: Leftovers of the checkout layout
+  when:
+    - deploy_release_tree | bool
+    - deploy_last_deployed.stat.exists | default(false)
+    - deploy_dir_stat.stat.islnk | default(false)
+    - not (molecule_test | default(false) | bool)
+  block:
+    - name: Check for root's copy of the deploy key before removing the deploy account's
+      ansible.builtin.stat:
+        path: /etc/vps-scaffold/deploy-key
+      register: deploy_root_key_copy
+
+    - name: Remove the read-only deploy key from the deploy account
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ deploy_release_key_source }}"
+        - "{{ deploy_release_key_source }}.pub"
+      when: deploy_root_key_copy.stat.exists
+
+    - name: Remove the deploy account's Docker registry login
+      ansible.builtin.file:
+        path: "/home/{{ deploy_user }}/.docker/config.json"
+        state: absent
+
+    - name: Look for the legacy checkout
+      ansible.builtin.stat:
+        path: /opt/deploy-legacy
+        follow: false
+      register: deploy_legacy_dir
+
+    # Nothing in the scaffold refers to the legacy checkout after the first
+    # switch, and the compose files are mounted through /opt/deploy. A
+    # container that still mounts it keeps the directory.
+    - name: Find containers that mount the legacy checkout
+      ansible.builtin.shell: |
+        set -o pipefail
+        command -v docker >/dev/null 2>&1 || exit 0
+        ids=$(docker ps -aq)
+        [ -n "$ids" ] || exit 0
+        docker inspect --format '{% raw %}{{range .Mounts}}{{println .Source}}{{end}}{% endraw %}' $ids | { grep -c '^/opt/deploy-legacy' || true; }
+      args:
+        executable: /bin/bash
+      register: deploy_legacy_mounts
+      changed_when: false
+      check_mode: false
+      when: deploy_legacy_dir.stat.exists
+
+    - name: Remove the legacy checkout
+      ansible.builtin.file:
+        path: /opt/deploy-legacy
+        state: absent
+      when:
+        - deploy_legacy_dir.stat.exists
+        - (deploy_legacy_mounts.stdout | default('0') | trim) == '0'
+
+# --- Lingering (2026-12 authority review, F4) -------------------------------
+# By default any account may ask logind to keep its user manager running after
+# it logs out, which gives the deploy account scheduled user timers that
+# survive its sessions. Refuse that for deploy, and end any lingering it has.
+- name: Make sure polkit's rules directory exists
+  ansible.builtin.file:
+    path: /etc/polkit-1/rules.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Refuse self-lingering for the deploy account
+  ansible.builtin.copy:
+    dest: /etc/polkit-1/rules.d/10-vps-scaffold-no-deploy-linger.rules
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible (deploy-user role). The deploy account may not keep
+      // a user manager running after it logs out.
+      polkit.addRule(function(action, subject) {
+          if (action.id == "org.freedesktop.login1.set-self-linger" &&
+              subject.user == "{{ deploy_user }}") {
+              return polkit.Result.NO;
+          }
+      });
+
+- name: Look for lingering already enabled for the deploy account
+  ansible.builtin.stat:
+    path: "/var/lib/systemd/linger/{{ deploy_user }}"
+  register: deploy_linger_file
+
+- name: End lingering for the deploy account
+  ansible.builtin.command:
+    cmd: "loginctl disable-linger {{ deploy_user }}"
+  changed_when: true
+  when:
+    - deploy_linger_file.stat.exists
+    - not (molecule_test | default(false) | bool)
+
 # --- The deploy engine (docs/deploy-engine.md) ---
 # Installed before the wrapper, so a wrapper that hands over to the engine is
 # never in place without it. The binary must match the checksum committed in

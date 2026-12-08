@@ -35,14 +35,24 @@ docs/08.
 - `prod-rch-vps`, `prod-mch-vps` and `journal-watch-vps` already satisfy the
   defaults and need nothing.
 - `markbot-vps` runs unrestricted with one key for deploy and admin, and
-  connects as `deploy`. To keep it exactly as it is, set
-  `deploy_restricted_mode: false` and declare `unrestricted-deploy` and
-  `shared-admin-key`. To move it to the new default instead, give admin its own
-  key, set `ansible_user: admin` and follow docs/05, "Moving an older server
-  to restricted mode".
-- `backbar-run` uses one key for both accounts under the old
-  `deploy_admin_key_allow_shared`. Declare `shared-admin-key`, or give admin its
-  own key.
+  connects as `deploy`. Until the owner issues separate keys, add this to its
+  inventory so that nothing changes:
+
+  ```yaml
+  deploy_restricted_mode: false
+  deploy_access_exceptions:
+    - name: unrestricted-deploy
+      reason: "Default access model until the owner issues separate keys and restricted mode is switched on."
+    - name: shared-admin-key
+      reason: "One key for deploy and admin until the owner issues a separate admin key."
+  ```
+
+  Removing both exceptions, with a dedicated admin key and `ansible_user: admin`,
+  moves it to the new default (docs/05, "Moving an older server to restricted mode").
+- `backbar-run` shares one key under the old `deploy_admin_key_allow_shared`
+  (which no longer has any effect). Replace that line with the
+  `shared-admin-key` exception and the same kind of reason, until the owner
+  issues a separate admin key.
 
 Until the inventory is changed, the server repo's `check-inventory.sh` fails,
 which stops the scaffold bump from merging, and the site play refuses before it
@@ -50,6 +60,21 @@ narrows or widens any access.
 
 **Operator action:** before bumping the scaffold pointer in `markbot-server` and
 `backbar-run-server`, make the inventory change above.
+
+**Three more changes in this note.** The deploy account may no longer enable
+lingering for itself: the role installs a polkit rule and ends any lingering
+it finds. After a server's first clean release-tree deploy, the play removes
+the read-only deploy key and Docker login from the deploy account's home, and
+removes `/opt/deploy-legacy`. Nothing in the scaffold refers to the legacy
+checkout after the first switch (`vps-release` only renames to it, and refuses to
+switch while it exists), and the play keeps the directory if any container still
+mounts a path under it. `post-provision-smoke-test.sh --strict` now fails on the
+unrestricted model, the checkout layout, a shared admin key, a stray
+`/etc/sudoers.d` file or deploy lingering, unless the server declares the
+matching exception; `restore.sh` stops on the same findings (`--access-only`).
+`check-inventory.sh` refuses the three retired switches, and an unrestricted,
+unsigned, checkout or shared-key setting without its exception, except on a
+drill box (`vps_drill_box: true`).
 
 Bootstrap runs as root and sets the same narrowed sudoers as the site play,
 so no wider access from provisioning persists after it ends. The drill build

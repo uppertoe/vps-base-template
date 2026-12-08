@@ -15,6 +15,7 @@ mkdir -p /srv/out/nginx; cd /srv/out/nginx
 [[ -f key.pem ]] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout key.pem -out cert.pem -days 2 -subj /CN=starter.bench.test 2>/dev/null
 LOGLINE="access_log off;"
 if [[ ${1:-} == log ]]; then
+  # shellcheck disable=SC2016  # nginx variables, not shell
   LOGLINE='log_format j escape=json "{\"ts\":\"$time_iso8601\",\"remote\":\"$remote_addr\",\"method\":\"$request_method\",\"host\":\"$host\",\"uri\":\"$request_uri\",\"status\":$status,\"bytes\":$body_bytes_sent,\"ms\":\"$request_time\",\"user\":\"$upstream_http_remote_user\",\"ua\":\"$http_user_agent\",\"referer\":\"$http_referer\"}"; access_log /var/log/nginx/access.log j;'
 fi
 cat > nginx.conf <<CONF

@@ -52,9 +52,11 @@ G() { ssh -F "$GC" -o BatchMode=yes "drill-$RUN-lg" "$@"; }
 
 say "Docker on both boxes, with the current compose plugin on the server under test"
 for h in S G; do
+  # shellcheck disable=SC2016  # expands on the remote server
   $h 'export DEBIAN_FRONTEND=noninteractive; apt-get -qq update >/dev/null; apt-get -qq install -y docker.io docker-compose-v2 rsync sysstat linux-tools-generic linux-tools-$(uname -r) strace conntrack >/dev/null 2>&1' &
 done
 wait
+# shellcheck disable=SC2016  # expands on the remote server
 S 'V=$(curl -fsSL https://api.github.com/repos/docker/compose/releases/latest | grep -m1 tag_name | cut -d\" -f4); mkdir -p /usr/local/lib/docker/cli-plugins; curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/download/$V/docker-compose-linux-x86_64; chmod +x /usr/local/lib/docker/cli-plugins/docker-compose'
 
 say "Cross-building the load generator, seeder and apps"
@@ -137,6 +139,7 @@ G "cd /root && chmod +x wfload && SUT=$SUT_IP bash -c 'for p in \"stages\" \"var
 
 S 'docker pull -q nginx:1.27-alpine >/dev/null; /srv/out/tools/provenance.sh' > "$OUT/provenance.txt"
 for b in wfload echo authdummy starterapp auth-prof; do printf '%s\n' "$(go version -m "$B/ctx/$b" | head -1)" >> "$OUT/provenance.txt"; done
+# shellcheck disable=SC2129  # three provenance lines, kept apart for clarity
 git -C "$ROOT" rev-parse HEAD >> "$OUT/provenance.txt"; git -C "$B/tpl" rev-parse HEAD >> "$OUT/provenance.txt"; git -C "$BASE" rev-parse origin/main >> "$OUT/provenance.txt"
 cp "$R/.generated/caddy/apps.caddy" "$OUT/apps.caddy.rendered"
 say "Fetching results"

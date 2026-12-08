@@ -96,6 +96,7 @@ fi
 full=.generated/caddy/apps.caddy.full
 [[ -f $full ]] || cp .generated/caddy/apps.caddy $full
 flags=${o[caddy]}; [[ ${o[http]} == 1 ]] && flags="$flags --http"
+# shellcheck disable=SC2086  # $flags is a list of separate options
 python3 /srv/out/tools/shape.py $full $flags > .generated/caddy/apps.caddy.new
 python3 - "${o[keepalive]}" "${o[h2c]}" "${o[transport]}" "${o[literal]}" "${o[logmode]}" "${o[encodemin]}" <<'PY'
 import re, sys

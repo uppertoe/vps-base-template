@@ -4,6 +4,7 @@ repos: what is refused, what only warns, that a refusal holds back only the
 image concerned, that a declaration which cannot be read is refused safely,
 and that docker is called by digest with argument lists (a stub docker on
 PATH records each call)."""
+import importlib.util
 import json
 import os
 import stat
@@ -256,7 +257,31 @@ class Tests(unittest.TestCase):
         d = json.loads(declaration())
         del d["hard_unconfirmed"]
         self.srv.labels[NOTES] = json.dumps(d)
-        self.assertHeld(self.srv.run(), "notes", "notes notes-worker", "missing hard_unconfirmed")
+        self.assertHeld(self.srv.run(), "notes", "notes notes-worker", "missing the field hard_unconfirmed")
+        # The refusal says which Circuit release to rebuild with.
+        self.assertIn("rebuild the app with Circuit (the vps-app-kit) v0.17.0 or later", self.srv.run().out)
+
+    def test_a_newer_circuit_than_the_scaffold_reads_says_to_update_the_scaffold(self):
+        self.srv.labels[NOTES] = declaration()[:-1] + ',"extra":1}'
+        r = self.srv.run()
+        self.assertHeld(r, "notes", "notes notes-worker", "unknown extra")
+        self.assertIn("update the scaffold", r.out)
+        self.assertNotIn("rebuild the app with Circuit", r.out)
+
+    def test_the_published_requirements_match_the_check(self):
+        # Apps' CI (kitlint all) reads declaration-requirements.json from this
+        # repository to refuse a Circuit that this check would refuse at deploy,
+        # so the file must say what the check says.
+        spec = importlib.util.spec_from_file_location("check_app_declarations", CHECK)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        pub = json.loads((CHECK.parent / "declaration-requirements.json").read_text())
+        self.assertEqual(pub["declaration_schema"], mod.SCHEMA)
+        self.assertEqual(pub["min_circuit"], mod.MIN_CIRCUIT)
+        self.assertEqual(pub["required_fields"], sorted(mod.FIELDS))
+        self.assertRegex(pub["min_circuit"], r"^v\d+\.\d+\.\d+$")
+        # A declaration with exactly the published fields is read.
+        self.assertEqual(sorted(json.loads(declaration())), pub["required_fields"])
 
     def test_another_schema_with_hard_decisions_is_refused(self):
         d = json.loads(declaration(hard_unconfirmed=["app.yaml: personal"]))

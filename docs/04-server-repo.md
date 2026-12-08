@@ -628,7 +628,11 @@ vps-deploy holds an image back in these cases:
   The kit writes `hard_unconfirmed` on every declaration, as an empty list
   when nothing waits. A declaration without it comes from a kit release that
   could not list these decisions, so it counts as one that cannot be read,
-  and the app's author moves the app to a newer kit.
+  and the app's author moves the app to a newer kit. The refusal names the
+  field and the oldest Circuit that writes it, which is also published in
+  `scripts/server/declaration-requirements.json`. The app's CI reads that
+  file (`kitlint all`), so an app on an older Circuit fails its own checks
+  before it reaches a server.
 - The image declares a data class above the server's, or above the app's
   `scaffold-data` marker.
 - The app's snippet grants card roles or card pages that the image does not

@@ -74,6 +74,12 @@ BUILDS = ("demo", "standard")
 DEMO_MARKER = "provision_demo_server"
 TENANT_SETTING, ASSERTION_SETTING = "GATEWAY_SENDS_TENANT", "GATEWAY_ASSERTION"
 SCHEMA = 1
+# The oldest Circuit (the vps-app-kit) whose declarations this check reads
+# (v0.17.0 was the first to write hard_unconfirmed). Raise it, and
+# scripts/server/declaration-requirements.json with it, whenever FIELDS or
+# SCHEMA change; only ever to a Circuit release that exists. Apps' CI reads
+# that file (kitlint all), so an app on an older Circuit fails before deploy.
+MIN_CIRCUIT = "v0.17.0"
 MAX_LABEL = 64 << 10        # the kit refuses to write more
 MAX_INSPECT = 1 << 20       # all of an image's labels, as docker prints them
 MAX_ITEMS = 256
@@ -468,8 +474,13 @@ def parse_declaration(text):
         return None
     if set(d) != FIELDS:
         missing, extra = sorted(FIELDS - set(d)), sorted(set(d) - FIELDS)
-        raise Unreadable("its fields differ from schema 1" + (f"; missing {', '.join(missing)}" if missing else "")
-                         + (f"; unknown {', '.join(e[:40] for e in extra[:5])}" if extra else ""))
+        if missing:
+            hint = f"; rebuild the app with Circuit (the vps-app-kit) {MIN_CIRCUIT} or later"
+        else:
+            hint = "; the app was built with a newer Circuit than this server's scaffold reads, so update the scaffold"
+        raise Unreadable("its fields differ from schema 1"
+                         + (f"; missing the field {', '.join(missing)}" if missing else "")
+                         + (f"; unknown {', '.join(e[:40] for e in extra[:5])}" if extra else "") + hint)
     if d["data_class"] not in ("none", "personal", "health"):
         raise Unreadable("data_class is not none, personal or health")
     if not (isinstance(d["name"], str) and NAME_RE.match(d["name"])):

@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// The four production estates' real app shapes (RCH, MCH, Journal Watch and
-// markbot), rendered by `docker compose config` from their server repos with
+// Four servers' real app shapes (server-a to server-d), rendered by
+// `docker compose config` from their server repos with
 // dummy settings and then anonymised: app names, images, settings, volumes,
 // aliases and private network names are replaced, and only the shape is kept
 // (services, mounts, networks, limits, users, labels the scaffold reads).
@@ -68,7 +68,7 @@ func labelOnly(v map[string]any, migration string) map[string]any {
 }
 
 func TestEstatesPlanWithoutRefusalsAndHoldUndeclaredImages(t *testing.T) {
-	for _, name := range []string{"rch", "mch", "journal-watch", "markbot"} {
+	for _, name := range []string{"server-a", "server-b", "server-c", "server-d"} {
 		t.Run(name, func(t *testing.T) {
 			v := loadEstate(t, name)
 			cur := project(t, v)
@@ -92,7 +92,7 @@ func TestEstatesPlanWithoutRefusalsAndHoldUndeclaredImages(t *testing.T) {
 }
 
 func TestEstatesDeclaredNoneRollBackAndSwitchByDefault(t *testing.T) {
-	for _, name := range []string{"rch", "mch", "journal-watch", "markbot"} {
+	for _, name := range []string{"server-a", "server-b", "server-c", "server-d"} {
 		t.Run(name, func(t *testing.T) {
 			v := loadEstate(t, name)
 			declared := bump(v, "none")
@@ -125,7 +125,7 @@ func TestEstatesDeclaredNoneRollBackAndSwitchByDefault(t *testing.T) {
 }
 
 func TestEstatesIncompatibleHolds(t *testing.T) {
-	v := loadEstate(t, "rch")
+	v := loadEstate(t, "server-a")
 	p := Build(project(t, v), project(t, bump(v, "incompatible")), Inputs{})
 	if b := p.RollbackBlock(); !strings.Contains(b, "incompatible migration") {
 		t.Fatalf("%q", b)

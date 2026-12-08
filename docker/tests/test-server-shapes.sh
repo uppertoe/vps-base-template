@@ -57,7 +57,7 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
     # The declaration check's settings and gateway-build checks: every image
     # without labels, the gateway's (where there is one) labelled standard,
     # passes on a server not marked as a demonstration server; the demo build
-    # is held there, and so is an app whose settings send a tenant claim
+    # is held there, and so is an app whose settings send a team claim
     # without enforced assertions.
     python3 - <<'PY' || { echo "the declaration check refused or passed the wrong thing"; exit 1; }
 import json, subprocess, sys
@@ -83,7 +83,7 @@ if gw:
     labels[gw] = {"org.backbar.gateway.build": "standard"}
 app = next(s for s in svcs if s not in ("caddy", "auth", "ntfy") and not s.startswith("auth-") and "-" not in s)
 env = svcs[app].setdefault("environment", {})
-env["GATEWAY_SENDS_TENANT"] = "true"
+env["GATEWAY_SENDS_TEAM"] = "true"
 rc, holds = run(labels, c)
 assert rc == 1 and holds.startswith(app + "\t"), (rc, holds)
 env["GATEWAY_ASSERTION"] = "enforce"

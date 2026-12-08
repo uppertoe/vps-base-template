@@ -78,11 +78,11 @@ migration whose DNS still points at the old server.
 `provision.sh` builds the server straight onto the release tree
 ([15-release-tree.md](15-release-tree.md)): root fetches, verifies and
 exports each signed commit, and the box never holds a checkout. The inventory
-therefore sets `deploy_release_tree=true` and `deploy_repo_url` (Step 2), and
-`provision.sh` refuses it otherwise. It connects as the inventory's
-`ansible_user` with the inventory's key, so an inventory in restricted mode
-(`ansible_user=admin`) is provisioned in restricted mode from the start, and
-Step 14 has nothing left to do.
+therefore sets `deploy_repo_url` (Step 2), and `provision.sh` refuses an
+inventory that turns the release tree off. It connects as the inventory's
+`ansible_user` with the inventory's key. A new server is provisioned in
+restricted mode from the start, with signed deploys and a dedicated admin key,
+because those are the defaults, and Step 14 has nothing left to do.
 
 The manual step-by-step below is the reference — what `provision.sh` runs in
 order, and the fallback when a stage needs hand-holding. Every command is run
@@ -205,21 +205,23 @@ Edit it:
 
 ```ini
 [servers]
-myserver ansible_host=YOUR_SERVER_IP provision_data_class=personal deploy_release_tree=true deploy_repo_url=git@github.com:yourorg/server-myserver.git
+myserver ansible_host=YOUR_SERVER_IP provision_data_class=personal deploy_repo_url=git@github.com:yourorg/server-myserver.git deploy_admin_public_key="ssh-ed25519 AAAA...admin admin@laptop"
 
 [servers:vars]
-ansible_user=deploy
+ansible_user=admin
 ansible_ssh_private_key_file=~/.ssh/id_ed25519
 ansible_python_interpreter=/usr/bin/python3
 ```
 
-`deploy_release_tree` and `deploy_repo_url` put the server on the release
-tree ([15-release-tree.md](15-release-tree.md)), which is how every new
-server deploys. To start in restricted mode as well, set
-`deploy_restricted_mode=true`, `deploy_verify_signature=true` with
-`deploy_allowed_signers`, a separate `deploy_admin_public_key` and
-`ansible_user=admin`; the tracked inventory example
-(`scaffold/ansible/inventory/inventory.example.yml`) shows each one.
+`deploy_repo_url` puts the server on the release tree
+([15-release-tree.md](15-release-tree.md)), which is how every new server
+deploys. Restricted mode and signed deploys are the defaults and need no
+setting. The inventory must set a `deploy_admin_public_key` that differs from
+the deploy key, and `deploy_allowed_signers` lists who may sign commits; the
+tracked inventory example (`scaffold/ansible/inventory/inventory.example.yml`)
+shows each one. The preflight refuses anything weaker unless the inventory
+declares a named exception with a reason (08-security-model.md, "Declared
+access exceptions").
 
 `ansible/hosts` is gitignored. On a server that keeps its secrets in SOPS
 ([13-secrets.md](13-secrets.md)) the inventory is also stored encrypted in
@@ -602,14 +604,13 @@ reviewer (see [compliance-plan-vic-health.md](compliance-plan-vic-health.md)).
 
 ## Step 14 — Restricted access mode
 
-Skip this step if the inventory set restricted mode from the start (Step 2).
-Otherwise, the `admin` break-glass account exists from bootstrap and the
-server is already on the release tree. Once the box serves and you have
-verified `ssh admin@host 'sudo -n true && sudo docker ps'`, follow the runbook
-in [05-access-model.md](05-access-model.md): set `deploy_restricted_mode=true`
-with `deploy_verify_signature=true` (the play refuses restricted mode without
-it) and switch `ansible_user=admin`. Restricted mode retires the register's
-biggest exception.
+A new server is already in restricted mode, so a server provisioned from the
+current inventory has nothing to do in this step. A server built before
+2026-12-08 that still declares `unrestricted-deploy` follows the runbook in
+[05-access-model.md](05-access-model.md): the `admin` break-glass account
+exists from bootstrap, so verify `ssh admin@host 'sudo -n true && sudo docker ps'`
+once the box serves, then remove the exception and the setting it permits and
+switch `ansible_user=admin`.
 
 From then on the deploy account can run only `./deploy`. Everything above
 that used `sudo` or `docker compose` through the deploy alias is run through

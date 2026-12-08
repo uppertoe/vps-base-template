@@ -305,5 +305,5 @@ if [[ "$DRY_RUN" == "1" ]]; then
   ok "dry run complete"
 else
   ok "$HOST_ALIAS provisioned on the release tree. Push any commits the run made (the recovery set)."
-  inv_true deploy_restricted_mode || info "The deploy account still has sudo. Restricted mode is one inventory change away (docs/03, Step 14)."
+  inv_on_by_default deploy_restricted_mode || info "The deploy account still has sudo under the declared unrestricted-deploy exception (docs/08, Declared access exceptions)."
 fi

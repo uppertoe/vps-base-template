@@ -1,9 +1,9 @@
 # 15 — The release tree
 
-Status (2026-11-04): built and merged behind `deploy_release_tree` (default
-`false`), and in use on both production servers, which run
-restricted mode on it. Restricted mode requires it (docs/05). Owner decisions
-are recorded in §2.
+Status (2026-12-08): the release tree is the default (`deploy_release_tree:
+true`), and every production server runs restricted mode on it. The checkout
+layout needs the `checkout-layout` exception (docs/08). Owner decisions are
+recorded in §2.
 
 ## 1. The weakness this closes
 
@@ -215,13 +215,13 @@ below is the same in both.
 
 ## 6. Migration on an existing server
 
-Behind `deploy_release_tree: true` in the inventory, then a site play:
+A server still in the checkout layout moves by removing `deploy_release_tree: false` and its exception from the inventory, then running a site play:
 
 1. The role checks the running stack (step 3 below) before anything else, then
    copies the deploy key to `/etc/vps-scaffold/deploy-key`, pins GitHub's host
    key and installs `vps-release`. In restricted mode it takes the repo URL
    only from `deploy_repo_url` in the inventory, never from the deploy
-   account's checkout, and requires `deploy_verify_signature: true`.
+   account's checkout, and requires signed deploys.
 2. The first deploy exports the current tip, renders the secrets and switches.
    Because `/opt/deploy` is a directory, not yet a link, this first switch
    renames it to `/opt/deploy-legacy`, then creates the link. Volumes, image
@@ -268,8 +268,8 @@ docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
   for that warning, not the check turned off.
 
 - `provision.sh` and `restore.sh` build every server straight onto the
-  release tree (2026-12-06), and refuse an inventory without
-  `deploy_release_tree: true` and an SSH `deploy_repo_url`. Neither script
+  release tree (2026-12-06), and refuse an inventory that turns
+  the release tree off, or has no SSH `deploy_repo_url`. Neither script
   needs the checkout layout any more; the layout itself stays until a drill
   has passed on this path, and its removal is a separate change. The order
   comes from the 2026-12-06 rebuild drill. Bootstrap runs as root and may

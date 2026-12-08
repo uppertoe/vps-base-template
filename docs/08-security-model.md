@@ -202,10 +202,43 @@ Once evaluated, the eleven gave these results on a fresh Lima build
 | Ports 80/443 open; bound to all interfaces (UFW + KICS) | A public reverse proxy must listen publicly. (Docker Bench 5.8, KICS privileged-ports / host-interface.) |
 | `net.ipv4.ip_forward=1` | Docker requires IP forwarding. |
 | UFW kept instead of nftables | The scaffold uses UFW with Docker-aware `DOCKER-USER` filtering, and CIS Ubuntu 24.04 v2.0.0 keeps UFW as its only firewall path (4.1). The owner confirmed UFW on 2026-12-06. |
-| `deploy` user in the `docker` group (Docker Bench 1.1.2), default mode only | One half of a single accepted risk: **in default mode, `deploy` is root-equivalent** (docker group here + passwordless sudo, see the L2 `sudo_require_authentication` row — same risk, one entry in spirit). Compensating: key-only SSH, single operator, auditd on sudo/docker paths, quarterly access review. **Closed on both production servers:** `deploy_restricted_mode` (docs/05) removes both grants and is in force on both; the exception applies only to a server still in default mode, and is to be closed before any second operator is added there. |
+| `deploy` user in the `docker` group (Docker Bench 1.1.2), only under the declared `unrestricted-deploy` exception | One half of a single accepted risk: **with `unrestricted-deploy` declared, `deploy` is root-equivalent** (docker group here + passwordless sudo, see the L2 `sudo_require_authentication` row; same risk, one entry in spirit). Restricted mode is the default and removes both grants, so a server that declares nothing does not carry this risk. Compensating, where a server declares it: key-only SSH, single operator, auditd on sudo/docker paths, quarterly access review. |
 | Caddy keeps `cap_add: NET_BIND_SERVICE` | Single retained capability so Caddy binds 80/443 as a non-root user. It still `cap_drop: ALL` first. |
 | ufw logging off (`host_ufw_logging`) | Per-packet `[UFW BLOCK]` lines (582 in two hours on a live host, all background internet noise) were the largest single consumer of the journal budget that bounds on-box retention. The rules, their counters (`iptables -nvL`) and the evidence capture (`ufw status verbose`) are unaffected, and fail2ban logs its own bans from sshd. Blocked packets are then recorded nowhere: the auditd rule set does not cover netfilter. Set `"low"` on a host that wants them in the journal and the hourly export. |
 | `log_martians` lines from Docker bridges | `net.ipv4.conf.all.log_martians=1` is kept for the benchmark. Containers' gratuitous ARP on the `172.x` bridge networks at start trips it (about 400 lines per boot on a twenty-container host); these are the stack's own interfaces, not spoofed traffic, and are accepted as noise rather than silenced, since the sysctl is per-interface and the bridges are ephemeral. |
+
+### Declared access exceptions
+
+A new server finishes in the secure access posture without anyone changing a
+setting: restricted mode (the deploy account has wrapper-only sudo and no
+docker group), the release tree, signed deploys, and an admin key that differs
+from the deploy key. The playbooks and the inventory preflight
+(`scripts/server/check-inventory.sh`) refuse anything weaker unless the
+inventory declares a named exception with a reason:
+
+```yaml
+deploy_access_exceptions:
+  - name: unsigned-deploy
+    reason: "Staging box for the signing-key rotation, rebuilt by 2027-01-31."
+```
+
+An exception only permits the weaker setting. The setting itself is still
+made in the inventory, so the exception and the setting are read together.
+
+| Exception | Permits | What is accepted |
+|-----------|---------|------------------|
+| `unrestricted-deploy` | `deploy_restricted_mode: false` | The deploy account is root-equivalent (passwordless sudo and the docker group). One stolen deploy key is a host compromise. |
+| `unsigned-deploy` | `deploy_verify_signature: false` | Root deploys whatever the deploy branch points at, so a merge that bypassed review runs as root. |
+| `checkout-layout` | `deploy_release_tree: false` | Root reads and executes files that the deploy account owns, and that account can steer the checks (docs/15). |
+| `shared-admin-key` | `deploy_admin_public_key` equal to `deploy_user_public_key` | One stolen key is passwordless root through the admin account. |
+
+An empty admin key has no exception and is always refused. Each reason needs
+at least a short sentence. The server records its declared exceptions in
+`/etc/vps-scaffold/access-exceptions`, root-owned, one line for each, so that
+the server itself says which weaker settings it was built with. A deployment
+records each exception in its own inventory, next to the setting it permits;
+this register lists only the names and what each accepts. A deployment that
+uses one adds a row for it to its own compliance pack.
 
 ### File integrity (AIDE) — deliberate churn exceptions
 

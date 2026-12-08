@@ -148,20 +148,21 @@ import sys, yaml
 v = yaml.safe_load(open(sys.argv[1]))["all"]["children"]["servers"]["hosts"]["myserver"]
 want = {"ansible_host": "192.0.2.20", "deploy_branch": sys.argv[2], "vps_drill_box": True,
         "backup_timers_enabled": False, "docker_firewall_block_egress": True,
-        "notify_deadman_url": "", "notify_deadman_accept_none": True, "deploy_release_tree": True,
+        "notify_deadman_url": "", "notify_deadman_accept_none": True,
         "deploy_push_trigger": False, "log_export_s3_uri": "", "log_export_accept_none": True}
 bad = {k: v.get(k) for k, w in want.items() if v.get(k) != w}
+bad.update({k: v[k] for k in ("deploy_release_tree", "deploy_restricted_mode", "deploy_verify_signature") if v.get(k) is False})
 sys.exit(1 if bad else 0)
 PY
-grep -q "^# A server repo's tracked inventory" "$inv" && grep -q "# In restricted mode the plays connect as admin" "$inv" \
+grep -q "^# A server repo's tracked inventory" "$inv" && grep -q "# The plays connect as admin" "$inv" \
   && ok "the inventory keeps its comments" || bad "the inventory keeps its comments"
 hosts="$repo/ansible/hosts"
 [[ "$(inv_host_var "$hosts" vps_drill_box)" == true && "$(inv_host_var "$hosts" deploy_branch)" == "$branch" \
    && -z "$(inv_host_var "$hosts" notify_deadman_url)" && "$(inv_host_var "$hosts" ansible_user)" == admin \
    && "$(inv_host_var "$hosts" deploy_push_trigger)" == false && -z "$(inv_host_var "$hosts" log_export_s3_uri)" \
    && "$(inv_host_var "$hosts" log_export_accept_none)" == true \
-   && "$(inv_host_var "$hosts" deploy_release_tree)" == true ]] \
-  && ok "ansible/hosts carries the drill settings and the release tree as the inventory says" || bad "ansible/hosts: $(cat "$hosts")"
+   && "$(inv_host_var "$hosts" deploy_release_tree)" != false ]] \
+  && ok "ansible/hosts carries the drill settings and leaves the release tree on" || bad "ansible/hosts: $(cat "$hosts")"
 grep -q '^mode=drill$' "$repo/.restore-decrypted" && grep -q "^branch=$branch\$" "$repo/.restore-decrypted" \
   && ok "the marker records the drill and its branch" || bad "the marker records the drill: $(cat "$repo/.restore-decrypted")"
 grep -qx 'bootstrapped=192.0.2.20' "$repo/.restore-decrypted" \
@@ -199,9 +200,9 @@ rc=0; out="$(restore "$repo" "$here" --drill 192.0.2.20)" || rc=$?
 
 # --- a real rebuild refuses an inventory that is not on the release tree --------
 repo="$work/checkout"; new_repo "$repo" "$here"
-sed -i.bak 's/deploy_release_tree: true/deploy_release_tree: false/' "$repo/ansible/inventory.yml" && rm -f "$repo/ansible/inventory.yml.bak"
+sed -i.bak 's/^\( *\)deploy_repo_url:/\1deploy_release_tree: false\n\1deploy_repo_url:/' "$repo/ansible/inventory.yml" && rm -f "$repo/ansible/inventory.yml.bak"
 rc=0; out="$(restore "$repo" "$here" --real 192.0.2.20)" || rc=$?
-[[ $rc -ne 0 && "$out" == *"does not set deploy_release_tree=true"* && "$out" != *"3/11 Verify the image, then bootstrap"* ]] \
+[[ $rc -ne 0 && "$out" == *"turns the release tree off"* && "$out" != *"3/11 Verify the image, then bootstrap"* ]] \
   && ok "a rebuild refuses an inventory that is not on the release tree" || bad "a rebuild refuses a checkout inventory (rc $rc): $out"
 
 # --- a private image with no registry login stops the run at preflight --------

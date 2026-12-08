@@ -198,6 +198,9 @@ def on(v):
     return str(v).strip().lower() in ("true", "yes", "1", "on")
 
 
+ACCESS_EXCEPTIONS = ("unrestricted-deploy", "unsigned-deploy", "checkout-layout", "shared-admin-key")
+
+
 def present(vs, k):
     if k in secret_names:
         return True
@@ -234,19 +237,45 @@ for h, vs in sorted(hosts.items()):
             for k in ("log_export_aws_access_key_id", "log_export_aws_secret_access_key"):
                 if not present(vs, k):
                     err(f"{where}: log_export_s3_uri is set but {k} is not (it belongs in secrets/host/vars.env.sops)")
-    restricted = on(val(vs, "deploy_restricted_mode", False))
-    release_tree = on(val(vs, "deploy_release_tree", False))
-    signed = on(val(vs, "deploy_verify_signature", False))
-    if restricted:
-        admin = val(vs, "deploy_admin_public_key", "")
-        if not (isinstance(admin, str) and admin.strip()) and not on(val(vs, "deploy_admin_key_allow_shared", False)):
-            err(f"{where}: restricted mode needs the literal deploy_admin_public_key (or deploy_admin_key_allow_shared: true)")
-        if not release_tree and not on(val(vs, "deploy_restricted_checkout_ok", False)):
-            err(f"{where}: restricted mode needs deploy_release_tree: true (or deploy_restricted_checkout_ok: true)")
-        if not signed and not on(val(vs, "deploy_restricted_unsigned_ok", False)):
-            err(f"{where}: restricted mode needs deploy_verify_signature: true (or deploy_restricted_unsigned_ok: true)")
-        if release_tree and not present(vs, "deploy_repo_url"):
-            err(f"{where}: the release tree in restricted mode needs deploy_repo_url")
+    # The secure posture is the default; a weaker setting needs a named
+    # exception with a reason (docs/08, "Declared access exceptions").
+    restricted = on(val(vs, "deploy_restricted_mode", True))
+    release_tree = on(val(vs, "deploy_release_tree", True))
+    signed = on(val(vs, "deploy_verify_signature", True))
+    declared = val(vs, "deploy_access_exceptions", []) or []
+    names = set()
+    if not isinstance(declared, list):
+        err(f"{where}: deploy_access_exceptions must be a YAML list of entries with a name and a reason")
+        declared = []
+    for e in declared:
+        n = e.get("name") if isinstance(e, dict) else None
+        r = e.get("reason") if isinstance(e, dict) else None
+        if n not in ACCESS_EXCEPTIONS:
+            err(f"{where}: deploy_access_exceptions has an entry named {n!r}; the names are {', '.join(ACCESS_EXCEPTIONS)}")
+        elif not (isinstance(r, str) and len(r.strip()) >= 10):
+            err(f"{where}: the access exception {n} needs a reason of at least a short sentence")
+        else:
+            names.add(n)
+    admin = val(vs, "deploy_admin_public_key", "")
+    admin = admin.strip() if isinstance(admin, str) else ""
+    if not admin:
+        err(f"{where}: set deploy_admin_public_key to a dedicated admin public key, one that differs from deploy_user_public_key")
+    elif admin == key.strip() and "shared-admin-key" not in names:
+        err(f"{where}: deploy_admin_public_key is the same key as deploy_user_public_key, so one stolen key is passwordless root. "
+            "Set a dedicated admin key, or declare the exception shared-admin-key with a reason in deploy_access_exceptions")
+    if not restricted and "unrestricted-deploy" not in names:
+        err(f"{where}: deploy_restricted_mode is false, which leaves deploy with passwordless root and the docker group. "
+            "Remove that setting, or declare the exception unrestricted-deploy with a reason in deploy_access_exceptions")
+    if not release_tree and "checkout-layout" not in names:
+        err(f"{where}: deploy_release_tree is false, which lets the deploy account steer what root runs. "
+            "Remove that setting, or declare the exception checkout-layout with a reason in deploy_access_exceptions")
+    if not signed and "unsigned-deploy" not in names:
+        err(f"{where}: deploy_verify_signature is false, so root would run an unreviewed commit. "
+            "Remove that setting, or declare the exception unsigned-deploy with a reason in deploy_access_exceptions")
+    if restricted and val(vs, "ansible_user", "") == "deploy":
+        err(f"{where}: in restricted mode the plays connect as admin; set ansible_user: admin")
+    if release_tree and not present(vs, "deploy_repo_url"):
+        err(f"{where}: the release tree needs deploy_repo_url, the server repo's SSH address")
     if signed:
         signers = val(vs, "deploy_allowed_signers", [])
         if not isinstance(signers, list):

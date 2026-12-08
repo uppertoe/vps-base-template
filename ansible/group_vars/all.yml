@@ -129,7 +129,7 @@ ssh_host_key_files:
 ssh_allow_users: "{{ deploy_user }} {{ deploy_admin_user | default('admin') }}"
 
 # deploy_restricted_mode (docs/05-access-model.md) is DELIBERATELY not set
-# here either. Its default of false lives in the deploy-user and docker role
+# here either. Its default of true lives in the deploy-user and docker role
 # defaults, so an inventory may set it as a host var or in [servers:vars]. A
 # value in this file would outrank an inventory group var and silently leave
 # a host in the default model while the operator believed it restricted.

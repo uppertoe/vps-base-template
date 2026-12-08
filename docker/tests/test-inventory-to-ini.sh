@@ -41,11 +41,11 @@ inv_get() { (cd "$repo" && source "$scaffold/scripts/server/lib/orchestrate.sh" 
   && ok "the host alias is read" || bad "the host alias is not read"
 [[ "$(inv_get ansible_host)" == 203.0.113.10 ]] && ok "ansible_host comes from the inventory" || bad "ansible_host: $(inv_get ansible_host)"
 [[ "$(inv_get ansible_user)" == admin ]] && ok "the rebuild connects as the inventory says (admin)" || bad "ansible_user: $(inv_get ansible_user)"
-[[ "$(inv_get deploy_restricted_mode)" == true && "$(inv_get deploy_release_tree)" == true ]] \
-  && ok "the rebuild keeps restricted mode and the release tree" || bad "the access settings were overridden"
+[[ "$(inv_get deploy_restricted_mode)" != false && "$(inv_get deploy_release_tree)" != false && "$(inv_get deploy_verify_signature)" != false ]] \
+  && ok "the rebuild keeps restricted mode, the release tree and signed deploys (the defaults)" || bad "the access settings were overridden"
 [[ "$(inv_get notify_ntfy_token)" == tk_secret123 ]] && ok "a secret variable reaches the host line" || bad "notify_ntfy_token missing"
 grep -q '^\[servers:vars\]' "$hosts" && bad "no group vars section is written" || ok "no group vars section is written"
-grep -q 'deploy_restricted_mode: true' "$repo/ansible/inventory.yml" && ok "the tracked inventory is unchanged" || bad "the tracked inventory changed"
+grep -q 'deploy_admin_public_key:' "$repo/ansible/inventory.yml" && ok "the tracked inventory is unchanged" || bad "the tracked inventory changed"
 
 if command -v ansible-inventory >/dev/null; then
   got="$(ansible-inventory -i "$hosts" --host myserver)"
@@ -53,7 +53,7 @@ if command -v ansible-inventory >/dev/null; then
 assert isinstance(v["deploy_allowed_signers"], list), v["deploy_allowed_signers"]
 assert v["deploy_user_public_key"].startswith("ssh-ed25519 "), v["deploy_user_public_key"]
 assert v["log_export_aws_secret_access_key"] == "s3cr3t/With+Chars"
-assert v["deploy_restricted_mode"] in (True, "true")' <<< "$got" \
+assert v.get("deploy_restricted_mode", True) in (True, "true")' <<< "$got" \
     && ok "Ansible reads lists, keys with spaces and secrets back intact" \
     || bad "Ansible read the generated inventory differently"
 else

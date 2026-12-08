@@ -14,6 +14,8 @@
 # are in force. The plays run on the box with -c local, detached from the SSH
 # session.
 #
+# The access settings are the scaffold's defaults: restricted mode, the release
+# tree and signed deploys. The inventory sets only the keys and the repo address.
 # The throwaway inventory names no production endpoint: no notify, dead-man,
 # log export or backup settings, and new deploy and admin keys (admin's is the
 # run's key). --drill-marker also sets vps_drill_box, which blocks container
@@ -76,15 +78,16 @@ ssh-keygen -q -t ed25519 -N '' -C "drill-$BOX_RUN-deploy" -f "$WORK/deploy"
   echo "# Throwaway settings for the drill box $BOX_RUN; nothing here reaches a server that serves."
   echo "deploy_user_public_key: \"$(cat "$WORK/deploy.pub")\""
   echo "deploy_admin_public_key: \"$(cat "$BOX_KEY_PATH.pub")\""
+  # The release tree is the default and needs the server repo's address. A
+  # drill box has no server repo, so this one names none that exists; nothing
+  # fetches it, because no deploy runs on the box.
+  echo "deploy_repo_url: \"git@github.com:backbar-dev/drill-box-no-such-repo.git\""
   # A Lima VM standing in for a drill box keeps Lima's own user (box.json's
   # extra_users), as make cis-scan does.
   echo "ssh_allow_users: \"deploy admin${BOX_EXTRA_USERS:+ $BOX_EXTRA_USERS}\""
   cat <<'EOF'
 common_run_safe_upgrade: true
 baseline_cis_l2_audit_rules: true
-deploy_restricted_mode: true
-deploy_restricted_checkout_ok: true
-deploy_restricted_unsigned_ok: true
 notify_deadman_accept_none: true
 notify_alerts_accept_none: true
 log_export_accept_none: true
@@ -140,6 +143,14 @@ modules() {
 stage modules-1 modules
 stage reboot-identity box_reboot
 stage bootstrap play bootstrap
+# The release tree copies the read-only deploy key the way provision.sh makes
+# it after bootstrap. This one is a throwaway that GitHub has never seen.
+make_release_key() {
+  box_root 'set -e; install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
+    [ -f /home/deploy/.ssh/github-deploy ] || ssh-keygen -q -t ed25519 -N "" -C drill-box -f /home/deploy/.ssh/github-deploy
+    chown deploy:deploy /home/deploy/.ssh/github-deploy /home/deploy/.ssh/github-deploy.pub'
+}
+stage release-key make_release_key
 # Bootstrap has made admin with the run's key; from here the box is reached
 # as admin, with sudo, as the servers are.
 # shellcheck disable=SC2034  # read by lib.sh

@@ -47,6 +47,22 @@ repo; sed -i.bak '/notify_deadman_url/d' "$tmp/r/ansible/inventory.yml"; add_hos
 printf 'notify_heartbeat_aws_access_key_id=ENC[x]\nnotify_heartbeat_aws_secret_access_key=ENC[x]\n' >> "$tmp/r/secrets/host/vars.env.sops"; expect 0 OK "the CloudWatch heartbeat satisfies the dead-man requirement"
 repo; sed -i.bak 's/^\(          deploy_user_public_key:\).*/\1 ""/' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_user_public_key" "the deploy key must be literal"
 repo; sed -i.bak '/deploy_repo_url/d' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_repo_url" "restricted mode on the release tree needs the repo URL"
+repo; sed -i.bak '/deploy_admin_public_key/d' "$tmp/r/ansible/inventory.yml"; expect 1 "deploy_admin_public_key" "an unset admin key is refused"
+repo; python3 - "$tmp/r/ansible/inventory.yml" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+k = re.search(r'deploy_user_public_key: "([^"]+)"', s).group(1)
+open(p, "w").write(re.sub(r'(deploy_admin_public_key: )"[^"]+"', lambda m: m.group(1) + '"' + k + '"', s))
+PY
+expect 1 "shared-admin-key" "a shared admin and deploy key is refused"
+add_host_var 'deploy_access_exceptions: [{name: shared-admin-key, reason: "Drill box with one key, deleted after the run."}]'; expect 0 OK "a declared shared-key exception passes"
+repo; add_host_var 'deploy_restricted_mode: false'; expect 1 "unrestricted-deploy" "unrestricted deploy needs an exception"
+repo; add_host_var 'deploy_restricted_mode: false'; add_host_var 'deploy_access_exceptions: [{name: unrestricted-deploy}]'; expect 1 "needs a reason" "an exception without a reason is refused"
+repo; add_host_var 'deploy_restricted_mode: false'; add_host_var 'deploy_access_exceptions: [{name: unrestricted-deploy, reason: "Single-operator staging box, access reviewed monthly."}]'; expect 0 OK "unrestricted deploy with a declared exception passes"
+repo; add_host_var 'deploy_verify_signature: false'; expect 1 "unsigned-deploy" "unsigned deploys need an exception"
+repo; add_host_var 'deploy_release_tree: false'; expect 1 "checkout-layout" "the checkout layout needs an exception"
+repo; add_host_var 'deploy_access_exceptions: [{name: made-up, reason: "A reason that is long enough."}]'; expect 1 "made-up" "an unknown exception name is refused"
+repo; sed -i.bak 's/ansible_user: admin/ansible_user: deploy/' "$tmp/r/ansible/inventory.yml"; expect 1 "ansible_user: admin" "restricted plays must connect as admin"
 repo; printf 'log_export_aws_access_key_id=ENC[x]\nsops_mac=ENC[x]\n' > "$tmp/r/secrets/host/vars.env.sops"; expect 1 "log_export_aws_secret_access_key" "the log export credentials are required"
 repo; printf 'ansible_become=ENC[x]\n' >> "$tmp/r/secrets/host/vars.env.sops"; expect 1 "ansible_\* and vps_\*" "the secret file may not set ansible_*"
 repo; add_host_var 'notify_ntfy_token: x'; expect 1 "set both" "a variable in both places is refused"

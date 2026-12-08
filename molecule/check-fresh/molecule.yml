@@ -55,6 +55,8 @@ provisioner:
         log_export_accept_none: true
         notify_deadman_accept_none: true
         deploy_restricted_mode: true
+        deploy_release_tree: false
+        deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
         deploy_verify_signature: true
         deploy_allowed_signers:
           - "molecule@example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPMtNWyG0zp9l3S105PF90MMk2BlIHeKeIHYsCO3RGPb"

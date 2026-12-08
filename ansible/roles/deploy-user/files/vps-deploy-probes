@@ -50,6 +50,10 @@
 # answers through Caddy's handshake or not at all, and either way the result
 # says whether the route is up.
 set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 
 dir="${1:-/opt/deploy}"
 table="$dir/.generated/caddy/route-access.tsv"

@@ -11,6 +11,11 @@
 # app hooks run as root.
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
+export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
 umask 022
 
 {% if deploy_release_tree | default(false) | bool %}
@@ -236,7 +241,7 @@ stack_gate() {
 # compares it with what this server allows. An image that asks for more is
 # held back: the services that run it keep the containers they have, its
 # app's deploy hook is skipped, and one alert names each app and the reason.
-# The rest of the deploy goes ahead. The check runs with python3 -I, so that
+# The rest of the deploy goes ahead. The check runs with python3 -I -B, so that
 # nothing beside the script is imported, and its hold list is read strictly.
 # A check that cannot run at all refuses the deploy, as a failed pull does.
 held_services=() held_apps=()
@@ -251,7 +256,7 @@ declaration_holds() {
   local checker="$1" dir="$2" holds rc=0 app svcs why s names=()
   found_services=() found_apps=() found_summary=""
   holds="$(mktemp /run/vps-deploy.holds.XXXXXX)"
-  (cd "$dir" && python3 -I "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
+  (cd "$dir" && python3 -I -B "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
   if [[ "$rc" -eq 1 ]]; then
     while IFS=$'\t' read -r app svcs why; do
       read -r -a names <<< "$svcs"

@@ -103,6 +103,17 @@ chmod 0750 /usr/local/sbin/vps-deploy-precheck
 # and vps-deployd both run: the scenarios below give each release stub
 # verifiers, and the gate runs them.
 install -m 0755 /t/files/vps-deploy-stack-gate /usr/local/sbin/vps-deploy-stack-gate
+# Its privilege check is root's own copy of the compose audit, tested on its
+# own (test_vps_deploy_stack_gate.sh). Here it is a stand-in that refuses a
+# stack while /tmp/privilege-fail exists, so the wrapper's handling is seen.
+mkdir -p /usr/local/lib/vps-scaffold
+cat >/usr/local/lib/vps-scaffold/check-compose-hardening.py <<'PY'
+import os, sys
+if os.path.exists("/tmp/privilege-fail"):
+    print("[WARN] deploy-app-1: 5.4 not privileged")
+    sys.exit(1)
+sys.exit(0)
+PY
 # shellcheck disable=SC2016  # the $1 and $2 are for the stub, not this shell
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.
@@ -878,6 +889,20 @@ grep -q '^notify: Deploy refused: outbound access$' /tmp/notify.log || fail "the
 if grep -q 'holding back' /tmp/out.log; then fail "the declaration check ran on a stack the gate refused: $(cat /tmp/out.log)"; fi
 rm -f /tmp/egress-verifier
 ok "release tree: the stack gate refuses before the declaration check, with one alert"
+
+# 23c2. A service that asks for more privilege than a container may have is
+#       refused by the gate's privilege check, with one alert naming it, and
+#       the running release is kept.
+: >/tmp/notify.log
+before="$(live)"
+: >/tmp/privilege-fail
+echo privileged >>/srv/work/docker-compose.yml && commit "rt-privileged"
+if run >/tmp/out.log 2>&1; then fail "a deploy the privilege check refuses exited 0: $(cat /tmp/out.log)"; fi
+[[ "$(live)" == "$before" ]] || fail "the privilege check did not keep the running release: $(cat /tmp/out.log)"
+grep -q '^notify: Deploy refused: container privileges$' /tmp/notify.log || fail "the privilege alert is missing: $(cat /tmp/notify.log)"
+grep -q 'deploy-app-1: 5.4 not privileged' /tmp/notify.log || fail "the alert does not name the service: $(cat /tmp/notify.log)"
+rm -f /tmp/privilege-fail
+ok "release tree: a privileged service is refused by the stack gate, with one alert"
 
 # 23d. An image built while a hard-to-undo decision was still provisional is
 #      held back, with no switch turned on, and the alert gives the reason.

@@ -670,6 +670,65 @@
     group: root
     mode: "0750"
 
+# The privilege check the stack gate runs on every release (docs/08). Its
+# script and the exceptions it honours are root's own, never read from the
+# release being judged: a commit that asks for a privileged container cannot
+# also grant itself the exception. The exceptions are the inventory's
+# deploy_stack_exceptions, in the shape of audit_compose_exceptions
+# (container name -> control keys), so a server's accepted exceptions sit in
+# one place that only a person-approved host play changes.
+- name: Create the root-owned library directory for the stack gate
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the directory for root's python3 that writes no bytecode
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold/bin
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install root's python3 that writes no bytecode into a release
+  ansible.builtin.copy:
+    src: python3-nobytecode
+    dest: /usr/local/lib/vps-scaffold/bin/python3
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the privilege check the stack gate runs
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../files/compose-audit/check-compose-hardening.py"
+    dest: /usr/local/lib/vps-scaffold/check-compose-hardening.py
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Refuse a deploy_stack_exceptions that names anything beyond the privilege controls
+  ansible.builtin.assert:
+    that:
+      - deploy_stack_exceptions is mapping
+      - >-
+        deploy_stack_exceptions.values() | list | map('default', []) | flatten
+        | difference(deploy_stack_exception_controls) | length == 0
+    fail_msg: >-
+      deploy_stack_exceptions maps a container name (deploy-<service>-1) to a
+      list of controls, and only these controls can be excepted:
+      {{ deploy_stack_exception_controls | join(', ') }}.
+
+- name: Write the stack gate's exceptions
+  ansible.builtin.copy:
+    content: "{{ deploy_stack_exceptions | to_nice_json }}\n"
+    dest: /etc/vps-scaffold/stack-exceptions.json
+    owner: root
+    group: root
+    mode: "0644"
+
 # Installed after the release block, so a refused release-tree check leaves
 # the previous wrapper in place rather than one that expects vps-release.
 - name: Install root-owned deploy wrapper

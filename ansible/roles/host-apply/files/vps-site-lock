@@ -36,6 +36,10 @@
 # override it; apt-daily-upgrade and the daily AIDE check also wait for the
 # lock before they start (common and baseline-hardening roles).
 set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 
 LOCK=/run/vps-heavy.lock
 OWNER=/run/vps-site-play.owner

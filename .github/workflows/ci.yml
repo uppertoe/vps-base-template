@@ -559,8 +559,17 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
+            -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
             ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
             bash /t/test_vps_release.sh
+      # The stack gate's privilege check, with a stub docker: each case is one
+      # compose service, and python3 is all it needs.
+      - name: Run the stack gate checks
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          docker run --rm -v "$PWD":/r:ro \
+            ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b \
+            bash /r/ansible/roles/deploy-user/files/test_vps_deploy_stack_gate.sh
 
   deploy-engine:
     name: Deploy Engine

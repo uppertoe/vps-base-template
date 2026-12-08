@@ -47,6 +47,7 @@ CONTROLS = [
     ("5.9 no host network namespace", "no_host_network"),
     ("5.21-5.22 default seccomp and AppArmor confinement", "confined"),
     ("5.16-5.20 no host user, PID, IPC or UTS namespace", "no_host_namespaces"),
+    ("5.17 no host devices", "no_devices"),
 ]
 
 INIT_CONTROLS = [
@@ -61,7 +62,20 @@ INIT_CONTROLS = [
     ("5.3 init: minimal cap_add", "cap_add_minimal"),
     ("5.21-5.22 init: default confinement", "confined"),
     ("5.16-5.20 init: no host namespaces", "no_host_namespaces"),
+    ("5.17 init: no host devices", "no_devices"),
 ]
+
+# The controls that stand between a compose file and root on the host. The
+# stack gate (ansible/roles/deploy-user/files/vps-deploy-stack-gate) runs
+# exactly these before a deploy, from a root-owned copy of this script, with
+# the exceptions the inventory declares (--only privilege). Everything else
+# here is hardening that CI and the audit judge after the fact. An init
+# container is root by design and has no network, so network_none stands in
+# for its non_root.
+PRIVILEGE_KEYS = {
+    "privileged", "cap_drop_all", "cap_add_minimal", "non_root", "confined",
+    "no_devices", "network_none",
+}
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
 # root) or of a top-level system directory turns cap_drop/read-only into
@@ -175,6 +189,12 @@ def sensitive_mounts(c):
         elif m.get("DeviceBind") and device_bind_refused(src):
             bad.append(src)
     return bad
+
+
+def devices_ok(c):
+    """True when the service maps no host device and sets no device cgroup rule."""
+    host = c.get("HostConfig") or {}
+    return not (host.get("Devices") or host.get("DeviceCgroupRules"))
 
 
 def cap_add_ok(c):
@@ -375,6 +395,7 @@ def evaluate(c):
         "cap_add_minimal": cap_add_ok(c),
         "no_host_network": host.get("NetworkMode") != "host",
         "confined": confined(sec),
+        "no_devices": devices_ok(c),
         "no_host_namespaces": all(
             (host.get(k) or "") != "host" for k in ("UsernsMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode")
         ),
@@ -820,6 +841,8 @@ def inspected_from_compose(cfg, project):
                 "Privileged": bool(svc.get("privileged")),
                 "CapDrop": [str(c) for c in (svc.get("cap_drop") or [])],
                 "CapAdd": [str(c) for c in (svc.get("cap_add") or [])],
+                "Devices": [str(d) for d in (svc.get("devices") or [])],
+                "DeviceCgroupRules": [str(d) for d in (svc.get("device_cgroup_rules") or [])],
                 "SecurityOpt": [str(s) for s in (svc.get("security_opt") or [])],
                 "ReadonlyRootfs": bool(svc.get("read_only")),
                 "Memory": mem,
@@ -864,6 +887,13 @@ def main():
     ap.add_argument(
         "--exceptions",
         help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
+    )
+    ap.add_argument(
+        "--only",
+        choices=["privilege"],
+        help="Judge only the controls that stand between a compose file and root on the host "
+        "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
+        "The stack gate runs the audit this way before a deploy.",
     )
     ap.add_argument(
         "--forbid-uid",
@@ -966,6 +996,8 @@ def main():
         if egress_enforced(c):
             results["egress_internal"] = egress_internal(c, internal)
             controls += EGRESS_CONTROLS
+        if args.only == "privilege":
+            controls = [(label, key) for label, key in controls if key in PRIVILEGE_KEYS]
         excepted = set(exceptions.get(name, []))
         report["containers"][name] = {}
         for label, key in controls:

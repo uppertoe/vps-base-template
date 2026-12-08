@@ -357,6 +357,17 @@ A change to a path listed in `ansible/host-apply-needs-person.tsv` always
 waits for a person on the box, whatever its note says. Add a path there,
 with its reason, when a mistake in it could lock people out.
 
+The box decides this with the rules of the scaffold it **last applied**, read
+from root's mirror, never with the tools and list in the scaffold it is about
+to apply: a scaffold must not be able to rewrite the rule that judges it. The
+incoming scaffold's notes are read only as data. A second list is built into
+`vps-host-apply` itself (`TRUST_FILES`): the files that enforce the deploy
+boundary (`vps-release`, the stack gate, `vps-deploy.j2`, the signature
+settings, the sudoers and allowed-signers templates, `vps-host-apply`, the
+compose audit the gate runs, and the tools that read these rules). A change to
+any of them waits for a person, and no check run or `Auto-apply: yes` waives
+it.
+
 Choose `no` when a person must do anything before the unattended play, or
 instead of it: a new required inventory variable, a server-repo change that
 `check-server-files.sh --fix` does not write, a one-way migration, or a play

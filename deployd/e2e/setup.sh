@@ -93,6 +93,9 @@ install -m 0755 "$files/vps-secrets-render" /usr/local/sbin/vps-secrets-render
 # The stack gate both deploy paths run; the engine refuses to deploy without
 # it. It runs the release's own render checks with python3 and docker.
 install -m 0750 "$files/vps-deploy-stack-gate" /usr/local/sbin/vps-deploy-stack-gate
+# ... and the privilege check it runs from root's own copy.
+install -d -m 0755 /usr/local/lib/vps-scaffold
+install -m 0644 "$base/ansible/files/compose-audit/check-compose-hardening.py" /usr/local/lib/vps-scaffold/check-compose-hardening.py
 install -m 0750 "$engine" /usr/local/sbin/vps-deployd
 printf '#!/bin/sh\nexit 0\n' >/usr/local/sbin/vps-git-heal && chmod 0755 /usr/local/sbin/vps-git-heal
 # The notifier writes to a log the run reads.

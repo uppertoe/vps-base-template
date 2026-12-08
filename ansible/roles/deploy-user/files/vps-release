@@ -6,6 +6,8 @@
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
 #   vps-release switch DIR     point /opt/deploy at a prepared release
 #   vps-release recheck DIR    re-verify a kept release's commit (before a rollback)
+#   vps-release trust COMMIT   record COMMIT as the verified baseline (a person's
+#                              act; see "The signature gate" below)
 #   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
 #   vps-release previous       print the release deployed before the current one
 #   vps-release current        print the commit /opt/deploy points at
@@ -15,11 +17,33 @@
 #   vps-release unhold         clear the hold
 #   vps-release scaffold-behind  commits the deployed scaffold is behind upstream main
 #
+# The signature gate (VERIFY_SIGNATURE=1) checks every commit from the
+# verified baseline to the tip, not the tip alone: a signed tip says nothing
+# about the unsigned commits beneath it, and the export contains them. The
+# baseline is, in order,
+#   1. $STATE/verified, the last tip this script verified in full;
+#   2. $STATE/last-deployed, the commit the box last brought up (root's record);
+#   3. on a first run with neither, the tip alone, which becomes the baseline.
+#      The first deploy of a server is the moment a person chose the commit it
+#      starts from, so older history is not judged (a server repo can carry an
+#      old unsigned commit). `vps-release trust COMMIT` sets another baseline.
+# When the baseline is not an ancestor of the new tip (a rewritten branch),
+# the commits since the two last meet are checked.
+#
+# The scaffold is pinned: its URL must be Machine's canonical one, and its
+# commit must pass scaffold_commit_ok, which today asks for an ancestor of
+# Machine's main as root fetched it. A signed-release-tag rule replaces that
+# function and nothing else.
+#
 # Nothing here reads a file the deploy account can write: the mirror, the
 # deploy key, the known_hosts, the trust stores and the releases are root's.
 set -euo pipefail
 shopt -s inherit_errexit
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 umask 022
 
 [[ $EUID -eq 0 ]] || { echo "vps-release: must run as root" >&2; exit 1; }
@@ -27,12 +51,14 @@ umask 022
 CONF=/etc/vps-scaffold/release.env
 # The configuration is root-owned and written by the play; read it as data.
 REPO_URL=""; BRANCH=main; KEEP=3; VERIFY_SIGNATURE=0
+SCAFFOLD_URL=https://github.com/uppertoe/vps-base-template
 while IFS='=' read -r k v; do
   case "$k" in
     REPO_URL) REPO_URL="$v" ;;
     BRANCH) BRANCH="$v" ;;
     KEEP) KEEP="$v" ;;
     VERIFY_SIGNATURE) VERIFY_SIGNATURE="$v" ;;
+    SCAFFOLD_URL) SCAFFOLD_URL="$v" ;;
   esac
 done < <(grep -E '^[A-Z_]+=' "$CONF")
 [[ -n "$REPO_URL" ]] || { echo "vps-release: REPO_URL is not set in $CONF" >&2; exit 1; }
@@ -44,6 +70,12 @@ MIRROR="$STATE/repo.git"
 SCAFFOLD_MIRROR="$STATE/scaffold.git"
 HISTORY="$STATE/history"
 HOLD="$STATE/hold"
+VERIFIED="$STATE/verified"
+LAST_DEPLOYED="$STATE/last-deployed"
+# A drill box (the site play writes this marker) may take a scaffold commit
+# from any branch of the pinned repository, so a change to the scaffold can be
+# rehearsed before it is merged. A real server never has the marker.
+DRILL_MARKER=/etc/vps-scaffold/drill-box
 RELEASES=/opt/deploy-releases
 LINK=/opt/deploy
 LEGACY=/opt/deploy-legacy
@@ -86,13 +118,65 @@ do_fetch() {
   rgit --git-dir="$MIRROR" rev-parse --verify --quiet "refs/remotes/origin/$BRANCH^{commit}"
 }
 
-verify() {
-  local commit="$1"
-  [[ "$VERIFY_SIGNATURE" == 1 ]] || return 0
+# verify_one COMMIT refuses unless COMMIT carries a good signature from a
+# trusted signer; WHY names the tip being judged.
+verify_one() {
+  local commit="$1" tip="$2"
   if ! rgit --git-dir="$MIRROR" verify-commit "$commit" >/dev/null 2>&1; then
-    echo "vps-release: $commit is not a verified signed commit — refusing to deploy." >&2
+    if [[ "$commit" == "$tip" ]]; then
+      echo "vps-release: $commit is not a verified signed commit — refusing to deploy." >&2
+    else
+      echo "vps-release: $commit, which $tip builds on, is not a verified signed commit — refusing to deploy $tip." >&2
+    fi
     exit 1
   fi
+}
+
+# verify_baseline TIP prints the commit from which TIP's history must be
+# signed, or nothing on a first run. A recorded commit that TIP does not
+# descend from (a rewritten branch) is replaced by the last commit they share.
+# A record this script cannot compare with TIP (the mirror no longer holds
+# the commit, or the two share no history) stops the run: the history changed
+# in a way only a person should accept, with `vps-release trust COMMIT`.
+verify_baseline() {
+  local tip="$1" file rec base
+  for file in "$VERIFIED" "$LAST_DEPLOYED"; do
+    [[ -f "$file" ]] || continue
+    rec="$(head -n1 "$file")"
+    [[ "$rec" =~ $SHA_RE ]] || continue
+    base=""
+    if rgit --git-dir="$MIRROR" cat-file -e "$rec^{commit}" 2>/dev/null; then
+      base="$(rgit --git-dir="$MIRROR" merge-base "$rec" "$tip" 2>/dev/null || true)"
+    fi
+    if [[ ! "$base" =~ $SHA_RE ]]; then
+      echo "vps-release: the last verified commit ${rec:0:12} has no history in common with $tip in the mirror, so the commits between cannot be checked — refusing to deploy. If the branch was rewritten on purpose, a person runs: sudo vps-release trust <commit that was reviewed>." >&2
+      return 1
+    fi
+    echo "$base"; return 0
+  done
+  return 0
+}
+
+record_verified() {
+  (umask 077; printf '%s\n' "$1" >"$VERIFIED.tmp") && mv -f "$VERIFIED.tmp" "$VERIFIED"
+}
+
+# verify COMMIT [record] checks every commit from the baseline to COMMIT, and
+# with "record" makes COMMIT the next run's baseline once all have passed.
+verify() {
+  local commit="$1" base c
+  [[ "$VERIFY_SIGNATURE" == 1 ]] || return 0
+  verify_one "$commit" "$commit"
+  base="$(verify_baseline "$commit")" || exit 1
+  if [[ -n "$base" ]]; then
+    while read -r c; do
+      [[ -n "$c" ]] && verify_one "$c" "$commit"
+    done < <(rgit --git-dir="$MIRROR" rev-list --reverse "$base..$commit")
+  else
+    echo "vps-release: no record of an earlier verified commit, so $commit is the baseline (first run)." >&2
+  fi
+  [[ "${2:-}" == record ]] && record_verified "$commit"
+  return 0
 }
 
 # The scaffold commit is the gitlink the verified commit records, and its URL
@@ -116,6 +200,46 @@ normalise_scaffold_url() {
     echo "vps-release: scaffold URL '$url' is not a github.com repository" >&2; return 1
   fi
 }
+# The scaffold is Machine, and only Machine. A server repo's .gitmodules names
+# a URL for ordinary tooling, but root fetches only from SCAFFOLD_URL, so the
+# line must agree with it. Compared without scheme-independent noise: a ".git"
+# suffix and letter case do not make a different repository.
+canonical_repo() {
+  local u="${1%.git}"
+  u="${u,,}"
+  echo "$u"
+}
+scaffold_url_pinned() {
+  [[ "$(canonical_repo "$1")" == "$(canonical_repo "$(normalise_scaffold_url "$SCAFFOLD_URL")")" ]]
+}
+scaffold_fetch() {  # scaffold_fetch REFSPEC... : root's fetch from the pinned URL
+  init_mirror "$SCAFFOLD_MIRROR"
+  rgit --git-dir="$SCAFFOLD_MIRROR" fetch --quiet --no-tags "$(normalise_scaffold_url "$SCAFFOLD_URL")" "$@"
+}
+SCAFFOLD_MAIN=refs/remotes/machine/main
+scaffold_on_main() {
+  rgit --git-dir="$SCAFFOLD_MIRROR" merge-base --is-ancestor "$1" "$SCAFFOLD_MAIN" 2>/dev/null
+}
+# scaffold_commit_ok SHA: may this server run SHA as its scaffold? The rule
+# that ties the scaffold to Machine's reviewed history, and the only place that
+# says what that is. Today: SHA is an ancestor of Machine's main, as root has
+# just fetched it from the pinned URL. When Machine releases by signed tag,
+# this body becomes "SHA is an ancestor of a tag signed by Machine's release
+# key", and nothing else in this script changes. A drill box also takes a
+# commit that is on any branch of the pinned repository.
+scaffold_commit_ok() {
+  local sha="$1"
+  if [[ -e "$DRILL_MARKER" ]]; then
+    rgit --git-dir="$SCAFFOLD_MIRROR" cat-file -e "$sha^{commit}" 2>/dev/null && return 0
+    scaffold_fetch '+refs/heads/*:refs/remotes/machine/*'
+    rgit --git-dir="$SCAFFOLD_MIRROR" cat-file -e "$sha^{commit}" 2>/dev/null
+    return
+  fi
+  scaffold_on_main "$sha" && return 0
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN"
+  scaffold_on_main "$sha"
+}
+
 gitmodules_url() {
   local file="$1"
   rgit config --file "$file" --get submodule.scaffold.url || true
@@ -175,7 +299,7 @@ do_prepare() {
   local commit scaffold url dest tmp
   commit="$(do_fetch)"
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
-  verify "$commit"
+  verify "$commit" record
   dest="$RELEASES/$commit"
   if is_release "$dest"; then
     echo "$dest"; return 0
@@ -189,12 +313,13 @@ do_prepare() {
   scaffold="$(scaffold_of "$commit")"
   if [[ -n "$scaffold" ]]; then
     url="$(scaffold_url_of "$commit")"
+    scaffold_url_pinned "$url" || {
+      rm -rf -- "$tmp"
+      echo "vps-release: the scaffold URL '$url' in $commit is not $SCAFFOLD_URL, the only scaffold this server takes — refusing." >&2; exit 1; }
     init_mirror "$SCAFFOLD_MIRROR"
-    if ! rgit --git-dir="$SCAFFOLD_MIRROR" cat-file -e "$scaffold^{commit}" 2>/dev/null; then
-      rgit --git-dir="$SCAFFOLD_MIRROR" fetch --quiet --no-tags "$url" '+refs/heads/*:refs/heads/*'
-    fi
-    rgit --git-dir="$SCAFFOLD_MIRROR" cat-file -e "$scaffold^{commit}" || {
-      echo "vps-release: scaffold commit $scaffold is not on any branch of $url" >&2; exit 1; }
+    scaffold_commit_ok "$scaffold" || {
+      rm -rf -- "$tmp"
+      echo "vps-release: scaffold commit $scaffold is not an ancestor of the main branch of $SCAFFOLD_URL — refusing." >&2; exit 1; }
     install -d -m 0755 -o root -g root "$tmp/scaffold"
     rgit --git-dir="$SCAFFOLD_MIRROR" archive --format=tar "$scaffold" | tar -x --no-same-owner -C "$tmp/scaffold"
   fi
@@ -408,15 +533,22 @@ do_prune() {
 }
 
 do_scaffold_behind() {
-  local cur scaffold url
+  local cur scaffold
   cur="$(current_dir)"
   is_release "${cur:-/nonexistent}" || { echo 0; return 0; }
   scaffold="$(release_field "$cur" scaffold)"
   [[ "$scaffold" =~ $SHA_RE ]] || { echo 0; return 0; }
-  url="$(normalise_scaffold_url "$(gitmodules_url "$cur/.gitmodules")")"
-  init_mirror "$SCAFFOLD_MIRROR"
-  rgit --git-dir="$SCAFFOLD_MIRROR" fetch --quiet --no-tags "$url" '+refs/heads/*:refs/heads/*'
-  rgit --git-dir="$SCAFFOLD_MIRROR" rev-list --count "$scaffold..refs/heads/main"
+  scaffold_fetch "+refs/heads/main:$SCAFFOLD_MAIN"
+  rgit --git-dir="$SCAFFOLD_MIRROR" rev-list --count "$scaffold..$SCAFFOLD_MAIN"
+}
+
+do_trust() {
+  local commit="$1"
+  [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: trust needs a full commit id" >&2; exit 2; }
+  rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
+    echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
+  record_verified "$commit"
+  echo "vps-release: $commit is now the verified baseline; later deploys check the commits after it."
 }
 
 # Sourced (by the tests): define the functions only.
@@ -432,6 +564,7 @@ case "${1:-}" in
   prepare) do_prepare ;;
   switch) do_switch "${2:?release directory}" ;;
   recheck) do_recheck "${2:?release directory}" ;;
+  trust) do_trust "${2:?commit}" ;;
   verify) do_verify "${2:-}" ;;
   current) do_current ;;
   previous) do_previous ;;
@@ -441,5 +574,5 @@ case "${1:-}" in
   held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|prepare|switch DIR|recheck DIR|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+  *) echo "usage: vps-release fetch|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
 esac

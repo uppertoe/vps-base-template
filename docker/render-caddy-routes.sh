@@ -849,7 +849,7 @@ done
 # proxy. render-egress.py describes the markers; networks.yml includes the
 # overlay it writes when any app is enforced. A refusal here, as above, leaves
 # the bundle as it was.
-egress_out="$(python3 -I "$script_dir/render-egress.py" "$repo_root" "$out_dir" ${enabled_apps[@]+"${enabled_apps[@]}"})"
+egress_out="$(python3 -I -B "$script_dir/render-egress.py" "$repo_root" "$out_dir" ${enabled_apps[@]+"${enabled_apps[@]}"})"
 egress_on=0
 [[ -f "$out_dir/egress.yml" ]] && egress_on=1
 
@@ -859,7 +859,7 @@ egress_on=0
 # the shared 65532. render-app-uids.py describes the markers; networks.yml
 # includes the overlay it writes. A refusal here, as above, leaves the bundle
 # as it was.
-uids_out="$(python3 -I "$script_dir/render-app-uids.py" "$repo_root" "$out_dir" ${enabled_apps[@]+"${enabled_apps[@]}"})"
+uids_out="$(python3 -I -B "$script_dir/render-app-uids.py" "$repo_root" "$out_dir" ${enabled_apps[@]+"${enabled_apps[@]}"})"
 uids_on=0
 [[ -f "$out_dir/app-users.yml" ]] && uids_on=1
 
@@ -869,7 +869,7 @@ uids_on=0
 # the two web services join, never Caddy. render-app-links.py describes the
 # markers; networks.yml includes the overlay it writes. With no marker it
 # writes nothing. A refusal here, as above, leaves the bundle as it was.
-links_out="$(python3 -I "$script_dir/render-app-links.py" "$repo_root" "$out_dir" ${enabled_apps[@]+"${enabled_apps[@]}"})"
+links_out="$(python3 -I -B "$script_dir/render-app-links.py" "$repo_root" "$out_dir" ${enabled_apps[@]+"${enabled_apps[@]}"})"
 links_on=0
 [[ -f "$out_dir/app-links.yml" ]] && links_on=1
 

@@ -14,6 +14,10 @@
 #   DEPLOY_TRIGGER_URL    full topic URL, e.g. http://127.0.0.1:8080/<topic>
 #   DEPLOY_TRIGGER_TOKEN  ntfy token with read access to that topic
 set -u
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 
 # A drill box holds production's settings, so it must not act on them
 # (docs/09): with the drill-box marker present this does nothing.

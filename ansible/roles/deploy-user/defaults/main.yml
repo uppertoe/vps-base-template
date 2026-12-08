@@ -201,3 +201,22 @@ deploy_release_key_source: "/home/{{ deploy_user }}/.ssh/github-deploy"
 # docs/12) while a site play, a backup, the restore drill or AIDE holds it.
 # When the wait runs out the deploy changes nothing and sends one ntfy alert.
 deploy_heavy_lock_wait_sec: 2700
+
+# What the stack gate refuses before every deploy: a service that is
+# privileged, adds a capability outside a short allow-list, maps a device,
+# runs as root, turns off the seccomp or AppArmor profile, or lacks cap_drop
+# ALL. A service that must do one of these is named here, by its production
+# container name, with the controls it is excused from, and the reason beside
+# it (docs/08-security-model.md, "Accepted exceptions"). It is the inventory's
+# and not the release's, so a commit cannot excuse itself.
+#   deploy_stack_exceptions:
+#     deploy-narrator-1: [non_root]   # the image's USER is root; the reason
+deploy_stack_exceptions: {}
+deploy_stack_exception_controls:
+  - privileged
+  - cap_drop_all
+  - cap_add_minimal
+  - non_root
+  - confined
+  - no_devices
+  - network_none

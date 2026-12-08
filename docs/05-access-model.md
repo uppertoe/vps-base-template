@@ -625,8 +625,19 @@ provisions two root-owned trust anchors:
   machinery creates: web-UI merges and API merges, which is what Renovate
   automerge produces.
 
+The release tree checks more than the tip. `vps-release` verifies **every
+commit** from the last verified commit (or, failing that, the commit last
+deployed) up to the new tip, so an unsigned commit beneath a signed one is
+refused, naming the commit. On a server's first deploy nothing has been
+verified before, so the tip is the baseline and is recorded; older history is
+not judged, which lets a repo with an old unsigned commit start. When the
+recorded commit and the tip no longer share history in root's mirror (a
+rewritten branch whose old commits are gone), the deploy stops until a person
+runs `sudo vps-release trust <reviewed commit>` to name a new baseline.
+
 Net effect: PR merges and Renovate automerges deploy; a raw unsigned push
-(stolen laptop token, a bot pushing directly) is refused and the failed deploy
+(stolen laptop token, a bot pushing directly), or an unsigned commit anywhere
+in the commits since the last deploy, is refused and the failed deploy
 pages via ntfy. Be clear about the breadth of the web-flow trust: a web-UI
 edit on `main` or an API merge by ANY account or GitHub App with write access
 produces a web-flow signature and deploys. On a free-plan private repo (no

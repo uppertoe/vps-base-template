@@ -400,18 +400,19 @@ for f in ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/roles/dep
   reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
   [[ "$($HA --plan)" == person ]] && ok || bad "a change to $f did not need a person: $($HA --plan)"
 done
-# A change to an ordinary file under the same rigged notes tool is judged by
-# the applied scaffold's rules: its notes say yes, so it applies by itself.
+# Rigging the decision tools is itself a change to trust files, so it always
+# asks a person, as above. An ordinary change with a classified note still
+# applies by itself, and a silent host change is still caught.
 git -C "$scaf" reset -q --hard "$c5"
-rigged ansible/roles/x/tasks/main.yml; cn="$(commit "$scaf" ordinary)"; unrig; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+echo "# ordinary" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N5" "$N4" "$N3" "$N2" "$N1"
+cn="$(commit "$scaf" ordinary)"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
 reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
 [[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary change with a classified note should apply by itself: $($HA --plan)"
-# ... and a silent host change is still caught, though the rigged tool would not.
 git -C "$scaf" reset -q --hard "$c5"
-rigged ansible/roles/x/tasks/main.yml; rm -rf "$scaf/upgrading.d"; mkdir -p "$scaf/upgrading.d"; for e in "$N4" "$N3" "$N2" "$N1"; do printf '%s\n' "$e" > "$scaf/upgrading.d/${e:3:10}-note.md"; done
-cn="$(commit "$scaf" silent)"; unrig; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"
+cn="$(commit "$scaf" silent)"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
 reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
-[[ "$($HA --plan)" == person ]] && ok || bad "a silent host change under a rigged notes tool applied itself: $($HA --plan)"
+[[ "$($HA --plan)" == person ]] && ok || bad "a silent host change applied itself: $($HA --plan)"
 
 echo "vps-host-apply tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

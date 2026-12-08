@@ -105,15 +105,23 @@ func TestDeployBlueGreenCommits(t *testing.T) {
 	if rec.State != journal.Committed {
 		t.Fatalf("state %s", rec.State)
 	}
-	var names []string
+	var names, reloads []string
 	for _, s := range rec.History {
 		if strings.HasPrefix(s.Name, "recreate-") {
 			continue // the journalled compose windows
+		}
+		if s.Name == "caddy-reload" {
+			reloads = append(reloads, s.Note)
+			continue
 		}
 		names = append(names, s.Name)
 	}
 	if got := strings.Join(names, ","); got != "plan,prepare,validate,activate,verify,commit,committed" {
 		t.Fatalf("history %s", got)
+	}
+	// Each switch of Caddy is noted, to the candidate and back (Known limits).
+	if len(reloads) != 2 || !strings.HasPrefix(reloads[0], "web -> ") || !strings.HasSuffix(reloads[1], " -> web") {
+		t.Fatalf("caddy reloads %v", reloads)
 	}
 	x := rec.Relays["web"]
 	if x == nil || !x.Verified || !x.BackToService || !x.CandidateGone || x.NewRelease != "web-r2" || x.OldRelease != "web-r1" {
@@ -392,6 +400,17 @@ func TestCaddyRefusesSwitch(t *testing.T) {
 	}
 	if _, ok := r.h.S.Containers["web-candidate"]; ok {
 		t.Fatal("candidate left behind")
+	}
+	// The refused switch loaded no configuration, so it is not noted as a
+	// reload (the end-to-end check's known-limit window).
+	var steps []string
+	for _, st := range r.last().History {
+		if strings.HasPrefix(st.Name, "caddy-reload") {
+			steps = append(steps, st.Name)
+		}
+	}
+	if len(steps) != 1 || steps[0] != "caddy-reload-failed" {
+		t.Fatalf("caddy steps %v", steps)
 	}
 }
 

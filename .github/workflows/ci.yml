@@ -171,7 +171,9 @@ jobs:
       # The outbound allow-list (render-egress.py): markers, internal
       # networks, the proxy's configuration and the kept subnets.
       - name: Egress renderer tests
-        run: python3 docker/tests/test_render_egress.py
+        run: |
+          python3 docker/tests/test_render_egress.py
+          python3 docker/tests/test_stack_gate_evidence.py
 
       # Declared links between two apps (render-app-links.py): markers, the
       # rendered network, the deploy check and the drift check.
@@ -253,6 +255,12 @@ jobs:
       # fake GitHub API.
       - name: Moved tag review tests
         run: python3 scripts/tests/test_moved_tag_review.py
+
+      # The complexity ledger's counts on a fixture decided by hand, and a
+      # measurement of this repository (complexity-ledger.yml comments the
+      # change on a pull request).
+      - name: Complexity ledger tests
+        run: python3 scripts/tests/test_complexity_ledger.py
 
       # Which named volumes count as backed up, exempt or not backed up, and
       # that the coverage check only ever warns.
@@ -565,6 +573,16 @@ jobs:
           docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
             golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
             sh -c 'test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }; go vet ./... && go test -count=1 ./...'
+      # The end-to-end harness (deployd/e2e): the broken engine of its
+      # negative control compiles, the records app (its own module, on the
+      # kit) vets, and the continuity checker's own tests pass. The run
+      # itself needs a drill box (deployd/e2e/run.sh).
+      - name: End-to-end harness builds and its checker passes its tests
+        run: |
+          docker run --rm -v "$PWD/deployd":/src -w /src -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+            golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 \
+            sh -c 'go vet -tags e2e_broken ./cmd/... && cd e2e/recordsapp && test -z "$(gofmt -l .)" && go vet ./...'
+          python3 deployd/e2e/test_check_continuity.py
       - name: Every shell gate also runs in the engine
         run: bash scripts/tests/test_engine_gate_parity.sh
       - name: Reproducible build matches SHA256SUMS

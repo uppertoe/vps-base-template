@@ -401,6 +401,13 @@ the previous release has been run against the migrated data; otherwise
 `incompatible`, or nothing. On a server that uses the deploy engine, the
 same label decides whether the app is switched without downtime.
 
+A switch without downtime is complete for browsers. An HTTP/1.1 client
+can, rarely, have a POST sent at the moment of the switch fail with no
+answer (docs/deploy-engine.md, "Known limits"). If your app receives POSTs
+from a non-browser sender, such as a webhook, a script or another server,
+have that sender retry safely: give each request an idempotency key, or
+make the app recognise a request it has already done.
+
 ### Push to deploy for a first-party app
 
 Once an app is on a server, each push to the app's `main` reaches the server
@@ -654,6 +661,15 @@ vps-deploy holds an image back in these cases:
   mounted file is not seen here, and the kit's own refusal at start-up then
   stands. This hold covers every service of the app, its database included,
   where an image's hold covers only the services that run that image.
+- An app whose snippet carries `# scaffold-tenant -- <why>` has no service
+  that sets `GATEWAY_SENDS_TENANT=true`. The marker opts the app in to
+  workspaces, so the gateway signs the workspace into the identity note and
+  `render-app-roles.sh` writes `@tenant<TAB><app>` to the app-roles manifest.
+  An app that does not expect that claim would serve every workspace alike.
+  One service of the app is enough, since a worker or a database never reads
+  the identity note, and the hold covers every service of the app, as the
+  hold above does. The check reads the same resolved settings, so it also
+  runs on the server and not in CI.
 
 When an image is held back, the services that run it keep the containers
 they had, the app's `deploy.sh` is skipped, and the rest of the deploy goes

@@ -327,7 +327,10 @@ the deploy, with one alert, when the committed `.generated/caddy` differs
 from a fresh render of its sources, when `docker compose config` cannot
 resolve the release, when `render-egress.py --verify` finds the separation
 between apps broken (including declared links), or when
-`render-app-uids.py --verify` finds a service on another app's uid. A gate
+`render-app-uids.py --verify` finds a service on another app's uid. The one host path an app may bind from outside its own
+folder is Monitor's evidence, `/var/lib/backbar-monitor/public`, written
+exactly, read-only, into the service `monitor` of the app `monitor`; the
+compose audit allows the same mount and nothing wider. A gate
 that cannot run, or is not installed, refuses the deploy too.
 `scripts/tests/test_engine_gate_parity.sh` fails if either path calls those
 checks itself.
@@ -452,12 +455,58 @@ stays where it is.
   regression test for each finding.
 - `test_vps_deploy.sh` checks that the wrapper hands over only when the
   engine is enabled, and that the shell path is unchanged otherwise.
-- The Lima end-to-end run (`deployd/e2e/`) deploys a made-up server repo
-  with two apps from vps-app-template, one on blue/green, 100 times under
-  continuous traffic, then kills deploys at random points.
+- The end-to-end run (`deployd/e2e/run.sh`) builds a rig on a Hetzner drill
+  box and runs the continuity scenarios of CRM-008, HB-008 and HB-031
+  (`continuity.sh`) under continuous traffic, then deletes the box. The
+  traffic comes from `loadgen`: writers that post numbered records over
+  HTTP/1.1 and over HTTP/2, readers, a 20-second stream that is always in
+  flight, and plain GETs, each request written to a log. The test app,
+  `recordsapp`, is built on the kit and keeps one row per numbered record
+  and one row each time its one-shot job runs. `check-continuity.py` reads
+  the log, the app's records and the journal, and checks five things:
+  - no request failed outside a declared stop-first window;
+  - identity, which is not applicable while the rig has no gateway;
+  - every acknowledged write is stored;
+  - every job ran exactly once;
+  - every read matches what had been written.
+- The scenarios are: 50 blue/green deploys; 10 stop-first deploys; a
+  candidate that never becomes ready, where the old version must keep
+  serving; HB-031's added column, which rolls back and keeps every write;
+  and its renamed column declared incompatible, which stays live and held
+  with the explicit message.
+- Two negative controls must fail. The first is an engine built with
+  `-tags e2e_broken`, whose drain is a nanosecond, so in-flight streams are
+  cut. The second is the renamed column declared compatible, which rolls
+  back onto data the previous version cannot read. `run.sh --quick` runs 5
+  blue/green and 2 stop-first deploys instead of 50 and 10.
 
 ## 12. Known limits
 
+- An HTTP/1.1 client can rarely see a POST fail with EOF while a
+  blue/green service is switched. Each switch loads a new Caddy
+  configuration, and Caddy then closes its idle keep-alive connections. A
+  POST sent on one of them at that moment gets no answer, and HTTP/1.1
+  gives the client no safe way to retry it.
+  - The drill run of 7 December 2026 measured it: 5 failures in 79,900
+    HTTP/1.1 POSTs over ten deploys (20 reloads), and none in 78,728 over
+    HTTP/2. GETs were unaffected, because clients retry them.
+  - Browsers use HTTP/2 over TLS, where Caddy announces the close and the
+    browser resends what was not taken, so people using a site are not
+    affected. The same race exists at any Caddy reload, not only during a
+    deploy.
+  - An app author whose app receives POSTs from a non-browser sender over
+    HTTP/1.1 (a webhook, a script, another server) should have that sender
+    retry safely: with an idempotency key, or with a request the app can
+    recognise as already done, as the records app's UNIQUE(client, seq)
+    does.
+  - The engine notes each Caddy reload in the journal's history as a
+    `caddy-reload` step, and a switch Caddy refused as
+    `caddy-reload-failed`, which loaded nothing. The end-to-end check excuses only an HTTP/1.1 POST
+    that met EOF within seconds of one, and reports it as "FAIL 1a. known
+    limit, not blocking" on every run. Switching through a dynamic upstream without a
+    reload would remove the race; it is recorded in CRM-008 as a later
+    project, to be built only if an app comes to depend on non-browser
+    POSTs during deploys.
 - A deploy that stops after compose has replaced a blue/green service's
   container, with the new container not ready, leaves the candidate
   serving and exits 5. Each later run tries to bring the service up again

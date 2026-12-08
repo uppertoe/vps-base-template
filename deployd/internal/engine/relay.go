@@ -206,7 +206,7 @@ func (e *Engine) relayStart(svc string) error {
 	if err := e.save("relay:" + svc + ":candidate-ready"); err != nil {
 		return err
 	}
-	if err := w.Router.Retarget(svc, ip); err != nil {
+	if err := e.retarget(svc, ip); err != nil {
 		return fmt.Errorf("Caddy refused the switch to the candidate: %w", err)
 	}
 	x.ToCandidate = true
@@ -236,7 +236,7 @@ func (e *Engine) abandonRelays(svcs []string) {
 		if x.CandidateReady && !x.BackToService && x.CandidateIP != "" {
 			if dials, err := e.W.Router.Dials(); err == nil && !dialsHost(dials, x.CandidateIP) {
 				// Killed or failed before the switch reached Caddy: nothing to move.
-			} else if err := e.W.Router.Retarget(x.CandidateIP, svc); err != nil {
+			} else if err := e.retarget(x.CandidateIP, svc); err != nil {
 				e.logf("%s: Caddy could not be moved back from the candidate: %v. The candidate keeps serving.", svc, err)
 				continue
 			}
@@ -252,6 +252,23 @@ func (e *Engine) abandonRelays(svcs []string) {
 		x.CandidateGone, x.Abandoned = true, true
 		_ = e.save("relay:" + svc + ":abandoned")
 	}
+}
+
+// retarget moves Caddy's route from one upstream to another, which loads a
+// new Caddy configuration, and notes the moment in the journal's history as
+// "caddy-reload" (docs/deploy-engine.md, "Known limits": an HTTP/1.1 POST in
+// flight at that moment can meet EOF), so a traffic check can tell that from
+// any other failure. A switch Caddy refused is noted as
+// "caddy-reload-failed" instead: no configuration was loaded, so it opens no
+// such window.
+func (e *Engine) retarget(from, to string) error {
+	err := e.W.Router.Retarget(from, to)
+	step := "caddy-reload"
+	if err != nil {
+		step = "caddy-reload-failed"
+	}
+	_ = e.J.Note(e.rec, step, from+" -> "+to)
+	return err
 }
 
 func (e *Engine) relayFinish(svc string) error {
@@ -288,7 +305,7 @@ func (e *Engine) relayFinish(svc string) error {
 	if x.NewRelease != "" && id != x.NewRelease {
 		return attention(fmt.Errorf("the recreated %s reports release %q, not the candidate's %q", svc, id, x.NewRelease))
 	}
-	if err := w.Router.Retarget(x.CandidateIP, svc); err != nil {
+	if err := e.retarget(x.CandidateIP, svc); err != nil {
 		return attention(fmt.Errorf("Caddy refused the switch back: %w", err))
 	}
 	x.BackToService = true
@@ -298,7 +315,7 @@ func (e *Engine) relayFinish(svc string) error {
 	if err := e.checkThroughCaddy(svc, x.NewRelease); err != nil {
 		// The service is the same version as the candidate; send traffic back
 		// to the candidate while a person looks.
-		if rerr := w.Router.Retarget(svc, x.CandidateIP); rerr == nil {
+		if rerr := e.retarget(svc, x.CandidateIP); rerr == nil {
 			x.BackToService = false
 			_ = e.save("relay:" + svc + ":returned-to-candidate")
 		}

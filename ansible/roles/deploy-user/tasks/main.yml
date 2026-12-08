@@ -705,6 +705,9 @@
             that:
               - deploy_engine_staged.stat.checksum == deploy_engine_sha256
             fail_msg: "The engine does not match deployd/SHA256SUMS ({{ deploy_engine_sha256 }}); it is not installed."
+          # A dry run writes no staged file, so the first one finds none; a staged
+          # file that is there is still checked.
+          when: not ansible_check_mode or deploy_engine_staged.stat.exists
 
         # The binary must run on this host before it replaces the one that does.
         - name: The staged engine runs and reports its version
@@ -733,6 +736,8 @@
             owner: root
             group: root
             mode: "0750"
+          # A dry run stages no engine, so on the first one there is nothing to copy.
+          when: not ansible_check_mode or deploy_engine_staged.stat.exists
 
     # A deploy the engine did not finish is finished at boot, once Docker is
     # up, rather than at the next push (docs/deploy-engine.md, "The journal and reconcile").

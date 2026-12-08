@@ -225,8 +225,10 @@ def made_by(task):
 def needs(task):
     """(what, path or user) pairs the task needs to exist already."""
     out = []
-    mod, a = _args(task, {"get_url", "unarchive", "lineinfile", "blockinfile", "file", "slurp", "command", "shell"})
-    if mod == "get_url":
+    mod, a = _args(task, {"copy", "get_url", "unarchive", "lineinfile", "blockinfile", "file", "slurp", "command", "shell"})
+    if mod == "copy" and _truthy(a.get("remote_src")):
+        out.append(("source of copy (remote_src)", _text(a.get("src")), "file"))
+    elif mod == "get_url":
         out.append(("destination of get_url", _text(a.get("dest")), "dir"))
     elif mod == "unarchive":
         out.append(("destination of unarchive", _text(a.get("dest")), "dir"))
@@ -287,13 +289,47 @@ def find_creation_traps(root, tasks):
     return traps
 
 
+def find_stat_traps(root, tasks):
+    """An assert or fail that reads a stat of a file an earlier task of the role writes.
+
+    stat runs in --check, but it sees the host before the play's writes, so on
+    a first dry run the file is not there and the check reads nothing.
+    """
+    traps = []
+    made = {}
+    stats = {}
+    for path, task, _, ctx in tasks:
+        role = role_of(path)
+        if role is None:
+            continue
+        _, files, _ = made_by(task)
+        made.setdefault(role, set()).update(files)
+        mod, a = _args(task, {"stat"})
+        if mod == "stat" and isinstance(task.get("register"), str) and _text(a.get("path")).strip() in made[role]:
+            stats[(role, task["register"])] = _text(a.get("path")).strip()
+        if module_of(task) not in CHECKS:
+            continue
+        text = yaml.safe_dump({k: v for k, v in task.items() if k != "name"})
+        if "ansible_check_mode" in text or any("ansible_check_mode" in c for c in ctx):
+            continue
+        for (r, var), target in sorted(stats.items()):
+            if r == role and re.search(r"\b%s\b" % re.escape(var), text):
+                traps.append(
+                    f"{os.path.relpath(path, root)}: {module_of(task)} in '{task.get('name', '?')}' reads {var}, a "
+                    f"stat of {target}, which an earlier task of this role writes and --check does not. On a "
+                    "first dry run the file is not there. Guard the check with "
+                    f"when: not ansible_check_mode or {var}.stat.exists."
+                )
+    return traps
+
+
 def find_traps(root):
     tasks = load_tasks(root)
     skipped = {}
     for path, task, cm, _ in tasks:
         if module_of(task) in SKIPPED_IN_CHECK and "register" in task and cm is not False:
             skipped[task["register"]] = (path, task.get("name", "?"))
-    traps = find_unit_traps(root, tasks) + find_creation_traps(root, tasks)
+    traps = find_unit_traps(root, tasks) + find_creation_traps(root, tasks) + find_stat_traps(root, tasks)
     for path, task, _, ctx in tasks:
         mod = module_of(task)
         if mod in CHECKS:

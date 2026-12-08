@@ -317,6 +317,75 @@ class DryRunTraps(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("svc", found[0])
 
+    STAT_ROLE = """
+        - name: Stage
+          ansible.builtin.get_url:
+            url: https://example.invalid/x
+            dest: /usr/local/sbin/.x.staged
+        - name: Hash
+          ansible.builtin.stat:
+            path: /usr/local/sbin/.x.staged
+          register: staged
+    """
+
+    def test_an_assert_on_a_stat_of_a_file_the_role_writes_is_a_trap(self):
+        found = run(self.STAT_ROLE + """
+        - name: Check
+          ansible.builtin.assert:
+            that: staged.stat.checksum == 'abc'
+        """)
+        self.assertEqual(len(found), 1)
+        self.assertIn("staged", found[0])
+
+    def test_a_guard_that_names_check_mode_clears_a_stat_assert(self):
+        self.assertEqual(run(self.STAT_ROLE + """
+        - name: Check
+          ansible.builtin.assert:
+            that: staged.stat.checksum == 'abc'
+          when: not ansible_check_mode or staged.stat.exists
+        """), [])
+
+    def test_a_stat_of_a_file_the_role_does_not_write_is_not_a_trap(self):
+        self.assertEqual(run("""
+            - name: Hash
+              ansible.builtin.stat:
+                path: /etc/other
+              register: other
+            - name: Check
+              ansible.builtin.assert:
+                that: other.stat.exists
+        """), [])
+
+    def test_a_remote_copy_of_a_file_the_role_writes_is_a_trap(self):
+        found = run(self.STAT_ROLE + """
+        - name: Install
+          ansible.builtin.copy:
+            src: /usr/local/sbin/.x.staged
+            dest: /usr/local/sbin/x
+            remote_src: true
+        """)
+        self.assertEqual(len(found), 1)
+        self.assertIn("remote_src", found[0])
+
+    def test_the_web_flow_key_read_runs_in_a_dry_run_and_its_assert_waits_for_the_file(self):
+        """The 2026-12-08 markbot failure: the key check read nothing in --check."""
+        import yaml
+
+        path = os.path.join(HERE, "..", "..", "ansible/roles/deploy-user/tasks/main.yml")
+        with open(path, encoding="utf-8") as fh:
+            data = yaml.load(fh, Loader=traps.Loader)
+        flat = []
+        traps.walk(data, path, None, [], flat)
+        tasks = [t for _, t, _, _ in flat]
+        read = next(t for t in tasks if t.get("register") == "webflow_fprs")
+        self.assertIs(read.get("check_mode"), False)
+        check = next(t for t in tasks if "ansible.builtin.assert" in t and "webflow_fprs" in str(t))
+        self.assertIn("webflow_fprs.rc == 0", str(check["when"]))
+        engine = next(t for t in tasks if t.get("name") == "The staged engine matches deployd/SHA256SUMS")
+        self.assertIn("ansible_check_mode", str(engine["when"]))
+        install = next(t for t in tasks if t.get("name") == "Install the engine")
+        self.assertIn("ansible_check_mode", str(install["when"]))
+
     def test_the_scaffold_has_no_traps(self):
         self.assertEqual(traps.find_traps(os.path.abspath(os.path.join(HERE, "..", ".."))), [])
 

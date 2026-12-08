@@ -12,6 +12,8 @@ Read `README.md` for what each part of the repository does, and the numbered
 guides in `docs/` before changing the part they cover. The design pages in
 `design-docs/` explain why the platform is built as it is.
 
+The [Backbar charter](https://github.com/uppertoe/vps-base-template/blob/main/docs/charter.md) sets out the principles that every change keeps, and says which changes an agent decides alone, which need an independent review and which need the owner's approval.
+
 ## Rules for a change
 
 - Every role, wrapper and check here runs as root on servers that hold other

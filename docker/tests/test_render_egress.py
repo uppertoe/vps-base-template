@@ -124,6 +124,22 @@ class RenderEgress(unittest.TestCase):
         self.assertIn("beta\t10.231.0.0/28", rows)
         self.assertIn("alpha\t10.231.0.16/28", rows)
 
+    def test_a_pool_inside_dockers_pool_is_refused(self):
+        # Docker gives every other network a /24 from 10.200.0.0/16 (the docker
+        # role's docker_default_address_pools), so an egress pool there could
+        # find its subnet already taken at deploy.
+        for pool, refused in (("10.200.0.0/16", True), ("10.200.64.0/20", True), ("10.0.0.0/8", True),
+                              ("10.231.0.0/16", False), ("10.201.0.0/16", False)):
+            r = Repo()
+            r.setting(f"egress_enforced: true\negress_subnet_pool: {pool}\n")
+            r.app("notes", "# scaffold-egress: api.example.org -- x\n")
+            rc, _, err = r.run("notes")
+            if refused:
+                self.assertEqual(rc, 1, pool)
+                self.assertIn("overlaps 10.200.0.0/16", err)
+            else:
+                self.assertEqual(rc, 0, f"{pool}: {err}")
+
     def test_refusals(self):
         cases = {
             "a bad host": "# scaffold-egress: bad_host! -- x\n# scaffold-egress-enforce -- y\n",

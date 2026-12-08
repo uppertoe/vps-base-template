@@ -22,7 +22,8 @@ The manifest (schema backbar.version-manifest/1) holds:
 
 It reports what the server runs, not what GitHub says it should run. A
 value that cannot be read is null, never guessed. The file is written
-atomically, mode 0644, so Monitor's collector and a person can read it.
+atomically, mode 0644, inside /var/lib/vps-deploy (root only, 0700), so
+root and Monitor's collector (CAP_DAC_READ_SEARCH) can read it.
 Every path can be moved with an environment variable, for the tests.
 """
 import datetime
@@ -138,9 +139,37 @@ def services():
         }
         for key, label in LABELS.items():
             row[key] = labels.get(label) or None
+        try:
+            row["source"] = without_credentials(row["source"])
+        except Exception:  # one bad label must not stop the manifest
+            row["source"] = WITHHELD
         rows.append(row)
     rows.sort(key=lambda r: (r["service"] or "", r["container"] or ""))
     return rows
+
+
+WITHHELD = "(withheld: the label could not be shown safely)"
+
+
+def without_credentials(url):
+    """URL with any user name, password or token before an "@" removed. An
+    image's source label is set by whoever built the image, and the manifest
+    is read by Monitor's collector. The address is cut as text, never parsed,
+    so a malformed port or host cannot raise, and IPv6 brackets and the port
+    stay as written. A value that does not start with an exact "scheme://"
+    and holds an "@" anywhere (u:tok@host, //tok@host, https:/tok@host) is
+    withheld whole."""
+    if not url:
+        return url
+    if any(ord(c) < 0x20 or c == "\\" for c in url):
+        return WITHHELD
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)(.*)$", url, re.S)
+    if m:
+        scheme, authority, rest = m.groups()
+        return scheme + authority.rpartition("@")[2] + rest
+    if "@" in url:
+        return WITHHELD
+    return url
 
 
 def is_gateway(row):

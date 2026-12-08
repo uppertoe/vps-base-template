@@ -63,6 +63,21 @@ docker_batch_cpu_weight: 50
 docker_log_max_size: 5m
 docker_log_max_file: "3"
 
+# The address pool Docker takes each new network's subnet from, a /24 for
+# each network. Docker's built-in pools hold about 31 networks (172.17 to
+# 172.31 as /16s, and 192.168.0.0/16 as /20s), and each app can need a proxy
+# network, a private network, an egress network and link networks, so a
+# server with a dozen apps could run out. 10.200.0.0/16 in /24s holds 256.
+# It stays clear of the egress networks' pool (10.231.0.0/16 by default,
+# docker/render-egress.py, which refuses an egress_subnet_pool that overlaps
+# this one) and of the 172.16.0.0/12 and 192.168.0.0/16 networks a server
+# created before the pool was set. A network keeps its subnet until it is
+# removed, so a server's existing networks are not renumbered (docs/08,
+# "Docker networks").
+docker_default_address_pools:
+  - base: 10.200.0.0/16
+    size: 24
+
 docker_daemon_config:
   # Keep containers running if the daemon is restarted (e.g. during updates)
   live-restore: true
@@ -92,6 +107,10 @@ docker_daemon_config:
     max-size: "{{ docker_log_max_size }}"
     max-file: "{{ docker_log_max_file }}"
     compress: "true"
+
+  # New networks take their subnets from docker_default_address_pools above.
+  # Changing it restarts Docker; live-restore keeps the containers running.
+  default-address-pools: "{{ docker_default_address_pools }}"
 
 # Docker's apt signing key, as Docker publishes it
 # (https://docs.docker.com/engine/install/ubuntu/). The play refuses a key in

@@ -407,6 +407,33 @@ control over HTTPS. Widening the list for one app is a reviewable change to
 the inventory. A drill box blocks container egress altogether
 (`docker_firewall_block_egress`, docs/09).
 
+## Docker networks
+
+Docker numbers each new network from `10.200.0.0/16`, a /24 for each
+network, which holds 256 networks (`docker_default_address_pools`, docker
+role). Docker's built-in pools hold about 31, and each app can need a proxy
+network, a private network, an egress network and link networks, so a
+server with a dozen apps could have run out. The egress networks keep their
+own pool, `10.231.0.0/16` by default, and the renderer refuses an
+`egress_subnet_pool` that overlaps `10.200.0.0/16`.
+
+A network keeps its subnet until it is removed. A server that was running
+before 8 December 2026 keeps its networks in `172.16.0.0/12` and
+`192.168.0.0/16`, and only the networks it creates afterwards come from the
+new pool. The firewall rules name Docker's bridges by interface (`docker0`
+and `br+`), not by address, so they cover both. The default bridge,
+`docker0`, keeps `172.17.0.1/16` on a server whose Docker first started
+before the pool was set, which includes every server running today. On a
+server built or rebuilt with the pool already in `daemon.json`, `docker0`
+takes a /24 from the new pool as well, such as `10.200.1.1/24`.
+
+Changing the pool restarts Docker. With `live-restore` the containers keep
+running, but requests to a published port can fail for a second or two
+while Docker restores its rules. A drill on 8 December 2026 sent five
+requests a second to a published port through the restart, and two of 113
+failed. The change therefore waits for a person, as every change to the
+Docker role does.
+
 ## Disk use
 
 Docker volumes have no quota. Every volume lives on the host's root file
@@ -470,6 +497,36 @@ each container's lines only in those files: the last 15 MB or so for each
 container, gone when the container is recreated, and never in the journal or
 off the box. Such a server should turn the log export on, or accept that
 retention and record it in its compliance pack.
+
+## Caddy access log
+
+Caddy writes one JSON access log for every site, `access.log` in the
+`caddy_logs` volume. The renderer sets how the log rolls
+(`docker/render-caddy-routes.sh`). Caddy starts a new file when the current
+one reaches 50 MiB, keeps the last 20 rolled files, deletes a rolled file
+after 90 days, and leaves rolled files uncompressed.
+
+The log is incident evidence, so the settings keep every entry until the log
+export has shipped it. Until 8 December 2026 the log rolled at 20 MiB and
+Caddy compressed each rolled file with gzip. A load test found that the
+compression ran in the request path and, at the test's rate of one roll every
+30 to 40 seconds, stalled requests for up to a second. The log export
+compresses what it ships, so compressing on the box saved disk only.
+
+The change costs disk. The worst case is the current file and 20 rolled
+files, 21 files of 50 MiB, about 1 GiB in the `caddy_logs` volume, where the
+old settings used about 50 MiB. A quiet server reaches the worst case only
+after about 1 GiB of traffic in 90 days. Disk watch measures the volume like
+any other (see "Disk use" above).
+
+The hourly log export copies every file in the volume written since its last
+run, rolled files included, so it ships every entry while the log grows by
+less than about 1 GiB an hour. The load test's peak, about 2 GiB an hour, would
+delete the oldest rolled files before the export read them if it lasted more
+than about half an hour; ordinary traffic on the scaffold's servers is far
+below that. The export also copies the current file in full each hour it
+changes, so the log bucket holds up to 50 MiB of it, before compression, in
+each hourly archive, where it held up to 20 MiB before.
 
 ## Least functionality: the trim
 

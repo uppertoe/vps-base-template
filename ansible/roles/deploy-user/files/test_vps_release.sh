@@ -104,7 +104,10 @@ ok "the first release has no previous, and asking does not fail"
 # removal in the live release, then passes once the tree is restored.
 [[ "$(stat -c '%a %U' "$rel/.manifest")" == "600 root" ]] || fail "the manifest is not root-only"
 vps-release verify >/dev/null || fail "verify failed on an untouched release"
-f="$(cd "$rel" && find . -type f -name '*.md' ! -path './.*' | head -1)"
+# Capture the whole listing, then take its first line: with pipefail, a find
+# piped to head -1 is killed by SIGPIPE (exit 141) when head leaves early.
+mds="$(cd "$rel" && find . -type f -name '*.md' ! -path './.*')"
+f="${mds%%$'\n'*}"
 cp "$rel/$f" /tmp/orig
 echo tampered >>"$rel/$f"
 out="$(vps-release verify 2>&1)" && fail "verify passed a changed file"
@@ -156,7 +159,7 @@ check_links "$t" || fail "check_links refused a link inside the release"
 ln -s ../.. "$t/c/up"
 check_links "$t" 2>/dev/null && fail "check_links accepted a relative link above the release"
 ok "symlinks must stay inside the release"
-normalise_scaffold_url git@github.com:o/r.git | grep -qx https://github.com/o/r.git || fail "ssh form"
+[[ "$(normalise_scaffold_url git@github.com:o/r.git)" == https://github.com/o/r.git ]] || fail "ssh form"
 normalise_scaffold_url https://evil.example/o/r 2>/dev/null && fail "accepted a non-GitHub URL"
 ok "scaffold URLs are normalised to https://github.com and others refused"
 

@@ -24,6 +24,25 @@ OWN_SUFFIXES = ("proxy", "egress", "members", "private")
 CROSS_KEYS = ("network_mode", "pid", "ipc")
 
 
+# Monitor's evidence: the one host path outside apps/<app>/ that an app may
+# bind. The folder is exactly EVIDENCE_PUBLIC (written exactly: no "..", no
+# repeated or trailing slash, no parent or child), mounted read-only, into the
+# service EVIDENCE_SERVICE of the app EVIDENCE_APP. The compose audit
+# (ansible/files/compose-audit/check-compose-hardening.py) is installed on its
+# own and keeps a copy of these three names; test_stack_gate_evidence.py fails
+# if the two stop agreeing.
+EVIDENCE_PUBLIC = "/var/lib/backbar-monitor/public"
+EVIDENCE_SERVICE = "monitor"
+EVIDENCE_APP = "monitor"
+
+
+def evidence_mount_ok(src, read_only, service, app):
+    """True only for Monitor's public evidence folder, read-only, into its
+    own service. Anything else under the collector's tree stays refused."""
+    return (src == EVIDENCE_PUBLIC and read_only is True
+            and service == EVIDENCE_SERVICE and app == EVIDENCE_APP)
+
+
 class Unresolvable(Exception):
     pass
 
@@ -284,7 +303,8 @@ class Stack:
                     if m.get("type") == "bind" and filled(src, "bind source", app):
                         continue
                     if m.get("type") == "bind":
-                        ok = inside(src, own) or (svc != "caddy" and m.get("read_only") and inside(src, generated))
+                        ok = (inside(src, own) or (svc != "caddy" and m.get("read_only") and inside(src, generated))
+                              or evidence_mount_ok(src, m.get("read_only"), svc, app))
                         if not ok:
                             out.append(f"{svc}: mounts {src}, outside apps/{app}/")
                         elif svc == "caddy" and not m.get("read_only"):
@@ -309,7 +329,8 @@ class Stack:
                 src = m.get("source") or ""
                 gateway_keys = any(inside(src, os.path.join(root, "apps", g, "signing-keys.pub"))
                                    for g in self.gateways)
-                if not (inside(src, own) or (m.get("read_only") and (inside(src, generated) or gateway_keys))):
+                if not (inside(src, own) or (m.get("read_only") and (inside(src, generated) or gateway_keys))
+                        or evidence_mount_ok(src, m.get("read_only"), name, app)):
                     msg = f"{name}: mounts {src}, outside apps/{app}/"
                     if msg not in out:
                         out.append(msg)
@@ -354,6 +375,11 @@ class Stack:
                 target = (ref.split(":", 1)[1] if ref.startswith("service:") else ref).split(":", 1)[0]
                 if app is None or self.owner.get(target) != app:
                     out.append(f"{name}: takes the volumes of {target} (volumes_from), which is not of the same app")
+                elif any(isinstance(m, dict) and m.get("type") == "bind" and m.get("source") == EVIDENCE_PUBLIC
+                         for m in (self.services.get(target) or {}).get("volumes") or []):
+                    # Monitor's evidence goes into the service monitor alone.
+                    out.append(f"{name}: takes the volumes of {target} (volumes_from), which include Monitor's "
+                               f"evidence {EVIDENCE_PUBLIC}; only the service {EVIDENCE_SERVICE} may mount it")
             if name == "caddy" or name in generated:
                 continue
             for key in sorted(set(named_mounts(svc))):

@@ -145,6 +145,7 @@ jobs:
           python3 scripts/tests/test_register_app_image.py
           python3 scripts/tests/test_register_app_image_adversarial.py
           python3 scripts/tests/test_gated_changes.py
+          python3 scripts/tests/test_advance_rings.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
@@ -170,7 +171,9 @@ jobs:
       # The outbound allow-list (render-egress.py): markers, internal
       # networks, the proxy's configuration and the kept subnets.
       - name: Egress renderer tests
-        run: python3 docker/tests/test_render_egress.py
+        run: |
+          python3 docker/tests/test_render_egress.py
+          python3 docker/tests/test_stack_gate_evidence.py
 
       # Declared links between two apps (render-app-links.py): markers, the
       # rendered network, the deploy check and the drift check.
@@ -252,6 +255,12 @@ jobs:
       # fake GitHub API.
       - name: Moved tag review tests
         run: python3 scripts/tests/test_moved_tag_review.py
+
+      # The complexity ledger's counts on a fixture decided by hand, and a
+      # measurement of this repository (complexity-ledger.yml comments the
+      # change on a pull request).
+      - name: Complexity ledger tests
+        run: python3 scripts/tests/test_complexity_ledger.py
 
       # Which named volumes count as backed up, exempt or not backed up, and
       # that the coverage check only ever warns.

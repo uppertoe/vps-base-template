@@ -1,0 +1,16 @@
+---
+# Removes duplicate pam_faillock lines from common-auth and sets pam_unix's
+# success= jump so a correct password lands on pam_permit, then leaves the
+# checks in main.yml to judge the result. The script walks the stack before it
+# replaces the file and keeps the previous one in /var/backups/vps-scaffold.
+# Exit 3 means a pam_faillock line is missing, which pam-auth-update puts
+# back; any other non-zero exit is a stack the script will not touch.
+- name: Normalise the pam_faillock lines in common-auth
+  ansible.builtin.script:
+    cmd: "vps-pam-normalise-faillock{{ ' --dry-run' if ansible_check_mode else '' }}"
+    executable: /usr/bin/python3
+  register: baseline_pam_normalise
+  changed_when: baseline_pam_normalise.stdout | default('') | trim == 'changed'
+  failed_when: baseline_pam_normalise.rc | default(0) not in [0, 3]
+  # The script only reads the file under --dry-run, so a dry run asks it too.
+  check_mode: false

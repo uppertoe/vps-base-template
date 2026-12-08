@@ -679,6 +679,56 @@
       changed_when: false
       loop: [sudo, cron]
 
+    # RCH's stack after the late-November jump fault: a second authfail line
+    # and success=3. The role must put it right without being told the count.
+    - name: Seed common-auth with a duplicate authfail line and success=3
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../ansible/roles/baseline-hardening/files/pam-fixtures/common-auth.rch"
+        dest: /etc/pam.d/common-auth
+        owner: root
+        group: root
+        mode: "0644"
+        remote_src: false
+      changed_when: true
+
+    - name: Run the role's stack normalisation
+      ansible.builtin.include_role:
+        name: baseline-hardening
+        tasks_from: pam_faillock_normalise.yml
+
+    - name: Read the normalised common-auth
+      ansible.builtin.slurp:
+        src: /etc/pam.d/common-auth
+      register: common_auth_fixed
+
+    - name: Assert the duplicate is gone and the jump lands on pam_permit
+      ansible.builtin.assert:
+        that:
+          - baseline_pam_normalise is changed
+          - (common_auth_fixed.content | b64decode) | regex_findall('(?m)^auth\\s.*pam_faillock\\.so') | length == 2
+          - (common_auth_fixed.content | b64decode) is search('success=2')
+        msg: "the duplicate pam_faillock line or the success=3 jump is still there"
+
+    - name: Check that the normalised stack passes the role's own checks
+      ansible.builtin.command:
+        argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
+        stdin: "{{ baseline_pam_faillock_shape_check }}"
+      changed_when: false
+
+    - name: Sign in with the correct password on the normalised stack
+      ansible.builtin.shell: echo 'Probe-horse-9-staple' | pamtester login pamprobe authenticate
+      changed_when: false
+
+    - name: Sign in with a wrong password on the normalised stack
+      ansible.builtin.shell: echo 'wrong' | pamtester login pamprobe authenticate
+      register: pam_wrong_normalised
+      changed_when: false
+      failed_when: pam_wrong_normalised.rc == 0
+
+    - name: Unlock the account after the wrong password
+      ansible.builtin.command: faillock --user pamprobe --reset
+      changed_when: true
+
     - name: Remove the throwaway user
       ansible.builtin.user:
         name: pamprobe

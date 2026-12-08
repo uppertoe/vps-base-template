@@ -107,7 +107,7 @@ class VersionManifest(unittest.TestCase):
             container("2", "notes", f"ghcr.io/example/notes:1@{DIG}",
                       {"org.opencontainers.image.revision": "abc", "org.opencontainers.image.source": "https://github.com/example/notes"}),
             container("1", "auth", f"ghcr.io/example/auth:2@{DIG}"),
-            container("3", "auth-markbot", "ghcr.io/example/auth:2"),
+            container("3", "auth-second", "ghcr.io/example/auth:2"),
         ])
         p = b.run()
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -118,7 +118,7 @@ class VersionManifest(unittest.TestCase):
         self.assertIsNotNone(m["server_repo"]["last_deployed_at"])
         self.assertIsNone(m["server_repo"]["held_after_rollback"])
         self.assertEqual(m["machine"], dict(m["machine"], live=B, host_applied=C, host_applied_server_repo=D, host_plan="person"))
-        self.assertEqual([s["service"] for s in m["services"]], ["auth", "auth-markbot", "notes"])
+        self.assertEqual([s["service"] for s in m["services"]], ["auth", "auth-second", "notes"])
         notes = m["services"][2]
         self.assertEqual(notes["pinned_digest"], DIG)
         self.assertEqual(notes["image_id"], IMG)
@@ -126,11 +126,65 @@ class VersionManifest(unittest.TestCase):
         self.assertEqual(notes["revision"], "abc")
         self.assertIsNone(notes["version"])
         self.assertIsNone(m["services"][1]["pinned_digest"])
-        self.assertEqual([g["service"] for g in m["gateways"]], ["auth", "auth-markbot"])
+        self.assertEqual([g["service"] for g in m["gateways"]], ["auth", "auth-second"])
         mode = stat.S_IMODE(os.stat(b.out).st_mode)
         self.assertEqual(mode, 0o644)
         self.assertIn("wrote", p.stdout)
         self.assertEqual([f for f in os.listdir(b.state) if f.startswith(".version-manifest.")], [])
+
+    def test_credentials_in_a_source_url_are_removed(self):
+        b = self.b
+        b.containers([
+            container("1", "one", "x:1", {"org.opencontainers.image.source": "https://user:tok@github.com:443/example/one"}),
+            container("2", "two", "x:1", {"org.opencontainers.image.source": "https://tok@github.com/example/two"}),
+            container("3", "three", "x:1", {"org.opencontainers.image.source": "https://github.com/example/three"}),
+        ])
+        self.assertEqual(b.run().returncode, 0)
+        got = {r["service"]: r["source"] for r in b.read()["services"]}
+        self.assertEqual(got, {"one": "https://github.com:443/example/one", "two": "https://github.com/example/two",
+                               "three": "https://github.com/example/three"})
+        with open(b.out) as f:
+            self.assertNotIn("tok", f.read())
+
+    def test_every_shape_of_source_is_safe(self):
+        withheld = "(withheld: the label could not be shown safely)"
+        cases = {
+            "badport": ("https://u:x@host:notaport/r", "https://host:notaport/r"),
+            "noscheme": ("u:tok@host/r", withheld),
+            "noschemenoslash": ("tok@host", withheld),
+            "ipv6": ("https://u:tok@[2001:db8::1]:8443/r", "https://[2001:db8::1]:8443/r"),
+            "ipv6clean": ("https://[2001:db8::1]/r", "https://[2001:db8::1]/r"),
+            "twoats": ("https://a@b:c@host/r", "https://host/r"),
+            "atinpath": ("https://host/r@v1", "https://host/r@v1"),
+            "atinpathnoscheme": ("host/r@v1", withheld),
+            "schemeless": ("//tok@github.com/x", withheld),
+            "oneslash": ("https:/tok@github.com/x", withheld),
+            "noat": ("github.com/example/r", "github.com/example/r"),
+            "query": ("https://u:tok@host?x=1", "https://host?x=1"),
+            "git": ("git+ssh://git:tok@host/r.git", "git+ssh://host/r.git"),
+            "control": ("https://host/r\nu:tok@x", withheld),
+            "backslash": ("https://host\\u:tok@x/r", withheld),
+        }
+        b = self.b
+        b.containers([container(str(i), name, "x:1", {"org.opencontainers.image.source": src})
+                      for i, (name, (src, _)) in enumerate(sorted(cases.items()))])
+        p = b.run()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = {r["service"]: r["source"] for r in b.read()["services"]}
+        self.assertEqual(got, {name: want for name, (_, want) in cases.items()})
+        with open(b.out) as f:
+            self.assertNotIn("tok", f.read())
+
+    def test_one_bad_label_does_not_stop_the_manifest(self):
+        # A label value that is not a string at all (a broken image config).
+        b = self.b
+        b.containers([container("1", "odd", "x:1", {"org.opencontainers.image.source": ["u:tok@host"]}),
+                      container("2", "fine", "x:1", {"org.opencontainers.image.source": "https://host/r"})])
+        p = b.run()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = {r["service"]: r["source"] for r in b.read()["services"]}
+        self.assertEqual(got["odd"], "(withheld: the label could not be shown safely)")
+        self.assertEqual(got["fine"], "https://host/r")
 
     def test_a_rollback_hold_is_reported(self):
         b = self.b

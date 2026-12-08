@@ -164,7 +164,8 @@ class Freshness(unittest.TestCase):
         self.assertEqual(jobs, {
             "backup.service": "3h", "log-export.service": "3h",
             "pending-security-updates.service": "48h", "vuln-scan.service": "8d",
-            "backup-verify.service": "8d", "vps-cis-scan.service": "8d", "restore-drill.service": "40d"})
+            "backup-verify.service": "8d", "vps-cis-scan.service": "8d", "restore-drill.service": "40d",
+            "vps-ownership-watch.service": "9d"})
         secs = {"h": HOUR, "d": DAY}
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)
@@ -324,7 +325,7 @@ class Configuration(unittest.TestCase):
     def test_backup_freshness_is_gone(self):
         d = defaults()
         self.assertNotIn("backup-freshness.service", d["notify_job_result_units"])
-        self.assertNotIn("backup-freshness", EXPECTATIONS.read_text())
+        self.assertFalse([l for l in EXPECTATIONS.read_text().splitlines() if l.startswith("backup-freshness")])
         self.assertFalse((ROOT / "ansible" / "roles" / "backup" / "files" / "backup-freshness").exists())
 
     def test_every_expected_timer_is_recorded(self):

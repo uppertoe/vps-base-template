@@ -20,17 +20,18 @@ play() {
 import json, re, sys, yaml
 role, tmp, extra = sys.argv[1:4]
 tasks = yaml.safe_load(open(f"{role}/tasks/main.yml"))
-want = ("Read the server's domain", "Work out the gateway", "Choose the gateway", "Install the gateway alert")
+want = ("Read the server's domain", "Work out the gateway", "Choose the gateway", "Install the gateway alert settings")
 picked = [t for t in tasks if str(t.get("name", "")).startswith(want)]
 assert len(picked) == 4, [t.get("name") for t in picked]
 for t in picked:
     if "ansible.builtin.slurp" in t:
         t["ansible.builtin.slurp"]["src"] = f"{tmp}/release.env"
-    if "ansible.builtin.template" in t:
-        t["ansible.builtin.template"]["src"] = f"{role}/templates/gateway-alerts.env.j2"
-        t["ansible.builtin.template"]["dest"] = f"{tmp}/out"
-        t["ansible.builtin.template"].pop("owner", None)
-        t["ansible.builtin.template"].pop("group", None)
+    if "ansible.builtin.command" in t:
+        # Stand in for the helper: record the address it would be given.
+        for k in ("ansible.builtin.command", "environment", "register", "changed_when"):
+            t.pop(k, None)
+        t["ansible.builtin.copy"] = {"content": "NTFY_URL={{ notify_gateway_alerts_url_effective | trim }}\n",
+                                     "dest": f"{tmp}/out"}
 play = [{"hosts": "localhost", "gather_facts": False, "vars_files": [f"{role}/defaults/main.yml"],
          "tasks": picked}]
 open(f"{tmp}/extra.json", "w").write(extra)
@@ -41,14 +42,10 @@ PY
 
 play 'DOMAIN=clinic.example.org' '{"notify_ntfy_url":"http://127.0.0.1:8080/alerts","notify_ntfy_token":"tk_abcdef12345678"}'  # gitleaks:allow (a made-up test value)
 [[ "$(sed -n 's/^NTFY_URL=//p' "$TMP/out")" == "https://ntfy.clinic.example.org/alerts" ]] && ok "the URL is the public https address built from DOMAIN" || bad "the URL is the public https address built from DOMAIN"
-[[ "$(sed -n 's/^NTFY_TOKEN=//p' "$TMP/out")" == "tk_abcdef12345678" ]] && ok "the token is the server's notify token" || bad "the token is the server's notify token"
-grep -q "tk_abcdef12345678" "$TMP/log" && bad "the token is not in the play's output" || ok "the token is not in the play's output"
-
-play 'DOMAIN=clinic.example.org' '{"notify_ntfy_url":"http://127.0.0.1:8080/alerts"}'
-grep -q '^NTFY_TOKEN' "$TMP/out" && bad "no token line when the server has no token" || ok "no token line when the server has no token"
-
-play 'DOMAIN=clinic.example.org' '{"notify_ntfy_url":"http://127.0.0.1:8080/alerts","notify_ntfy_token":"bad token; rm -rf"}'  # gitleaks:allow (a made-up test value)
-grep -q '^NTFY_TOKEN' "$TMP/out" && bad "a malformed token is refused" || ok "a malformed token is refused"
+grep -q NTFY_TOKEN "$TMP/out" && bad "the admin token is never passed on" || ok "the admin token is never passed on"
+grep -q "notify_ntfy_token\|tk_abcdef12345678" "$TMP/log" && bad "the admin token is not in the play's output" || ok "the admin token is not in the play's output"
+section="$(sed -n "/Read the server's domain/,/Remove the gateway alert settings/p" "$ROLE/tasks/main.yml")"
+[[ -n "$section" && "$section" != *notify_ntfy_token* ]] && ok "the gateway tasks never use notify_ntfy_token" || bad "the gateway tasks never use notify_ntfy_token"
 
 play 'DOMAIN=clinic.example.org' '{"notify_ntfy_url":"http://127.0.0.1:8080/alerts","notify_gateway_ntfy_url":"https://alerts.example.net/topic"}'
 [[ "$(sed -n 's/^NTFY_URL=//p' "$TMP/out")" == "https://alerts.example.net/topic" ]] && ok "an explicit address overrides the derived one" || bad "an explicit address overrides the derived one"

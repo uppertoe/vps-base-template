@@ -63,7 +63,11 @@ stopped. Until now the kill was recorded only in the journal.
 `/etc/vps-scaffold/gateway-alerts.env` (root only, mode 0600, never in the
 repository or a log) with `NTFY_URL`, which is `https://ntfy.<DOMAIN>/alerts`
 built from `DOMAIN` in the deployed release's `.env`, and `NTFY_TOKEN`, which is
-the server's `notify_ntfy_token`. A gateway's compose file reads it with
+a token of its own. The notify role makes, on the box and without a person, an
+ntfy user `gateway-bot` with write-only access to the `alerts` topic
+(`vps-gateway-alerts`), and keeps its token in that file; it is not the admin
+token, and it can neither read nor subscribe to the topic. A later run keeps
+the token while ntfy still lists it. A gateway's compose file reads it with
 `env_file` and `required: false`:
 
     env_file:

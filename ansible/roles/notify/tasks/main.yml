@@ -128,18 +128,29 @@
   when: notify_gateway_alerts_enabled | bool
   no_log: true
 
-- name: Install the gateway alert settings
-  ansible.builtin.template:
-    src: gateway-alerts.env.j2
-    dest: /etc/vps-scaffold/gateway-alerts.env
+- name: Install the gateway alert helper
+  ansible.builtin.copy:
+    src: vps-gateway-alerts
+    dest: /usr/local/sbin/vps-gateway-alerts
     owner: root
     group: root
-    mode: "0600"
+    mode: "0750"
+
+# Makes the write-only ntfy user gateway-bot and its token when they are
+# missing, and writes /etc/vps-scaffold/gateway-alerts.env (root, 0600). The
+# token is not the server's admin token, and it never appears in a command line
+# or in this play's output.
+- name: Install the gateway alert settings
+  ansible.builtin.command: /usr/local/sbin/vps-gateway-alerts
+  environment:
+    GATEWAY_ALERTS_URL: "{{ notify_gateway_alerts_url_effective | trim }}"
+  register: notify_gateway_alerts
+  changed_when: "'made a write-only token' in notify_gateway_alerts.stdout"
   when:
     - notify_gateway_alerts_enabled | bool
     - (notify_gateway_alerts_url_effective | default('') | trim) is match('^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$')
     - notify_ntfy_url | length > 0
-  no_log: true  # renders NTFY_TOKEN
+  no_log: true
 
 - name: Remove the gateway alert settings when they are off or there is no ntfy
   ansible.builtin.file:

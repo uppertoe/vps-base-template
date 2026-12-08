@@ -463,6 +463,7 @@ jobs:
         run: |
           bash ansible/roles/notify/files/test_notify_env.sh
           bash ansible/roles/notify/files/test_gateway_alerts_env.sh
+          python3 ansible/roles/notify/files/test_vps_gateway_alerts.py
 
       # Image verification pins a new server's host keys when the inventory
       # does not set ansible_connection, and stops when a key is not pinned

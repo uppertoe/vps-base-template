@@ -682,7 +682,7 @@ A gateway sends its own operator alerts (a held or failed group feed, for
 example) to ntfy. It reads `NTFY_URL` and `NTFY_TOKEN` from
 `/etc/vps-scaffold/gateway-alerts.env`, which the notify role writes on the
 server from the server's own settings: the address is
-`https://ntfy.<DOMAIN>/alerts` and the token is `notify_ntfy_token`. The file
+`https://ntfy.<DOMAIN>/alerts` and the token belongs to `gateway-bot`, an ntfy user that may only write to the `alerts` topic (the notify role makes it, and it is not the admin token). The file
 is root-only and stays out of the repository and the logs. Each gateway's
 compose file lists it under `env_file` with `required: false`; no per-server
 setting is needed (docs/12, the notify role's defaults).

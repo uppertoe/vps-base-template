@@ -158,12 +158,13 @@ def without_credentials(url):
     so a malformed port or host cannot raise, and IPv6 brackets and the port
     stay as written. A value that does not start with an exact "scheme://"
     and holds an "@" anywhere (u:tok@host, //tok@host, https:/tok@host) is
-    withheld whole."""
+    withheld whole. Extra slashes after "scheme://" (https:///tok@h/x) are
+    dropped, as a browser reads the host after them."""
     if not url:
         return url
     if any(ord(c) < 0x20 or c == "\\" for c in url):
         return WITHHELD
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)([^/?#]*)(.*)$", url, re.S)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*://)/*([^/?#]*)(.*)$", url, re.S)
     if m:
         scheme, authority, rest = m.groups()
         return scheme + authority.rpartition("@")[2] + rest

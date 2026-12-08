@@ -171,7 +171,9 @@ jobs:
       # The outbound allow-list (render-egress.py): markers, internal
       # networks, the proxy's configuration and the kept subnets.
       - name: Egress renderer tests
-        run: python3 docker/tests/test_render_egress.py
+        run: |
+          python3 docker/tests/test_render_egress.py
+          python3 docker/tests/test_stack_gate_evidence.py
 
       # Declared links between two apps (render-app-links.py): markers, the
       # rendered network, the deploy check and the drift check.

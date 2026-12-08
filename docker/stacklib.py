@@ -375,6 +375,11 @@ class Stack:
                 target = (ref.split(":", 1)[1] if ref.startswith("service:") else ref).split(":", 1)[0]
                 if app is None or self.owner.get(target) != app:
                     out.append(f"{name}: takes the volumes of {target} (volumes_from), which is not of the same app")
+                elif any(isinstance(m, dict) and m.get("type") == "bind" and m.get("source") == EVIDENCE_PUBLIC
+                         for m in (self.services.get(target) or {}).get("volumes") or []):
+                    # Monitor's evidence goes into the service monitor alone.
+                    out.append(f"{name}: takes the volumes of {target} (volumes_from), which include Monitor's "
+                               f"evidence {EVIDENCE_PUBLIC}; only the service {EVIDENCE_SERVICE} may mount it")
             if name == "caddy" or name in generated:
                 continue
             for key in sorted(set(named_mounts(svc))):

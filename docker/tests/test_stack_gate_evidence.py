@@ -69,6 +69,9 @@ class Definition(unittest.TestCase):
         self.assertEqual(stacklib.EVIDENCE_PUBLIC, audit.EVIDENCE_PUBLIC)
         self.assertEqual(stacklib.EVIDENCE_SERVICE, audit.EVIDENCE_SERVICE)
         self.assertEqual(stacklib.EVIDENCE_APP, audit.EVIDENCE_SERVICE)
+        # The audit refuses the public folder read-write, or into another service.
+        self.assertTrue(audit._evidence_bind_refused(PUB, False, "monitor"))
+        self.assertTrue(audit._evidence_bind_refused(PUB, True, "app"))
         for name, src, ro, svc, app, want in CASES:
             if want:
                 # What the gate allows, the audit allows.
@@ -84,13 +87,13 @@ class Definition(unittest.TestCase):
 @unittest.skipUnless(shutil.which("docker") and subprocess.run(["docker", "compose", "version"],
                      capture_output=True).returncode == 0, "needs docker compose")
 class Gate(unittest.TestCase):
-    def verify(self, app, service, source, read_only):
+    def verify(self, app, service, source, read_only, extra=""):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "apps", app))
         mode = ":ro" if read_only else ""
         with open(os.path.join(d, "apps", app, "docker-compose.yml"), "w") as f:
-            f.write(f"services:\n  {service}:\n    image: x\n    volumes:\n      - {source}:/evidence{mode}\n")
+            f.write(f"services:\n  {service}:\n    image: x\n    volumes:\n      - {source}:/evidence{mode}\n{extra}")
         with open(os.path.join(d, "apps", app, f"{app}.caddy"), "w") as f:
             f.write(f"{app}.example.org {{\n\trespond 200\n}}\n")
         with open(os.path.join(d, "docker-compose.yml"), "w") as f:
@@ -101,6 +104,16 @@ class Gate(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", RENDER, "--verify", d, "29.0"], input=c.stdout,
                            capture_output=True, text=True)
         return p.returncode, p.stderr
+
+    def test_volumes_from_monitor(self):
+        # A second service of the app may not take Monitor's evidence by
+        # volumes_from, whatever mode it asks for.
+        for mode in ("", ":ro", ":rw"):
+            with self.subTest(mode):
+                rc, err = self.verify("monitor", "monitor", PUB, True,
+                                      extra=f"  worker:\n    image: x\n    volumes_from:\n      - monitor{mode}\n")
+                self.assertEqual(rc, 1, err)
+                self.assertIn("Monitor's evidence", err)
 
     def test_the_gate(self):
         for name, src, ro, svc, app, want in CASES:

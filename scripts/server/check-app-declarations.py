@@ -16,14 +16,14 @@ image and compares it with the server repo:
 
 Three settings checks hold an app back too, whatever its image declares:
 
-  - an app whose snippet carries "# scaffold-tenant -- <why>" (it opts in to
-    workspaces, so the gateway signs a tenant claim for it) none of whose
-    services sets GATEWAY_SENDS_TENANT=true: the app would ignore the
-    workspace and serve every workspace's people alike;
+  - an app whose snippet carries "# scaffold-team -- <why>" (it opts in to
+    teams, so the gateway signs a team claim for it) none of whose
+    services sets GATEWAY_SENDS_TEAM=true: the app would ignore the
+    team and serve every team's people alike;
 
   - a service whose settings (its resolved environment, the rendered
-    apps/<app>/.env included) set GATEWAY_SENDS_TENANT=true without
-    GATEWAY_ASSERTION=enforce: a tenant claim the app does not verify could
+    apps/<app>/.env included) set GATEWAY_SENDS_TEAM=true without
+    GATEWAY_ASSERTION=enforce: a team claim the app does not verify could
     be forged. The kit refuses to start such an app as well; this refusal
     comes earlier and says what to set;
   - an image labelled org.backbar.gateway.build=demo (the sign-in gateway's
@@ -72,7 +72,7 @@ LABEL = "org.vps-app-kit.declaration"
 BUILD_LABEL = "org.backbar.gateway.build"
 BUILDS = ("demo", "standard")
 DEMO_MARKER = "provision_demo_server"
-TENANT_SETTING, ASSERTION_SETTING = "GATEWAY_SENDS_TENANT", "GATEWAY_ASSERTION"
+TEAM_SETTING, ASSERTION_SETTING = "GATEWAY_SENDS_TEAM", "GATEWAY_ASSERTION"
 SCHEMA = 1
 # The oldest Circuit (the vps-app-kit) whose declarations this check reads
 # (v0.17.0 was the first to write hard_unconfirmed). Raise it, and
@@ -95,8 +95,8 @@ PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()+,;=:@%/*-]{0,255}$")
 IMAGE_RE = re.compile(r"^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 TEXT_RE = re.compile(r"^[^\x00-\x1f\x7f]{0,512}$")
 MARKER_RE = re.compile(r"^\s*#\s*(scaffold-[a-z-]+):\s*(.*?)\s*$")
-# The tenant marker has no colon: "# scaffold-tenant -- <why>".
-TENANT_RE = re.compile(r"^\s*#\s*scaffold-tenant(?:\s+--\s+\S.*)?\s*$")
+# The team marker has no colon: "# scaffold-team -- <why>".
+TEAM_RE = re.compile(r"^\s*#\s*scaffold-team(?:\s+--\s+\S.*)?\s*$")
 
 
 class Unreadable(Exception):
@@ -165,7 +165,7 @@ def demo_server(root):
 
 def no_markers():
     return {"data": None, "egress": None, "card_roles": set(), "card_pages": set(), "roles": set(),
-            "members": set(), "open": set(), "public_site": False, "tenant": False, "errors": []}
+            "members": set(), "open": set(), "public_site": False, "team": False, "errors": []}
 
 
 def app_markers(root, app):
@@ -175,8 +175,8 @@ def app_markers(root, app):
     errors = mk["errors"]
     for snippet in sorted((root / "apps" / app).glob("*.caddy")):
         for n, line in enumerate(snippet.read_text(errors="replace").splitlines(), 1):
-            if TENANT_RE.match(line):
-                mk["tenant"] = True
+            if TEAM_RE.match(line):
+                mk["team"] = True
                 continue
             m = MARKER_RE.match(line)
             if not m:
@@ -264,28 +264,28 @@ def environment_of(svc):
     return {k: v for k, v in raw.items() if isinstance(v, str)} if isinstance(raw, dict) else {}
 
 
-def tenant_refusal(service, env):
+def team_refusal(service, env):
     """The refusal for one service's settings, or None. Only the two
     settings' own values are ever named."""
-    if env.get(TENANT_SETTING) != "true" or env.get(ASSERTION_SETTING) == "enforce":
+    if env.get(TEAM_SETTING) != "true" or env.get(ASSERTION_SETTING) == "enforce":
         return None
-    return (f"The service {service} sets {TENANT_SETTING}=true without {ASSERTION_SETTING}=enforce, so a tenant "
+    return (f"The service {service} sets {TEAM_SETTING}=true without {ASSERTION_SETTING}=enforce, so a team "
             f"claim it does not verify could be forged. Set {ASSERTION_SETTING}=enforce in the app's settings, or "
-            f"remove {TENANT_SETTING}.")
+            f"remove {TEAM_SETTING}.")
 
 
-def tenant_missing(app, services, envs):
-    """The refusal for an app that opts in to workspaces, or None. It is
-    refused when none of its services sets GATEWAY_SENDS_TENANT=true: an app
-    the gateway signs a tenant claim for, but that does not expect one, would
-    ignore the workspace. One service is enough, since a database or worker
+def team_missing(app, services, envs):
+    """The refusal for an app that opts in to teams, or None. It is
+    refused when none of its services sets GATEWAY_SENDS_TEAM=true: an app
+    the gateway signs a team claim for, but that does not expect one, would
+    ignore the team. One service is enough, since a database or worker
     never reads the identity note."""
-    if any(envs.get(s, {}).get(TENANT_SETTING) == "true" for s in services):
+    if any(envs.get(s, {}).get(TEAM_SETTING) == "true" for s in services):
         return None
-    return (f"The snippet of the app {app} declares scaffold-tenant, so the gateway signs a workspace for it, but "
-            f"no service of {app} sets {TENANT_SETTING}=true, so the app would ignore workspace isolation. Set "
-            f"{TENANT_SETTING}=true and {ASSERTION_SETTING}=enforce in the app's settings, or remove the "
-            f"scaffold-tenant marker.")
+    return (f"The snippet of the app {app} declares scaffold-team, so the gateway signs a team for it, but "
+            f"no service of {app} sets {TEAM_SETTING}=true, so the app would ignore team isolation. Set "
+            f"{TEAM_SETTING}=true and {ASSERTION_SETTING}=enforce in the app's settings, or remove the "
+            f"scaffold-team marker.")
 
 
 def build_refusal(build, demo, class_ok=True):
@@ -606,22 +606,22 @@ def main():
     for svc, ref in sorted(images.items()):
         by_image.setdefault(ref, []).append(svc)
     holds, quiet = [], []
-    # The settings: a tenant claim needs enforced assertions. Every service
+    # The settings: a team claim needs enforced assertions. Every service
     # of the app is held, as for an image refusal.
     for svc, env in sorted((envs or {}).items()):
-        why = tenant_refusal(svc, env)
+        why = team_refusal(svc, env)
         if why:
             app = owner_of.get(svc, svc)
             say("error", app, why)
             svcs = sorted(s for s in images if owner_of.get(s, s) == app)
             holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], why))
-    # An app that opts in to workspaces must expect the claim.
+    # An app that opts in to teams must expect the claim.
     if envs is not None:
         for app in apps:
-            if not markers[app]["tenant"]:
+            if not markers[app]["team"]:
                 continue
             svcs = sorted(s for s in images if owner_of.get(s, s) == app)
-            why = tenant_missing(app, svcs, envs)
+            why = team_missing(app, svcs, envs)
             if why:
                 say("error", app, why)
                 holds.append((app, [s for s in svcs if SERVICE_RE.match(s)], why))

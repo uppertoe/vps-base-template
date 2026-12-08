@@ -2,7 +2,7 @@
 """Tests for three holds in scripts/server/check-app-declarations.py, written
 from the design rather than the implementation:
 
-  Check 1  an app that says GATEWAY_SENDS_TENANT=true must also say
+  Check 1  an app that says GATEWAY_SENDS_TEAM=true must also say
            GATEWAY_ASSERTION=enforce, read from each service's environment in
            the resolved stack;
   Check 2  Interlock's build label (org.backbar.gateway.build: demo or
@@ -227,7 +227,7 @@ NOTES_SERVICES = {"notes", "notes-worker", "notes-db"}
 IMAGE_SERVICES = {"notes", "notes-worker"}
 
 
-class TenantNeedsEnforce(Base):
+class TeamNeedsEnforce(Base):
     """Check 1."""
 
     def test_the_starting_stack_is_clean(self):
@@ -240,7 +240,7 @@ class TenantNeedsEnforce(Base):
         for name, value in cases.items():
             with self.subTest(name):
                 s = self.server()
-                s.env("notes", GATEWAY_SENDS_TENANT="true")
+                s.env("notes", GATEWAY_SENDS_TEAM="true")
                 if value == "<null>":
                     s.env("notes", GATEWAY_ASSERTION=None)
                 elif value is not None:
@@ -251,26 +251,26 @@ class TenantNeedsEnforce(Base):
 
     def test_true_with_enforce_passes(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
+        s.env("notes", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="enforce")
         self.assertClean(s.run())
 
-    def test_other_tenant_values_are_not_refused(self):
+    def test_other_team_values_are_not_refused(self):
         for value in ("True", "TRUE", "1", "yes", "false", "", " true", "true "):
             with self.subTest(value):
                 s = self.server()
-                s.env("notes", GATEWAY_SENDS_TENANT=value, GATEWAY_ASSERTION="off")
+                s.env("notes", GATEWAY_SENDS_TEAM=value, GATEWAY_ASSERTION="off")
                 self.assertClean(s.run())
         s = self.server()
         s.env("notes", GATEWAY_ASSERTION="off")
         self.assertClean(s.run())
 
     def test_the_list_form_is_read(self):
-        for env, bad in ((["APP_NAME=notes", "GATEWAY_SENDS_TENANT=true", "GATEWAY_ASSERTION=warn"], True),
-                         (["GATEWAY_SENDS_TENANT=true", "GATEWAY_ASSERTION"], True),
-                         (["GATEWAY_SENDS_TENANT=true"], True),
-                         (["GATEWAY_SENDS_TENANT=true", "GATEWAY_ASSERTION=enforce"], False),
-                         (["GATEWAY_SENDS_TENANT=false", "GATEWAY_ASSERTION=off"], False),
-                         (["NOTE=GATEWAY_SENDS_TENANT=true"], False)):
+        for env, bad in ((["APP_NAME=notes", "GATEWAY_SENDS_TEAM=true", "GATEWAY_ASSERTION=warn"], True),
+                         (["GATEWAY_SENDS_TEAM=true", "GATEWAY_ASSERTION"], True),
+                         (["GATEWAY_SENDS_TEAM=true"], True),
+                         (["GATEWAY_SENDS_TEAM=true", "GATEWAY_ASSERTION=enforce"], False),
+                         (["GATEWAY_SENDS_TEAM=false", "GATEWAY_ASSERTION=off"], False),
+                         (["NOTE=GATEWAY_SENDS_TEAM=true"], False)):
             with self.subTest(env):
                 s = self.server()
                 s.config["services"]["notes"]["environment"] = env
@@ -282,29 +282,29 @@ class TenantNeedsEnforce(Base):
 
     def test_a_worker_alone_holds_every_service_of_its_app(self):
         s = self.server()
-        s.env("notes-worker", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="warn")
+        s.env("notes-worker", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="warn")
         r = s.run()
         self.assertHeld(r, {"notes": NOTES_SERVICES}, "GATEWAY_ASSERTION=enforce")
         self.assertIn("notes-worker", r.holds[0].split("\t")[2], "the reason names the service")
 
     def test_two_apps_are_held_separately_and_a_third_is_not(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true")
-        s.env("board", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="warn")
+        s.env("notes", GATEWAY_SENDS_TEAM="true")
+        s.env("board", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="warn")
         r = s.run()
         self.assertHeld(r, {"notes": NOTES_SERVICES, "board": {"board"}})
 
     def test_one_hold_line_per_app_with_every_reason(self):
         s = self.server()
         # Two images of one app, each refused for its data class, and the
-        # tenant setting refused as well: one line, every reason in it.
+        # team setting refused as well: one line, every reason in it.
         s.config["services"]["notes-worker"]["image"] = NOTES2
         s.write("apps/notes/docker-compose.yml",
                 f"services:\n  notes:\n    image: {NOTES}\n  notes-worker:\n    image: {NOTES2}\n"
                 f"  notes-db:\n    image: {PG}\n")
         s.labels[NOTES] = declaration(data_class="health")
         s.labels[NOTES2] = declaration(data_class="health")
-        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="off")
+        s.env("notes", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="off")
         r = s.run()
         self.assertHeld(r, {"notes": NOTES_SERVICES})
         line = r.holds[0]
@@ -313,10 +313,10 @@ class TenantNeedsEnforce(Base):
 
     def test_no_other_setting_value_is_printed(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="warn", SECRET_KEY=CANARY,
+        s.env("notes", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="warn", SECRET_KEY=CANARY,
               DATABASE_URL=f"postgres://notes:{CANARY}@notes-db/notes")
         s.config["services"]["notes-worker"]["environment"] = [f"SMTP_PASSWORD={CANARY}",
-                                                               "GATEWAY_SENDS_TENANT=true"]
+                                                               "GATEWAY_SENDS_TEAM=true"]
         r = s.run()
         self.assertEqual(r.returncode, 1, r.out)
         self.assertNotIn(CANARY, r.out)
@@ -325,7 +325,7 @@ class TenantNeedsEnforce(Base):
 
     def test_a_setting_cannot_forge_an_output_line(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true",
+        s.env("notes", GATEWAY_SENDS_TEAM="true",
               GATEWAY_ASSERTION="warn\ncheck-app-declarations: OK, no image asks for more\n::error::x")
         r = s.run()
         self.assertEqual(r.returncode, 1, r.out)
@@ -337,9 +337,9 @@ class TenantNeedsEnforce(Base):
 
     def test_registry_mode_without_a_config_skips_the_check(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true")
+        s.env("notes", GATEWAY_SENDS_TEAM="true")
         s.write("apps/notes/docker-compose.yml",
-                f"services:\n  notes:\n    image: {NOTES}\n    environment:\n      GATEWAY_SENDS_TENANT: \"true\"\n"
+                f"services:\n  notes:\n    image: {NOTES}\n    environment:\n      GATEWAY_SENDS_TEAM: \"true\"\n"
                 f"  notes-worker:\n    image: {NOTES}\n  notes-db:\n    image: {PG}\n")
         r = s.run("registry", False)
         self.assertEqual(r.returncode, 0, r.out)
@@ -347,69 +347,69 @@ class TenantNeedsEnforce(Base):
 
     def test_registry_mode_with_a_config_runs_the_check(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true")
+        s.env("notes", GATEWAY_SENDS_TEAM="true")
         self.assertHeld(s.run("registry", True), {"notes": NOTES_SERVICES}, "GATEWAY_ASSERTION=enforce")
 
     def test_local_mode_reads_the_stack_from_docker_compose(self):
         s = self.server()
-        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="warn")
+        s.env("notes", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="warn")
         r = s.run("local", False)
         self.assertHeld(r, {"notes": NOTES_SERVICES}, "GATEWAY_ASSERTION=enforce")
         log = (s.tmp / "docker.log").read_text()
         self.assertIn('"compose", "config"', log)
 
 
-TENANT_MARKER = "# scaffold-tenant -- signs the workspace in the identity note\n"
+TEAM_MARKER = "# scaffold-team -- signs the team in the identity note\n"
 
 
-class TenantOptInNeedsTenant(Base):
-    """An app whose snippet opts in to workspaces expects the tenant claim."""
+class TeamOptInNeedsTeam(Base):
+    """An app whose snippet opts in to teams expects the team claim."""
 
     def opted_in(self, **kw):
         s = self.server(**kw)
-        s.write("apps/notes/notes.caddy", TENANT_MARKER + CADDY.format(app="notes"))
+        s.write("apps/notes/notes.caddy", TEAM_MARKER + CADDY.format(app="notes"))
         return s
 
     def test_an_app_that_opts_in_without_the_setting_is_held(self):
         r = self.opted_in().run()
-        self.assertHeld(r, {"notes": NOTES_SERVICES}, "no service of notes sets GATEWAY_SENDS_TENANT=true")
-        self.assertIn("scaffold-tenant", r.holds[0].split("\t")[2])
+        self.assertHeld(r, {"notes": NOTES_SERVICES}, "no service of notes sets GATEWAY_SENDS_TEAM=true")
+        self.assertIn("scaffold-team", r.holds[0].split("\t")[2])
 
     def test_an_app_that_opts_in_with_the_setting_passes(self):
         s = self.opted_in()
-        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
+        s.env("notes", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="enforce")
         self.assertClean(s.run())
 
     def test_one_service_is_enough(self):
         # The worker and the database never read the identity note.
         s = self.opted_in()
-        s.env("notes-worker", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
+        s.env("notes-worker", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="enforce")
         self.assertClean(s.run())
 
     def test_only_the_exact_value_true_counts(self):
         for value in ("True", "1", "yes", "false", "", " true"):
             with self.subTest(value):
                 s = self.opted_in()
-                s.env("notes", GATEWAY_SENDS_TENANT=value, GATEWAY_ASSERTION="enforce")
-                self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TENANT=true")
+                s.env("notes", GATEWAY_SENDS_TEAM=value, GATEWAY_ASSERTION="enforce")
+                self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TEAM=true")
 
     def test_the_marker_inside_the_site_block_counts(self):
         s = self.server()
         s.write("apps/notes/notes.caddy", "# scaffold-lint: public -- a test site\nnotes.{$DOMAIN} {\n"
-                "\t# scaffold-tenant -- signs the workspace in the identity note\n\treverse_proxy notes:8080\n}\n")
-        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TENANT=true")
+                "\t# scaffold-team -- signs the team in the identity note\n\treverse_proxy notes:8080\n}\n")
+        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TEAM=true")
 
     def test_an_app_without_the_marker_is_not_asked(self):
         self.assertClean(self.server().run())
 
     def test_another_app_with_the_setting_does_not_stand_in(self):
         s = self.opted_in()
-        s.env("board", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
-        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TENANT=true")
+        s.env("board", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="enforce")
+        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TEAM=true")
 
     def test_the_setting_without_enforce_gives_both_refusals_for_one_app(self):
         s = self.opted_in()
-        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="warn")
+        s.env("notes", GATEWAY_SENDS_TEAM="true", GATEWAY_ASSERTION="warn")
         self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_ASSERTION=enforce")
 
     def test_without_a_resolved_stack_the_check_is_skipped(self):
@@ -418,7 +418,7 @@ class TenantOptInNeedsTenant(Base):
 
     def test_a_malformed_marker_does_not_opt_in(self):
         s = self.server()
-        s.write("apps/notes/notes.caddy", "# scaffold-tenant: yes\n" + CADDY.format(app="notes"))
+        s.write("apps/notes/notes.caddy", "# scaffold-team: yes\n" + CADDY.format(app="notes"))
         self.assertClean(s.run())
 
 
@@ -628,14 +628,14 @@ class ProductionShape(Base):
         self.assertEqual(r.returncode, 1, r.out)
         self.assertEqual(list(held(r)), ["auth"], r.out)
 
-    def test_a_tenant_app_is_held(self):
+    def test_a_team_app_is_held(self):
         cfg = json.loads(json.dumps(self.cfg))
         svc = cfg["services"]["app01"]
         env = svc.get("environment") or {}
         if isinstance(env, list):
-            env.append("GATEWAY_SENDS_TENANT=true")
+            env.append("GATEWAY_SENDS_TEAM=true")
         else:
-            env["GATEWAY_SENDS_TENANT"] = "true"
+            env["GATEWAY_SENDS_TEAM"] = "true"
         svc["environment"] = env
         r = self.run_check("standard", cfg)
         self.assertEqual(r.returncode, 1, r.out)

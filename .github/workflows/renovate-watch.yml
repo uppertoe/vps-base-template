@@ -53,7 +53,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          # Stale is reported, not a failed step: the alert step reads the output.
+          set +e -u -o pipefail
           python3 scripts/renovate-watch.py | tee result.txt
           rc=${PIPESTATUS[0]}
           echo "stale=$([ "$rc" -ne 0 ] && echo 1 || echo 0)" >> "$GITHUB_OUTPUT"

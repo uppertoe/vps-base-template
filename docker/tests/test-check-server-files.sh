@@ -115,7 +115,7 @@ if ! out="$(run 2>&1)"; then bad "retired backup mail keys warn without failing"
 elif ! grep -q "warning: secrets/backup/config.env.sops still sets ALERT_EMAIL SMTP_HOST SMTP_PASSWORD\." <<<"$out"; then
   bad "the warning names each retired key"; echo "$out"
 elif grep -qE "cipher|ENC\[" <<<"$out"; then bad "the warning prints no value"; echo "$out"
-elif grep -q "AWS_ACCESS_KEY_ID" <<<"$out"; then bad "the warning names only the retired keys"; echo "$out"
+elif grep "still sets" <<<"$out" | grep -q "AWS_ACCESS_KEY_ID"; then bad "the warning names only the retired keys"; echo "$out"
 else ok "retired backup mail keys are named in a warning, without values, and the check passes"; fi
 
 # A backup set without them, and one that only mentions them in a comment

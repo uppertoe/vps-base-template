@@ -45,3 +45,31 @@ items:
     totp: true
   ntfy:
     vault: Backbar – ntfy alerts
+
+# The domains the estate depends on. A registry that publishes an expiry
+# (.com, .org) needs only the name. auDA publishes none for .au names, so a
+# .au name needs the date it renews, which the weekly domain watch
+# (scripts/domain-expiry-watch.py) alerts on 60 days ahead.
+domains:
+  - example.com
+  - name: example.org.au
+    renews: 2027-09-01
+
+# Credentials that live outside an app's secrets file: the host, backup and
+# registry files under secrets/. List each credential-like setting by name
+# (a trailing * covers a prefix), or a whole-file secret by path. Never a value.
+secrets:
+  - purpose: Backups and alerts
+    settings: [AWS_SECRET_ACCESS_KEY, RESTIC_PASSWORD, NTFY_TOKEN]
+    vault: Backbar – AWS root
+  - purpose: Pulling private images
+    settings: [TOKEN]
+    vault: Backbar – GitHub organisation owner
+
+# Every secret a workflow in .github/workflows uses (secrets.NAME), other
+# than GITHUB_TOKEN. A name alone is enough; a vault item says where the
+# credential came from.
+workflow_secrets:
+  - NTFY_URL
+  - name: RENOVATE_DISPATCH_TOKEN
+    vault: Backbar – GitHub organisation owner

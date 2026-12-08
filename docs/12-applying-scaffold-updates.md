@@ -439,6 +439,58 @@ posture, except where a change altered on-disk data; those notes say so.
 On a release-tree server `sudo vps-deploy --rollback` as admin switches to
 the previous release without a commit.
 
+## Rings
+
+A ring lets a server take a scaffold change only after other servers have
+run it for some days. The scaffold keeps two ring branches, `ring-3` and
+`ring-7`. Once a day, before the servers' Renovate run, the Rings workflow
+(`.github/workflows/rings.yml`, `scripts/advance-rings.py`) moves each one
+to the newest commit on `main` whose release GitHub published at least 3 or
+7 days earlier. The Release workflow publishes a release only after CI has
+passed on the commit, and the age is GitHub's publication time, never the
+commit's own date, which whoever made the commit can set. A commit with no
+release never becomes a ring head, so the rings stand still while releases
+are not being cut. A ring branch only ever moves forward: the workflow
+leaves a ring that is already newer than its pick, refuses one that is not
+on `main`, and never forces a push.
+
+The repository's rulesets hold the same line on GitHub's side, whoever
+pushes. `ring-3` and `ring-7` can be created and fast-forwarded but not
+force-pushed or deleted. Release tags (`v*` and `deployd-v*`) can be created
+but not moved or deleted, so a release's commit cannot be swapped after it
+is published. `main` takes changes only through pull requests, with no
+force-push or deletion. A ring push that is not a fast-forward is refused
+with "push declined due to repository rule violations".
+
+A server joins a ring with one line in its `.gitmodules`, under
+`[submodule "scaffold"]`:
+
+```
+	branch = ring-7
+```
+
+Renovate's `git-submodules` manager then bumps the scaffold pointer to the
+head of that branch instead of `main`, through the same pull request,
+checks and automerge as before. A server with no `branch` line follows
+`main` and is the first ring. Renovate's `minimumReleaseAge` cannot do this
+job, because Renovate has no date for a submodule commit: with
+`timestamp-optional` the wait is ignored, and without it the bump waits for
+ever.
+
+On a ring server, `scaffold-drift-check` still counts commits behind
+`main`, so its weekly notice includes commits the ring has not reached yet.
+Renovate proposes the ring's head whenever the pointer differs from it, so a
+pointer bumped by hand past the ring would be moved back. To take a fix
+sooner, a person removes the `branch` line, lets Renovate bump the server to
+`main`, and puts the line back once the ring has passed that commit.
+
+Image digests have a waiting period of their own, shared through the preset
+`renovate/image-waits.json5`. A server adds
+`"github>uppertoe/vps-base-template//renovate/image-waits.json5"` to its
+`extends`, and third-party image digests then wait 3 days. The server's own
+first-party image rule comes after the preset and sets
+`"minimumReleaseAge": "0 days"`, so its own images are not held.
+
 ## Following releases instead of main
 
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later

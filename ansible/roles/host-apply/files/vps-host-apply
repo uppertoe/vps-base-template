@@ -209,7 +209,6 @@ TRUST_FILES=(
   'ansible/roles/docker/defaults/*'
   ansible/roles/baseline-hardening/tasks/main.yml
   ansible/roles/os-hardening/tasks/main.yml
-  ansible/roles/ssh-hardening/tasks/main.yml
   ansible/group_vars/all.yml
   scripts/server/inventory-widening.py
   ansible/roles/host-apply/templates/vps-access-revert-boot.service.j2

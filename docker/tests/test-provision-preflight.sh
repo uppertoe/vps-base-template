@@ -54,7 +54,7 @@ out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run clinic 2
 [[ $rc -eq 1 ]] && ok_ "--dry-run with failed gates exits 1" || bad "--dry-run with failed gates exits 1 (got $rc)"
 for gate in "no git 'origin' remote" "not signed with an SSH key" "no .sops.yaml" "secrets/.env.sops has no DOMAIN" \
             "provision_data_class" "notify_deadman_url is unset" "log_export_s3_uri is unset" \
-            "does not set deploy_release_tree=true"; do
+            "deploy_repo_url in the inventory"; do
   [[ "$out" == *"$gate"* ]] && ok_ "--dry-run reports: $gate" || bad "--dry-run reports: $gate"
 done
 [[ "$out" == *"11/11 Verify"* && "$out" == *"would run: scripts/post-provision-smoke-test.sh"* ]] \

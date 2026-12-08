@@ -300,7 +300,7 @@ check_signing() {
 check_signer_allowed() {
   local inv="$1" key pub
   [[ -f "$inv" ]] || return 0
-  grep -Eq '^[[:space:]]*deploy_verify_signature:[[:space:]]*(true|yes)' "$inv" || return 0
+  ! grep -Eq '^[[:space:]]*deploy_verify_signature:[[:space:]]*(false|no)' "$inv" || return 0
   key="$(git config --get user.signingkey || true)"
   key="${key/#\~/$HOME}"
   case "$key" in
@@ -646,13 +646,17 @@ inv_value() {
   printf %s "$v"
 }
 inv_true() { case "$(inv_value "$1" | tr '[:upper:]' '[:lower:]')" in true|yes|1) return 0 ;; *) return 1 ;; esac; }
+# inv_on_by_default <key> — true unless the inventory sets the key to false.
+# The access settings (restricted mode, the release tree, signed deploys) are
+# on when the inventory is silent, so only an explicit false turns them off.
+inv_on_by_default() { case "$(inv_value "$1" | tr '[:upper:]' '[:lower:]')" in false|no|0) return 1 ;; *) return 0 ;; esac; }
 
 # release_tree_problem — prints why the inventory cannot be built onto the
 # release tree, or nothing when it can.
 release_tree_problem() {
   local url
-  if ! inv_true deploy_release_tree; then
-    echo "ansible/hosts does not set deploy_release_tree=true. provision.sh and restore.sh build every server onto the release tree (docs/15-release-tree.md): set deploy_release_tree: true and deploy_repo_url in the inventory, and deploy_verify_signature: true with deploy_allowed_signers."
+  if ! inv_on_by_default deploy_release_tree; then
+    echo "ansible/hosts turns the release tree off (deploy_release_tree=false). provision.sh and restore.sh build every server onto the release tree (docs/15-release-tree.md): remove that setting, and set deploy_repo_url in the inventory, with deploy_allowed_signers for signed deploys."
     return
   fi
   url="$(inv_value deploy_repo_url)"
@@ -664,7 +668,12 @@ release_tree_problem() {
 }
 
 # connect_user — the account the plays and the ssh checks connect as.
-connect_user() { local u; u="$(inv_value ansible_user)"; printf %s "${u:-deploy}"; }
+connect_user() {
+  local u; u="$(inv_value ansible_user)"
+  # Restricted mode is the default, and its plays connect as admin.
+  if [[ -z "$u" ]]; then if inv_on_by_default deploy_restricted_mode; then u="admin"; else u="deploy"; fi; fi
+  printf %s "$u"
+}
 
 # deploy_cmd <cmd> — <cmd> to run as the deploy account. In restricted mode
 # the plays connect as admin, which becomes deploy through sudo.

@@ -247,6 +247,11 @@ witness() {
   state=$(box_ssh 'systemctl is-system-running' 2>/dev/null || true)
   if [[ $state == running ]]; then ok "systemd reports running, with no failed unit"
   else no "systemd reports $state: $(box_ssh 'systemctl --failed --no-legend --plain | cut -d" " -f1 | tr "\n" " "' 2>/dev/null)"; fi
+  # The deploy account may not keep a user manager running (2026-12 authority
+  # review, F4): its attempt to enable lingering is refused and nothing lingers.
+  if out=$(box_ssh 'sudo -n -u deploy -H loginctl enable-linger deploy 2>&1; ! test -e /var/lib/systemd/linger/deploy && echo NO-LINGER' 2>&1) \
+      && [[ $out == *"Access denied"* && $out == *NO-LINGER* ]]; then ok "deploy cannot enable lingering for itself"
+  else no "deploy's loginctl enable-linger was not refused: ${out:0:160}"; fi
   if [[ $CLOUD == 1 ]]; then
     # From outside: only SSH answers on a box with no stack (80 and 443 are
     # open in the firewall, but nothing listens on them yet).

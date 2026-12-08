@@ -87,9 +87,13 @@ deploy_admin_public_key: "$(cat "$WORK/admin.pub")"
 ssh_allow_users: "deploy admin lima"
 common_run_safe_upgrade: true
 baseline_cis_l2_audit_rules: true
-deploy_restricted_mode: true
-deploy_restricted_checkout_ok: true
-deploy_restricted_unsigned_ok: true
+deploy_release_tree: false
+deploy_verify_signature: false
+deploy_access_exceptions:
+  - name: checkout-layout
+    reason: "A throwaway scan VM with no server repo to build a release tree from."
+  - name: unsigned-deploy
+    reason: "A throwaway scan VM with no signed history to verify."
 notify_deadman_accept_none: true
 notify_alerts_accept_none: true
 log_export_accept_none: true

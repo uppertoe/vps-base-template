@@ -16,6 +16,9 @@ Options:
   --skip-backup      Skip backup-related checks entirely
   --strict           Promote monitoring/recovery WARNs to FAILs
                      (alias: --require-monitoring)
+  --access-only      Run only the access-posture checks (restricted mode, release
+                     tree, distinct admin key, no stray sudoers file, no deploy
+                     lingering) and stop; restore.sh uses it to refuse a weak posture
   --identity FILE    Connect with this private key (restore.sh passes the
                      inventory's key, since a bare IP has no ~/.ssh/config entry)
   --ssh-config FILE  Read this ssh_config instead of ~/.ssh/config (a drill
@@ -28,6 +31,7 @@ HOST_ALIAS="myserver"
 REQUIRE_BACKUP=false
 SKIP_BACKUP=false
 STRICT=false
+ACCESS_ONLY=false
 IDENTITY=""
 SSH_CONFIG=""
 
@@ -46,6 +50,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --strict|--require-monitoring)
+      STRICT=true
+      shift
+      ;;
+    --access-only)
+      ACCESS_ONLY=true
       STRICT=true
       shift
       ;;
@@ -211,6 +220,32 @@ case "$REMOTE_USER" in
     fail "Connected user is deploy or admin (got: $REMOTE_USER)"
     ;;
 esac
+
+# The access posture (docs/05, docs/08 "Declared access exceptions"): under
+# --strict each check fails unless the server declares the matching exception in
+# /etc/vps-scaffold/access-exceptions, which the deploy-user role writes.
+posture_check() {
+  local label="$1" exception="$2" cmd="$3"
+  if "$STRICT" && remote "sudo grep -q '^$exception	' /etc/vps-scaffold/access-exceptions 2>/dev/null" >/dev/null 2>&1; then
+    if remote "$cmd" >/dev/null 2>&1; then pass "$label"; else warn "$label: not met, under the declared $exception exception"; fi
+  else
+    check_soft "$label" "$cmd"
+  fi
+}
+if [[ "$REMOTE_USER" == deploy || "$REMOTE_USER" == admin ]]; then
+  header "Access posture"
+  posture_check "deploy is restricted: its sudoers is the wrapper allowlist" unrestricted-deploy "! sudo grep -q 'NOPASSWD:ALL' /etc/sudoers.d/deploy && ! id -nG deploy | tr ' ' '\\n' | grep -qx docker"
+  posture_check "deploys use the release tree (/opt/deploy is a release link)" checkout-layout "test -L /opt/deploy"
+  posture_check "the admin key differs from the deploy key" shared-admin-key "[[ -z \$(comm -12 <(sudo awk '{print \$2}' /home/deploy/.ssh/authorized_keys | sort -u) <(sudo awk '{print \$2}' /home/admin/.ssh/authorized_keys | sort -u)) ]]"
+  check_soft "no sudoers file besides deploy, admin, the scaffold's logging file and cloud-init's root rule" "[[ -z \$(sudo ls /etc/sudoers.d | grep -vxE 'README|deploy|admin|01-vps-scaffold-logging|90-cloud-init-users') ]]"
+  check_soft "the deploy account has no lingering user manager" "[[ ! -e /var/lib/systemd/linger/deploy ]]"
+  if "$ACCESS_ONLY"; then
+    header "Summary"
+    echo "Pass: $PASS_COUNT"; echo "Warn: $WARN_COUNT"; echo "Fail: $FAIL_COUNT"
+    (( FAIL_COUNT == 0 )) || exit 1
+    exit 0
+  fi
+fi
 
 header "Server"
 # Checkout layout: a deploy-owned directory. Release tree (docs/15): a link

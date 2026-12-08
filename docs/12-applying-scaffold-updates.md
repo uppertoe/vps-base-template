@@ -426,12 +426,12 @@ message, it is telling you an operator action:
 - `notify_ntfy_url` unset → set it, or `notify_alerts_accept_none: true`
 - `log_export_s3_uri` unset (with export enabled) → set it, or
   `log_export_accept_none: true`
-- admin key == deploy key in restricted mode → give admin a **dedicated** key
-  (docs/05), or `deploy_admin_key_allow_shared: true`
-- restricted mode without the release tree or the signature gate → set
-  `deploy_release_tree: true` and `deploy_verify_signature: true` (docs/15,
-  docs/05), or accept the transition posture with
-  `deploy_restricted_checkout_ok: true` / `deploy_restricted_unsigned_ok: true`
+- admin key unset, or equal to the deploy key → give admin a **dedicated** key
+  (docs/05), or declare the `shared-admin-key` exception
+- `deploy_restricted_mode`, `deploy_release_tree` or `deploy_verify_signature`
+  set to false → remove the setting (docs/15, docs/05), or declare the
+  matching `unrestricted-deploy`, `checkout-layout` or `unsigned-deploy`
+  exception with a reason (docs/08, "Declared access exceptions")
 
 `scripts/check-inventory.sh`, which the server's CI runs, catches each of
 these in the tracked inventory before the play does. Each opt-out is a

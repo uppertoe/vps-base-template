@@ -8,32 +8,42 @@ deploy_user: deploy
 deploy_user_public_key: "{{ lookup('file', ((ansible_ssh_private_key_file | default('~/.ssh/id_ed25519')) ~ '.pub'), errors='ignore') | default('', true) }}"
 
 # --- Access model (docs/05-access-model.md) ---------------------------------
+# A new server finishes in the secure posture with no setting changed:
+# restricted mode, the release tree, signed deploys and a distinct admin key.
 # Restricted mode narrows deploy from root-equivalent (NOPASSWD:ALL + docker
 # group) to a wrapper-only sudo allowlist (vps-deploy / vps-app-manage /
 # vps-app-logs) with no docker group. The admin account is the break-glass
-# operator identity and — in restricted mode — the identity Ansible site plays
+# operator identity and, in restricted mode, the identity Ansible site plays
 # must run as (ansible_user=admin), since deploy can no longer become root.
-#
-# Default stays false until the restricted path is proven on the real VPS
-# (the docs/05 staged rollout); molecule converges with true so the target
-# posture is what CI continuously proves. Reversible: flipping back restores
-# broad sudo + the docker group on the next site run.
-deploy_restricted_mode: false
-# Restricted mode requires the release tree (docs/15) and the signature gate;
-# the play refuses otherwise. These two accept the weaker posture explicitly
-# for a transition (the smoke test reports them).
-deploy_restricted_checkout_ok: false
-deploy_restricted_unsigned_ok: false
+deploy_restricted_mode: true
+
+# Any weaker setting needs a named exception with a reason, declared here in
+# the inventory (docs/08-security-model.md, "Declared access exceptions").
+# Without one the play and the inventory preflight refuse the setting. The
+# names are:
+#   unrestricted-deploy  deploy_restricted_mode: false
+#   unsigned-deploy      deploy_verify_signature: false
+#   checkout-layout      deploy_release_tree: false
+#   shared-admin-key     deploy_admin_public_key equal to deploy_user_public_key
+# Example:
+#   deploy_access_exceptions:
+#     - name: unsigned-deploy
+#       reason: "Staging box for the signing-key rotation, to be rebuilt by 2027-01-31."
+deploy_access_exceptions: []
+# The names an exception may take. Not for the inventory to change.
+deploy_access_exception_names:
+  - unrestricted-deploy
+  - unsigned-deploy
+  - checkout-layout
+  - shared-admin-key
 
 deploy_admin_user: admin
-# Defaults to the same public key as deploy; set a DEDICATED key in the
-# inventory for a real separation of identities.
-deploy_admin_public_key: "{{ deploy_user_public_key }}"
-# Restricted mode is only real if the admin (sudo-capable) key differs from the
-# deploy key — otherwise a single stolen key is passwordless root and the
-# wrapper-only-sudo story collapses. In restricted mode, provisioning FAILS on a
-# shared key unless you accept the posture explicitly here (e.g. a staging box).
-deploy_admin_key_allow_shared: false
+# There is no default: the inventory must name a literal admin public key that
+# differs from deploy_user_public_key. The play and the preflight refuse an
+# empty key, and a key equal to the deploy key unless shared-admin-key is a
+# declared exception. Otherwise one stolen key is passwordless root and the
+# wrapper-only sudo story collapses.
+deploy_admin_public_key: ""
 # Give admin the docker group as well as full sudo. Off by default: the group
 # adds nothing admin cannot already do with sudo, and it is a root-equivalent
 # path that leaves no sudo record (the docker socket is not audit-watched).
@@ -67,10 +77,9 @@ deploy_auto_update_schedule: "*-*-* 05:15:00"
 # as root (docker compose up + app hooks). When true, vps-deploy refuses to
 # apply a HEAD that is not a good signature from a signer the deploy user trusts
 # — so a merge that bypassed review cannot execute as root. Requires signed
-# commits + a configured allowed-signers/keyring for the deploy user; off by
-# default because it needs that setup. Strongly recommended once auto-deploy is
-# on. See docs/05-access-model.md.
-deploy_verify_signature: false
+# commits + a configured allowed-signers/keyring for the deploy user. On by
+# default; switching it off needs the unsigned-deploy exception. See docs/05-access-model.md.
+deploy_verify_signature: true
 # Trust store for deploy_verify_signature — who may sign the deployed HEAD.
 # Each entry is one line of git's allowed-signers format:
 #   "<principal> <key-type> <base64-key>"   (principal = committer email)
@@ -149,8 +158,8 @@ deploy_secrets_age_pq: true
 # --- Release tree (docs/15-release-tree.md) ---------------------------------
 # Root fetches the server repo into its own mirror, verifies the tip, exports
 # it into /opt/deploy-releases/<commit> and switches /opt/deploy (a symlink) to
-# it. Off by default; adopt one server at a time.
-deploy_release_tree: false
+# it. On by default; the checkout layout needs the checkout-layout exception.
+deploy_release_tree: true
 # Releases kept for `vps-deploy --rollback` (the current one included).
 deploy_release_keep: 3
 # A deploy whose acceptance probes fail (docs/05) is rolled back to the

@@ -96,8 +96,8 @@ picture widens at any point, return here.
    plausible, rotate its credentials and review recent merges NOW.
 4. **Break-glass access** is the `admin` account (docs/05). Assume `deploy`
    and any app-level identity are burned. If the admin key is the same as the
-   deploy key (`deploy_admin_key_allow_shared`, or the default before a
-   dedicated key was set), treat `admin` as burned too and work from the
+   deploy key (the `shared-admin-key` exception, or a server built before
+   2026-12-08), treat `admin` as burned too and work from the
    provider console.
 5. If health information exposure is possible, treat containment steps as
    evidence too — screenshot provider console actions into the incident log.

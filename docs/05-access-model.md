@@ -1,26 +1,22 @@
 # Access Model
 
-**Status (2026-11-04): restricted mode is built and runs on both production
-servers, on the release tree.** The split-trust model below is
-built into the `deploy-user` and `docker` roles behind
-`deploy_restricted_mode`. The role default stays **false** so that a new
-server starts in the simpler model and is provisioned with the orchestrators,
-which assume it; turn restricted mode on with the
-[migration runbook](#migration-runbook) below once admin access is proven.
-Molecule converges with the flag **on**, so CI continuously proves the
-restricted posture.
+**Restricted mode is the default.** A new server finishes provisioning with
+the deploy account limited to the root-owned wrappers, on the release tree,
+with signed deploys and a dedicated admin key, and the operator changes no
+setting to get there. The split-trust model below is built into the
+`deploy-user` and `docker` roles. Molecule converges in this posture, so CI
+continuously proves it.
 
-In the default (unrestricted) mode the scaffold optimizes for simplicity:
-
-- `deploy` can SSH into the host
-- `deploy` has passwordless `sudo`
-- `deploy` is in the `docker` group
-
-That is operationally convenient, but it means `deploy` is effectively a
-high-trust account. Compromise of `deploy` is close to host compromise — this
-is a documented exception in
-[08-security-model.md](08-security-model.md#exceptions-register), and
-restricted mode is its closure.
+A weaker posture is still possible, but only as a declared exception. Without
+restricted mode the deploy account has passwordless `sudo` and is in the
+`docker` group, which makes it effectively root. Without the release tree
+root executes files the deploy account owns. Without signed deploys root runs
+whatever commit the deploy branch points at. With a shared key one stolen
+key is passwordless root. The play and the inventory preflight refuse each of
+these unless the inventory declares the matching exception with a reason
+(`unrestricted-deploy`, `checkout-layout`, `unsigned-deploy`,
+`shared-admin-key`), as [08-security-model.md](08-security-model.md#declared-access-exceptions)
+describes.
 
 In **restricted mode** (`deploy_restricted_mode: true`):
 
@@ -30,17 +26,15 @@ In **restricted mode** (`deploy_restricted_mode: true`):
   `vps-app-logs`, plus `vps-app-manage` only when the inventory sets
   `deploy_allowed_app_manage_commands` — and it is removed from the `docker`
   group.
-- Restricted mode requires the **release tree** (`deploy_release_tree: true`,
+- Restricted mode rests on the **release tree** (`deploy_release_tree`,
   [15-release-tree.md](15-release-tree.md)) and the **signature gate**
-  (`deploy_verify_signature: true`). The play refuses the mode without them.
-  In the checkout layout root still reads, checks and executes files the
-  deploy account owns, and the 2026-11-03 review showed that account could
-  steer those checks; without the gate it owns the branch pointer root
-  follows. A server mid-transition can accept the weaker posture explicitly
-  with `deploy_restricted_checkout_ok: true` or
-  `deploy_restricted_unsigned_ok: true`; the smoke test reports it.
-- `admin` (created in both modes) is the break-glass operator: own key
-  (dedicated key recommended — defaults to the deploy key) and full sudo. It
+  (`deploy_verify_signature`), and both are on by default. In the checkout
+  layout root still reads, checks and executes files the deploy account owns,
+  and the 2026-11-03 review showed that account could steer those checks;
+  without the gate it owns the branch pointer root follows. Switching either
+  off needs the `checkout-layout` or `unsigned-deploy` exception.
+- `admin` (created in both modes) is the break-glass operator: its own key,
+  which the inventory must set and which must differ from the deploy key, and full sudo. It
   runs Docker as `sudo docker …`. **Ansible site plays must run as `admin`** (`ansible_user=admin`),
   since deploy can no longer become root.
 - `~/deploy` still works — it delegates to `sudo vps-deploy`. Under the
@@ -305,7 +299,7 @@ control.
 ## Sudoers Model
 
 The deploy-user role templates `/etc/sudoers.d/deploy` from
-`deploy_restricted_mode`. In default mode it grants:
+`deploy_restricted_mode`. Under the `unrestricted-deploy` exception it grants:
 
 ```text
 deploy ALL=(ALL) NOPASSWD:ALL
@@ -336,7 +330,7 @@ There are three practical choices:
 1. `deploy` keeps `docker` group access
    - simplest
    - weakest separation
-   - this is default mode
+   - this is the unrestricted posture, which needs the `unrestricted-deploy` exception
 
 2. `deploy` loses `docker` group access, and `admin` reaches Docker through
    `sudo docker`
@@ -383,7 +377,7 @@ That pattern can remain.
 
 The change is only who invokes the hook:
 
-- default mode, checkout layout:
+- unrestricted posture, checkout layout:
   - `deploy` runs the hook directly with its own Docker access
 - restricted mode, and the release tree in either mode:
   - root-owned `vps-deploy` invokes the hook under the controlled deployment
@@ -406,24 +400,22 @@ The idempotent parts are:
 The runtime deploy commands themselves are not configuration-idempotent in the
 Ansible sense, but that is already true today and is not a blocker.
 
-## Migration Runbook
+## Moving an older server to restricted mode
 
-Stages 1–3 of the original rollout plan (admin account, wrappers, the
-`deploy_restricted_mode` flag) are implemented and applied on every site run.
-To flip a live host to restricted mode **without locking yourself out**:
+A server built before 2026-12-08 may still be in the unrestricted posture.
+To move a live host to restricted mode **without locking yourself out**:
 
 1. Run the site play as usual (`ansible_user=deploy`). This creates `admin`
-   with its key and full sudo — restricted mode still off.
+   with its key and full sudo, while the deploy account is still unchanged.
 2. **Verify admin works before restricting anything:**
    `ssh admin@<host> 'sudo -n true && sudo docker ps >/dev/null && echo ADMIN-OK'`
-   (set a dedicated `deploy_admin_public_key` in the inventory first if you
-   want separate key material — recommended).
-3. In the inventory: set `deploy_restricted_mode=true` (as a host var or in
-   `[servers:vars]`; since 2026-11-04 the flag is a role default, so an
-   inventory group value is honoured), with `deploy_release_tree=true` and
-   `deploy_verify_signature=true` (the play refuses restricted mode without
-   them; see above), and switch `ansible_user=admin`. The play also refuses
-   to narrow deploy's sudo while it is connected as the deploy account.
+   (set a dedicated `deploy_admin_public_key` in the inventory first; the
+   preflight refuses an admin key equal to the deploy key).
+3. In the inventory: remove `deploy_restricted_mode`, `deploy_release_tree`
+   and `deploy_verify_signature` where they are set to false, remove the
+   matching entries from `deploy_access_exceptions`, set `deploy_repo_url`
+   and switch `ansible_user=admin`. The play refuses to narrow deploy's sudo
+   while it is connected as the deploy account.
 4. Re-run `site-quick.yml`. Deploy's sudoers becomes the wrapper allowlist and
    it leaves the docker group. In restricted mode `compose pull` runs as
    root inside `vps-deploy`, so a private image is pulled with root's
@@ -432,14 +424,14 @@ To flip a live host to restricted mode **without locking yourself out**:
    before the switch. Once the server has deployed with it, delete
    `~deploy/.docker/config.json`: deploy cannot run docker any more, so its
    copy of the token is pure exposure.
-5. Verify: `bash scripts/post-provision-smoke-test.sh <admin-alias>` — the
+5. Verify: `bash scripts/post-provision-smoke-test.sh <admin-alias>`. The
    smoke test detects the mode from the user it CONNECTS as, so pass an SSH
    alias/host that connects as `admin`. Run against a deploy-user alias it
-   assumes the default model and hangs on the first sudo check. Then confirm
-   `ssh <host> ./deploy` still deploys (via `sudo vps-deploy`).
-6. Rollback at any point: set the flag back to false and re-run the site play
-   (idempotent in both directions). Update the docs/08 register entry with the
-   flip date.
+   assumes the unrestricted model and hangs on the first sudo check. Then
+   confirm `ssh <host> ./deploy` still deploys (via `sudo vps-deploy`).
+6. To go back, declare the `unrestricted-deploy` exception with a reason, set
+   `deploy_restricted_mode: false` and re-run the site play (idempotent in
+   both directions).
 
 ## Where the inventory lives
 
@@ -494,9 +486,9 @@ sudo systemd-run --unit=site-run \
   scaffold/ansible/site-first-run.yml
 ```
 
-In restricted mode the play runs as `admin`, because the deploy account can
-neither run `sudo systemd-run` nor become root; in default mode `deploy` works
-too. The working directory must hold the inventory and the playbooks. On a
+The play runs as `admin`, because in restricted mode the deploy account can
+neither run `sudo systemd-run` nor become root; under the `unrestricted-deploy`
+exception `deploy` works too. The working directory must hold the inventory and the playbooks. On a
 release-tree server `/opt/deploy` is a root-owned export of tracked files
 only, so it holds no `ansible/hosts`: keep a clone of the server repo with
 the inventory in admin's home and point `-i` at it, as above. In the checkout
@@ -513,13 +505,13 @@ The role variables that shape the model, with their defaults
 (`ansible/roles/deploy-user/defaults/main.yml`):
 
 ```yaml
-deploy_restricted_mode: false           # the wrapper-only sudoers and no docker group
-deploy_release_tree: false              # required by restricted mode (docs/15)
-deploy_verify_signature: false          # required by restricted mode (below)
-deploy_repo_url: ""                     # required by the release tree in restricted mode
+deploy_restricted_mode: true            # the wrapper-only sudoers and no docker group
+deploy_release_tree: true               # root deploys from its own export (docs/15)
+deploy_verify_signature: true           # root deploys only signed commits (below)
+deploy_repo_url: ""                     # required by the release tree: set in the inventory
 deploy_admin_user: admin
-deploy_admin_public_key: "{{ deploy_user_public_key }}"   # set a dedicated key
-deploy_admin_key_allow_shared: false    # accept the shared key explicitly
+deploy_admin_public_key: ""             # required: a dedicated key, not the deploy key
+deploy_access_exceptions: []            # named exceptions with reasons (docs/08)
 deploy_allow_direct_docker_for_admin: false  # admin uses sudo docker
 deploy_allowed_app_manage_commands: {}  # verb -> command; empty installs no wrapper
 ```
@@ -527,9 +519,10 @@ deploy_allowed_app_manage_commands: {}  # verb -> command; empty installs no wra
 `deploy_allowed_app_manage_commands` is a map from verb to the command the
 wrapper runs, not a list of verbs, for example
 `migrate: "python manage.py migrate --noinput"`; it is templated into
-`/etc/vps-scaffold/app-manage.allow`. `deploy_restricted_checkout_ok` and
-`deploy_restricted_unsigned_ok` accept the weaker posture during a transition
-and are reported by the smoke test.
+`/etc/vps-scaffold/app-manage.allow`. Each entry in `deploy_access_exceptions`
+has a `name` and a `reason`; the names are `unrestricted-deploy`,
+`unsigned-deploy`, `checkout-layout` and `shared-admin-key`
+([08-security-model.md](08-security-model.md#declared-access-exceptions)).
 
 ## Access Review Cadence
 

@@ -237,7 +237,7 @@ if [[ "$REMOTE_USER" == deploy || "$REMOTE_USER" == admin ]]; then
   posture_check "deploy is restricted: its sudoers is the wrapper allowlist" unrestricted-deploy "! sudo grep -q 'NOPASSWD:ALL' /etc/sudoers.d/deploy && ! id -nG deploy | tr ' ' '\\n' | grep -qx docker"
   posture_check "deploys use the release tree (/opt/deploy is a release link)" checkout-layout "test -L /opt/deploy"
   posture_check "the admin key differs from the deploy key" shared-admin-key "[[ -z \$(comm -12 <(sudo awk '{print \$2}' /home/deploy/.ssh/authorized_keys | sort -u) <(sudo awk '{print \$2}' /home/admin/.ssh/authorized_keys | sort -u)) ]]"
-  check_soft "no sudoers file besides deploy, admin and the scaffold's logging file" "[[ -z \$(sudo ls /etc/sudoers.d | grep -vxE 'README|deploy|admin|01-vps-scaffold-logging') ]]"
+  check_soft "no sudoers file besides deploy, admin, the scaffold's logging file and cloud-init's root rule" "[[ -z \$(sudo ls /etc/sudoers.d | grep -vxE 'README|deploy|admin|01-vps-scaffold-logging|90-cloud-init-users') ]]"
   check_soft "the deploy account has no lingering user manager" "[[ ! -e /var/lib/systemd/linger/deploy ]]"
   if "$ACCESS_ONLY"; then
     header "Summary"

@@ -11,7 +11,10 @@
 - /run/backbar-monitor exists inside the sandbox on every boot
   (RuntimeDirectory=), because ProtectSystem=strict makes /run read-only and
   a ReadWritePaths entry that does not exist stops the unit from starting;
-- the timer fires every 30 s and is the only unit enabled.
+- the timer fires every 30 s and is the only unit enabled;
+- the task that enables the timer survives the dry run vps-host-apply makes
+  first: --check copies nothing, so on the first run the timer does not exist
+  yet, and the task must forgive systemd's "could not find" message in --check.
 
 Run: python3 test_monitor_collector_unit.py
 """
@@ -194,6 +197,20 @@ class Timer(unittest.TestCase):
         self.assertEqual(one(u, "Timer", "OnBootSec"), "60")
         self.assertIn(one(u, "Timer", "Persistent"), (None, "false"))
         self.assertEqual(one(u, "Install", "WantedBy"), "timers.target")
+
+
+class DryRun(unittest.TestCase):
+    def test_enabling_the_timer_forgives_a_missing_unit_in_check_mode_only(self):
+        rows = [r for r in lib.flatten()
+                if r["module"] == "systemd" and r["args"].get("enabled") is True]
+        self.assertEqual(len(rows), 1, "one task enables the timer")
+        task = rows[0]["task"]
+        self.assertEqual(rows[0]["args"]["name"], lib.UNIT + ".timer")
+        self.assertIn("register", task)
+        fw = str(task.get("failed_when", ""))
+        self.assertIn("ansible_check_mode", fw)
+        self.assertIn("Could not find the requested service", fw)
+        self.assertIn(task["register"], fw)
 
 
 if __name__ == "__main__":

@@ -383,6 +383,12 @@
       loop:
         - systemd-pstore.service
         - vps-crash-record-check.service
+      register: unit_enable_21
+      # A dry run (--check) writes no unit file, so a unit this play installs for
+      # the first time cannot be found yet; the real run installs and enables it.
+      failed_when: >-
+        unit_enable_21.failed | default(false) and not (ansible_check_mode and
+        'Could not find the requested service' in (unit_enable_21.msg | default('')))
 
 # ---------------------------------------------------------------------------
 # Opting out removes the reservation again (effective at the next reboot).

@@ -415,7 +415,9 @@ role). Docker's built-in pools hold about 31, and each app can need a proxy
 network, a private network, an egress network and link networks, so a
 server with a dozen apps could have run out. The egress networks keep their
 own pool, `10.231.0.0/16` by default, and the renderer refuses an
-`egress_subnet_pool` that overlaps `10.200.0.0/16`.
+`egress_subnet_pool` that overlaps `10.200.0.0/16`, or the pools a server
+sets in its own `docker_default_address_pools` in `ansible/inventory.yml`,
+which the renderer reads in place of the default.
 
 A network keeps its subnet until it is removed. A server that was running
 before 8 December 2026 keeps its networks in `172.16.0.0/12` and

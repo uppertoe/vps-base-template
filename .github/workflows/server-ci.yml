@@ -159,6 +159,14 @@ jobs:
       - name: Verify Caddy accepts the assembled routes
         run: bash scaffold/scripts/server/check-caddy-adapt.sh
 
+      # Connection reuse stays in the supported shape: upstream keep-alive
+      # on, an idle pool of at least 32, client keep-alive, HTTP/2 and TLS
+      # resumption left alone. A server that needs otherwise declares it in
+      # a comment with a reason (docker/check-caddy-pool.py says how). Reads
+      # the committed Caddyfile and routes; no Docker, no network.
+      - name: Verify Caddy's connection reuse is in the supported shape
+        run: python3 -I scaffold/docker/check-caddy-pool.py .
+
       # The guard contract: the catalogue's snippets compared with the exact
       # text the pinned gateway embeds for the version its first line
       # declares. Dormant (passes, without Docker) until the catalogue

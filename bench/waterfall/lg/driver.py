@@ -5,6 +5,7 @@ under test over SSH, and writes one JSON object a line to RESULTS.
   driver.py stages [NAME...]     the twelve stages and their extra steps
   driver.py variants             the stage 7 variants
   driver.py profiles             pprof and perf at stages 7 and 11
+  driver.py baseline             the per-release baseline: five stages in interleaved rounds
 
 Environment: SUT (its address), KEY (the SSH key), RESULTS (default
 /root/results.jsonl). Nothing here changes anything but the server under
@@ -527,6 +528,33 @@ def run_repeats():
                 log("  ", brief(measure(d["t"], f"{k}.ok{i}", ["-rate", str(ok), "-c", "256"], snap=False)))
 
 
+BASELINE = ("s1", "s4", "s6", "s8", "s11")
+
+
+def run_baseline():
+    """The per-release baseline (bench/waterfall/baseline.sh): the native Go control (stage 1), Caddy
+    with TLS (4), the production preamble (6), forward-auth with Interlock signing Ed25519 (8) and a
+    Circuit page (11), each measured once a round for ROUNDS rounds (1 to 3, default 3). The rounds are
+    interleaved, so a drift in the shared host reaches every stage and not just the last. One flat-out
+    run of BDUR seconds each, with the server's counters read inside it, so that CPU a request is split
+    by process. Records are labelled <stage>.r<round>, which summarise.py and baseline.py read."""
+    rounds = max(1, min(3, int(os.environ.get("ROUNDS", "3"))))
+    dur = int(os.environ.get("BDUR", "12"))
+    for rnd in range(1, rounds + 1):
+        for k in BASELINE:
+            d = STAGES[k]
+            log("==== baseline round", rnd, k)
+            if "pre" in d:
+                S("systemctl stop wf-echo 2>/dev/null; sleep 1", check=False)
+                S(d["pre"], check=False)
+            else:
+                S(f"/srv/out/tools/apply.sh {d['apply']}", timeout=900)
+            time.sleep(3)
+            check(d["t"], k)
+            run_load(d["t"], f"{k}.r{rnd}settle", ["-c", "32"], dur=4, warm=1)
+            log("  ", brief(measure(d["t"], f"{k}.r{rnd}", ["-c", "32"], dur=dur)))
+
+
 if __name__ == "__main__":
     define()
     what = sys.argv[1]
@@ -552,3 +580,5 @@ if __name__ == "__main__":
         run_repeats()
     elif what == "profiles":
         run_profiles()
+    elif what == "baseline":
+        run_baseline()

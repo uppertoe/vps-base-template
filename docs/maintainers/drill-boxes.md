@@ -115,6 +115,42 @@ scripts/drillbox/drill-rebuild.sh --box ~/.local/state/backbar/drillbox/lima-dry
 scripts/drillbox/lima-box.sh down dry1
 ```
 
+## The performance baseline
+
+At each release tag a maintainer records a short performance baseline. It is a
+documented command and not a workflow, because it needs the Hetzner token that
+lives on the maintainer's computer (and the releases themselves are cut by
+`release.yml`, which holds no cloud credentials). It reuses the waterfall in
+`bench/waterfall/`: two drill boxes, a `cpx12` as the server under test and a
+`cpx22` as the load generator, both deleted when it finishes.
+
+```bash
+GATEWAY=~/path/to/vps-scaffold-auth TEMPLATE=~/path/to/vps-app-template \
+  bench/waterfall/baseline.sh --tag v2026.12.08.15
+```
+
+The run measures five stages three times each, in interleaved rounds so that
+drift in the shared host reaches every stage alike: a native Go server, Caddy
+with TLS, the production preamble (headers, compression and the JSON access
+log), forward_auth with Interlock signing Ed25519, and a Circuit page. For each
+stage it records CPU a request for every process. It takes about 25 minutes
+(40 at most, after which it stops itself) and costs under US$0.10, because both
+boxes are billed for one hour; the boxes' lifetime is one hour, so the reaper
+deletes them even if the run is cut off.
+
+It writes `bench/waterfall/results-<date>.json` in the checkout (schema
+`backbar.perf-waterfall/1`, with `-2` added for a second release on the same
+day) and compares it with the latest earlier results file. Throughput is
+compared as a share of the native Go control, measured in the same rounds, so
+that a slower or faster box does not look like a regression. A change counts
+only when it is larger than the run-to-run spread: the largest spread among
+the runs compared, and never less than 10%. CPU a request is compared the same
+way. A regression is reported and never blocks anything: `baseline.sh` posts it
+to the ntfy topic named in `BASELINE_NTFY_URL` and adds one line to the
+release's notes with `gh release edit`. Commit the results file on a branch and
+open a pull request so that the next release has something to compare with.
+`--no-publish` skips the ntfy message and the release note.
+
 ## The limits
 
 drillbox touches only servers and SSH keys labelled `backbar-drill=1`. Every

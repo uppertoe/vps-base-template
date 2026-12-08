@@ -199,6 +199,22 @@ jobs:
       - name: Restore guard and guard contract tests
         run: bash docker/tests/test-restore-guard.sh
 
+      # The connection-reuse lint (docker/check-caddy-pool.py): the settings
+      # the performance waterfall showed to cost a third to two thirds of
+      # throughput when lost (upstream keep-alive, an idle pool under 32,
+      # client keep-alive, HTTP/2, TLS resumption) are refused unless a
+      # server declares an exception with a reason. The tests include the
+      # scaffold's own configuration and each production server shape.
+      - name: Connection-reuse lint tests
+        run: |
+          python3 -m py_compile docker/check-caddy-pool.py
+          python3 docker/tests/test_check_caddy_pool.py
+
+      # The per-release performance baseline's export and comparison
+      # (bench/waterfall/baseline.py), on synthetic runs: no cloud, no boxes.
+      - name: Performance baseline comparison tests
+        run: python3 bench/waterfall/test_baseline.py
+
       # The signed-out route check against the app-roles manifest, with a
       # stub curl: bash and awk only.
       - name: Route check tests

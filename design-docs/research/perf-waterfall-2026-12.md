@@ -225,7 +225,7 @@ Every configuration that is a diagnostic (the host network, the loopback transpo
 
 ## Reproducing it
 
-`bench/waterfall/run.sh` creates the two boxes, builds and ships the images and tools, and drives a run. `lg/driver.py` holds the stages, variants and repeat rounds; `sut/apply.sh` is the configuration switcher; `sut/snap.py` reads the counters; `summarise.py` produces the tables in this page; `export.py` writes the JSON. The run needs a Hetzner token stored by `drillbox store-token`. A full run takes about three and a half hours.
+`bench/waterfall/run.sh` creates the two boxes, builds and ships the images and tools, and drives a run. `lg/driver.py` holds the stages, variants and repeat rounds; `sut/apply.sh` is the configuration switcher; `sut/snap.py` reads the counters; `summarise.py` produces the tables in this page; `export.py` writes the JSON. The run needs a Hetzner token stored by `drillbox store-token`. A full run takes about three and a half hours. `bench/waterfall/baseline.sh` is the short form, which runs five of the stages in three interleaved rounds at each release and compares them with the last release (docs/maintainers/drill-boxes.md). The decisions that followed from this page, to keep Caddy and the Docker bridge, are recorded in [Keeping Caddy and the Docker bridge](../decisions/proxy-engine-and-socket-transport.md), and `docker/check-caddy-pool.py` is the lint that guards items 1 and 2 above.
 
 ## Appendix: a table for each stage and variant
 

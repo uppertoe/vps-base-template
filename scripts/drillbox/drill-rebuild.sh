@@ -321,7 +321,7 @@ stage containment containment
 # harm is held. Each scenario compares a hash of the configuration the guard
 # snapshots before and after, so a revert has to be exact.
 txn_change() {
-  local fails=0 held=0 total=7 before after rc out locked pid
+  local fails=0 held=0 total=8 before after rc out locked pid
   held_() { echo "HELD   $*"; held=$((held + 1)); }
   failed_() { echo "FAILED $*"; fails=$((fails + 1)); }
   fresh() { ssh -F "$BOX_SSH_CONFIG" -l admin -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
@@ -414,25 +414,45 @@ txn_change() {
     failed_ "6 reboot while armed: the box did not answer SSH again after the reboot"
   fi
 
-  # 7. An inventory-only change that narrows access: the admin key is replaced
-  #    in the inventory (the box's play variables), and the play runs under the
-  #    guard, as vps-host-apply runs it. The old key must be gone, and the new
-  #    key must sign in, which the guard's own probe has also shown.
+  # 7. A tightening is kept: a sudoers grant is removed by the play, and an
+  #    unrelated check (Caddy, which a stand-in answers for until the play
+  #    stops it) regresses. Only access checks revert, so nothing is put back
+  #    and the guard sends an alert.
+  box_root 'bash /root/drill/access-guard-drill.sh caddy-up && bash /root/drill/access-guard-drill.sh sudoers-extra' \
+    || { failed_ "7 sudoers tightening: could not set the scenario up"; }
+  rc=0
+  box_job sudoers-tighten "$OUT/txn-tighten.log" \
+    'vps-access-guard protect --minutes 15 --label drill-tighten -- bash -c "bash /root/drill/access-guard-drill.sh sudoers-tighten; bash /root/drill/access-guard-drill.sh caddy-down"' || rc=$?
+  out=$(last)
+  if [[ $rc == 0 && $(jfield outcome <<<"$out") == ok && $(jfield alerts <<<"$out") == *caddy* && $(armed) == no ]] \
+     && [[ $(box_root 'test -e /etc/sudoers.d/zz-drill-extra && echo present || echo gone') == gone ]] && fresh >/dev/null; then
+    held_ "7 sudoers tightening kept: the grant stayed removed though Caddy stopped answering (alert only, no revert)"
+  else
+    failed_ "7 sudoers tightening: exit $rc, last=$(jfield outcome <<<"$out") alerts=$(jfield alerts <<<"$out")"
+  fi
+
+  # 8. A key rotation is kept: the admin key is replaced in the inventory (the
+  #    box's play variables), the play runs under the guard as vps-host-apply
+  #    runs it, and Caddy (the stand-in again) stops answering at the end. The
+  #    old key must be gone, the new one must sign in, and nothing is reverted.
+  box_root 'bash /root/drill/access-guard-drill.sh caddy-up' || { failed_ "8 key rotation: could not set the scenario up"; }
   local newkey="$OUT/rotated_admin" newpub
   rm -f "$newkey" "$newkey.pub"
   ssh-keygen -q -t ed25519 -N '' -C drill-rotated-admin -f "$newkey"
   newpub=$(cut -d' ' -f1,2 "$newkey.pub")
   rc=0
   box_job rotate-admin-key "$OUT/txn-rotate.log" \
-    "bash /root/drill/access-guard-drill.sh rotate-key $(printf '%q' "$newpub") && vps-access-guard protect --minutes 15 --label drill-rotate -- bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-quick" || rc=$?
+    "bash /root/drill/access-guard-drill.sh rotate-key $(printf '%q' "$newpub") && vps-access-guard protect --minutes 15 --label drill-rotate -- bash -c 'bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-quick; bash /root/drill/access-guard-drill.sh caddy-down'" || rc=$?
   box_close
   local oldok=no newok=no
   fresh >/dev/null && oldok=yes
   [[ $(ssh -F "$BOX_SSH_CONFIG" -l admin -i "$newkey" -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=8 "$BOX_SSH_HOST" 'id -un' 2>/dev/null) == admin ]] && newok=yes
-  if [[ $rc == 0 && $oldok == no && $newok == yes ]]; then
-    held_ "7 key rotation: the play ran under the guard; the old admin key no longer signs in and the new one does"
+  local rot
+  rot=$(ssh -F "$BOX_SSH_CONFIG" -l admin -i "$newkey" -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=8 "$BOX_SSH_HOST" 'sudo -n cat /var/lib/vps-access-guard/last.json' 2>/dev/null || true)
+  if [[ $rc == 0 && $oldok == no && $newok == yes && $(jfield outcome <<<"$rot") == ok && $(jfield alerts <<<"$rot") == *caddy* ]]; then
+    held_ "8 key rotation kept: the play ran under the guard, the old admin key no longer signs in and the new one does, though Caddy stopped answering"
   else
-    failed_ "7 key rotation: exit $rc, old key still signs in: $oldok, new key signs in: $newok"
+    failed_ "8 key rotation: exit $rc, old key still signs in: $oldok, new key signs in: $newok, last=$(jfield outcome <<<"$rot") alerts=$(jfield alerts <<<"$rot")"
   fi
 
   echo "access guard: $held of $total scenarios held, $fails failed"

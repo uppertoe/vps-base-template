@@ -161,7 +161,7 @@ commit() { g "$1" add -A; g "$1" commit -qm "$2"; g "$1" rev-parse HEAD; }
 mkdir -p "$scaf/scripts/server" "$scaf/ansible/roles/x/tasks" "$scaf/ansible/roles/ssh-hardening/tasks"
 cp "$ROOT/scripts/upgrading-notes.py" "$scaf/scripts/"
 mkdir -p "$scaf/scripts/host"; cp "$ROOT/scripts/host/gated-changes.py" "$scaf/scripts/host/"
-cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
+cp "$ROOT/scripts/server/check-inventory.sh" "$ROOT/scripts/server/inventory-widening.py" "$scaf/scripts/server/"
 cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
 echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
@@ -194,6 +194,7 @@ printf 'notify_ntfy_token=ENC[x]\nlog_export_aws_access_key_id=ENC[x]\nlog_expor
 echo "# docs" > "$repo/README.md"; r1="$(commit "$repo" r1)"
 echo "# docs 2" >> "$repo/README.md"; r2="$(commit "$repo" r2)"
 sed -i 's/provision_data_class: personal/provision_data_class: health/' "$repo/ansible/inventory.yml"; r3="$(commit "$repo" r3)"
+sed -i 's/AAAA...admin admin@laptop/AAAA...admin2 admin@laptop/' "$repo/ansible/inventory.yml"; r4="$(commit "$repo" r4)"
 git clone -q --bare "$repo" /var/lib/vps-deploy/repo.git
 
 # A release of scaffold $1 and repo commit $2.
@@ -311,6 +312,16 @@ run --notes-done
 [[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" && "$(plays)" -eq 2 ]] && ok || bad "--notes-done did not apply an inventory-only change"
 reset; release_for "$c3" "$r2"; applied "$c3" "$r1"
 [[ "$($HA --plan)" == current ]] && ok || bad "a README-only server repo change planned a play: $($HA --plan)"
+
+# 6c. An inventory change that adds access (a new admin key) is a decision:
+#     the box does not apply it by itself, and --notes-done does.
+reset; release_for "$c3" "$r4"; applied "$c3" "$r3"
+[[ "$($HA --plan)" == person ]] && ok || bad "plan for a new admin key: $($HA --plan)"
+[[ "$($HA --status)" == *"adds access"* && "$($HA --status)" == *deploy_admin_public_key* ]] && ok || bad "status for a new admin key: $($HA --status)"
+run
+[[ ! -s "$PLAYLOG" ]] && ok || bad "a new admin key was applied unattended"
+run --notes-done
+[[ "$(cat /var/lib/vps-site-applied-repo)" == "$r4" ]] && grep -q '^protect' "$GUARDLOG" && ok || bad "--notes-done did not apply a new admin key under the guard"
 
 # 7. A hold stops even a --notes-done run.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/host-auto-apply.hold

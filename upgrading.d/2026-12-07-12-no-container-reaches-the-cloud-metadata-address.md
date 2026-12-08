@@ -8,10 +8,10 @@ traffic from every container bridge to `169.254.0.0/16`, and over IPv6 to
 this, any container could reach a cloud metadata service on port 80. RackNerd
 serves none, so nothing changes for a running app there; on a cloud host, an
 app that read the metadata service would stop working, and none of the
-scaffold's apps does. The firewall role is on the list that always waits for a
-person (`ansible/host-apply-needs-person.tsv`), so run the site play by hand.
-Afterwards, `sudo iptables -S VPS-SCAFFOLD-DOCKER-USER` lists the new DROP
+scaffold's apps does. The server applies this itself in the nightly window, under the access guard
+(docs/12, "The access guard"). The guard does not see the Docker chains, so
+afterwards `sudo iptables -S VPS-SCAFFOLD-DOCKER-USER` lists the new DROP
 lines before the port rules, and the live-state checks pass (docs/08, "Host
 firewall").
 
-**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.
+**Update, 2026-12-08.** The guard checks SSH, sudo and the firewall rules for the SSH port, and does not see the Docker chains (docs/12 lists what it does not see).

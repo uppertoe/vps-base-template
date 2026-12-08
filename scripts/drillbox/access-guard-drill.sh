@@ -36,6 +36,19 @@ case ${1:-} in
       *) echo "access-guard-drill: no harm named ${2:-}" >&2; exit 2 ;;
     esac
     sleep "$HOLD" ;;
+  caddy-up)
+    # Something answers on 127.0.0.1:80, so the guard's caddy check passes before the change.
+    systemd-run --quiet --unit=drill-fake-caddy -- python3 -m http.server 80 --bind 127.0.0.1 --directory /var/empty >/dev/null
+    for _ in $(seq 1 20); do curl -s -o /dev/null -m 2 http://127.0.0.1/ && exit 0; sleep 1; done
+    echo "the stand-in for Caddy did not start" >&2; exit 1
+    ;;
+  caddy-down) systemctl stop drill-fake-caddy.service ;;
+  sudoers-extra)
+    printf 'deploy ALL=(root) NOPASSWD: /usr/bin/true\n' > /etc/sudoers.d/zz-drill-extra
+    chmod 0440 /etc/sudoers.d/zz-drill-extra
+    visudo -cf /etc/sudoers.d/zz-drill-extra >/dev/null
+    ;;
+  sudoers-tighten) rm -f /etc/sudoers.d/zz-drill-extra ;;
   rotate-key)
     # The inventory change: the drill box's play variables name a new admin key.
     python3 -I - "${2:?a public key}" <<'PY'

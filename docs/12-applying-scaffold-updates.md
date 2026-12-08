@@ -143,12 +143,23 @@ maintenance window. In order, it:
      `Auto-apply: no — <action>`;
    - the host layer (`ansible/`) changed and no new note says whether it
      may be applied unattended;
-   - the inventory fails `scripts/check-inventory.sh`.
+   - the inventory fails `scripts/check-inventory.sh`;
+   - the inventory change adds access: a new or changed
+     `deploy_admin_public_key` or `deploy_user_public_key`, an entry added to
+     `deploy_access_exceptions` or `deploy_allowed_signers`,
+     `deploy_restricted_mode` or `deploy_verify_signature` turned off, or
+     `deploy_allow_direct_docker_for_admin` turned on
+     (`scripts/server/inventory-widening.py`, from the scaffold the last play
+     applied). A reduction, such as removing a key, and any other inventory
+     change still apply by themselves; `sudo vps-host-apply --notes-done`
+     applies an addition once a person has looked at it;
+   - a file that enforces the deploy boundary, or that sets who may sudo or
+     which groups they belong to, changed (`TRUST_FILES` in `vps-host-apply`).
 
-   A change to SSH, PAM, sudoers, the deploy and admin accounts, the Docker
-   daemon, the firewall, or to the inventory or the host secrets, no longer
-   waits for a person. `ansible/host-apply-needs-person.tsv` is empty, and
-   the real run is made under the access guard ("The access guard", below);
+   A change to SSH, sudoers, the deploy and admin accounts, the Docker
+   daemon or the firewall's SSH rule no longer waits for a person.
+   `ansible/host-apply-needs-person.tsv` is empty, and the real run is made
+   under the access guard ("The access guard", below);
 5. takes the site-play lock, decrypts the play's secret variables into its
    runtime directory (each value tagged `!unsafe`, so no Jinja in a secret is
    ever evaluated), checks that `sshd -t` passes, SSH and Docker are up,
@@ -220,9 +231,9 @@ under it, and keeps its own rule: open a second session first.
 (root only): `sshd_config` and its drop-ins, `sudoers` and `sudoers.d`, PAM
 and `/etc/security`, `/etc/ufw` and `/etc/default/ufw`, the `authorized_keys`
 of the deploy and admin accounts, `/etc/docker/daemon.json`, the lines of the
-two accounts in `passwd`, `shadow`, `group` and `gshadow` (and the `sudo`,
-`docker` and `adm` groups), and the two files that record which scaffold the
-host layer applied. It runs every check below, so that a check that already
+two accounts in `passwd`, `shadow`, `group` and `gshadow`, the members of
+the `sudo`, `docker` and `adm` groups, and the two files that record which
+scaffold the host layer applied. It runs every check below, so that a check that already
 failed is not held against the change, and arms a revert timer.
 
 **The timer** is a transient systemd timer (`vps-access-revert-<time>.timer`)
@@ -246,9 +257,9 @@ minutes, with an alert.
 | Check | What it proves |
 |---|---|
 | `sshd-config`, `ssh-listening` | `sshd -t` accepts the configuration and something listens on the SSH port |
-| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). The key is authorised in each account's `authorized_keys` only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else, and the file is put back byte for byte |
+| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link |
 | `keys-admin`, `keys-deploy` | each account still holds a real key, not counting the probe key (the probe would otherwise hide a wiped file) |
-| `sudo-admin`, `sudo-deploy` | `sudo -n true` works for admin, and the deploy account's sudo is the wrapper alone when `deploy_restricted_mode` is on (unrestricted when it is off) |
+| `sudo-admin`, `sudo-deploy` | `sudo -n true` works for admin, and the deploy account's sudo is the wrapper alone when `deploy_restricted_mode` was on before the run (unrestricted when it was off). The posture is the one recorded at the start, never the one the play has just written |
 | `firewall-ssh`, `firewall-web` | the firewall's first matching rule for the SSH port, 80 and 443 is an allow |
 | `firewall-closed` | the default for incoming traffic is deny, and no rule opens a database or Docker API port |
 | `docker`, `caddy` | `docker.service` is active and Caddy answers on 127.0.0.1 |
@@ -256,12 +267,32 @@ minutes, with an alert.
 A login to the box's own address arrives on the loopback interface, which
 the firewall always admits, so the firewall is judged from its rules and not
 from that login. A check that failed before the run is reported and not held
-against it, so a box whose stack is down can still apply. If every check that
-passed before passes now, the guard stops the timer, removes the snapshot
-(it holds password hashes) and records `ok`. Otherwise it restores the
-snapshot at once, restarts what changed, runs the checks again, sends an
-urgent **"Host apply reverted to protect access"** alert that names the
-checks and says whether access is back, and records the outcome in
+against it, so a box whose stack is down can still apply.
+
+**A revert restores reachability, never authority.** Only the access checks
+(`sshd-config`, `ssh-listening`, `ssh-*`, `keys-*`, `sudo-admin` and
+`firewall-ssh`) can trigger one. A regression in `docker`, `caddy`,
+`firewall-web`, `firewall-closed` or `sudo-deploy` sends a "Host apply
+finished with a failing check" alert and nothing is put back, so a key
+rotation or a sudoers tightening is never undone because Caddy was down. When
+an access check does fail, the guard puts back only what it needs. An SSH
+failure restores the SSH and PAM files, the two accounts' `passwd` and
+`shadow` lines, and the `authorized_keys` of the user whose check failed. A
+`firewall-ssh` failure first re-adds the SSH allow rule and restores ufw's
+files only if that is not enough. A `sudo-admin` failure restores the sudoers
+files and puts admin back in the groups it was in. Removals of other keys,
+other users' grants, other group members and other firewall rules are kept,
+and the `sudo`, `docker` and `adm` group lines are never restored whole. An
+apply that ends without proving access, but with access intact, is
+"abandoned": nothing is put back except the applied marker, so it is tried
+again.
+
+If every check that passed before passes now, or only non-access checks
+regressed, the guard stops the timer, removes the snapshot (it holds password
+hashes) and records `ok`. Otherwise it restores what the failed checks need
+at once, restarts what changed, runs the checks again, sends an urgent
+**"Host apply reverted to protect access"** alert that names the checks and
+says whether access is back, and records the outcome in
 `/var/lib/vps-access-guard/last.json`. The snapshot is kept as `snap/last-reverted`.
 `vps-conformance` reports a failed "access guard" row while the last outcome
 is `reverted` (until a later apply succeeds), and the version manifest carries
@@ -277,10 +308,30 @@ a change you make by hand on the box, run it as
 `sudo vps-access-guard protect -- <command>`.
 
 What a person still decides: whether to apply at all (`host_auto_apply`, the
-hold file), an upgrade note that says `Auto-apply: no`, and a first play. The
-guard cannot undo a change to something it does not snapshot (the apps, the
-backups), and does not judge whether the apps work after a Docker restart
-beyond Caddy answering.
+hold file), an upgrade note that says `Auto-apply: no`, a first play, an
+inventory change that adds access, and a change to a file that enforces the
+deploy boundary or sets who may sudo.
+
+**What the guard does not see.** A note about any of these stays
+`Auto-apply: no`, because a failure here would not trigger a revert:
+
+- PAM password and console logins. The probe logs in by key, so a broken
+  `pam_unix` or `pam_faillock` stack that refuses passwords, or the console,
+  passes every check.
+- ufw's `before.rules`, `after.rules`, the `DOCKER-USER` chain and raw
+  `iptables` rules. Only the rule set `ufw status verbose` reports is read.
+- sysctl, the boot configuration, the release tree and its signature gate,
+  and auditd and AIDE.
+- Any widening of access. The checks look for access that has been lost; a
+  broader sudoers, an extra key or a group member passes them, which is why an
+  inventory change that adds access and a change to the files that set sudo
+  wait for a person.
+- The apps, the backups, and whether the apps work after a Docker restart
+  beyond Caddy answering.
+
+A PAM password probe (a login by password to a throwaway account) and a check
+of `before.rules` would let the guard see two of these. Until they exist,
+change those files only from a laptop with a second session open.
 
 The drill that proves it on a disposable box is stage 4, `txn-change`, of
 `scripts/drillbox/drill-rebuild.sh`
@@ -435,13 +486,14 @@ it again. The notes are read newest first, in reverse order of file name.
 `UPGRADING.md` holds only the instructions for upgrading, and CI refuses a
 dated entry added to it.
 
-A change that could cut off access (SSH, PAM, sudoers, the accounts, Docker,
-the firewall) is not a reason for `no`: the access guard snapshots those
-settings, proves access afterwards and restores them if it cannot. Do not
-write "run the site play with a second session open", "at a quiet time" or
-"by hand" in a note; the box does it. `ansible/host-apply-needs-person.tsv`
-exists for a change whose failure the guard could not see or undo, and is
-empty.
+A change that could cut off SSH, sudo or the firewall's SSH rule is not a
+reason for `no`: the access guard snapshots those settings, proves access
+afterwards and restores what it needs if it cannot. A change whose failure
+the guard cannot see (PAM password logins, ufw's `before.rules`, the Docker
+chains; see "What the guard does not see") is a reason for `no`, with the
+action a person takes. Do not write "run the site play with a second session
+open" for a change the guard does see. `ansible/host-apply-needs-person.tsv`
+is empty.
 
 The box decides this with the rules of the scaffold it **last applied**, read
 from root's mirror, never with the tools and list in the scaffold it is about

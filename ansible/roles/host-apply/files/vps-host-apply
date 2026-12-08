@@ -199,6 +199,19 @@ TRUST_FILES=(
   'ansible/roles/deploy-user/templates/sudoers*'
   ansible/roles/host-apply/files/vps-host-apply
   ansible/roles/host-apply/files/vps-access-guard
+  # Everything that sets who may sudo or which group they belong to, and the
+  # variables that decide how restricted deploy is: a pinned scaffold commit
+  # must not be able to change them unattended.
+  'ansible/roles/deploy-user/defaults/*'
+  'ansible/roles/deploy-user/tasks/*'
+  'ansible/roles/deploy-user/templates/*'
+  'ansible/roles/docker/tasks/*'
+  'ansible/roles/docker/defaults/*'
+  ansible/roles/baseline-hardening/tasks/main.yml
+  ansible/roles/os-hardening/tasks/main.yml
+  ansible/roles/ssh-hardening/tasks/main.yml
+  ansible/group_vars/all.yml
+  scripts/server/inventory-widening.py
   ansible/roles/host-apply/templates/vps-access-revert-boot.service.j2
   ansible/roles/host-apply/templates/host-apply.env.j2
   ansible/files/compose-audit/check-compose-hardening.py
@@ -233,7 +246,7 @@ applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
 # key, say) reaches the host only through a play. So a change to them since
 # the server repo commit the last play applied plans a play, scaffold or no.
 inv_changed=""
-if [[ -n "$deployed" && "$applied" == "$deployed" ]] && hex40 "$applied_repo" && hex40 "$deployed_repo" && [[ "$applied_repo" != "$deployed_repo" ]]; then
+if [[ -n "$deployed" ]] && hex40 "$applied_repo" && hex40 "$deployed_repo" && [[ "$applied_repo" != "$deployed_repo" ]]; then
   inv_changed="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
     git -c core.hooksPath=/dev/null --git-dir="$REPO_GIT" diff --name-only "$applied_repo" "$deployed_repo" -- ansible/inventory.yml secrets/host 2>/dev/null | paste -sd, - || true)"
 fi
@@ -272,11 +285,26 @@ trusted_rules() {
   rm -rf -- "$TRUSTED" "$RULES"; install -d -m 0700 "$TRUSTED" "$RULES/ansible"
   rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/upgrading-notes.py scripts/host/gated-changes.py \
     scripts/server/check-inventory.sh ansible/host-apply-needs-person.tsv 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" || return 1
+  # Absent from a scaffold that predates it: an inventory change is then judged
+  # unreadable and waits for a person (inventory_widens below).
+  rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/server/inventory-widening.py 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
   [[ -f "$TRUSTED/scripts/upgrading-notes.py" && -f "$TRUSTED/ansible/host-apply-needs-person.tsv" ]] || return 1
   cp "$TRUSTED/ansible/host-apply-needs-person.tsv" "$RULES/ansible/"
   [[ -f "$release/scaffold/UPGRADING.md" ]] && cp "$release/scaffold/UPGRADING.md" "$RULES/"
   [[ -d "$release/scaffold/upgrading.d" ]] && cp -r "$release/scaffold/upgrading.d" "$RULES/"
   return 0
+}
+# inventory_widens prints why the inventory change since the last play widens
+# access (a key added, an exception declared, a safety setting turned off), and
+# fails when it cannot judge. A reduction or any other change prints nothing.
+inventory_widens() {
+  local old="$workdir/inventory-old.yml" new="$workdir/inventory-new.yml" out rc=0
+  rgit --git-dir="$REPO_GIT" show "$applied_repo:ansible/inventory.yml" > "$old" 2>/dev/null || { echo "the inventory of the last play could not be read from root's mirror"; return 1; }
+  rgit --git-dir="$REPO_GIT" show "$deployed_repo:ansible/inventory.yml" > "$new" 2>/dev/null || { echo "the deployed inventory could not be read from root's mirror"; return 1; }
+  [[ -f "$TRUSTED/scripts/server/inventory-widening.py" ]] || { echo "the applied scaffold has no rule for judging an inventory change"; return 1; }
+  out="$(python3 -I -B "$TRUSTED/scripts/server/inventory-widening.py" "$old" "$new" 2>&1)" || rc=$?
+  printf '%s' "$(printf '%s' "$out" | paste -sd, - | head -c 300)"
+  return "$rc"
 }
 # trust_files_changed prints the TRUST_FILES (comma-separated) that differ
 # between the applied and the deployed scaffold, nothing when none do, and
@@ -348,6 +376,14 @@ if [[ -z "$plan" ]]; then
     if [[ -n "$trust_hits" ]]; then
       reasons="${reasons:+$reasons; }a file that enforces the deploy boundary changed ($trust_hits), and a change there always needs a person"
     fi
+    # A change that adds access (a key, an exception, a safety setting turned
+    # off) is a decision, not a repair, so it waits for a person; a reduction
+    # or any other change does not.
+    if [[ "$inv_changed" == *ansible/inventory.yml* ]]; then
+      if widen="$(inventory_widens)" && [[ -z "$widen" ]]; then :; else
+        reasons="${reasons:+$reasons; }the inventory change adds access (${widen:-it could not be judged}), which only a person approves"
+      fi
+    fi
     if [[ -z "$reasons" ]] && ! SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
       reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
     fi
@@ -370,11 +406,7 @@ fi
 if [[ "$mode" == status ]]; then
   case "$plan" in
     auto)
-      if [[ -n "$inv_changed" ]]; then
-        echo "This server will apply the changed inventory or host secrets ($inv_changed) itself in $WINDOW, under the access guard."
-      else
-        echo "This server will apply the host layer itself in $WINDOW, under the access guard."
-      fi ;;
+      echo "This server will apply the host layer itself in $WINDOW, under the access guard${inv_changed:+, including the changed inventory or host secrets ($inv_changed)}." ;;
     person) echo "This server will not apply the host layer by itself, because $reason. A person needs to run the site play (docs/12).${actions:+
 $actions}" ;;
     *) echo "This server will not apply the host layer now: $reason." ;;

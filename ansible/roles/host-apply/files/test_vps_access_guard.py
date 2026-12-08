@@ -61,7 +61,7 @@ FAKE = textwrap.dedent("""\
                 print("sshd_config: line 3: Bad configuration option: BROKEN", file=sys.stderr); sys.exit(255)
             sys.exit(0)
         if a[:1] == ["-T"]:
-            print("port 22"); sys.exit(0)
+            print("port 22"); print("authorizedkeysfile .ssh/authorized_keys /etc/ssh/vps-guard-probe/%u"); sys.exit(0)
     elif name == "ss":
         print("State Recv-Q Send-Q Local:Port\\nLISTEN 0 128 0.0.0.0:22"); sys.exit(1 if flag("nolisten") else 0)
         # (nolisten makes ss fail)
@@ -69,7 +69,7 @@ FAKE = textwrap.dedent("""\
         dest = [x for x in a if "@" in x][0]
         user = dest.split("@")[0]
         if flag("ssh-fail-" + user): print("Permission denied (publickey).", file=sys.stderr); sys.exit(255)
-        keyfile = os.path.join(root, "home", user, ".ssh", "authorized_keys")
+        keyfile = os.path.join(root, "etc", "ssh", "vps-guard-probe", user)
         pub = open(os.environ["VPS_GUARD_ROOT"] + "/var/lib/vps-access-guard/probe_ed25519.pub").read().split()[1]
         lines = [l for l in open(keyfile)] if os.path.exists(keyfile) else []
         ok = any(pub in l and l.startswith('restrict,command="/usr/bin/id -un" ') for l in lines)
@@ -89,6 +89,8 @@ FAKE = textwrap.dedent("""\
         else: print("(root) NOPASSWD: /usr/local/sbin/vps-deploy \\"\\"")
         sys.exit(0)
     elif name == "ufw":
+        if a[:1] == ["allow"] and flag("ufw-allow-fixes"):
+            open(os.path.join(root, "etc/ufw/status.txt"), "w").write(open(os.path.join(root, "etc/ufw/status.ok")).read()); sys.exit(0)
         if a[:2] == ["status", "verbose"]:
             print(open(os.path.join(root, "etc/ufw/status.txt")).read(), end=""); sys.exit(0)
     elif name == "systemctl":
@@ -139,6 +141,7 @@ class Box:
         self.w("etc/ufw/ufw.conf", "ENABLED=yes\n")
         self.w("etc/ufw/user.rules", "-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n")
         self.w("etc/ufw/status.txt", UFW_OK)
+        self.w("etc/ufw/status.ok", UFW_OK)
         self.w("etc/default/ufw", "IPV6=yes\n")
         self.w("etc/docker/daemon.json", '{"live-restore": true}\n')
         self.w("home/admin/.ssh/authorized_keys", KEY_A, 0o600)
@@ -227,7 +230,8 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.b.last()["outcome"], "ok")
         self.assertEqual(self.b.r("etc/ssh/sshd_config.d/20-more.conf"), "ClientAliveInterval 300\n")
         self.assertEqual(self.b.notes(), "")
-        # The probe key never stays in either account's authorized_keys.
+        # The probe key is never written into a home directory, and its file is gone.
+        self.assertEqual(os.listdir(os.path.join(self.b.root, "etc/ssh/vps-guard-probe")), [])
         self.assertEqual(self.b.r("home/admin/.ssh/authorized_keys"), KEY_A)
         self.assertEqual(self.b.r("home/deploy/.ssh/authorized_keys"), KEY_D)
         self.assertFalse(os.path.exists(os.path.join(self.b.root, "var/lib/vps-access-guard/snap/last-reverted")))
@@ -301,32 +305,124 @@ class GuardTest(unittest.TestCase):
         self.assertIn("sudo-admin", self.b.last()["failed"])
         self.assertTrue(os.path.exists(os.path.join(self.b.root, "etc/sudoers.d/admin")))
 
-    def test_a_widened_deploy_sudo_is_reverted(self):
+    def alert_only(self, mutate, expect):
+        before = self.tree_hash()
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        mutate()
+        after_mutation = self.tree_hash()
+        rc, out = self.b.guard("finish")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self.b.state())
+        self.assertEqual(self.b.last()["outcome"], "ok")
+        self.assertIn(expect, self.b.last()["alerts"])
+        self.assertIn("finished with a failing check", self.b.notes())
+        self.assertNotEqual(after_mutation, before)
+        self.assertEqual(self.tree_hash(), after_mutation, "an alert-only regression was reverted")
+
+    def test_a_widened_deploy_sudo_is_alerted_and_kept_and_judged_against_the_old_posture(self):
         def m():
             self.b.w("etc/sudoers.d/deploy", "deploy ALL=(ALL) NOPASSWD:ALL\n")
             self.b.flag("deploy-all")
-        self.assertEqual(self.b.guard("begin")[0], 0)
-        m()
-        rc, out = self.b.guard("finish")
-        self.assertEqual(rc, 64, out)
-        self.assertIn("sudo-deploy", self.b.last()["failed"])
-        self.assertEqual(self.b.r("etc/sudoers.d/deploy"), 'deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy ""\n')
+            # The play also rewrote the env file to say deploy is unrestricted:
+            # the check must not agree with it.
+            self.b.w("etc/vps-scaffold/host-apply.env", "HOST_APPLY_ADMIN_USER=admin\nHOST_APPLY_DEPLOY_USER=deploy\nHOST_APPLY_RESTRICTED=false\n")
+        self.alert_only(m, "sudo-deploy")
 
-    def test_an_opened_database_port_is_reverted(self):
+    def test_an_opened_database_port_is_alerted_and_kept(self):
         def m():
             self.b.w("etc/ufw/status.txt", UFW_OK.replace("443/tcp ", "5432/tcp                   ALLOW IN    Anywhere\n443/tcp ", 1))
-        self.broken("closed", m, ["firewall-closed"])
+        self.alert_only(m, "firewall-closed")
 
-    def test_docker_daemon_json_is_restored_and_docker_restarted(self):
+    def test_docker_trouble_is_alerted_and_nothing_is_restored(self):
         def m():
             self.b.w("etc/docker/daemon.json", "{ not json\n")
             self.b.flag("docker-down")
+        self.alert_only(m, "docker")
+        self.assertNotIn("systemctl restart docker", self.b.calls())
+
+    def test_a_key_rotation_followed_by_an_unrelated_caddy_failure_keeps_the_rotation(self):
+        new = KEY_A.replace("AAAAIAAAA", "AAAAINEWNEWN").replace("admin@laptop", "admin@rotated")
         self.assertEqual(self.b.guard("begin")[0], 0)
-        m()
+        self.b.w("home/admin/.ssh/authorized_keys", new, 0o600)
+        self.b.flag("caddy-down")
+        rc, out = self.b.guard("finish")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.b.r("home/admin/.ssh/authorized_keys"), new)
+        self.assertIn("caddy", self.b.last()["alerts"])
+
+    def test_a_sudoers_tightening_is_kept_though_caddy_fails(self):
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/sudoers.d/admin", "admin ALL=(ALL) NOPASSWD:/usr/bin/systemctl\n")
+        self.b.flag("caddy-down")
+        self.assertEqual(self.b.guard("finish")[0], 0)
+        self.assertEqual(self.b.r("etc/sudoers.d/admin"), "admin ALL=(ALL) NOPASSWD:/usr/bin/systemctl\n")
+
+    def test_a_revert_for_ssh_keeps_the_removal_of_another_key_and_a_firewall_tightening(self):
+        old = KEY_A.replace("AAAAIAAAA", "AAAAIOLDOLDO").replace("admin@laptop", "admin@old")
+        self.b.w("home/admin/.ssh/authorized_keys", KEY_A + old, 0o600)
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("home/admin/.ssh/authorized_keys", KEY_A, 0o600)   # the old key is removed
+        self.b.w("etc/sudoers.d/deploy", 'deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy "status"\n')  # a tightening
+        self.b.w("etc/ssh/sshd_config", "BROKEN\n")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        self.assertEqual(self.b.r("home/admin/.ssh/authorized_keys"), KEY_A)
+        self.assertIn("status", self.b.r("etc/sudoers.d/deploy"))
+        self.assertEqual(self.b.r("etc/ssh/sshd_config"), "Port 22\nPermitRootLogin no\n")
+
+    def test_the_last_admin_key_removed_is_the_regression_and_comes_back(self):
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("home/admin/.ssh/authorized_keys", "")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        self.assertEqual(self.b.r("home/admin/.ssh/authorized_keys"), KEY_A)
+
+    def test_sudo_group_lines_are_not_restored_whole(self):
+        # The play adds a member to sudo and removes admin from it; only admin comes back.
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/group", "sudo:x:27:mallory\ndocker:x:999:\nadmin:x:1000:\ndeploy:x:1001:\nadm:x:4:\n")
+        self.b.flag("nosudo-admin")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        self.assertIn("sudo:x:27:mallory,admin", self.b.r("etc/group"))
+
+    def test_a_firewall_failure_re_adds_the_ssh_rule_and_keeps_the_rest(self):
+        self.b.flag("ufw-allow-fixes")
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/ufw/status.txt", UFW_OK.replace("22/tcp                     ALLOW IN    Anywhere\n", "", 1))
+        self.b.w("etc/ufw/user.rules", "-A ufw-user-input -p tcp --dport 80 -j ACCEPT\n")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        self.assertIn("ufw allow 22/tcp", self.b.calls())
+        self.assertEqual(self.b.r("etc/ufw/user.rules"), "-A ufw-user-input -p tcp --dport 80 -j ACCEPT\n")
+
+    def test_a_symlinked_dot_ssh_is_never_followed(self):
+        outside = os.path.join(self.b.root, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "authorized_keys"), "w") as f:
+            f.write(KEY_A)
+        shutil.rmtree(os.path.join(self.b.root, "home/admin/.ssh"))
+        os.symlink(outside, os.path.join(self.b.root, "home/admin/.ssh"))
+        listing = lambda: sorted((n, os.stat(os.path.join(outside, n)).st_mtime_ns) for n in os.listdir(outside))
+        before = listing()
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/ssh/sshd_config", "BROKEN\n")
         rc, out = self.b.guard("finish")
         self.assertEqual(rc, 64, out)
-        self.assertEqual(self.b.r("etc/docker/daemon.json"), '{"live-restore": true}\n')
-        self.assertIn("systemctl restart docker", self.b.calls())
+        self.assertEqual(listing(), before, "the guard wrote through a symlinked ~/.ssh")
+        self.assertEqual(os.listdir(os.path.join(self.b.root, "etc/ssh/vps-guard-probe")), [])
+        # The keys check does not count a file behind the link.
+        self.assertEqual(self.b.guard("check", "--json")[0], 1)
+
+    def test_a_lapsed_lease_with_access_intact_puts_nothing_back_but_the_marker(self):
+        self.assertEqual(self.b.guard("begin", "--minutes", "5")[0], 0)
+        self.b.w("var/lib/vps-site-applied", "b" * 40 + "\n")
+        self.b.w("etc/ssh/sshd_config.d/20-more.conf", "ClientAliveInterval 300\n")
+        with open(os.path.join(self.b.root, "var/lib/vps-access-guard/state.json")) as f:
+            d = json.load(f)
+        self.set_deadline(os.path.join(self.b.root, "var/lib/vps-access-guard/state.json"), 1)
+        rc, out = self.b.guard("revert", "--reason", "timer", "--stop-play")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.b.last()["outcome"], "abandoned")
+        self.assertEqual(self.b.r("var/lib/vps-site-applied"), "a" * 40 + "\n")
+        self.assertEqual(self.b.r("etc/ssh/sshd_config.d/20-more.conf"), "ClientAliveInterval 300\n")
+        self.assertFalse(self.b.state())
 
     def test_a_revert_puts_the_applied_marker_back(self):
         self.assertEqual(self.b.guard("begin")[0], 0)
@@ -346,8 +442,8 @@ class GuardTest(unittest.TestCase):
         self.b.flag("caddy-down", False)
         self.assertEqual(self.b.guard("begin")[0], 0)
         self.b.flag("caddy-down")
-        self.assertEqual(self.b.guard("finish")[0], 64)
-        self.assertIn("caddy", self.b.last()["failed"])
+        self.assertEqual(self.b.guard("finish")[0], 0)
+        self.assertIn("caddy", self.b.last()["alerts"])
 
     def test_the_timer_waits_while_the_lease_is_current_and_reverts_when_it_lapses(self):
         self.assertEqual(self.b.guard("begin", "--minutes", "5")[0], 0)
@@ -394,7 +490,8 @@ class GuardTest(unittest.TestCase):
 
     def test_a_stale_arm_is_reverted_before_the_next_begin(self):
         self.assertEqual(self.b.guard("begin")[0], 0)
-        self.b.w("etc/ssh/sshd_config.d/10-local.conf", "AllowUsers nobody\n")
+        self.b.w("etc/ssh/sshd_config.d/10-local.conf", "AllowUsers nobody\nBROKEN\n")
+        self.b.w("etc/ssh/sshd_config", "BROKEN\n")
         rc, out = self.b.guard("begin")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.b.r("etc/ssh/sshd_config.d/10-local.conf"), "AllowUsers admin deploy\n")

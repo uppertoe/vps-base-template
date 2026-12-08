@@ -1,6 +1,6 @@
 ## 2026-12-06 — UFW no longer accepts multicast discovery or surplus ICMPv6
 
-Auto-apply: yes
+Auto-apply: no — the access guard does not see ufw's before.rules, so a broken rule there would not trigger a revert. Apply it from a laptop with a second SSH session open
 
 UFW's shipped `before.rules` and `before6.rules` accept mDNS (5353) and
 UPnP/SSDP (1900) multicast inbound, and ICMPv6 types that only a router, a
@@ -17,4 +17,4 @@ opens, and that `sudo ufw status verbose` shows the firewall active with deny
 in, out and routed. If the server uses IPv6, check that it still answers on
 its IPv6 address.
 
-**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.
+**Update, 2026-12-08.** The server applies most host changes itself under the access guard (docs/12, "The access guard"), but this one stays with a person until the guard can see the failure it could cause (docs/12 lists what the guard does not see).

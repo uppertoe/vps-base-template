@@ -166,6 +166,157 @@ class DryRunTraps(unittest.TestCase):
                 enabled: true
         """), [])
 
+    DIR_ROLE = """
+        - name: Make the directory
+          ansible.builtin.file:
+            path: /usr/local/lib/x
+            state: directory
+          register: made
+    """
+
+    def test_a_download_into_a_directory_the_role_makes_is_a_trap(self):
+        found = run(self.DIR_ROLE + """
+        - name: Download
+          ansible.builtin.get_url:
+            url: https://example.invalid/x.tgz
+            dest: /usr/local/lib/x/x.tgz
+        """)
+        self.assertEqual(len(found), 1)
+        self.assertIn("get_url", found[0])
+
+    def test_a_download_beside_a_templated_directory_is_a_trap(self):
+        self.assertEqual(len(run("""
+            - name: Make the directory
+              ansible.builtin.file:
+                path: "{{ x_dir }}"
+                state: directory
+            - name: Download
+              ansible.builtin.get_url:
+                url: https://example.invalid/x.tgz
+                dest: "{{ x_dir }}.tar.gz"
+            - name: Unpack
+              ansible.builtin.unarchive:
+                src: "{{ x_dir }}.tar.gz"
+                dest: "{{ x_dir }}"
+                remote_src: true
+        """)), 2)
+
+    def test_a_check_mode_guard_clears_a_download(self):
+        self.assertEqual(run(self.DIR_ROLE + """
+        - name: Download
+          ansible.builtin.get_url:
+            url: https://example.invalid/x.tgz
+            dest: /usr/local/lib/x/x.tgz
+          when: not (ansible_check_mode and made is changed)
+        """), [])
+
+    def test_a_block_guard_clears_a_download(self):
+        self.assertEqual(run(self.DIR_ROLE + """
+        - name: Fetch
+          when: not ansible_check_mode
+          block:
+            - name: Download
+              ansible.builtin.get_url:
+                url: https://example.invalid/x.tgz
+                dest: /usr/local/lib/x/x.tgz
+        """), [])
+
+    def test_a_directory_made_by_another_role_or_a_path_not_made_is_not_a_trap(self):
+        self.assertEqual(run(self.DIR_ROLE + """
+        - name: Download elsewhere
+          ansible.builtin.get_url:
+            url: https://example.invalid/x.tgz
+            dest: /usr/local/lib/other/x.tgz
+        - name: Download before the directory exists in this role's order
+          ansible.builtin.get_url:
+            url: https://example.invalid/y
+            dest: /etc/y
+        """), [])
+
+    def test_copy_template_and_lineinfile_with_create_are_not_traps(self):
+        self.assertEqual(run(self.DIR_ROLE + """
+        - name: Copy
+          ansible.builtin.copy:
+            dest: /usr/local/lib/x/a
+            content: a
+        - name: Line
+          ansible.builtin.lineinfile:
+            path: /usr/local/lib/x/b
+            line: b
+            create: true
+        - name: Link
+          ansible.builtin.file:
+            src: /usr/local/lib/x/a
+            dest: /usr/local/lib/x/c
+            state: link
+        """), [])
+
+    def test_a_task_that_reads_or_sets_mode_on_a_file_the_role_writes_is_a_trap(self):
+        found = run("""
+            - name: Write
+              ansible.builtin.command: make-key -o /etc/k/key
+              args:
+                creates: /etc/k/key
+            - name: Restrict
+              ansible.builtin.file:
+                path: /etc/k/key
+                mode: "0400"
+            - name: Read
+              ansible.builtin.slurp:
+                src: /etc/k/key
+            - name: Edit
+              ansible.builtin.lineinfile:
+                path: /etc/k/key
+                line: x
+        """)
+        self.assertEqual(len(found), 3)
+
+    def test_a_forgiven_read_or_a_file_with_state_directory_is_not_a_trap(self):
+        self.assertEqual(run("""
+            - name: Write
+              ansible.builtin.copy:
+                dest: /etc/k/key
+                content: x
+            - name: Read
+              ansible.builtin.slurp:
+                src: /etc/k/key
+              failed_when: false
+            - name: Edit
+              ansible.builtin.lineinfile:
+                path: /etc/k/key
+                line: x
+              failed_when: >-
+                r.failed | default(false) and not (ansible_check_mode and 'does not exist' in r.msg)
+            - name: Directory
+              ansible.builtin.file:
+                path: /etc/k/key
+                state: directory
+                mode: "0700"
+        """), [])
+
+    def test_a_command_in_a_directory_the_role_makes_is_a_trap(self):
+        found = run(self.DIR_ROLE + """
+        - name: Build
+          ansible.builtin.command: make
+          args:
+            chdir: /usr/local/lib/x
+        """)
+        self.assertEqual(len(found), 1)
+        self.assertIn("chdir", found[0])
+
+    def test_a_file_owner_the_role_creates_is_a_trap(self):
+        found = run("""
+            - name: Account
+              ansible.builtin.user:
+                name: svc
+            - name: Own
+              ansible.builtin.file:
+                path: /var/lib/svc
+                owner: svc
+        """)
+        self.assertEqual(len(found), 1)
+        self.assertIn("svc", found[0])
+
     def test_the_scaffold_has_no_traps(self):
         self.assertEqual(traps.find_traps(os.path.abspath(os.path.join(HERE, "..", ".."))), [])
 

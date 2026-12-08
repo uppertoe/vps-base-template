@@ -76,6 +76,11 @@
         owner: root
         group: root
         mode: "0700"
+      register: host_apply_dl_dir
+
+    # A dry run (--check) makes no directory, so for a pin set that is not
+    # installed yet there is nowhere to download into or to mark complete.
+    # The real run does all three.
 
     - name: Download ansible-core (checksum-pinned)
       ansible.builtin.get_url:
@@ -88,6 +93,7 @@
       retries: 4
       delay: 15
       until: host_apply_core_dl is succeeded
+      when: not (ansible_check_mode and host_apply_dl_dir is changed)
 
     # The wheel's own dependencies come from Ubuntu's archive (above), so
     # nothing unpinned is fetched from PyPI. --ignore-installed: when the
@@ -119,6 +125,7 @@
       retries: 4
       delay: 15
       until: host_apply_collection_dl is succeeded
+      when: not (ansible_check_mode and host_apply_dl_dir is changed)
       loop: "{{ host_apply_collections }}"
       loop_control:
         label: "{{ item.name }} {{ item.version }}"
@@ -160,6 +167,7 @@
         owner: root
         group: root
         mode: "0644"
+      when: not (ansible_check_mode and host_apply_dl_dir is changed)
 
 - name: Point current at this pin set
   ansible.builtin.file:

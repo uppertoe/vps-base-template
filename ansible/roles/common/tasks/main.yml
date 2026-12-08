@@ -421,6 +421,12 @@
     name: fail2ban
     enabled: true
     state: started
+  register: common_fail2ban_unit
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    common_fail2ban_unit.failed | default(false) and not (ansible_check_mode and
+    ('Could not find the requested service' in (common_fail2ban_unit.msg | default(''))))
 
 - name: Enable sysstat data collection
   ansible.builtin.lineinfile:
@@ -468,6 +474,12 @@
     line: 'UMASK=0027'
     mode: "0644"
   when: host_monitoring_enabled | bool
+  register: common_sysstat_umask
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    common_sysstat_umask.failed | default(false) and not (ansible_check_mode and
+    ('does not exist' in (common_sysstat_umask.msg | default(''))))
 
 - name: Keep atop's and sysstat's existing logs at 0640 or stricter
   ansible.builtin.command:

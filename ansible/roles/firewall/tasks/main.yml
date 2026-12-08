@@ -28,16 +28,34 @@
   community.general.ufw:
     direction: incoming
     policy: "{{ firewall_default_incoming_policy }}"
+  register: firewall_ufw_0
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_0.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_0.msg | default(''))))
 
 - name: Set default outgoing policy
   community.general.ufw:
     direction: outgoing
     policy: "{{ firewall_default_outgoing_policy }}"
+  register: firewall_ufw_1
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_1.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_1.msg | default(''))))
 
 - name: Set default routed policy to deny
   community.general.ufw:
     direction: routed
     policy: "{{ firewall_default_routed_policy }}"
+  register: firewall_ufw_2
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_2.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_2.msg | default(''))))
 
 - name: Allow loopback traffic in
   tags:
@@ -46,24 +64,48 @@
     rule: allow
     direction: in
     interface: lo
+  register: firewall_ufw_3
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_3.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_3.msg | default(''))))
 
 - name: Allow loopback traffic out
   community.general.ufw:
     rule: allow
     direction: out
     interface: lo
+  register: firewall_ufw_4
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_4.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_4.msg | default(''))))
 
 - name: Deny spoofed IPv4 loopback traffic
   community.general.ufw:
     rule: deny
     direction: in
     from_ip: 127.0.0.0/8
+  register: firewall_ufw_5
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_5.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_5.msg | default(''))))
 
 - name: Deny spoofed IPv6 loopback traffic
   community.general.ufw:
     rule: deny
     direction: in
     from_ip: "::1"
+  register: firewall_ufw_6
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_6.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_6.msg | default(''))))
 
 - name: Allow TCP ports
   tags:
@@ -74,6 +116,12 @@
     port: "{{ item }}"
     proto: tcp
   loop: "{{ firewall_allowed_tcp_ports }}"
+  register: firewall_ufw_7
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_7.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_7.msg | default(''))))
 
 - name: Allow UDP ports
   community.general.ufw:
@@ -81,6 +129,12 @@
     port: "{{ item }}"
     proto: udp
   loop: "{{ firewall_allowed_udp_ports }}"
+  register: firewall_ufw_8
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_8.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_8.msg | default(''))))
 
 # A server whose provider gives its address by DHCP (Hetzner Cloud, for one)
 # has systemd-networkd listening on UDP 68. ufw's before.rules already accept
@@ -106,6 +160,12 @@
     to_port: "68"
     comment: DHCPv4 replies to this server lease
   when: firewall_dhcp4_leases.matched | default(0) > 0
+  register: firewall_ufw_9
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_9.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_9.msg | default(''))))
 
 - name: Allow outbound TCP ports
   community.general.ufw:
@@ -114,6 +174,12 @@
     port: "{{ item }}"
     proto: tcp
   loop: "{{ firewall_allowed_outbound_tcp_ports }}"
+  register: firewall_ufw_10
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_10.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_10.msg | default(''))))
 
 - name: Allow outbound UDP ports
   community.general.ufw:
@@ -122,6 +188,12 @@
     port: "{{ item }}"
     proto: udp
   loop: "{{ firewall_allowed_outbound_udp_ports }}"
+  register: firewall_ufw_11
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_11.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_11.msg | default(''))))
 
 # UFW's shipped before.rules and before6.rules accept traffic ahead of every
 # rule above: mDNS and UPnP multicast, and ICMPv6 types only a router, a
@@ -140,6 +212,12 @@
     label: "{{ item.file | basename }}: {{ item.line }}"
   notify: Reload ufw
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_1
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_1.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_1.msg | default('')) is search('does not exist|is absent'))
 
 # INPUT, not DOCKER-USER: traffic a container sends to the host's own
 # addresses (its bridge gateway, the public address) is delivered locally and
@@ -165,6 +243,12 @@
   when:
     - docker_firewall_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_2
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_2.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_2.msg | default('')) is search('does not exist|is absent'))
 
 - name: Enable ufw (non-destructive — existing SSH session is preserved)
   tags:
@@ -172,10 +256,22 @@
     - cis:set_nftables_base_chain
   community.general.ufw:
     state: enabled
+  register: firewall_ufw_12
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_12.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_12.msg | default(''))))
 
 - name: Set ufw logging
   community.general.ufw:
     logging: "{{ host_ufw_logging }}"
+  register: firewall_ufw_13
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_ufw_13.failed | default(false) and not (ansible_check_mode and
+    ('Failed to find required executable' in (firewall_ufw_13.msg | default(''))))
 
 - name: Normalize Ubuntu network security sysctls for CIS-aligned rp_filter
   tags:
@@ -195,6 +291,12 @@
     regexp: '^(net/ipv4/conf/(all|default)/log_martians\s*=.*)$'
     replace: '# \1'
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_3
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_3.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_3.msg | default('')) is search('does not exist|is absent'))
 
 - name: Comment conflicting UFW reverse path filtering sysctls
   ansible.builtin.replace:
@@ -202,6 +304,12 @@
     regexp: '^(net/ipv4/conf/(all|default)/rp_filter\s*=.*)$'
     replace: '# \1'
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: firewall_pkgconf_4
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    firewall_pkgconf_4.failed | default(false) and not (ansible_check_mode and
+    (firewall_pkgconf_4.msg | default('')) is search('does not exist|is absent'))
 
 - name: Check whether this box is marked as a drill box
   ansible.builtin.stat:

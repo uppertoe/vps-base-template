@@ -28,7 +28,22 @@ a guard that names ansible_check_mode; the scaffold's own is a failed_when
 that forgives that one message in a dry run, so a unit already installed still
 reports drift. A task that only disables or stops a unit is not linted.
 
-A stat, find or slurp runs in --check, but it sees the host before the play's
+A third trap is a task that needs a directory, a file or an account that an
+earlier task of the same role creates. --check creates nothing, so on the
+first run after a role gains one the later task fails: get_url and unarchive
+need their destination directory ("Destination ... does not exist"), a
+lineinfile without create, a file task that only sets a mode or owner, and a
+slurp need the file, a command or shell with chdir needs the directory (it is
+checked even in a dry run), and a file task needs the owner it names
+(2026-12-08, the age download on one production server). The consumer needs a
+guard that names ansible_check_mode: a when such as
+"not (ansible_check_mode and made is changed)" over the task that creates the
+path, registered, so a path that already exists is still checked and reported.
+copy, template, blockinfile and lineinfile with create, and file with
+state: directory, link or touch, write into a missing directory in --check
+without failing and are not linted.
+
+A stat or find runs in --check, but it sees the host before the play's
 writes; that case is not linted here.
 
 Run: python3 scripts/check-dry-run-traps.py [ROOT]
@@ -150,13 +165,135 @@ def find_unit_traps(root, tasks):
     return traps
 
 
+def _args(task, names):
+    """The argument dict of the task's module, when it is one of names."""
+    for key, body in task.items():
+        if key.rsplit(".", 1)[-1] in names and isinstance(body, dict):
+            return key.rsplit(".", 1)[-1], body
+        if key.rsplit(".", 1)[-1] in names and isinstance(body, str):
+            return key.rsplit(".", 1)[-1], {"_raw": body}
+    return None, {}
+
+
+def _text(value):
+    return value if isinstance(value, str) else ""
+
+
+def _truthy(value):
+    return str(value).lower() in ("true", "yes", "1")
+
+
+def _within(path, made):
+    """True when path is made, or lies inside a made directory (or extends a made path's name)."""
+    path = path.strip()
+    if re.fullmatch(r"\{\{[^}]*\}\}", path.strip()):
+        return False  # a bare loop variable names nothing to compare
+    return bool(path) and any(path == m or path.startswith(m.rstrip("/") + "/") or path.startswith(m + ".") for m in made)
+
+
+def made_by(task):
+    """(directories, files, users) the task creates when it really runs."""
+    mod, a = _args(task, {"file", "copy", "template", "get_url", "unarchive", "lineinfile", "blockinfile",
+                          "command", "shell", "user"})
+    dirs, files, users = set(), set(), set()
+    if mod == "file":
+        state = a.get("state")
+        if state == "directory":
+            dirs.add(_text(a.get("path") or a.get("dest")))
+        elif state == "touch":
+            files.add(_text(a.get("path") or a.get("dest")))
+    elif mod in ("copy", "template", "get_url"):
+        files.add(_text(a.get("dest")))
+    elif mod == "unarchive":
+        dirs.add(_text(a.get("dest")))
+    elif mod in ("lineinfile", "blockinfile") and _truthy(a.get("create")):
+        files.add(_text(a.get("path") or a.get("dest")))
+    elif mod in ("command", "shell"):
+        creates = a.get("creates") if isinstance(a.get("creates"), str) else None
+        if creates is None and isinstance(task.get("args"), dict):
+            creates = task["args"].get("creates")
+        if isinstance(creates, str):
+            files.add(creates)
+    elif mod == "user" and a.get("state", "present") == "present":
+        users.add(_text(a.get("name")))
+    dirs.discard("")
+    files.discard("")
+    users.discard("")
+    return dirs, files, users
+
+
+def needs(task):
+    """(what, path or user) pairs the task needs to exist already."""
+    out = []
+    mod, a = _args(task, {"get_url", "unarchive", "lineinfile", "blockinfile", "file", "slurp", "command", "shell"})
+    if mod == "get_url":
+        out.append(("destination of get_url", _text(a.get("dest")), "dir"))
+    elif mod == "unarchive":
+        out.append(("destination of unarchive", _text(a.get("dest")), "dir"))
+        if _truthy(a.get("remote_src")):
+            out.append(("source of unarchive", _text(a.get("src")), "file"))
+    elif mod in ("lineinfile", "blockinfile") and not _truthy(a.get("create")):
+        out.append((f"{mod} file (no create: true)", _text(a.get("path") or a.get("dest")), "file"))
+    elif mod == "file":
+        if a.get("state") in (None, "file") and (a.get("mode") or a.get("owner") or a.get("group")):
+            out.append(("path whose mode or owner file sets", _text(a.get("path") or a.get("dest")), "file"))
+    elif mod == "slurp":
+        out.append(("source of slurp", _text(a.get("src")), "file"))
+    elif mod in ("command", "shell"):
+        chdir = a.get("chdir") or (task.get("args") or {}).get("chdir")
+        if isinstance(chdir, str):
+            out.append((f"{mod} chdir", chdir, "dir"))
+    return [o for o in out if o[1]]
+
+
+def find_creation_traps(root, tasks):
+    """A task that needs what an earlier task of the same role makes, with no guard for --check."""
+    traps = []
+    made = {}
+    for path, task, _, ctx in tasks:
+        role = role_of(path)
+        if role is None:
+            continue
+        seen = made.setdefault(role, ([], [], []))
+        dirs, files, users = made_by(task)
+        guarded = "ansible_check_mode" in yaml.safe_dump({k: v for k, v in task.items() if k != "name"}) or any(
+            "ansible_check_mode" in c for c in ctx
+        )
+        forgiven = task.get("failed_when") is False or str(task.get("failed_when")).lower() == "false" or _truthy(
+            task.get("ignore_errors")
+        )
+        if not guarded and not forgiven:
+            hits = []
+            for what, p, kind in needs(task):
+                if kind == "dir" and _within(p, set(seen[0]) | set(seen[1])):
+                    hits.append(f"the {what} {p}")
+                elif kind == "file" and p.strip() in set(seen[1]):
+                    hits.append(f"the {what} {p}")
+            mod, a = _args(task, {"file"})
+            if mod == "file" and a.get("state") in (None, "file"):
+                for key in ("owner", "group"):
+                    if isinstance(a.get(key), str) and a[key] in seen[2]:
+                        hits.append(f"the {key} {a[key]}")
+            if hits:
+                traps.append(
+                    f"{os.path.relpath(path, root)}: '{task.get('name', '?')}' needs {'; '.join(hits)}, which an "
+                    "earlier task of this role creates and --check does not. Register the creating task and add "
+                    "when: not (ansible_check_mode and <registered> is changed), or a failed_when that names "
+                    "ansible_check_mode."
+                )
+        seen[0].extend(dirs)
+        seen[1].extend(files)
+        seen[2].extend(users)
+    return traps
+
+
 def find_traps(root):
     tasks = load_tasks(root)
     skipped = {}
     for path, task, cm, _ in tasks:
         if module_of(task) in SKIPPED_IN_CHECK and "register" in task and cm is not False:
             skipped[task["register"]] = (path, task.get("name", "?"))
-    traps = find_unit_traps(root, tasks)
+    traps = find_unit_traps(root, tasks) + find_creation_traps(root, tasks)
     for path, task, _, ctx in tasks:
         mod = module_of(task)
         if mod in CHECKS:
@@ -190,7 +327,7 @@ def main():
         print(f"check-dry-run-traps: {t}")
     if traps:
         return 1
-    print("check-dry-run-traps: no check reads a result that --check skips, and no unit is enabled unguarded")
+    print("check-dry-run-traps: no check reads a result that --check skips, and nothing needs what an earlier task creates unguarded")
     return 0
 
 

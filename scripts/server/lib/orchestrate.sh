@@ -63,7 +63,7 @@ ensure_galaxy() {
   if ansible-galaxy collection list devsec.hardening >/dev/null 2>&1; then
     skip "ansible-galaxy collections already installed"
   else
-    run ansible-galaxy collection install -r scaffold/ansible/requirements.yml
+    run ansible-galaxy collection install --clear-response-cache -r scaffold/ansible/requirements.yml
   fi
 }
 

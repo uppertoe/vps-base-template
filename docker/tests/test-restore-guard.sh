@@ -788,6 +788,17 @@ services:
       - ./only-on-the-box.env
 EOF
 expect_guard pass "gap 1: an app Compose cannot read here, with no mention of the variable, is not refused"
+# A compose file Compose cannot parse, with no mention of the variable: the
+# checker does not refuse it, but it names the app in a warning.
+if command -v docker >/dev/null 2>&1; then
+  fresh_root
+  printf 'services: [unclosed\n' > "$root/apps/notes/docker-compose.yml"
+  warn_rc=0
+  warn_out="$(python3 "$checker" "$root" 2>&1 >/dev/null)" || warn_rc=$?
+  [[ $warn_rc -eq 0 && "$warn_out" == *"warning: apps/notes"* ]] \
+    && ok "an app Compose cannot read is named in a warning, not refused" \
+    || bad "an app Compose cannot read is not named in a warning (exit $warn_rc): $warn_out"
+fi
 
 # 3. A second service that writes the guard, and a guard through a subpath.
 fresh_root

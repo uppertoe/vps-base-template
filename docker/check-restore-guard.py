@@ -402,6 +402,8 @@ def main(argv):
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
             if mentioned:
                 problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")
+            else:
+                print(f"check-restore-guard: warning: apps/{app}: Docker Compose could not read its configuration ({e}), so its mounts were not checked.", file=sys.stderr)
             continue
         resolved.append((app, cfg))
         if check_project(cfg, f"apps/{app}", problems) == 0 and mentioned:

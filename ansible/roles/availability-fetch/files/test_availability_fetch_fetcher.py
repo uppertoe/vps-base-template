@@ -66,7 +66,7 @@ def checks2(n=MONTH, status=lambda i: 200, found=lambda i: True, error=lambda i:
 
 
 def history2(per_target, interval=IV, **extra):
-    h = {"schema": af.HISTORY_SCHEMA, "vantage": "GitHub Actions hosted runner, one provider",
+    h = {"schema": af.HISTORY_SCHEMA, "vantage": "GitHub's hosted runners",
          "interval_seconds": interval, "gaps": [],
          "targets": {k: {"url": "https://canary-page.example/" + k, "marker": "424242", "checks": v}
                      for k, v in per_target.items()}}
@@ -327,7 +327,8 @@ class VersionTwo(unittest.TestCase):
         rec = af.build_record(IV, per, NOW, settings(), meta)
         self.assertEqual(rec["outcome"], "pass")
         self.assertEqual(VALIDATOR.check(rec, now=NOW + dt.timedelta(days=1), denylist=[]), [])
-        self.assertIn("GitHub Actions hosted runner, one provider", rec["method"])
+        self.assertTrue(rec["method"].endswith(" The checks are run from one place only: GitHub's hosted runners."))
+        self.assertIsNotNone(af.TEXT_RE.fullmatch("GitHub's hosted runners"))
         m = measures(rec)
         self.assertEqual((m["marker_missing_checks"], m["read_error_checks"], m["recorded_gaps"]), (0, 0, 1))
         self.assertNotIn("canary-page.example", json.dumps(rec))

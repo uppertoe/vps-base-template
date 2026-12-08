@@ -15,7 +15,7 @@ Monitor collector publishes. The collector itself never reaches the network.
 The history (backbar.uptime-history/2):
 
     {"schema": "backbar.uptime-history/2",
-     "vantage": "GitHub Actions hosted runner, one provider",
+     "vantage": "GitHub's hosted runners",
      "interval_seconds": 900,
      "gaps": [{"at": "2026-12-08T10:07:00Z", "reason": "..."}],
      "targets": {"club-site": {"url": "https://...", "marker": "...",
@@ -400,7 +400,7 @@ def build_record(interval, per_target, now, settings, meta=None):
     meta = meta or {}
     method = METHOD
     if meta.get("vantage"):
-        method += " The checks run from one vantage only: " + meta["vantage"] + "."
+        method += " The checks are run from one place only: " + meta["vantage"] + "."
     if settings["evidence_url"]:
         evidence = [{"label": "The checker's history", "url": settings["evidence_url"]}]
     else:

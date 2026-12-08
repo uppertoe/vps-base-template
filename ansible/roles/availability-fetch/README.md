@@ -49,7 +49,7 @@ with a valid certificate, uncompressed, as `application/json` or
 
 ```json
 {"schema": "backbar.uptime-history/2",
- "vantage": "GitHub Actions hosted runner, one provider",
+ "vantage": "GitHub's hosted runners",
  "interval_seconds": 900,
  "gaps": [],
  "targets": {"club-site": {"url": "https://southbay.backbar.run/",

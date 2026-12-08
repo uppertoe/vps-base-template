@@ -71,6 +71,12 @@
   ansible.builtin.file:
     path: "/home/{{ deploy_user }}"
     mode: "0750"
+  register: deploy_user_home_mode
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_user_home_mode.failed | default(false) and not (ansible_check_mode and
+    'is absent' in (deploy_user_home_mode.msg | default('')))
 
 # deploy_user_public_key manages deploy's authorized_keys with exclusive: true,
 # so an empty value would remove every key and lock the account out. Its default
@@ -96,6 +102,12 @@
     key: "{{ deploy_user_public_key }}"
     state: present
     exclusive: true  # only this key — remove all others
+  register: deploy_user_authkey
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_user_authkey.failed | default(false) and not (ansible_check_mode and
+    'Either user must exist' in (deploy_user_authkey.msg | default('')))
 
 # --- Admin (break-glass operator) identity ----------------------------------
 # Created and keyed BEFORE deploy's sudo is narrowed below, so a flip to
@@ -112,6 +124,12 @@
   ansible.builtin.file:
     path: "/home/{{ deploy_admin_user }}"
     mode: "0750"
+  register: deploy_admin_home_mode
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_admin_home_mode.failed | default(false) and not (ansible_check_mode and
+    'is absent' in (deploy_admin_home_mode.msg | default('')))
 
 - name: Add SSH public key to admin authorized_keys
   ansible.posix.authorized_key:
@@ -119,6 +137,12 @@
     key: "{{ deploy_admin_public_key }}"
     state: present
     exclusive: true
+  register: deploy_admin_authkey
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_admin_authkey.failed | default(false) and not (ansible_check_mode and
+    'Either user must exist' in (deploy_admin_authkey.msg | default('')))
 
 - name: Grant passwordless sudo to admin user
   ansible.builtin.copy:
@@ -220,6 +244,7 @@
     owner: root
     group: root
     mode: "0750"
+  register: deploy_scaffold_dir
 
 # --- Release tree (docs/15-release-tree.md) ---------------------------------
 # Root fetches, verifies and exports each commit itself; the deploy account's
@@ -748,6 +773,11 @@
         owner: root
         group: root
         mode: "0755"
+      register: deploy_age_dir_made
+
+    # A dry run (--check) makes no directory, so on the first run for a new
+    # age version there is nowhere to download into or unpack to. The real run
+    # does both.
 
     - name: Download age
       vars:
@@ -760,6 +790,7 @@
         mode: "0644"
         checksum: "{{ deploy_age_checksum }}"
         force: true
+      when: not (ansible_check_mode and deploy_age_dir_made is changed)
 
     - name: Unpack age
       ansible.builtin.unarchive:
@@ -772,6 +803,7 @@
           - age/age
           - age/age-keygen
           - age/LICENSE
+      when: not (ansible_check_mode and deploy_age_dir_made is changed)
 
     - name: Remove the age tarball
       ansible.builtin.file:
@@ -816,6 +848,12 @@
     owner: root
     group: root
     mode: "0400"
+  register: deploy_age_key_mode
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    deploy_age_key_mode.failed | default(false) and not (ansible_check_mode and
+    'is absent' in (deploy_age_key_mode.msg | default('')))
 
 - name: Read the server's age public key
   ansible.builtin.command: /usr/local/bin/age-keygen -y /etc/vps-scaffold/age/key.txt
@@ -1013,6 +1051,8 @@
   when:
     - deploy_verify_signature | bool
     - deploy_trust_github_merges | bool
+    # A dry run makes no directory; the real run fetches the key into it.
+    - not (ansible_check_mode and deploy_scaffold_dir is changed)
 
 # Pin the downloaded trust anchor to GitHub's published fingerprints before any
 # of it is imported: a tampered download must fail the play, not widen trust.

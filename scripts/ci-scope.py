@@ -32,6 +32,7 @@ JOBS = (
     "molecule-default",
     "molecule-backup",
     "molecule-ssh-socket",
+    "molecule-check-fresh",
     "backup-integration",
     "deploy-wrapper",
 )
@@ -53,6 +54,7 @@ RULES = (
     ("molecule/default/", frozenset({"molecule-default"})),
     ("molecule/backup/", frozenset({"molecule-backup"})),
     ("molecule/ssh-socket/", frozenset({"molecule-ssh-socket"})),
+    ("molecule/check-fresh/", frozenset({"molecule-check-fresh"})),
     # The backup configuration and its integration tests.
     ("backup/", frozenset({"backup-integration", "molecule-backup"})),
     # Writing, and tooling with its own workflow or tested only by Lint.

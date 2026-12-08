@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / "server-files/.github/workflows/renovate-automerge.yml"
 SCAFFOLD_WORKFLOW = ROOT / ".github/workflows/renovate-automerge.yml"
 SCAFFOLD_CHECKS = ["Lint (shellcheck, python, playbook syntax)", "Deploy Wrapper", "Deploy Engine", "Molecule Default",
-                   "Molecule Backup", "Molecule SSH Socket", "Backup Integration"]
+                   "Molecule Backup", "Molecule SSH Socket", "Molecule First Dry Run", "Backup Integration"]
 REPO = "example/server"
 BRANCH = "renovate/docker-image-digests"
 HEAD = "a" * 40

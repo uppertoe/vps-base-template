@@ -11,6 +11,7 @@ dependency:
   name: galaxy
   options:
     requirements-file: ../../ansible/requirements.yml
+    clear-response-cache: true
 
 driver:
   name: docker

@@ -216,6 +216,12 @@
           ocredit = -1
           maxrepeat = 3
           maxsequence = 3
+      register: baseline_pkgconf_1
+      # A dry run (--check) installs and creates nothing, so what an earlier task
+      # provides for the first time is not there yet; the real run provides it.
+      failed_when: >-
+        baseline_pkgconf_1.failed | default(false) and not (ansible_check_mode and
+        (baseline_pkgconf_1.msg | default('')) is search('does not exist|is absent'))
 
     - name: Ensure pam_pwquality line is present
       tags:
@@ -593,6 +599,12 @@
           admin_space_left_action = {{ baseline_auditd_admin_space_left_action }}
       notify: Restart auditd
       when: os_auditd_enabled | bool
+      register: baseline_pkgconf_7
+      # A dry run (--check) installs and creates nothing, so what an earlier task
+      # provides for the first time is not there yet; the real run provides it.
+      failed_when: >-
+        baseline_pkgconf_7.failed | default(false) and not (ansible_check_mode and
+        (baseline_pkgconf_7.msg | default('')) is search('does not exist|is absent'))
 
     - name: Stat Docker Bench audit watch candidates
       ansible.builtin.stat:
@@ -810,6 +822,12 @@
       when:
         - os_auditd_enabled | bool
         - baseline_cis_l2_audit_rules | bool
+      register: baseline_pkgconf_9
+      # A dry run (--check) installs and creates nothing, so what an earlier task
+      # provides for the first time is not there yet; the real run provides it.
+      failed_when: >-
+        baseline_pkgconf_9.failed | default(false) and not (ansible_check_mode and
+        (baseline_pkgconf_9.msg | default('')) is search('does not exist|is absent'))
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 # CIS L2 / detection: run the daily AIDE job in 'check' mode (not 'update'), so a
@@ -829,6 +847,12 @@
   when:
     - baseline_enable_aide | bool
     - baseline_cis_l2_audit_rules | bool
+  register: baseline_pkgconf_2
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_2.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_2.msg | default('')) is search('does not exist|is absent'))
 
 # CIS aide_disable_silentreports: findings must be reported, not swallowed.
 - name: Disable AIDE silent reports
@@ -837,6 +861,12 @@
     regexp: '^#?SILENTREPORTS='
     line: 'SILENTREPORTS=no'
   when: baseline_enable_aide | bool
+  register: baseline_pkgconf_3
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_3.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_3.msg | default('')) is search('does not exist|is absent'))
 
 # CIS account_disable_post_pw_expiration (INACTIVE in /etc/default/useradd) is
 # set once, above, from baseline_password_inactive_days; a second task that
@@ -1046,6 +1076,12 @@
   when:
     - baseline_enable_aide | bool
     - baseline_cis_l2_audit_rules | bool
+  register: baseline_pkgconf_4
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_4.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_4.msg | default('')) is search('does not exist|is absent'))
 
 # Detection hygiene on a container host: stop AIDE hashing the volatile container
 # trees (see baseline_aide_exclude_paths) so the nightly check tripwires the host
@@ -1086,6 +1122,11 @@
     - baseline_enable_aide | bool
     - baseline_aide_exclude_paths | length > 0
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_aide_exclusions.failed | default(false) and not (ansible_check_mode and
+    (baseline_aide_exclusions.msg | default('')) is search('does not exist|is absent'))
 
 # Per-node rule overrides (raw aide.conf lines) that '!' exclusion can't express,
 # e.g. '=/ VarDir' to ignore the root inode's daily mtime flap while still hashing
@@ -1103,6 +1144,11 @@
     - baseline_enable_aide | bool
     - baseline_aide_rule_overrides | length > 0
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_aide_ruleoverrides.failed | default(false) and not (ansible_check_mode and
+    (baseline_aide_ruleoverrides.msg | default('')) is search('does not exist|is absent'))
 
 - name: Check whether an AIDE database already exists
   ansible.builtin.stat:
@@ -1391,6 +1437,12 @@
   when:
     - baseline_cis_l2_audit_rules | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  register: baseline_pkgconf_8
+  # A dry run (--check) installs and creates nothing, so what an earlier task
+  # provides for the first time is not there yet; the real run provides it.
+  failed_when: >-
+    baseline_pkgconf_8.failed | default(false) and not (ansible_check_mode and
+    (baseline_pkgconf_8.msg | default('')) is search('does not exist|is absent'))
 
 # A panic or hard wedge writes to the console, not to disk, so without this the
 # box stops with no record of why (as on 2026-09-22). Adding the serial port as

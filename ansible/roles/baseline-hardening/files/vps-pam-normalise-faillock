@@ -140,7 +140,7 @@ def walk(lines, scenario):
         else:
             raise Refuse(2, "unfamiliar action " + action)
         i += jump
-    return status == "success", ran
+    return status == "success" and impression == "pos", ran
 
 
 def prove(lines):

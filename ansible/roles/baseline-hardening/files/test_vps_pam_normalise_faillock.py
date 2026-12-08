@@ -149,6 +149,14 @@ class NormaliseTests(unittest.TestCase):
         r = self.refused_untouched("common-auth.deny-ok-after-permit", 4)
         self.assertIn("correct password would be refused", r.stderr)
 
+    def test_a_bad_action_before_preauth_leaves_no_positive_impression(self):
+        r = self.refused_untouched("common-auth.bad-before-preauth", 4)
+        self.assertIn("correct password would be refused", r.stderr)
+
+    def test_a_bad_action_after_permit_refuses_everyone(self):
+        r = self.refused_untouched("common-auth.bad-after-permit", 4)
+        self.assertIn("correct password would be refused", r.stderr)
+
 
 class ModelTests(unittest.TestCase):
     def setUp(self):

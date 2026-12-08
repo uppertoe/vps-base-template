@@ -540,8 +540,9 @@ def build(repo: Path, today: dt.date, days: int):
                  "vault.yaml is missing, so nothing records where the estate's fixed items are kept.")
         vault = {"items": {}}
     register["domains"] = [d["name"] for d in vault.get("domains", [])]
-    register["secrets"] = vault.get("secrets", [])
-    register["workflow_secrets"] = [w["name"] for w in vault.get("workflow_secrets", [])]
+    register["outside_apps"] = [{"purpose": e.get("purpose"), "names": e["settings"] + e["files"]}
+                                for e in vault.get("secrets", [])]
+    register["workflow_names"] = [w["name"] for w in vault.get("workflow_secrets", [])]
     for fid, what in FIXED:
         entry = vault["items"].get(fid)
         register["fixed"].append({"id": fid, "what": what, **(entry if isinstance(entry, dict) else {})})
@@ -585,10 +586,10 @@ def print_register(register):
         print(f"  {'':<17} {f['what']}")
     if register.get("domains"):
         print("\nDomains: " + ", ".join(register["domains"]))
-    if register.get("workflow_secrets"):
-        print("Workflow secrets: " + ", ".join(register["workflow_secrets"]))
-    for sec in register.get("secrets") or []:
-        print(f"Secrets outside the apps: {sec.get('purpose')} ({', '.join(sec['settings'] + sec['files'])})")
+    if register.get("workflow_names"):
+        print("Workflow settings: " + ", ".join(register["workflow_names"]))
+    for entry in register.get("outside_apps") or []:
+        print(f"Held outside the apps: {entry['purpose']} ({', '.join(entry['names'])})")
     print("\nApps")
     for app, entry in register["apps"].items():
         accts = [a for a in entry["accounts"] if isinstance(a, dict)]

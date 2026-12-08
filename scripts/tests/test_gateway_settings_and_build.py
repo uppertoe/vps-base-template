@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for two holds in scripts/server/check-app-declarations.py, written
+"""Tests for three holds in scripts/server/check-app-declarations.py, written
 from the design rather than the implementation:
 
   Check 1  an app that says GATEWAY_SENDS_TENANT=true must also say
@@ -357,6 +357,69 @@ class TenantNeedsEnforce(Base):
         self.assertHeld(r, {"notes": NOTES_SERVICES}, "GATEWAY_ASSERTION=enforce")
         log = (s.tmp / "docker.log").read_text()
         self.assertIn('"compose", "config"', log)
+
+
+TENANT_MARKER = "# scaffold-tenant -- signs the workspace in the identity note\n"
+
+
+class TenantOptInNeedsTenant(Base):
+    """An app whose snippet opts in to workspaces expects the tenant claim."""
+
+    def opted_in(self, **kw):
+        s = self.server(**kw)
+        s.write("apps/notes/notes.caddy", TENANT_MARKER + CADDY.format(app="notes"))
+        return s
+
+    def test_an_app_that_opts_in_without_the_setting_is_held(self):
+        r = self.opted_in().run()
+        self.assertHeld(r, {"notes": NOTES_SERVICES}, "no service of notes sets GATEWAY_SENDS_TENANT=true")
+        self.assertIn("scaffold-tenant", r.holds[0].split("\t")[2])
+
+    def test_an_app_that_opts_in_with_the_setting_passes(self):
+        s = self.opted_in()
+        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
+        self.assertClean(s.run())
+
+    def test_one_service_is_enough(self):
+        # The worker and the database never read the identity note.
+        s = self.opted_in()
+        s.env("notes-worker", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
+        self.assertClean(s.run())
+
+    def test_only_the_exact_value_true_counts(self):
+        for value in ("True", "1", "yes", "false", "", " true"):
+            with self.subTest(value):
+                s = self.opted_in()
+                s.env("notes", GATEWAY_SENDS_TENANT=value, GATEWAY_ASSERTION="enforce")
+                self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TENANT=true")
+
+    def test_the_marker_inside_the_site_block_counts(self):
+        s = self.server()
+        s.write("apps/notes/notes.caddy", "# scaffold-lint: public -- a test site\nnotes.{$DOMAIN} {\n"
+                "\t# scaffold-tenant -- signs the workspace in the identity note\n\treverse_proxy notes:8080\n}\n")
+        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TENANT=true")
+
+    def test_an_app_without_the_marker_is_not_asked(self):
+        self.assertClean(self.server().run())
+
+    def test_another_app_with_the_setting_does_not_stand_in(self):
+        s = self.opted_in()
+        s.env("board", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="enforce")
+        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_SENDS_TENANT=true")
+
+    def test_the_setting_without_enforce_gives_both_refusals_for_one_app(self):
+        s = self.opted_in()
+        s.env("notes", GATEWAY_SENDS_TENANT="true", GATEWAY_ASSERTION="warn")
+        self.assertHeld(s.run(), {"notes": NOTES_SERVICES}, "GATEWAY_ASSERTION=enforce")
+
+    def test_without_a_resolved_stack_the_check_is_skipped(self):
+        r = self.opted_in().run("registry", False)
+        self.assertEqual(r.returncode, 0, r.out)
+
+    def test_a_malformed_marker_does_not_opt_in(self):
+        s = self.server()
+        s.write("apps/notes/notes.caddy", "# scaffold-tenant: yes\n" + CADDY.format(app="notes"))
+        self.assertClean(s.run())
 
 
 MARKER_STATES = {

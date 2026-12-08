@@ -1168,6 +1168,87 @@ if diff -u <(sort "$work/roles-card-role.golden") <(grep -v '^#' "$work/roles-ca
 else
   fail "manifest: the card-role manifest differs (diff above)"
 fi
+# A tenant marker opts the app in to workspaces, and the manifest says so.
+render_case roles-tenant pass <<'XEOF'
+# scaffold-roles: admin "Administrator"
+# scaffold-tenant -- signs the workspace in the identity note
+app.{$DOMAIN} {
+	handle /admin/* {
+		import role "app" "admin" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+cat > "$work/roles-tenant.golden" <<'XEOF'
+app	admin	Administrator	app.{$DOMAIN}
+app	user	User	app.{$DOMAIN}
+@label	app	App
+@source	app	apps/app/app.caddy
+@path	app	/admin/*	admin
+@path	app	*	user
+@tenant	app
+XEOF
+if diff -u <(sort "$work/roles-tenant.golden") <(grep -v '^#' "$work/roles-tenant-out/app-roles.tsv" | sed '/^$/d' | sort) >&2; then
+  pass "manifest: a tenant marker is written as @tenant"
+else
+  fail "manifest: the tenant manifest differs (diff above)"
+fi
+# The same marker inside the site block counts; an app without it has no line.
+render_case roles-tenant-in-site pass <<'XEOF'
+app.{$DOMAIN} {
+	# scaffold-tenant -- signs the workspace in the identity note
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+if grep -qxF -- $'@tenant\tapp' "$work/roles-tenant-in-site-out/app-roles.tsv"; then
+  pass "manifest: a tenant marker inside the site block is written"
+else
+  fail "manifest: a tenant marker inside the site block gave no @tenant line"
+fi
+render_case roles-no-tenant pass <<'XEOF'
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+if grep -q '^@tenant' "$work/roles-no-tenant-out/app-roles.tsv"; then
+  fail "manifest: an app without the tenant marker has a @tenant line"
+else
+  pass "manifest: an app without the tenant marker has no @tenant line"
+fi
+render_case roles-tenant-twice fail 'the tenant marker is declared twice' <<'XEOF'
+# scaffold-tenant -- signs the workspace in the identity note
+# scaffold-tenant -- again
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+render_case roles-tenant-malformed fail 'the marker must read: # scaffold-tenant' <<'XEOF'
+# scaffold-tenant: yes
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+render_case roles-tenant-no-guard fail 'carries an app-roles marker but has no import role guard' <<'XEOF'
+# scaffold-tenant -- signs the workspace in the identity note
+app.{$DOMAIN} {
+	forward_auth authelia:9091 {
+		uri /api/verify
+	}
+	reverse_proxy app:8080 {
+		import strip_auth_cookie
+	}
+}
+XEOF
 render_case roles-card-role-undeclared fail 'card role "emergency" is not declared' <<'EOF'
 # scaffold-card-roles: emergency
 app.{$DOMAIN} {

@@ -60,6 +60,7 @@ RULES = (
     # Writing, and tooling with its own workflow or tested only by Lint.
     ("docs/", NONE),
     ("design-docs/", NONE),
+    ("bench/", NONE),
     ("upgrading.d/", NONE),
     ("scripts/assurance/", NONE),
     ("scripts/security-lab/", NONE),

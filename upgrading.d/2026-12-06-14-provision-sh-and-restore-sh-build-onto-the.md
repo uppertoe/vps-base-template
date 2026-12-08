@@ -1,6 +1,6 @@
 ## 2026-12-06 — provision.sh and restore.sh build onto the release tree; restore.sh needs --drill or --real
 
-Auto-apply: no — run the site play by hand (the deploy-user role changed)
+Auto-apply: yes
 
 `provision.sh` and `restore.sh` now build every server straight onto the
 release tree (docs/15). Neither clones `/opt/deploy` any more, and neither
@@ -38,3 +38,5 @@ change on a server already on the release tree. Instructions that called
 `restore.sh` without a mode now need `--drill` or `--real`. A server that
 should be rebuilt on the release tree needs `deploy_release_tree: true` and
 `deploy_repo_url` in its inventory, which RCH and MCH already have.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

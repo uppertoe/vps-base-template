@@ -28,6 +28,24 @@ bad() { fail=$((fail + 1)); echo "FAIL: $*"; }
 
 install -m 0755 "$HERE/vps-site-lock" /usr/local/sbin/vps-site-lock
 install -m 0755 "$HERE/vps-host-apply" /usr/local/sbin/vps-host-apply
+# A stand-in access guard: vps-host-apply only has to start the real run
+# through "protect" and read its status (the guard's own logic has its tests in
+# test_vps_access_guard.py and the drill stage). /etc/vps/stub-guard-revert
+# makes it exit 64, as the guard does after it has put the old settings back,
+# and /etc/vps/stub-guard-noarm makes it exit 65 (it could not arm itself).
+GUARDLOG=/tmp/test-host-apply-guard.log
+if [[ -f /usr/local/sbin/vps-access-guard ]]; then cp -p /usr/local/sbin/vps-access-guard /usr/local/sbin/vps-access-guard.real; fi
+cat > /usr/local/sbin/vps-access-guard <<EOF
+#!/bin/bash
+echo "\$*" >> $GUARDLOG
+[[ "\$1" == protect ]] || exit 0
+shift; while [[ \$# -gt 0 && "\$1" != -- ]]; do shift; done; shift
+[[ -e /etc/vps/stub-guard-noarm ]] && exit 65
+"\$@"; rc=\$?
+[[ -e /etc/vps/stub-guard-revert ]] && exit 64
+exit \$rc
+EOF
+chmod 0755 /usr/local/sbin/vps-access-guard
 install -m 0755 "$ROOT/ansible/roles/notify/files/vps-intervention" /usr/local/sbin/vps-intervention
 LEDGER=/var/lib/vps-notify/interventions.jsonl
 rm -f "$LEDGER"
@@ -83,11 +101,7 @@ done
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
 grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
 echo "TASK [ssh-hardening : Set the sshd options] ****"
-if [[ -e /etc/vps/stub-gated-change && $check -eq 1 ]]; then
-  echo "changed: [myserver] => {\"changed\": true}"
-else
-  echo "ok: [myserver] => {\"changed\": false}"
-fi
+echo "ok: [myserver] => {\"changed\": false}"
 echo "TASK [demo task] ****"
 echo "ok: [myserver] => {\"msg\": \"the token is s3cretvalue\"}"
 if [[ -e /etc/vps/stub-fail && $check -eq 0 ]]; then
@@ -123,6 +137,11 @@ chmod 0755 /usr/local/sbin/vps-secrets-render
 H=$'# U\n\n---\n\n'
 scaf="$(mktemp -d)"; repo="$(mktemp -d)"
 cleanup() {
+  if [[ -f /usr/local/sbin/vps-access-guard.real ]]; then
+    mv -f /usr/local/sbin/vps-access-guard.real /usr/local/sbin/vps-access-guard
+  else
+    rm -f /usr/local/sbin/vps-access-guard
+  fi
   if [[ -f /usr/local/sbin/vps-secrets-render.real ]]; then
     mv -f /usr/local/sbin/vps-secrets-render.real /usr/local/sbin/vps-secrets-render
   fi
@@ -190,9 +209,9 @@ release_for() {
 }
 applied() { echo "$1" > /var/lib/vps-site-applied; echo "$2" > /var/lib/vps-site-applied-repo; }
 HA=/usr/local/sbin/vps-host-apply
-run() { "$HA" "$@" >/dev/null 2>&1 || true; }
+run() { systemctl reset-failed vps-host-apply.service >/dev/null 2>&1 || true; "$HA" "$@" >/dev/null 2>&1 || true; }
 plays() { grep -c '^ARGS' "$PLAYLOG" 2>/dev/null || true; }
-reset() { : > "$NOTES"; : > "$PLAYLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-gated-change /etc/vps/host-auto-apply.hold; }
+reset() { : > "$NOTES"; : > "$PLAYLOG"; : > "$GUARDLOG"; rm -rf /var/lib/vps-host-apply /etc/vps/stub-fail /etc/vps/stub-break /etc/vps/stub-guard-revert /etc/vps/stub-guard-noarm /etc/vps/host-auto-apply.hold; }
 # grep reads the whole journal (no -q): an early exit would end journalctl with
 # SIGPIPE, which pipefail reports as a failure once the journal is long.
 journal_has() { journalctl -u vps-host-apply.service --no-pager -o cat | grep -- "$1" >/dev/null; }
@@ -208,6 +227,8 @@ run
 [[ "$(plays)" -eq 2 ]] && grep -q -- '--check' "$PLAYLOG" && ok || bad "expected a check run and a real run"
 grep -q -- '-c local' "$PLAYLOG" && grep -q -- '-l myserver' "$PLAYLOG" && ok || bad "the play was not run locally for the inventory host"
 grep -q "Host layer applied" "$NOTES" && ok || bad "no 'applied' notice"
+# Only the real run goes through the access guard, once, with the scaffold named.
+[[ "$(grep -c '^protect' "$GUARDLOG")" -eq 1 ]] && grep -q "^protect --label scaffold ${c3:0:7} --" "$GUARDLOG" && ok || bad "the real run was not started under the access guard: $(cat "$GUARDLOG")"
 [[ ! -e /run/vps-host-apply ]] && ok || bad "the runtime directory outlived the service"
 [[ "$(/usr/local/sbin/vps-site-lock status)" == free ]] && ok || bad "the lock was not released"
 journal_has s3cretvalue && bad "a secret reached the journal" || ok
@@ -226,41 +247,70 @@ run; run
 grep -q "Host play needs you" "$NOTES" && grep -q "rotate the widget key" "$NOTES" && ok || bad "no 'needs you' alert naming the action"
 [[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && ok || bad "the 'needs you' alert was repeated for the same scaffold"
 [[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran despite a flagged entry"
+# --notes-done is the break-glass override, and runs under the guard like any apply.
+run --notes-done
+[[ "$(cat /var/lib/vps-site-applied)" == "$c3" ]] && ok || bad "--notes-done did not apply"
+grep -q '^protect' "$GUARDLOG" && ok || bad "--notes-done ran without the access guard"
 
 # 4. A host-layer change with no new note needs a person.
 reset; release_for "$c4" "$r2"; applied "$c3" "$r2"
 [[ "$($HA --status)" == *"no new upgrade note"* ]] && ok || bad "a silent host change should need a person: $($HA --status)"
 [[ "$($HA --plan)" == person ]] && ok || bad "plan for a silent host change: $($HA --plan)"
 
-# 5. A listed path (SSH) needs a person whatever the notes say.
+# 5. A change to SSH is applied like any other, under the access guard: the
+#    person gate and the check-run gate are gone.
 reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
-[[ "$($HA --status)" == *"SSH daemon settings"* ]] && ok || bad "an SSH change should need a person: $($HA --status)"
-[[ "$($HA --status)" != *"rotate the widget key"* ]] && ok || bad "a note the applied scaffold has was asked again"
-
-# 5b. A listed path whose check run shows no change on this server applies
-#     unattended; one whose check run shows a change asks a person once.
-reset; release_for "$c5" "$r2"; applied "$c4" "$r2"
-[[ "$($HA --plan)" == auto ]] && ok || bad "plan for a gated change before its check run: $($HA --plan)"
-[[ "$($HA --status)" == *"once a check run shows"* ]] && ok || bad "status for a gated change: $($HA --status)"
+[[ "$($HA --plan)" == auto ]] && ok || bad "plan for an SSH change: $($HA --plan)"
+[[ "$($HA --status)" == *"under the access guard"* ]] && ok || bad "status for an SSH change: $($HA --status)"
 run
-[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "a gated change that changes nothing here was not applied"
-grep -q -- '--check -v' "$PLAYLOG" && ok || bad "the gate's check run was not verbose"
-grep -q "Host play needs you" "$NOTES" && bad "a gated no-op asked for a person" || ok
-reset; release_for "$c5" "$r2"; applied "$c4" "$r2"; touch /etc/vps/stub-gated-change
-run; run
-[[ "$(cat /var/lib/vps-site-applied)" == "$c4" ]] && ok || bad "a gated change that changes this server was applied"
-[[ "$(grep -c '^ARGS' "$PLAYLOG")" -eq 1 ]] && ok || bad "expected one check run and no real run, got $(grep -c '^ARGS' "$PLAYLOG")"
-[[ "$(grep -c 'Host play needs you' "$NOTES")" -eq 1 ]] && grep -q "ssh-hardening : Set the sshd options" "$NOTES" && ok || bad "no single 'needs you' alert naming the task: $(cat "$NOTES")"
-[[ "$($HA --plan)" == person ]] && ok || bad "plan after the check run asked for a person: $($HA --plan)"
-run --notes-done
-[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "--notes-done did not apply the gated change"
-[[ ! -e /var/lib/vps-host-apply/gate-decision ]] && ok || bad "the gate's decision outlived the apply"
+[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "an SSH change was not applied by itself"
+grep -q '^protect' "$GUARDLOG" && ok || bad "the SSH change was applied without the access guard"
+grep -q "Host play needs you" "$NOTES" && bad "an SSH change asked for a person" || ok
+grep -q -- '--check -v' "$PLAYLOG" && bad "a gate's verbose check run was made" || ok
+[[ "$(grep -c '^protect' "$GUARDLOG")" -eq 1 ]] && ok || bad "the check run was started under the guard"
 
-# 6. A changed inventory needs a person; --notes-done applies it.
+# 5b. The guard puts the old settings back: the night counts as a failure, one
+#     alert only (the guard's), and the apply tries again.
+reset; release_for "$c5" "$r2"; applied "$c4" "$r2"; touch /etc/vps/stub-guard-revert
+run
+[[ "$(cut -d' ' -f2 /var/lib/vps-host-apply/last-failed)" -eq 1 ]] && ok || bad "a revert was not counted as a failed night"
+grep -q "Host play failed" "$NOTES" && bad "a revert sent a second alert" || ok
+journal_has 'access guard reverted' && ok || bad "the revert is not in the journal"
+rm -f /etc/vps/stub-guard-revert; run --retry
+[[ "$(cat /var/lib/vps-site-applied)" == "$c5" ]] && ok || bad "the apply did not try again after a revert"
+# 5c. A guard that cannot arm itself stops the run with an alert.
+reset; release_for "$c5" "$r2"; applied "$c4" "$r2"; touch /etc/vps/stub-guard-noarm
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c4" ]] && ok || bad "the apply went ahead without an armed guard"
+grep -q "Host play failed" "$NOTES" && grep -q "access guard" "$NOTES" && ok || bad "no alert when the guard could not arm: $(cat "$NOTES")"
+# 5d. No guard on the box: no apply.
+reset; release_for "$c5" "$r2"; applied "$c4" "$r2"; mv /usr/local/sbin/vps-access-guard /usr/local/sbin/vps-access-guard.hide
+run
+[[ "$(cat /var/lib/vps-site-applied)" == "$c4" && ! -s "$PLAYLOG" ]] && ok || bad "the apply ran without the access guard installed"
+mv /usr/local/sbin/vps-access-guard.hide /usr/local/sbin/vps-access-guard
+
+# 6. A changed inventory is applied unattended too.
 reset; release_for "$c3" "$r3"; applied "$c2" "$r2"
-[[ "$($HA --status)" == *"inventory or the host secrets changed"* ]] && ok || bad "an inventory change should need a person: $($HA --status)"
+[[ "$($HA --plan)" == auto ]] && ok || bad "plan for an inventory change: $($HA --plan)"
+run
+[[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" ]] && ok || bad "an inventory change was not applied by itself"
+
+# 6b. The scaffold is already applied, and only the inventory changed in the
+#     server repo (a new admin key, say): that still plans a play, applied
+#     under the guard; --notes-done applies it at once; a change to anything
+#     else in the server repo does not.
+reset; release_for "$c3" "$r3"; applied "$c3" "$r2"
+[[ "$($HA --plan)" == auto ]] && ok || bad "plan for an inventory-only change: $($HA --plan)"
+[[ "$($HA --status)" == *"changed inventory or host secrets (ansible/inventory.yml)"* ]] && ok || bad "status for an inventory-only change: $($HA --status)"
+run
+[[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" ]] && ok || bad "an inventory-only change was not applied"
+grep -q '^protect' "$GUARDLOG" && ok || bad "the inventory-only change was applied without the access guard"
+[[ "$($HA --plan)" == current ]] && ok || bad "plan after the inventory-only apply: $($HA --plan)"
+reset; release_for "$c3" "$r3"; applied "$c3" "$r2"
 run --notes-done
-[[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" ]] && ok || bad "--notes-done did not apply"
+[[ "$(cat /var/lib/vps-site-applied-repo)" == "$r3" && "$(plays)" -eq 2 ]] && ok || bad "--notes-done did not apply an inventory-only change"
+reset; release_for "$c3" "$r2"; applied "$c3" "$r1"
+[[ "$($HA --plan)" == current ]] && ok || bad "a README-only server repo change planned a play: $($HA --plan)"
 
 # 7. A hold stops even a --notes-done run.
 reset; release_for "$c3" "$r2"; applied "$c2" "$r2"; touch /etc/vps/host-auto-apply.hold

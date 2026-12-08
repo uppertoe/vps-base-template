@@ -12,7 +12,9 @@ The manifest (schema backbar.version-manifest/1) holds:
   server_repo   the live release's commit, the commit last deployed and
                 when, and the commit auto-deploy holds after a rollback
   machine       the scaffold commit the live release pins, the one the
-                host layer last applied and when, and vps-host-apply --plan
+                host layer last applied and when, vps-host-apply --plan, and
+                the access guard's last outcome (ok or reverted, and the
+                checks that failed)
   services      every container of the compose project: its service, the
                 image reference it was started from (with the pinned
                 digest), the image ID, the registry digests and the image's
@@ -44,6 +46,7 @@ DEPLOY_STATE = os.environ.get("VPS_MANIFEST_DEPLOY_STATE", "/var/lib/vps-deploy"
 APPLIED = os.environ.get("VPS_MANIFEST_APPLIED", "/var/lib/vps-site-applied")
 APPLIED_REPO = os.environ.get("VPS_MANIFEST_APPLIED_REPO", "/var/lib/vps-site-applied-repo")
 HOST_APPLY = os.environ.get("VPS_MANIFEST_HOST_APPLY", "/usr/local/sbin/vps-host-apply")
+GUARD_LAST = os.environ.get("VPS_MANIFEST_GUARD_LAST", "/var/lib/vps-access-guard/last.json")
 DOCKER = os.environ.get("VPS_MANIFEST_DOCKER", "docker")
 PROJECT = os.environ.get("VPS_MANIFEST_PROJECT", "deploy")
 OUT = os.environ.get("VPS_MANIFEST_OUT", "/var/lib/vps-deploy/version-manifest.json")
@@ -102,6 +105,19 @@ def host_plan():
         return None
     word = (run([HOST_APPLY, "--plan"], 120) or "").strip()
     return word if re.fullmatch(r"[a-z]+", word) else None
+
+
+def access_guard():
+    """The access guard's last outcome (vps-access-guard, docs/12): "ok" or
+    "reverted", when, and which checks failed. Null where the guard has not run."""
+    try:
+        with open(GUARD_LAST, encoding="utf-8") as f:
+            d = json.load(f)
+        failed = [str(x)[:40] for x in d.get("failed", [])][:20]
+        return {"outcome": str(d["outcome"])[:20], "at": iso(float(d["at"])), "failed": failed,
+                "reason": str(d.get("reason", ""))[:40] or None}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def services():
@@ -198,6 +214,7 @@ def manifest():
             "host_applied_at": mtime(APPLIED),
             "host_applied_server_repo": read_commit(APPLIED_REPO),
             "host_plan": host_plan(),
+            "access_guard": access_guard(),
         },
         "services": rows,
         "gateways": None if rows is None else [r for r in rows if is_gateway(r)],

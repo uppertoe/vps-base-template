@@ -433,6 +433,25 @@ To move a live host to restricted mode **without locking yourself out**:
    `deploy_restricted_mode: false` and re-run the site play (idempotent in
    both directions).
 
+### The access guard under the flip
+
+On a server that applies its own host layer (docs/12), flipping
+`deploy_restricted_mode`, rotating a key or changing `ssh_allow_users` in the
+inventory needs no second session and no person on the box. The nightly
+apply runs under `vps-access-guard`: it snapshots SSH, sudo, PAM, the two
+accounts' lines and `authorized_keys`, the firewall and `daemon.json`, arms a
+revert timer, and afterwards proves access from the box itself. It signs in
+to the box's own address as admin and as deploy with a root-only probe key that
+can run nothing but `id -un`, runs `sudo -n true` as admin, confirms that
+deploy's sudo is the wrapper alone (or unrestricted, when the flag is off),
+and reads the firewall's rules for the SSH port, 80 and 443. Only if all of
+that holds does it disarm; otherwise it restores the snapshot and alerts. The
+"wrapper alone" check follows the setting the play has just written, so the
+flip itself is judged against its new value.
+
+The steps above stay the way to do it from a laptop, where a second session is
+still the right precaution, because a laptop play is not under the guard.
+
 ## Where the inventory lives
 
 A server repo keeps its inventory as `ansible/inventory.yml`, tracked in

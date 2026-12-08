@@ -1,6 +1,6 @@
 ## 2026-12-06 — The OpenSCAP audit uses ComplianceAsCode 0.1.83, pinned, at Level 2
 
-Auto-apply: no — run the site play; the SSH role's only change is the console banner in /etc/issue, so no second session is needed
+Auto-apply: yes
 
 `audit-openscap.yml` now scans with ComplianceAsCode 0.1.83, downloaded from
 the project's GitHub release and refused unless its SHA-256 matches the pin
@@ -25,3 +25,5 @@ same warning text to `/etc/issue` as it writes to `/etc/issue.net`.
 else on the server changes. The next audit reports against 0.1.83 at Level 2.
 Compare it with the last report through the rule-level changes listed in the
 pull request rather than through the totals alone.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

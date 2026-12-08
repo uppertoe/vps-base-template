@@ -1,6 +1,6 @@
 ## 2026-12-07 — Each container logs to files of its own
 
-Auto-apply: no — run the site play by hand, because the Docker role changes the daemon's configuration and restarts dockerd (docs/12)
+Auto-apply: yes
 
 Docker's default log driver changes from journald to `local`: each container
 writes at most three files of 5 MB, compressed when rotated, so one app's
@@ -31,3 +31,5 @@ last 15 MB or so are all the server holds, they go when the container is
 recreated, and nothing reaches the journal or leaves the box. Such a server
 should either turn the log export on (docs/08, "Container logs"), or accept
 that retention and record the choice in the server repo's compliance pack.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

@@ -1,6 +1,6 @@
 ## 2026-12-06 — PAM faillock in the form the CIS checks expect
 
-Auto-apply: no — run the site play with a second SSH session open, then confirm that a new SSH session as admin works and that cron logs no credential failures
+Auto-apply: yes
 
 Since the PAM fix of 2026-12-02, OpenSCAP has failed four CIS rules:
 `accounts_passwords_pam_faillock_enabled`, `_deny`, `_unlock_time` and
@@ -30,3 +30,5 @@ runs. Once it has finished, open a new SSH session as admin and run
 `sudo journalctl --since -1h -g "Failure setting user credentials"`, which
 should print nothing once cron has run a job. The next OpenSCAP audit should
 show the four faillock rules passing.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

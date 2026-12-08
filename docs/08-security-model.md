@@ -690,8 +690,8 @@ Monday's digest carries a one-line summary, and the evidence bundle carries
 the full report. A server is trimmed only when its inventory sets
 `trim_apply: true`, and an inventory change always waits for a person rather
 than being applied overnight. A new manifest changes the list on every
-trimmed server, so the manifests are on `ansible/host-apply-needs-person.tsv`
-and a refresh waits for a person as well. `provision.sh` and `restore.sh`
+trimmed server; the apply carries it unattended like any other change, and
+the next weekly report shows what the new list would remove. `provision.sh` and `restore.sh`
 apply the trim to a new server directly. When reading a server's first report, look for a
 package that someone installed on purpose, a provider's agent you rely on,
 or storage the server uses in a way the checks above did not detect. Add any
@@ -770,11 +770,11 @@ window, announced via ntfy, and reversible via git.
 The host layer (the Ansible roles) has a third channel. Since December 2026
 each server applies a deployed scaffold's host changes itself, in the nightly
 window, through `vps-host-apply` (docs/12). It waits for a person instead
-whenever an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no`, and
-whenever a changed file is on `ansible/host-apply-needs-person.tsv`, which
-lists the SSH, PAM, sudoers, account, Docker daemon and firewall settings. A
-change that could lock everyone out therefore lands only when an operator runs
-the site play with a second session open.
+whenever an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no`.
+A change that could lock everyone out (SSH, PAM, sudoers, the accounts,
+Docker, the firewall) lands unattended under the access guard, which restores
+the old configuration if the box cannot prove that people can still get in
+(docs/12, "The access guard"). `ansible/host-apply-needs-person.tsv` is empty.
 
 ## How to read a result
 

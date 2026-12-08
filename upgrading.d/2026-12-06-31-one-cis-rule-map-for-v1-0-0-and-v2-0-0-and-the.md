@@ -1,6 +1,6 @@
 ## 2026-12-06 — One CIS rule map for v1.0.0 and v2.0.0, and the new v2.0.0 exceptions
 
-Auto-apply: no — run the site play when convenient; it changes nothing on a server, but it touches the hardening roles' task files (tags only), which are on the needs-person list
+Auto-apply: yes
 
 `ansible/cis/rule-map.tsv` gains a fifth column, the CIS v2.0.0 numbers each
 ComplianceAsCode rule answers, and rows named `v2:<number>` for the 46 v2.0.0
@@ -19,3 +19,5 @@ them, because its inventory does not set `baseline_cis_l2_audit_rules: true`.
 It needs that line in its inventory, then a site play and a reboot, before it
 meets the CIS Level 2 audit rules this stack assumes. That rollout belongs to
 the owner.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

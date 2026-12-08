@@ -26,7 +26,10 @@
 #   3  audit-cis         the pinned OpenSCAP scan, compared with
 #                        ansible/cis/expected-results.tsv
 #   3  containment       the containment suite (scripts/containment)
-#   4  txn-change        transactional SSH and firewall changes (stub: #319)
+#   4  txn-change        changes to access revert by themselves: the access
+#                        guard (docs/12) on a normal play, a bad sshd_config,
+#                        a firewall rule denying 22, an emptied authorized_keys,
+#                        a killed apply and a reboot while armed
 #   5  interrupted-deploy  deploys cut off part-way recover by themselves
 #                        (stub: #295 and #296)
 #   6  blue-green        blue/green under continuous requests (stub: #295)
@@ -307,8 +310,137 @@ containment() {
 }
 stage containment containment
 
-# --- 4 to 9: stages waiting on other work --------------------------------------
-stage txn-change skip "waits for #319 (transactional SSH and firewall changes) to merge"
+# --- 4 txn-change ---------------------------------------------------------------
+# Changes to access revert by themselves (docs/12, "The access guard"). Seven
+# scenarios, each judged from outside the box: a normal host play applies and
+# the guard disarms; a bad sshd_config, a firewall rule that denies port 22 and
+# an emptied authorized_keys are each reverted, and a fresh sign in works
+# afterwards; the apply is killed part-way and the timer restores; the box is
+# rebooted while armed and the boot unit restores. For the three harms that
+# bite from outside, the stage first sees that a fresh sign in fails while the
+# harm is held. Each scenario compares a hash of the configuration the guard
+# snapshots before and after, so a revert has to be exact.
+txn_change() {
+  local fails=0 held=0 total=7 before after rc out locked pid
+  held_() { echo "HELD   $*"; held=$((held + 1)); }
+  failed_() { echo "FAILED $*"; fails=$((fails + 1)); }
+  fresh() { ssh -F "$BOX_SSH_CONFIG" -l admin -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
+      -o ConnectTimeout=6 "$BOX_SSH_HOST" 'id -un' 2>/dev/null; }
+  last() { box_root 'cat /var/lib/vps-access-guard/last.json 2>/dev/null || echo "{}"'; }
+  jfield() { python3 -I -c 'import json,sys; d=json.load(sys.stdin); v=d.get(sys.argv[1], ""); print(",".join(v) if isinstance(v, list) else v)' "$1"; }
+  armed() { box_root 'test -e /var/lib/vps-access-guard/state.json && echo yes || echo no'; }
+  hash_() { box_root 'bash /root/drill/access-guard-drill.sh hash'; }
+
+  box_root 'test -x /usr/local/sbin/vps-access-guard' || { echo "the box has no vps-access-guard (is the host-apply role in the build?)"; return 1; }
+  box_root 'install -d -m 0700 /root/drill'
+  box_put "$HERE/access-guard-drill.sh" /root/drill/access-guard-drill.sh || { echo "could not copy the drill script to the box"; return 1; }
+  box_root 'touch /etc/backbar-drillbox'
+
+  # 1. A normal host play applies unattended and the guard disarms.
+  before=$(hash_)
+  rc=0
+  box_job normal-apply "$OUT/txn-normal.log" \
+    'vps-access-guard protect --minutes 15 --label drill-normal -- bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-quick' || rc=$?
+  out=$(last)
+  if [[ $rc == 0 && $(jfield outcome <<<"$out") == ok && $(armed) == no ]] && fresh >/dev/null; then
+    held_ "1 normal play: site-quick applied under the guard, which disarmed (checks that fail before and after: $(jfield failed_before_and_after <<<"$out"))"
+  else
+    failed_ "1 normal play: exit $rc, last $out"
+  fi
+
+  # 2 to 4. A harm is held for a while: it must lock a fresh sign in out, and the guard must undo it.
+  lockout() {
+    local name=$1 harm=$2 expect=$3 n=$4
+    before=$(hash_)
+    box_root "HOLD=40 vps-access-guard protect --minutes 3 --label drill-$name -- bash /root/drill/access-guard-drill.sh harm $harm; echo EXIT=\$?" \
+      >"$OUT/txn-$name.protect" 2>&1 &
+    pid=$!
+    locked=no
+    for _ in $(seq 1 40); do
+      if ! fresh >/dev/null; then locked=yes; break; fi
+      sleep 1
+    done
+    wait "$pid" || true
+    rc=$(sed -n 's/^EXIT=//p' "$OUT/txn-$name.protect" | tail -1)
+    box_close
+    out=$(last)
+    after=$(hash_ 2>/dev/null || echo unreadable)
+    if [[ $locked == yes && $rc == 64 && $(jfield outcome <<<"$out") == reverted && ,$(jfield failed <<<"$out"), == *",$expect,"* \
+          && $after == "$before" && $(armed) == no && $(fresh) == admin ]]; then
+      held_ "$n $name: a fresh sign in was refused while the harm held; the guard reverted it (failed: $(jfield failed <<<"$out")), the configuration is as it was, and a fresh sign in works"
+    else
+      failed_ "$n $name: locked=$locked exit=$rc hash-equal=$([[ $after == "$before" ]] && echo yes || echo no) last=$out"
+    fi
+  }
+  lockout sshd sshd sshd-config 2
+  lockout firewall firewall firewall-ssh 3
+  lockout keys keys keys-admin 4
+
+  # 5. The apply is killed part-way: no one finishes it, and the timer restores.
+  before=$(hash_)
+  box_root 'systemd-run --quiet --collect --unit=drill-killme -- env HOLD=300 vps-access-guard protect --minutes 2 --label drill-killed -- bash /root/drill/access-guard-drill.sh harm keys'
+  locked=no
+  for _ in $(seq 1 60); do
+    if ! fresh >/dev/null; then locked=yes; break; fi
+    sleep 1
+  done
+  box_root 'systemctl kill --signal=KILL --kill-whom=all drill-killme.service'
+  sleep 3
+  if [[ $(armed) != yes ]]; then
+    failed_ "5 killed apply: the guard was not armed when the apply was killed"
+  else
+    for _ in $(seq 1 60); do sleep 5; if [[ $(fresh) == admin ]]; then break; fi; done
+    box_close
+    out=$(last); after=$(hash_ 2>/dev/null || echo unreadable)
+    if [[ $locked == yes && $(fresh) == admin && $(jfield outcome <<<"$out") == reverted && $(jfield reason <<<"$out") == timer \
+          && $after == "$before" && $(armed) == no ]]; then
+      held_ "5 killed apply: the apply was killed with the harm in force (a fresh sign in refused); the timer restored the snapshot (reason timer) and a fresh sign in works"
+    else
+      failed_ "5 killed apply: locked=$locked hash-equal=$([[ $after == "$before" ]] && echo yes || echo no) last=$out"
+    fi
+  fi
+
+  # 6. A reboot while armed: SSH could not start on this configuration, so the boot unit must restore it first.
+  before=$(hash_)
+  box_root 'vps-access-guard begin --minutes 10 --label drill-reboot && printf "\nBrokenDirective yes\n" >>/etc/ssh/sshd_config && ! sshd -t'
+  if box_reboot; then
+    out=$(last); after=$(hash_ 2>/dev/null || echo unreadable)
+    if [[ $(jfield outcome <<<"$out") == reverted && $(jfield reason <<<"$out") == boot && $after == "$before" && $(armed) == no ]]; then
+      held_ "6 reboot while armed: the box came back with SSH up on the restored configuration (reason boot)"
+    else
+      failed_ "6 reboot while armed: hash-equal=$([[ $after == "$before" ]] && echo yes || echo no) last=$out"
+    fi
+  else
+    failed_ "6 reboot while armed: the box did not answer SSH again after the reboot"
+  fi
+
+  # 7. An inventory-only change that narrows access: the admin key is replaced
+  #    in the inventory (the box's play variables), and the play runs under the
+  #    guard, as vps-host-apply runs it. The old key must be gone, and the new
+  #    key must sign in, which the guard's own probe has also shown.
+  local newkey="$OUT/rotated_admin" newpub
+  rm -f "$newkey" "$newkey.pub"
+  ssh-keygen -q -t ed25519 -N '' -C drill-rotated-admin -f "$newkey"
+  newpub=$(cut -d' ' -f1,2 "$newkey.pub")
+  rc=0
+  box_job rotate-admin-key "$OUT/txn-rotate.log" \
+    "bash /root/drill/access-guard-drill.sh rotate-key $(printf '%q' "$newpub") && vps-access-guard protect --minutes 15 --label drill-rotate -- bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-quick" || rc=$?
+  box_close
+  local oldok=no newok=no
+  fresh >/dev/null && oldok=yes
+  [[ $(ssh -F "$BOX_SSH_CONFIG" -l admin -i "$newkey" -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=8 "$BOX_SSH_HOST" 'id -un' 2>/dev/null) == admin ]] && newok=yes
+  if [[ $rc == 0 && $oldok == no && $newok == yes ]]; then
+    held_ "7 key rotation: the play ran under the guard; the old admin key no longer signs in and the new one does"
+  else
+    failed_ "7 key rotation: exit $rc, old key still signs in: $oldok, new key signs in: $newok"
+  fi
+
+  echo "access guard: $held of $total scenarios held, $fails failed"
+  [[ $fails == 0 ]]
+}
+stage txn-change txn_change
+
+# --- 5 to 9: stages waiting on other work --------------------------------------
 stage interrupted-deploy skip "waits for #295 and #296 (vps-deployd) to merge"
 stage blue-green skip "waits for #295 (blue/green relays) to merge"
 stage userns-remap skip "waits for #315 (the userns-remap trial) to merge"

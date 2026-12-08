@@ -198,6 +198,48 @@
     - item.path != host_apply_dir
     - not (ansible_playbook_python | default('')).startswith(item.path ~ '/')
 
+# --- The access guard -----------------------------------------------------------
+# Before vps-host-apply, which runs the real play under it: a host apply never
+# starts on a box without the guard (docs/12, "The access guard").
+- name: Install the access guard
+  ansible.builtin.copy:
+    src: vps-access-guard
+    dest: /usr/local/sbin/vps-access-guard
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the access guard's state directory
+  ansible.builtin.file:
+    path: /var/lib/vps-access-guard
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+# Restores the snapshot at boot, before SSH, the firewall and Docker start,
+# when a reboot interrupted an apply that had not yet proved access.
+- name: Install the access guard's boot unit
+  ansible.builtin.template:
+    src: vps-access-revert-boot.service.j2
+    dest: /etc/systemd/system/vps-access-revert-boot.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: host_apply_guard_unit
+
+- name: Enable the access guard's boot unit
+  ansible.builtin.systemd:
+    name: vps-access-revert-boot.service
+    enabled: true
+    daemon_reload: "{{ host_apply_guard_unit is changed }}"
+  register: unit_enable_guard
+  # A dry run (--check) writes no unit file, so a unit this play installs for
+  # the first time cannot be found yet; the real run installs and enables it.
+  failed_when: >-
+    unit_enable_guard.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_guard.msg | default('')))
+
 # --- vps-host-apply and vps-conformance ---------------------------------------
 - name: Install vps-host-apply and the conformance launcher
   ansible.builtin.copy:

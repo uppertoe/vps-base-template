@@ -155,6 +155,7 @@ jobs:
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
           python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
           python3 ansible/roles/baseline-hardening/files/test_vps_pam_normalise_faillock.py
+          python3 ansible/roles/host-apply/files/test_vps_access_guard.py
 
       - name: Compose-audit control unit checks
         run: |

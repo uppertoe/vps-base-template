@@ -11,7 +11,7 @@ stops for a person when an upgrade note asks for one.
 | Lane | What flows | How it applies | Speed |
 |---|---|---|---|
 | **Compose / Caddy** | app images, routes, the Caddy base, `run-caddy.sh`, the route renderer, the scaffold pointer | Renovate bumps the `scaffold` pointer and the image digests, CI proves the merged stack, Renovate automerges, and `auto-deploy` ships it | within minutes when the push trigger is on, otherwise at the next daily run |
-| **Host / Ansible** | hardening roles, timers, scripts, the wrappers | `vps-host-apply` on the box runs `site-quick.yml` against itself from the deployed release, unless an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no` | the next nightly window (13:10 UTC by default) after the deploy |
+| **Host / Ansible** | hardening roles, timers, scripts, the wrappers | `vps-host-apply` on the box runs `site-quick.yml` against itself from the deployed release, under the access guard, unless an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no` | the next nightly window (13:10 UTC by default) after the deploy |
 
 On a server where Renovate manages the `scaffold` submodule (every server
 made from the instance template), Renovate opens the bump pull request, its
@@ -124,7 +124,12 @@ maintenance window. In order, it:
 
 1. exits quietly when the scaffold the last site play applied
    (`/var/lib/vps-site-applied`) is the one deployed (`scaffold=` in
-   `/opt/deploy/.release`);
+   `/opt/deploy/.release`) and `ansible/inventory.yml` and `secrets/host/`
+   are as they were at the server repo commit the last play applied
+   (`/var/lib/vps-site-applied-repo`, against `commit=`). A change to either
+   file alone, such as a new `deploy_admin_public_key`, plans a play even with
+   the scaffold unchanged: `--plan` says `auto`, the nightly apply runs it
+   under the access guard, and `--notes-done` runs it at once;
 2. stops when `host_auto_apply` is false or `/etc/vps/host-auto-apply.hold`
    exists. This is checked before anything below, so a server that is on
    hold or switched off never sends a "Host play needs you" alert;
@@ -138,33 +143,30 @@ maintenance window. In order, it:
      `Auto-apply: no — <action>`;
    - the host layer (`ansible/`) changed and no new note says whether it
      may be applied unattended;
-   - a changed scaffold file is listed in
-     `ansible/host-apply-needs-person.tsv`: the SSH, PAM, sudoers, account,
-     Docker daemon and firewall settings, each with its reason, because a
-     mistake there can lock everyone out. When these files are the only
-     reason, the server first asks a check run (`--check -v`) whether the
-     roles they belong to change anything on this server. If no task in
-     those roles would change, and none was skipped for a reason other than
-     a false condition, the change is applied unattended. Otherwise the
-     alert names the tasks, and the decision is kept for that scaffold so the
-     check run is not repeated each night;
-   - `ansible/inventory.yml` or `secrets/host/` changed in the server repo
-     since the commit the last play applied (`/var/lib/vps-site-applied-repo`);
-   - the inventory fails `scripts/check-inventory.sh`;
+   - the inventory fails `scripts/check-inventory.sh`.
+
+   A change to SSH, PAM, sudoers, the deploy and admin accounts, the Docker
+   daemon, the firewall, or to the inventory or the host secrets, no longer
+   waits for a person. `ansible/host-apply-needs-person.tsv` is empty, and
+   the real run is made under the access guard ("The access guard", below);
 5. takes the site-play lock, decrypts the play's secret variables into its
    runtime directory (each value tagged `!unsafe`, so no Jinja in a secret is
    ever evaluated), checks that `sshd -t` passes, SSH and Docker are up,
    admin's `sudo -n` works and Caddy answers on 127.0.0.1, and runs
    `site-quick.yml` with `-c local` from `/opt/deploy-releases/<commit>` as
    the transient units `vps-host-apply-check` (with `--check`) and then
-   `vps-host-apply-run`, each bound to the service and limited in memory,
+   `vps-host-apply-run`, which is started by `vps-access-guard protect`. Each
+   is bound to the service and limited in memory,
    swap, time and priority. The play's output goes to a root-only log in
    `/var/lib/vps-host-apply/logs` (the last twenty are kept), never to the
    journal, which leaves the host; the journal gets the play's recap and
    systemd's summary, including its memory peak;
-6. after the real run, repeats the checks and sends an urgent **"Host play
-   may have cut off access"** alert if one that passed before fails now;
-   then the play's recorded commits are checked and `vps-conformance` runs;
+6. after the real run, which the guard has already judged, repeats the checks
+   and sends an urgent **"Host play may have cut off access"** alert if one
+   that passed before fails now (Docker and Caddy as well as access); then the
+   play's recorded commits are checked and `vps-conformance` runs. When the
+   guard reverted the run, the apply counts the night as a failure, sends no
+   second alert, and tries again as in the next step;
 7. on a failure, sends one **"Host play failed"** alert with the failing
    tasks and their messages, secret values replaced. It tries again on the
    next two nights, or for up to seven nights when the failure looks
@@ -197,13 +199,92 @@ What to do about each alert, and the commands on the box (as admin):
 
 | Situation | What to do |
 |---|---|
-| **"Host play needs you"** | Carry out the actions the alert names (they are the notes' `Auto-apply: no` lines). Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`. |
+| **"Host play needs you"** | Settle what the alert names: an upgrade note's `Auto-apply: no` action (a decision or a prerequisite only a person can supply), an inventory that fails its check, or a rolled-back scaffold. Then run the play from a laptop (below), or on the box run `sudo vps-host-apply --notes-done`, which is the break-glass override and runs under the access guard like the nightly apply. |
+| **"Host apply reverted to protect access"** | Nothing is urgent: the box has already put its old configuration back, and says in the alert whether the access checks pass again. Read `sudo cat /var/lib/vps-access-guard/last.json` for the checks that failed and the newest log in `/var/lib/vps-host-apply/logs`, fix the cause in the scaffold or the inventory, and leave the box to try again, or `sudo vps-host-apply --retry`. If the alert says checks still fail after the revert, use the provider's console. |
 | **"Host play failed"** or **"Host play still failing"** | Read the newest log in `/var/lib/vps-host-apply/logs` and fix the cause. Then run `sudo vps-host-apply --retry`, or leave the server to try again on its own, nightly at first and then weekly. |
 | **"Host play may have cut off access"** | From a session you already have open, check the failing item at once (`sshd -t`, `systemctl status ssh docker`, `sudo -n true` as admin, `curl -I http://127.0.0.1/`). |
 | You want to know what will happen | `sudo vps-host-apply --status` prints one sentence, and `--plan` prints one word (`current`, `auto`, `person`, `disabled`, `held` or `failed`); the "Host play due" alerts carry the same sentence. |
 | You want the host layer left alone for a while | `sudo touch /etc/vps/host-auto-apply.hold`, and remove the file afterwards. To turn the apply off for a server, set `host_auto_apply: false` in the inventory and run one play. |
 | A play from a laptop refuses to start because another play holds the lock | Wait for it. If no play is running (one failed part-way), `sudo vps-site-lock release --force`. |
 | **"A deploy did not run"** | A play or another heavy job held the lock for the whole of the deploy's wait. Nothing was changed. `sudo vps-heavy-lock status` names the holder; once it has finished, run the deploy again, or wait for the next push or the daily auto-deploy. |
+
+## The access guard
+
+`vps-access-guard` (installed by the host-apply role, root only) is what lets
+a change to access apply with no person at a terminal. The real run of the
+nightly apply is started through `vps-access-guard protect`, and the break-glass
+`--notes-done` run goes the same way. A site play run from a laptop is not
+under it, and keeps its own rule: open a second session first.
+
+**Before the run** the guard snapshots, under `/var/lib/vps-access-guard`
+(root only): `sshd_config` and its drop-ins, `sudoers` and `sudoers.d`, PAM
+and `/etc/security`, `/etc/ufw` and `/etc/default/ufw`, the `authorized_keys`
+of the deploy and admin accounts, `/etc/docker/daemon.json`, the lines of the
+two accounts in `passwd`, `shadow`, `group` and `gshadow` (and the `sudo`,
+`docker` and `adm` groups), and the two files that record which scaffold the
+host layer applied. It runs every check below, so that a check that already
+failed is not held against the change, and arms a revert timer.
+
+**The timer** is a transient systemd timer (`vps-access-revert-<time>.timer`)
+that does not belong to the play, the apply script or the SSH session, and
+that runs `vps-access-guard revert --reason timer` after
+`host_apply_guard_minutes` (15 by default). The play's parent renews a lease
+every thirty seconds while the play lives, and the timer does nothing while
+the lease is current, so a long play is not cut short; if the play, the
+script or the box dies, the lease lapses and the timer restores the snapshot
+within the window. Because transient timers do not survive a reboot,
+`vps-access-revert-boot.service` runs before SSH, the firewall and Docker
+start: if a snapshot is armed at boot, no apply is alive to finish it, so it
+restores the files and lets the services start on them. A restore validates
+`sshd -t` before it restarts SSH, restarts the firewall only if its files
+differed, and restarts Docker only if `daemon.json` differed. If the restore
+itself fails, the snapshot stays and the timer is armed again for five
+minutes, with an alert.
+
+**After the run** the guard proves access from the box's own point of view:
+
+| Check | What it proves |
+|---|---|
+| `sshd-config`, `ssh-listening` | `sshd -t` accepts the configuration and something listens on the SSH port |
+| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). The key is authorised in each account's `authorized_keys` only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else, and the file is put back byte for byte |
+| `keys-admin`, `keys-deploy` | each account still holds a real key, not counting the probe key (the probe would otherwise hide a wiped file) |
+| `sudo-admin`, `sudo-deploy` | `sudo -n true` works for admin, and the deploy account's sudo is the wrapper alone when `deploy_restricted_mode` is on (unrestricted when it is off) |
+| `firewall-ssh`, `firewall-web` | the firewall's first matching rule for the SSH port, 80 and 443 is an allow |
+| `firewall-closed` | the default for incoming traffic is deny, and no rule opens a database or Docker API port |
+| `docker`, `caddy` | `docker.service` is active and Caddy answers on 127.0.0.1 |
+
+A login to the box's own address arrives on the loopback interface, which
+the firewall always admits, so the firewall is judged from its rules and not
+from that login. A check that failed before the run is reported and not held
+against it, so a box whose stack is down can still apply. If every check that
+passed before passes now, the guard stops the timer, removes the snapshot
+(it holds password hashes) and records `ok`. Otherwise it restores the
+snapshot at once, restarts what changed, runs the checks again, sends an
+urgent **"Host apply reverted to protect access"** alert that names the
+checks and says whether access is back, and records the outcome in
+`/var/lib/vps-access-guard/last.json`. The snapshot is kept as `snap/last-reverted`.
+`vps-conformance` reports a failed "access guard" row while the last outcome
+is `reverted` (until a later apply succeeds), and the version manifest carries
+`machine.access_guard`, so Monitor sees the failure. The apply's reverted night
+counts as a failed night, and it tries again.
+
+The CloudWatch dead-man is the second witness: a box that stops reporting
+while an apply is under way has an armed timer, and restores itself.
+
+`sudo vps-access-guard check` runs the checks without arming anything, and
+`sudo vps-access-guard status` says whether a snapshot is armed. To protect
+a change you make by hand on the box, run it as
+`sudo vps-access-guard protect -- <command>`.
+
+What a person still decides: whether to apply at all (`host_auto_apply`, the
+hold file), an upgrade note that says `Auto-apply: no`, and a first play. The
+guard cannot undo a change to something it does not snapshot (the apps, the
+backups), and does not judge whether the apps work after a Docker restart
+beyond Caddy answering.
+
+The drill that proves it on a disposable box is stage 4, `txn-change`, of
+`scripts/drillbox/drill-rebuild.sh`
+(docs/maintainers/drill-boxes.md).
 
 ## The heavy-operation lock
 
@@ -239,7 +320,7 @@ Three alerts still say when the host layer is behind:
   pointer, and repeated weekly by `scaffold-drift-check` while the deployed
   scaffold differs from the applied one, but only when a person is needed:
   `vps-host-apply --plan` is anything but `auto` (a note says
-  `Auto-apply: no`, a person-gated file changed, the apply is off or
+  `Auto-apply: no`, the inventory fails its check, the apply is off or
   waiting a week after repeated failures, or the server deploys from a
   checkout). When the server will apply the scaffold itself in the window, both write the status sentence to
   their journal instead of alerting. The alert says why a person must act.
@@ -354,26 +435,30 @@ it again. The notes are read newest first, in reverse order of file name.
 `UPGRADING.md` holds only the instructions for upgrading, and CI refuses a
 dated entry added to it.
 
-A change to a path listed in `ansible/host-apply-needs-person.tsv` always
-waits for a person on the box, whatever its note says. Add a path there,
-with its reason, when a mistake in it could lock people out.
+A change that could cut off access (SSH, PAM, sudoers, the accounts, Docker,
+the firewall) is not a reason for `no`: the access guard snapshots those
+settings, proves access afterwards and restores them if it cannot. Do not
+write "run the site play with a second session open", "at a quiet time" or
+"by hand" in a note; the box does it. `ansible/host-apply-needs-person.tsv`
+exists for a change whose failure the guard could not see or undo, and is
+empty.
 
 The box decides this with the rules of the scaffold it **last applied**, read
 from root's mirror, never with the tools and list in the scaffold it is about
 to apply: a scaffold must not be able to rewrite the rule that judges it. The
 incoming scaffold's notes are read only as data. A second list is built into
 `vps-host-apply` itself (`TRUST_FILES`): the files that enforce the deploy
-boundary (`vps-release`, the stack gate, `vps-deploy.j2`, the signature
+boundary (`vps-release`, the stack gate, the access guard, `vps-deploy.j2`, the signature
 settings, the sudoers and allowed-signers templates, `vps-host-apply`, the
 compose audit the gate runs, and the tools that read these rules). A change to
 any of them waits for a person, and no check run or `Auto-apply: yes` waives
 it.
 
-Choose `no` when a person must do anything before the unattended play, or
-instead of it: a new required inventory variable, a server-repo change that
-`check-server-files.sh --fix` does not write, a one-way migration, or a play
-that must run at a particular time. Choose `yes` when the play alone carries
-the change. CI (`scripts/upgrading-notes.py`) refuses a note without the
+Choose `no` only when a person must supply something the play cannot: a new
+required inventory variable, a server-repo change that
+`check-server-files.sh --fix` does not write, or a decision. Choose `yes`
+when the play alone carries the change, including one that restarts SSH or
+Docker. CI (`scripts/upgrading-notes.py`) refuses a note without the
 line, a changed or removed heading, and a host-layer change without a new
 note. A pull request opened by Renovate (its author is one of the Renovate
 identities in the CI job), which moves pins only, is exempt from the new-note rule. The box applies the same

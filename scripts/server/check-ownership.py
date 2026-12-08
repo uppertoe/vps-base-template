@@ -12,6 +12,10 @@ builds it from two kinds of file in the server repository.
                    recovery key, the GitHub owner, the registrar, DNS, the
                    VPS provider, the cloud administrator, the signing key, the
                    admin SSH key, the gateway administrator and ntfy).
+                   It also lists the estate's domains (domains:), the credentials
+                   outside any app's file (secrets:, for secrets/host/,
+                   secrets/backup/ and the like), and the GitHub Actions secrets
+                   its workflows use (workflow_secrets:).
   apps/<app>/accounts.yaml
                    the app's outside accounts (provider, purpose, the
                    settings that hold the credential, who owns and pays for
@@ -25,6 +29,8 @@ successor needs comes from the repository and the recovery key.
     python3 scaffold/scripts/server/check-ownership.py --register   print the register
     python3 scaffold/scripts/server/check-ownership.py --json       register and results, for a monitor
     python3 scaffold/scripts/server/check-ownership.py --strict     exit 1 on any finding
+    python3 scaffold/scripts/server/check-ownership.py --enforce-secret-register
+                                                                     the secret findings become errors
 
 Errors are faults in the files: a missing or unknown field, a value outside
 the allowed set, a malformed date or op:// reference, and anything that
@@ -37,9 +43,19 @@ account a person owns or pays for, a declared setting missing from the
 secrets file, and a renewal date that has passed or falls due. Findings exit
 0 unless --strict is given.
 
-No secrets file is decrypted: SOPS keeps a dotenv file's key names in the
-clear (NAME=ENC[...]), so the names are read as text. Nothing in the files is
-evaluated or passed to a shell.
+Every *.sops file under secrets/ is read, not only secrets/apps/<app>/.env.sops.
+A credential-like setting in one that is not an app's .env.sops must appear in
+vault.yaml under secrets (settings: names it, files: names a whole-file secret by
+path). Every secrets.NAME a workflow in .github/workflows uses, other than
+GITHUB_TOKEN, must appear in vault.yaml under workflow_secrets. Both findings
+(undeclared-secret, undeclared-workflow-secret) are warnings for now, because
+the server repositories have no registers yet; --enforce-secret-register turns
+them into errors, and is the switch to use once they do.
+
+No secrets file is decrypted: SOPS keeps the key names of a dotenv, YAML or JSON
+file in the clear (NAME=ENC[...]), so the names are read as text. A whole-file
+secret (SOPS binary format) has no key names, so its path stands for it. Nothing
+in the files is evaluated or passed to a shell.
 
 Exit status: 0 when there are no errors (and, with --strict, no findings),
 1 when there are, 2 when a file cannot be read or PyYAML is missing.
@@ -78,12 +94,22 @@ OWNERS = ("organisation", "person", "unknown")
 PAYERS = ("organisation", "person", "free", "unknown")
 UNKNOWN = "unknown"
 
-VAULT_TOP = {"version", "organisation", "vault", "reviewed", "items"}
+VAULT_TOP = {"version", "organisation", "vault", "reviewed", "items", "domains", "secrets", "workflow_secrets"}
 VAULT_FIELDS = {"provider", "name", "shared_with"}
 ITEM_FIELDS = {"vault", "op", "renews", "auto_renew", "totp", "reason", "notes"}
 APP_TOP = {"accounts", "generated"}
 ACCOUNT_FIELDS = {"provider", "purpose", "settings", "owner", "paid_by", "vault", "op", "renews", "auto_renew", "notes"}
+SECRET_SETTING = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*\*?$")  # a YAML or JSON key may be lower case
 ACCOUNT_REQUIRED = ("provider", "purpose", "settings", "owner", "paid_by")
+DOMAIN_FIELDS = {"name", "renews", "auto_renew", "notes"}
+SECRET_FIELDS = {"purpose", "settings", "files", "vault", "op", "renews", "auto_renew", "notes"}
+WORKFLOW_SECRET_FIELDS = {"name", "purpose", "vault", "op", "renews", "auto_renew", "notes"}
+DOMAIN_NAME = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+WORKFLOW_SECRET_USE = re.compile(r"\bsecrets\.([A-Za-z_][A-Za-z0-9_]*)")
+# The secrets a workflow always has, which no register needs to record.
+BUILTIN_WORKFLOW_SECRETS = {"GITHUB_TOKEN"}
+# Findings that --enforce-secret-register turns into errors.
+SECRET_REGISTER_CODES = ("undeclared-secret", "undeclared-workflow-secret")
 OP_REF = re.compile(r"^op://[^/]+/[^/]+(/[^/]+)+$")
 SETTING = re.compile(r"^[A-Z_][A-Z0-9_]*\*?$")
 
@@ -104,7 +130,7 @@ PUBLIC_KEY = re.compile(r"^(age1[0-9a-z]{58}|AAAA[A-Za-z0-9+/]+=*)$")
 
 # Key names in a SOPS dotenv file that hold a credential rather than a
 # setting. Anything else (TZ, PUBLIC_URL, BACKUP_PATHS) is configuration.
-CREDENTIAL_SETTING = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|_PASS$|_KEY$|_KEY_B64$|ACCESS_KEY_ID|API_KEY)")
+CREDENTIAL_SETTING = re.compile(r"(TOKEN|SECRET|PASSWORD|PASSWD|_PASS$|_KEY$|_KEY_B64$|ACCESS_KEY_ID|API_KEY)", re.IGNORECASE)
 
 
 def credential_shape(text: str) -> str | None:
@@ -142,18 +168,48 @@ def as_date(value):
     return None
 
 
-def sops_names(path: Path):
-    """The key names in a SOPS dotenv file, without its sops_ metadata."""
+def sops_read(path: Path):
+    """(names, whole_file) for a SOPS file: its key names, or True when it is a whole-file secret.
+
+    A dotenv file keeps NAME=ENC[...] lines. A YAML or JSON file keeps its keys
+    in the clear, under a sops: block of metadata that is left out. A file in
+    SOPS binary format holds only a data key, so its path stands for it."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
+        return [], False
     names = []
     for line in text.splitlines():
         m = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=", line)
         if m and not m.group(1).startswith("sops_"):
             names.append(m.group(1))
-    return names
+    if names or re.search(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=", text, re.M):
+        return names, False
+    try:
+        data = json.loads(text) if text.lstrip().startswith("{") else (yaml.safe_load(text) if yaml else None)
+    except (ValueError, yaml.YAMLError if yaml else ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return [], False
+    data = {k: v for k, v in data.items() if k != "sops"}
+
+    def keys(value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if isinstance(k, str):
+                    yield k
+                yield from keys(v)
+        elif isinstance(value, list):
+            for v in value:
+                yield from keys(v)
+
+    found = list(dict.fromkeys(keys(data)))
+    return ([], True) if found == ["data"] else (found, False)
+
+
+def sops_names(path: Path):
+    """The key names in a SOPS file, without its sops_ metadata."""
+    return sops_read(path)[0]
 
 
 def covers(patterns, name):
@@ -212,6 +268,89 @@ def check_renewal(rep, label, entry, today, days):
     elif left <= (7 if auto is True else days):
         how = "renews automatically" if auto is True else "must be renewed"
         rep.find(label, "renewal-due", f"{label} {how} on {when}, in {left} days.")
+
+
+def entry_list(rep, label, value):
+    """VALUE as a list of entries, or an error and an empty list."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        rep.error(f"vault.yaml: {label} must be a list")
+        return []
+    return value
+
+
+def check_domains(rep, value, today, days):
+    """Check the domains: list. Each is a name or a mapping with name and renews."""
+    out = []
+    for i, e in enumerate(entry_list(rep, "domains", value)):
+        where = f"vault.yaml domains[{i}]"
+        entry = {"name": e} if isinstance(e, str) else e
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            rep.error(f"{where} must be a domain name, or a mapping with a name")
+            continue
+        for key in sorted(set(entry) - DOMAIN_FIELDS):
+            rep.error(f"{where}: unknown field '{key}'")
+        name = entry["name"].strip().lower()
+        if not DOMAIN_NAME.match(name):
+            rep.error(f"{where}: '{entry['name']}' is not a domain name")
+            continue
+        out.append({**entry, "name": name})
+        label = f"domain {name}"
+        # auDA publishes no expiry for .au names, so the watch needs the date from this file.
+        if name.endswith(".au") and entry.get("renews") in (None, UNKNOWN):
+            rep.find(label, "domain-needs-renews",
+                     f"{label} is a .au name, whose registry publishes no expiry, so vault.yaml needs a renews: date for it.")
+        check_renewal(rep, label, entry, today, days)
+    return out
+
+
+def check_secrets(rep, value, today, days):
+    """Check the secrets: list, which names credentials that live outside an app's file."""
+    out = []
+    for i, e in enumerate(entry_list(rep, "secrets", value)):
+        where = f"vault.yaml secrets[{i}]"
+        if not isinstance(e, dict):
+            rep.error(f"{where} must be a mapping with purpose and settings or files")
+            continue
+        for key in sorted(set(e) - SECRET_FIELDS):
+            rep.error(f"{where}: unknown field '{key}'")
+        if not isinstance(e.get("purpose"), str) or not e["purpose"].strip():
+            rep.error(f"{where}: 'purpose' is missing")
+        settings, files = e.get("settings") or [], e.get("files") or []
+        if not isinstance(settings, list) or not all(isinstance(x, str) and SECRET_SETTING.match(x) for x in settings):
+            rep.error(f"{where}: settings must list setting names, such as AWS_SECRET_ACCESS_KEY")
+            settings = []
+        if not isinstance(files, list) or not all(isinstance(x, str) and x for x in files):
+            rep.error(f"{where}: files must list paths, such as secrets/apps/authelia/config/oidc.pem.sops")
+            files = []
+        if not settings and not files:
+            rep.error(f"{where}: name at least one setting or file")
+        label = f"secrets: {e.get('purpose', i)}"
+        if not names_vault_item(rep, where, e):
+            rep.find(label, "no-vault-item", f"{label} names no vault item, so a successor cannot reach what it is for.")
+        check_renewal(rep, label, e, today, days)
+        out.append({**e, "settings": settings, "files": files})
+    return out
+
+
+def check_workflow_secrets(rep, value, today, days):
+    """Check the workflow_secrets: list of GitHub Actions secrets, each a name or a mapping."""
+    out = []
+    for i, e in enumerate(entry_list(rep, "workflow_secrets", value)):
+        where = f"vault.yaml workflow_secrets[{i}]"
+        entry = {"name": e} if isinstance(e, str) else e
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not SETTING.match(entry["name"]):
+            rep.error(f"{where} must be a secret's name, or a mapping with a name such as RENOVATE_DISPATCH_TOKEN")
+            continue
+        for key in sorted(set(entry) - WORKFLOW_SECRET_FIELDS):
+            rep.error(f"{where}: unknown field '{key}'")
+        label = f"workflow secret {entry['name']}"
+        if isinstance(e, dict) and not names_vault_item(rep, where, entry):
+            rep.find(label, "no-vault-item", f"{label} names no vault item, so a successor cannot reach where it came from.")
+        check_renewal(rep, label, entry, today, days)
+        out.append(entry)
+    return out
 
 
 def check_vault(rep, data, today, days):
@@ -280,7 +419,10 @@ def check_vault(rep, data, today, days):
             rep.find(fid, "no-totp",
                      "gateway-admin: vault.yaml does not record that the vault item holds the TOTP (totp: true).")
         check_renewal(rep, fid, entry, today, days)
-    return {"organisation": data.get("organisation"), "vault": vault, "items": items}
+    return {"organisation": data.get("organisation"), "vault": vault, "items": items,
+            "domains": check_domains(rep, data.get("domains"), today, days),
+            "secrets": check_secrets(rep, data.get("secrets"), today, days),
+            "workflow_secrets": check_workflow_secrets(rep, data.get("workflow_secrets"), today, days)}
 
 
 def check_app(rep, app, data, sops_file, today, days):
@@ -339,6 +481,52 @@ def check_app(rep, app, data, sops_file, today, days):
     return {"accounts": accounts, "generated": generated, "declared": declared}
 
 
+def scan_other_secrets(rep, repo: Path, declared):
+    """Every *.sops file under secrets/ except an app's .env.sops, against vault.yaml's secrets list."""
+    root = repo / "secrets"
+    if not root.is_dir():
+        return
+    patterns = [x for d in declared for x in d["settings"]]
+    paths = [x for d in declared for x in d["files"]]
+    for path in sorted(root.rglob("*.sops")):
+        rel = path.relative_to(repo).as_posix()
+        if re.fullmatch(r"secrets/apps/[^/]+/\.env\.sops", rel):
+            continue
+        names, whole = sops_read(path)
+        if whole:
+            if not covers(paths, rel):
+                rep.find(rel, "undeclared-secret",
+                         f"{rel} is a whole-file secret that vault.yaml lists nowhere under secrets (files).")
+            continue
+        for key in names:
+            if CREDENTIAL_SETTING.search(key) and not covers(patterns, key):
+                rep.find(rel, "undeclared-secret",
+                         f"{rel} sets {key}, which vault.yaml lists nowhere under secrets (settings).")
+
+
+def scan_workflow_secrets(rep, repo: Path, declared):
+    """Every secrets.NAME a workflow uses, against vault.yaml's workflow_secrets list."""
+    wf = repo / ".github" / "workflows"
+    if not wf.is_dir():
+        return
+    names = [w["name"] for w in declared]
+    used: dict[str, str] = {}
+    for path in sorted(list(wf.glob("*.yml")) + list(wf.glob("*.yaml"))):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            code = line.split("#", 1)[0]
+            for name in WORKFLOW_SECRET_USE.findall(code):
+                if name not in BUILTIN_WORKFLOW_SECRETS:
+                    used.setdefault(name, path.name)
+    for name, where in sorted(used.items()):
+        if not covers(names, name):
+            rep.find(name, "undeclared-workflow-secret",
+                     f".github/workflows/{where} uses the secret {name}, which vault.yaml lists nowhere under workflow_secrets.")
+
+
 def build(repo: Path, today: dt.date, days: int):
     rep = Report()
     register = {"organisation": None, "vault": {}, "fixed": [], "apps": {}}
@@ -351,6 +539,9 @@ def build(repo: Path, today: dt.date, days: int):
         rep.find("vault", "no-vault-file",
                  "vault.yaml is missing, so nothing records where the estate's fixed items are kept.")
         vault = {"items": {}}
+    register["domains"] = [d["name"] for d in vault.get("domains", [])]
+    register["secrets"] = vault.get("secrets", [])
+    register["workflow_secrets"] = [w["name"] for w in vault.get("workflow_secrets", [])]
     for fid, what in FIXED:
         entry = vault["items"].get(fid)
         register["fixed"].append({"id": fid, "what": what, **(entry if isinstance(entry, dict) else {})})
@@ -376,6 +567,8 @@ def build(repo: Path, today: dt.date, days: int):
                 rep.find(app, "undeclared-secret",
                          f"secrets/apps/{app}/.env.sops sets {key}, which apps/{app}/accounts.yaml "
                          "lists neither under an account's settings nor under generated.")
+    scan_other_secrets(rep, repo, vault.get("secrets", []))
+    scan_workflow_secrets(rep, repo, vault.get("workflow_secrets", []))
     return rep, register
 
 
@@ -390,6 +583,12 @@ def print_register(register):
         extra = f" (renews {f['renews']})" if f.get("renews") not in (None, "never") else ""
         print(f"  {f['id']:<17} {ref}{extra}")
         print(f"  {'':<17} {f['what']}")
+    if register.get("domains"):
+        print("\nDomains: " + ", ".join(register["domains"]))
+    if register.get("workflow_secrets"):
+        print("Workflow secrets: " + ", ".join(register["workflow_secrets"]))
+    for sec in register.get("secrets") or []:
+        print(f"Secrets outside the apps: {sec.get('purpose')} ({', '.join(sec['settings'] + sec['files'])})")
     print("\nApps")
     for app, entry in register["apps"].items():
         accts = [a for a in entry["accounts"] if isinstance(a, dict)]
@@ -409,6 +608,8 @@ def main(argv=None) -> int:
     ap.add_argument("--register", action="store_true", help="print the register before the results")
     ap.add_argument("--json", action="store_true", help="print the register and the results as JSON")
     ap.add_argument("--strict", action="store_true", help="exit 1 on any finding, not only on errors")
+    ap.add_argument("--enforce-secret-register", action="store_true",
+                    help="turn the undeclared-secret and undeclared-workflow-secret findings into errors")
     ap.add_argument("--days", type=int, default=30, help="report renewals due within this many days (default 30)")
     ap.add_argument("--today", help="the date to judge expiry against (default: today, UTC)")
     args = ap.parse_args(argv)
@@ -432,6 +633,10 @@ def main(argv=None) -> int:
         print(f"check-ownership: cannot read the register's files: {exc}", file=sys.stderr)
         return 2
 
+    if args.enforce_secret_register:
+        for f in [f for f in rep.findings if f["code"] in SECRET_REGISTER_CODES]:
+            rep.findings.remove(f)
+            rep.error(f"{f['message']} (--enforce-secret-register)")
     codes = {}
     for f in rep.findings:
         codes[f["code"]] = codes.get(f["code"], 0) + 1

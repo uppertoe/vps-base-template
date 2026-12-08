@@ -69,7 +69,7 @@ read-only and safe to run at any time.
 | `firewall` | The server's cloud firewall rules equal the desired set | `scripts/cloud-server firewall` | None |
 | `dns` | Every site host resolves, through public resolvers, to the server's addresses | `scripts/dns-route53.py records` | None |
 | `heartbeat` | The heartbeat stack exists, the ntfy.sh subscription is confirmed, and a test alarm reached the topic | `scripts/heartbeat-setup.py setup` | Scans the QR code in the ntfy app |
-| `vault` | `check-ownership.py` reports no `missing-vault-item`, `card-expiring` or `card-expired` finding | `check-ownership.py` | Fills the vault, including each card's expiry month |
+| `vault` | `check-ownership.py` reports no `missing-vault-item` finding | `check-ownership.py` | Fills the vault |
 
 Then `provision.sh` runs as today. One optional step follows:
 
@@ -267,31 +267,29 @@ satisfies the role's dead-man requirement in place of `notify_deadman_url`.
 
 ## 4. The external dependency register
 
-`vault.yaml` and each app's `accounts.yaml` (docs/25) are the register. For
-each outside service they name the purpose, who owns it, the vault item, the
-renewal date and whether it renews automatically. Commissioning adds:
+`vault.yaml` and each app's `accounts.yaml` (docs/handover.md) are the register.
+For each outside service they name the purpose, who owns it, the vault item,
+the renewal date and whether it renews automatically. `vault.yaml` also lists
+the estate's `domains`, the credentials kept outside any app's file
+(`secrets`), and the GitHub Actions secrets its workflows use
+(`workflow_secrets`). `check-ownership.py` warns about anything a server
+repository holds that the register does not list; no server repository has a
+register yet, so `--enforce-secret-register` stays off.
 
-- `card_expires: YYYY-MM` and `card_holder` (a role, never a name or a card
-  number) on any vault item or account that is paid by card;
-- `cost` (a short text, such as `A$5.39 a month`) and `recovery` (one sentence
-  on how the service is regained or replaced), both optional.
-
-`check-ownership.py` reports `card-expired` once the month has passed, and
-`card-expiring` from 31 days before the end of the expiry month.
-
-A weekly timer on the server (`vps-ownership-watch`, notify role) runs the
-check against the deployed release and sends one ntfy alert when a finding
-first appears: renewals at 30, 7 and 1 days, cards a month ahead and again
-at 7 days, and expired items once.
+Three watches send an ntfy alert through the public `vps-base-template`
+workflows: the GitHub web-flow key against `deploy_github_webflow_fingerprints`
+(weekly), the domains in `docs/external-dependencies.yaml` 60 days before they
+expire (weekly), and a moved Actions tag left for 7 days (daily). Nothing on
+a server reads the register on a timer, and nothing watches a card's expiry.
 
 ### What Monitor verifies, and what it cannot
 
 | Dependency | Observable check | Status |
 |---|---|---|
-| Domain registration | RDAP expiry date against `renews` in vault.yaml | Proposed |
+| Domain registration | RDAP expiry date, or `renews` where the registry publishes none (.au) | Built for the domains in `docs/external-dependencies.yaml`; a server's own `vault.yaml` is checked by hand |
 | TLS certificates | Each site's certificate is valid for 14 days or more | Built (tls checks) |
 | Dead-man heartbeat | The alarm's recovery and test messages arrive at ntfy.sh | Built here (evidence at setup) |
-| Card expiry | The recorded date only; no provider exposes it | Built here |
+| Card expiry | No provider exposes it, and nothing records it | Not built |
 | SES | Sending enabled and quota left (`ses get-account`) needs an AWS credential the box does not hold; checked at commissioning only | Not checkable from the box |
 | GitHub App installation | The deploy fetch succeeding is the observation | Built (auto-deploy alerts) |
 | Registry pulls | A pull failing alerts already | Built (deploy) |

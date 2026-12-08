@@ -514,6 +514,17 @@ with a custom entrypoint.
 - Until phase 2 reaches an app, its secrets remain visible to `docker inspect`
   and to its child processes, exactly as today.
 
+## The register of what the secrets are for
+
+A secret that nobody can account for is a risk when the person who made it
+leaves. `scripts/server/check-ownership.py` (docs/handover.md) reads the key
+names of every `*.sops` file under `secrets/`, without decrypting any, and
+warns about a credential-like setting that the server's `vault.yaml` or an
+app's `accounts.yaml` does not list. It also warns about each GitHub Actions
+secret a workflow uses that `vault.yaml` does not list under
+`workflow_secrets`. These are warnings until a server turns on
+`--enforce-secret-register`.
+
 ## Effort
 
 - Phase 1 scaffold work: about a day, including tests.

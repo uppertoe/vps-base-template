@@ -54,6 +54,18 @@ estate uses, who it is shared with, and the title of each fixed item. It may
 also give an `op://` reference, a renewal date and whether automatic renewal
 is on. It never holds a value. Start from `scaffold/docs/templates/vault.yaml`.
 
+Three more lists in `vault.yaml` complete the register:
+
+- `domains` names each domain the estate depends on. A domain whose registry
+  publishes an expiry needs only its name. A `.au` name also needs a
+  `renews:` date, because auDA publishes none.
+- `secrets` names the credential-like settings in every `*.sops` file under
+  `secrets/` other than an app's `.env.sops` (`secrets/host/`,
+  `secrets/backup/`, `secrets/registry/`), and any whole-file secret by its
+  path.
+- `workflow_secrets` names each GitHub Actions secret that a workflow in
+  `.github/workflows/` uses, other than `GITHUB_TOKEN`.
+
 ## Each app declares its accounts
 
 An app that uses an outside account, such as an LLM API or a supplier's
@@ -80,6 +92,7 @@ half is not built yet.
 python3 scaffold/scripts/server/check-ownership.py              # warnings only
 python3 scaffold/scripts/server/check-ownership.py --register   # the register, then the results
 python3 scaffold/scripts/server/check-ownership.py --json       # for a monitor
+python3 scaffold/scripts/server/check-ownership.py --enforce-secret-register   # secret findings fail
 ```
 
 The register is built from `vault.yaml` and every `accounts.yaml`, so nobody
@@ -92,7 +105,9 @@ credential's value, fails CI. Everything else is a warning.
 | `no-vault-file`, `missing-vault-item` | `vault.yaml` is missing, or names no vault item for a fixed item. |
 | `single-holder` | The vault is shared with fewer than two people. |
 | `no-totp` | `vault.yaml` does not record that the gateway administrator's item holds its TOTP. |
-| `undeclared-secret` | A credential-like setting in `secrets/apps/<app>/.env.sops` is in neither an account's settings nor `generated`. |
+| `undeclared-secret` | A credential-like setting in `secrets/apps/<app>/.env.sops` is in neither an account's settings nor `generated`, or one in any other `*.sops` file under `secrets/` is not under `secrets` in `vault.yaml`. |
+| `undeclared-workflow-secret` | A workflow uses `secrets.NAME`, and `workflow_secrets` in `vault.yaml` does not list it. |
+| `domain-needs-renews` | A `.au` domain has no `renews:` date. |
 | `no-vault-item` | A declared account names no vault item. |
 | `held-by-person`, `unknown` | A person owns or pays for an account, or nobody has recorded who does. |
 | `missing-setting` | A declared setting is not in the app's secrets file. |
@@ -100,16 +115,31 @@ credential's value, fails CI. Everything else is a warning.
 | `not-reviewed`, `review-stale` | Nobody has recorded checking the vault against `vault.yaml`, or the last check was more than a year ago. |
 
 The check reads key names from the SOPS files as text and never decrypts
-anything.
+anything. A whole-file secret has no key names, so its path stands for it.
+
+## What watches the register
+
+Three scheduled workflows in `vps-base-template` send an ntfy alert, using
+the repository's `NTFY_URL` and `NTFY_TOKEN` secrets:
+
+| Watch | What it compares | Alerts when |
+|---|---|---|
+| `webflow-key-watch.yml`, weekly | The key at `https://github.com/web-flow.gpg` with `deploy_github_webflow_fingerprints` | The two differ, or a listed key expires within 60 days. |
+| `domain-expiry-watch.yml`, weekly | RDAP's expiration event (or `renews:` for a `.au` name) for each domain in `docs/external-dependencies.yaml` | A domain expires within 60 days, has no published expiry and no `renews:`, or its RDAP server has been unreachable for 7 days. |
+| `moved-tag-review.yml`, daily | Renovate pull requests that move an Actions tag | One has waited 7 days. |
+
+`python3 scripts/domain-expiry-watch.py --file vault.yaml` runs the domain
+check against a server's own `vault.yaml` from any computer. The public
+workflow cannot read a private server repository, so it does not do this
+for you.
 
 ## Proposed: Monitor watches the register
 
-This part is not built. A weekly timer on the server would run the check
-with `--json` against the deployed release and send one ntfy alert when a
-finding first appears, with renewals alerted at 30, 7 and 1 days before the
-date. Monitor would publish counts only. The check keeps running if nobody
-touches the server for a year, so an expiry reaches the alert topic before
-its date.
+This part is not built. A weekly timer on the server would run
+`check-ownership.py --json` against the deployed release and send one ntfy
+alert when a finding first appears, with renewals alerted at 30, 7 and 1
+days before the date. Monitor would publish counts only. Nothing watches a
+card's expiry either, because no vault field records one.
 
 ## Proposed: the laptop holds nothing
 

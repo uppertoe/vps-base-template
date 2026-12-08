@@ -265,6 +265,131 @@ class Apps(Repo):
         self.assertTrue(any("settings must list setting names" in e for e in rep.errors), rep.errors)
 
 
+class WiderRegister(Repo):
+    """Every *.sops file under secrets/, the workflows' secrets and the domains."""
+
+    HOST = "AWS_SECRET_ACCESS_KEY=ENC[a]\nNTFY_TOKEN=ENC[b]\nTZ=ENC[c]\nsops_version=3.9.0\n"
+
+    def put(self, rel, text):
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def vault_adding(self, **extra):
+        data = copy.deepcopy(VAULT)
+        data.update(extra)
+        self.write_vault(data)
+
+    def call(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            status = co.main([str(self.repo), "--today", "2026-12-07", *argv])
+        return status, out.getvalue()
+
+    def messages(self, code):
+        rep, _ = self.run_check()
+        return [f["message"] for f in rep.findings if f["code"] == code]
+
+    def test_other_sops_files_are_scanned(self):
+        self.put("secrets/host/vars.env.sops", self.HOST)
+        found = self.messages("undeclared-secret")
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("secrets/host/vars.env.sops sets AWS_SECRET_ACCESS_KEY" in m for m in found))
+        self.assertFalse(any("TZ" in m for m in found))
+
+    def test_declared_secrets_are_covered(self):
+        self.put("secrets/host/vars.env.sops", self.HOST)
+        self.vault_adding(secrets=[{"purpose": "Backups and alerts", "vault": "Backbar – AWS",
+                                    "settings": ["AWS_SECRET_ACCESS_KEY", "NTFY_*"]}])
+        self.assertEqual(self.codes(), [])
+
+    def test_yaml_and_json_key_names_are_read_without_decrypting(self):
+        self.put("secrets/extra/creds.yaml.sops",
+                 "smtp:\n  password: ENC[AES256_GCM,data:aa]\n  host: ENC[x]\nsops:\n  mac: ENC[m]\n  version: 3.9.0\n")
+        self.put("secrets/extra/creds.json.sops",
+                 json.dumps({"api_token": "ENC[a]", "sops": {"mac": "ENC[m]", "version": "3.9.0"}}))
+        found = " ".join(self.messages("undeclared-secret"))
+        self.assertIn("creds.yaml.sops sets password", found)
+        self.assertIn("creds.json.sops sets api_token", found)
+        self.assertNotIn("mac", found)
+
+    def test_a_whole_file_secret_is_named_by_path(self):
+        self.put("secrets/apps/auth/config/oidc.pem.sops",
+                 json.dumps({"data": "ENC[AES256_GCM,data:zz]", "sops": {"mac": "ENC[m]"}}))
+        found = self.messages("undeclared-secret")
+        self.assertEqual(len(found), 1)
+        self.assertIn("secrets/apps/auth/config/oidc.pem.sops is a whole-file secret", found[0])
+        self.vault_adding(secrets=[{"purpose": "OIDC signing key", "vault": "Backbar – Gateway",
+                                    "files": ["secrets/apps/auth/config/*"]}])
+        self.assertEqual(self.codes(), [])
+
+    def test_an_app_env_file_is_still_judged_by_its_accounts_file(self):
+        self.write_app("notes", None, SOPS + "WEBHOOK_TOKEN=ENC[zz]\n")
+        self.vault_adding(secrets=[{"purpose": "Anything", "vault": "x", "settings": ["WEBHOOK_TOKEN"]}])
+        self.assertIn("undeclared-secret", self.codes())
+
+    def test_workflow_secrets(self):
+        self.put(".github/workflows/ci.yml",
+                 "jobs:\n  a:\n    steps:\n      - env:\n          T: ${{ secrets.RENOVATE_DISPATCH_TOKEN }}\n"
+                 "          G: ${{ secrets.GITHUB_TOKEN }}\n          # ${{ secrets.COMMENTED }}\n"
+                 "          H: ${{ secrets.GHCR_READ_TOKEN }}\n")
+        found = self.messages("undeclared-workflow-secret")
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("RENOVATE_DISPATCH_TOKEN" in m for m in found))
+        self.assertFalse(any("GITHUB_TOKEN" in m or "COMMENTED" in m for m in found))
+        self.vault_adding(workflow_secrets=["RENOVATE_DISPATCH_TOKEN",
+                                            {"name": "GHCR_READ_TOKEN", "vault": "Backbar – GHCR token"}])
+        self.assertEqual(self.codes(), [])
+
+    def test_workflow_secrets_without_a_vault_file(self):
+        (self.repo / "vault.yaml").unlink()
+        self.put(".github/workflows/ci.yml", "x: ${{ secrets.FOO }}\n")
+        self.assertIn("undeclared-workflow-secret", self.codes())
+
+    def test_the_switch_turns_the_secret_findings_into_errors(self):
+        self.put("secrets/host/vars.env.sops", self.HOST)
+        self.put(".github/workflows/ci.yml", "x: ${{ secrets.FOO }}\n")
+        status, out = self.call()
+        self.assertEqual(status, 0)
+        status, out = self.call("--enforce-secret-register")
+        self.assertEqual(status, 1)
+        self.assertIn("check-ownership: error: secrets/host/vars.env.sops sets AWS_SECRET_ACCESS_KEY", out)
+        self.assertIn("error: .github/workflows/ci.yml uses the secret FOO", out)
+        self.assertIn("(--enforce-secret-register)", out)
+
+    def test_the_switch_leaves_other_findings_alone(self):
+        self.write_app("notes", None, SOPS)  # no accounts.yaml: ANTHROPIC_API_KEY undeclared
+        self.account_with(owner="person")
+        status, out = self.call("--enforce-secret-register")
+        self.assertEqual(status, 0)
+        self.assertIn("held-by-person", out)
+
+    def test_domains(self):
+        self.vault_adding(domains=["Example.com", {"name": "example.org.au", "renews": "2027-09-01"}])
+        self.assertEqual(self.codes(), [])
+        _, register = self.run_check()
+        self.assertEqual(register["domains"], ["example.com", "example.org.au"])
+
+    def test_an_au_domain_needs_a_renews_date(self):
+        self.vault_adding(domains=["example.org.au"])
+        self.assertEqual(self.codes(), ["domain-needs-renews"])
+
+    def test_a_domain_renewal_is_judged_like_any_other(self):
+        self.vault_adding(domains=[{"name": "example.org.au", "renews": "2026-12-20"}])
+        self.assertEqual(self.codes(), ["renewal-due"])
+        self.vault_adding(domains=[{"name": "example.org.au", "renews": "2026-12-01"}])
+        self.assertEqual(self.codes(), ["expired"])
+
+    def test_malformed_entries_are_errors(self):
+        for field, value in (("domains", ["not a domain"]), ("domains", [{"name": "a.example", "colour": 1}]),
+                             ("domains", "example.com"), ("secrets", [{"purpose": "x"}]),
+                             ("secrets", [{"purpose": "x", "settings": ["has space"]}]),
+                             ("workflow_secrets", ["lower-case"]), ("workflow_secrets", [{"vault": "x"}])):
+            self.vault_adding(**{field: value})
+            rep, _ = self.run_check()
+            self.assertTrue(rep.errors, (field, value))
+
+
 class CommandLine(Repo):
     def call(self, *argv):
         out = io.StringIO()

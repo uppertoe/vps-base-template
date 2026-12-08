@@ -344,21 +344,34 @@ refuses the deploy, with one alert naming the service, when a service:
 - sets `seccomp` or `apparmor` to `unconfined`, or turns off labelling;
 - lacks `cap_drop: [ALL]`.
 
-A volume-owner init container (`vps-scaffold.audit: init-volume-owner`) is
-root by design, and is held to no privilege, the two-capability allow-list and
-`network_mode: none` instead.
+A volume-owner init container is root by design, and is held to the
+two-capability allow-list and `network_mode: none` instead. The check
+recognises one by the shape the scaffold's renderers write, and not by its
+label, which anyone can write: root, `cap_drop: [ALL]` with exactly `CHOWN`
+and `DAC_OVERRIDE`, `network_mode: none`, a read-only root filesystem,
+no-new-privileges, and named volumes only. A service that carries the
+`vps-scaffold.audit: init-volume-owner` label but lacks any part of that
+shape is held to every control.
+
+The gate starts in warn mode (`deploy_stack_gate: warn`, the default). In
+warn mode it refuses nothing: the deploy goes ahead, and one alert names each
+service the gate would refuse and the exact `deploy_stack_exceptions` entry
+that would excuse it. The alert is sent again only when the findings change.
+Once a server's exceptions are committed, `deploy_stack_gate: enforce` makes
+the gate refuse the deploy, as described above.
 
 The check runs from root-owned files only: the script is installed at
 `/usr/local/lib/vps-scaffold/check-compose-hardening.py` and the exceptions at
 `/etc/vps-scaffold/stack-exceptions.json`. Neither is read from the release
 being judged, because a commit that asks for a privileged container must not
 be able to excuse itself. An accepted exception is therefore a host variable
-in the server's inventory, in the shape of `audit_compose_exceptions`, with
-the reason beside it:
+in the server's inventory, with the reason beside it. A key is the container
+name, then `@`, then the image's repository (no tag, no digest), so a service
+that is renamed or given another image does not inherit the exception:
 
     # ansible/inventory.yml (host vars)
     deploy_stack_exceptions:
-      deploy-jw_redis-1: [non_root]   # the official image starts as root and drops to uid 999 itself
+      "deploy-jw_redis-1@redis": [non_root]   # the official image starts as root and drops to uid 999 itself
 
 The controls that can be excepted are `privileged`, `cap_drop_all`,
 `cap_add_minimal`, `non_root`, `confined`, `no_devices` and `network_none`.

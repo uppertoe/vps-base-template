@@ -55,6 +55,7 @@ passes() {
 }
 
 rm -f /etc/vps-scaffold/stack-exceptions.json
+echo enforce >/etc/vps-scaffold/stack-gate-mode
 passes "a hardened service" '{}'
 passes "NET_BIND_SERVICE, which is on the allow-list" '{"cap_add":["NET_BIND_SERVICE"]}'
 refused "privileged: true" '{"privileged":true}'
@@ -83,28 +84,49 @@ ok "a release's scaffold cannot excuse a privileged service"
 
 # Exceptions: the root-owned file, for the named container and control only.
 cat >/etc/vps-scaffold/stack-exceptions.json <<'EOF'
-{"deploy-web-1": ["privileged"]}
+{"deploy-web-1@app": ["privileged"]}
 EOF
 passes "a privileged service the inventory excepts" '{"privileged":true}'
 refused "the same service with another privilege as well" '{"privileged":true,"cap_add":["SYS_ADMIN"]}'
 cat >/etc/vps-scaffold/stack-exceptions.json <<'EOF'
-{"deploy-other-1": ["privileged"]}
+{"deploy-other-1@app": ["privileged"]}
 EOF
 refused "an exception for another container" '{"privileged":true}'
+cat >/etc/vps-scaffold/stack-exceptions.json <<'EOF'
+{"deploy-web-1": ["privileged"]}
+EOF
+refused "an exception that names no image" '{"privileged":true}'
+cat >/etc/vps-scaffold/stack-exceptions.json <<'EOF'
+{"deploy-web-1@other/app": ["privileged"]}
+EOF
+refused "an exception for the same service name with another image" '{"privileged":true}'
+cat >/etc/vps-scaffold/stack-exceptions.json <<'EOF'
+{"deploy-old-1@app": ["privileged"]}
+EOF
+refused "an exception for the service before it was renamed" '{"privileged":true}'
 rm -f /etc/vps-scaffold/stack-exceptions.json
 # An exceptions file in the release is the release's own say, and is not read.
 mkdir -p "$rel/ansible"
-printf '{"deploy-web-1": ["privileged"]}\n' >"$rel/ansible/stack-exceptions.json"
+printf '{"deploy-web-1@app": ["privileged"]}\n' >"$rel/ansible/stack-exceptions.json"
 printf 'audit_compose_exceptions:\n  deploy-web-1: [privileged, non_root, cap_add_minimal]\n' >"$rel/ansible/audit-exceptions.yml"
 refused "privileged, with an exception written into the release" '{"privileged":true}'
 
-# A volume-owner init container is root, with no network and two capabilities;
-# the label that marks it must not buy a root container a network.
-init='{"labels":{"vps-scaffold.audit":"init-volume-owner"},"user":"0:0","network_mode":"none","cap_add":["CHOWN","DAC_OVERRIDE"]}'
-passes "a volume-owner init container" "$init"
+# A volume-owner init container has the shape the renderers write: root, no
+# network, a read-only root, CHOWN and DAC_OVERRIDE, and named volumes only.
+# The label that marks it is not evidence, so a hand-written service that
+# carries it is held to every control, whichever part of the shape it lacks.
+vols='"volumes":[{"type":"volume","source":"data","target":"/v/data"}]'
+base='"labels":{"vps-scaffold.audit":"init-volume-owner"},"user":"0:0","network_mode":"none","read_only":true,"cap_drop":["ALL"],"security_opt":["no-new-privileges:true"]'
+init="{$base,\"cap_add\":[\"CHOWN\",\"DAC_OVERRIDE\"],$vols}"
+passes "a volume-owner init container of the scaffold's shape" "$init"
 refused "a root container that only claims to be a volume-owner init" '{"labels":{"vps-scaffold.audit":"init-volume-owner"},"user":"0:0","network_mode":"bridge"}'
+refused "a labelled root service with a bind mount" "{$base,\"cap_add\":[\"CHOWN\",\"DAC_OVERRIDE\"],\"volumes\":[{\"type\":\"bind\",\"source\":\"/etc\",\"target\":\"/h\"}]}"
+refused "a labelled root service with a further capability" "{$base,\"cap_add\":[\"CHOWN\",\"DAC_OVERRIDE\",\"FOWNER\"],$vols}"
+refused "a labelled root service that is not read-only" "{$base,\"read_only\":false,\"cap_add\":[\"CHOWN\",\"DAC_OVERRIDE\"],$vols}"
+refused "a labelled root service with no volume" "{$base,\"cap_add\":[\"CHOWN\",\"DAC_OVERRIDE\"]}"
 
-# A gate that cannot find its checker refuses to run, rather than passing.
+# In enforce mode a gate that cannot find its checker refuses to run, rather than passing.
+echo enforce >/etc/vps-scaffold/stack-gate-mode
 mv /usr/local/lib/vps-scaffold/check-compose-hardening.py /tmp/check.hold
 stack '{}'; gate
 [[ $rc -eq 2 ]] || fail "a missing checker did not stop the gate (exit $rc): $out"
@@ -131,5 +153,37 @@ printf 'import sys\nsys.exit(0)\n' >"$rel/scaffold/docker/render-app-uids.py"
 stack '{}'; gate
 [[ -z "$(find "$rel" -name '__pycache__' -o -name '*.pyc' | head -1)" ]] || fail "the gate left bytecode in the release: $(find "$rel" -name '*.pyc')"
 ok "the gate writes no bytecode into the release"
+
+# Warn mode, the default: nothing is refused, and one alert names each service
+# and the entry that would excuse it, repeated only when the findings change.
+rm -f /etc/vps-scaffold/stack-gate-mode /etc/vps-scaffold/stack-exceptions.json
+mkdir -p /var/lib/vps-deploy
+rm -f /var/lib/vps-deploy/stack-gate-warned
+cat >/usr/local/bin/vps-notify <<'N'
+#!/bin/sh
+printf 'ALERT %s\n%s\n--\n' "$1" "$2" >>/tmp/notify.log
+N
+chmod 0755 /usr/local/bin/vps-notify
+: >/tmp/notify.log
+alerts() { grep -c '^ALERT' /tmp/notify.log || true; }
+stack '{"privileged":true}'; gate
+[[ $rc -eq 0 ]] || fail "warn mode refused a privileged service (exit $rc): $out"
+[[ "$(alerts)" == 1 ]] || fail "warn mode did not send one alert: $(cat /tmp/notify.log)"
+grep -q 'deploy-web-1' /tmp/notify.log || fail "the alert does not name the service: $(cat /tmp/notify.log)"
+grep -qF '"deploy-web-1@app": [privileged]' /tmp/notify.log || fail "the alert does not give the exact entry: $(cat /tmp/notify.log)"
+ok "warn mode refuses nothing and alerts with the exact exception entry"
+gate; [[ "$(alerts)" == 1 ]] || fail "the same findings alerted twice"
+stack '{"cap_add":["SYS_ADMIN"]}'; gate; [[ "$(alerts)" == 2 ]] || fail "new findings did not alert"
+ok "an alert is repeated only when the findings change"
+stack '{}'; gate; [[ $rc -eq 0 ]] || fail "a clean stack in warn mode (exit $rc): $out"
+[[ ! -e /var/lib/vps-deploy/stack-gate-warned ]] || fail "a clean stack left the warning record"
+ok "a clean stack clears the record"
+mv /usr/local/lib/vps-scaffold/check-compose-hardening.py /tmp/check.hold
+stack '{}'; gate; [[ $rc -eq 0 ]] || fail "warn mode stopped on a missing checker (exit $rc)"
+mv /tmp/check.hold /usr/local/lib/vps-scaffold/check-compose-hardening.py
+ok "warn mode carries on, and alerts, when the checker is missing"
+echo enforce >/etc/vps-scaffold/stack-gate-mode
+stack '{"privileged":true}'; gate; [[ $rc -eq 1 ]] || fail "enforce mode did not refuse (exit $rc)"
+ok "enforce mode refuses"
 
 echo "all stack gate tests passed"

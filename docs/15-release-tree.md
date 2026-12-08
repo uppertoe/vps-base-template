@@ -192,6 +192,15 @@ below is the same in both.
 
 ## 5. What changes for people
 
+- Server repos must merge pull requests by squash. `vps-release` verifies the
+  signature of every commit from the last verified commit to the new tip, and
+  an ordinary merge commit brings the pull request's own commits into that
+  range, so a merge commit that carries an unsigned commit is refused even
+  though GitHub signs the merge itself. A squash merge is one commit signed
+  by GitHub. The Renovate automerge workflow already squashes in all five
+  server repos (`merge_method=squash`); only a person merging by hand needs
+  to choose "Squash and merge", and each repo's settings should allow no
+  other method.
 - `~/deploy` (both modes) runs `sudo vps-deploy`. In default mode the deploy
   account keeps its broad sudo, so this changes nothing about who can deploy.
 - The deploy account no longer has a checkout to pull into. The old checkout

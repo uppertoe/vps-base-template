@@ -713,13 +713,28 @@
   ansible.builtin.assert:
     that:
       - deploy_stack_exceptions is mapping
+      - deploy_stack_exceptions.keys() | list | select('search', '^deploy-.+-1@.+$') | list | length == deploy_stack_exceptions | length
       - >-
         deploy_stack_exceptions.values() | list | map('default', []) | flatten
         | difference(deploy_stack_exception_controls) | length == 0
     fail_msg: >-
-      deploy_stack_exceptions maps a container name (deploy-<service>-1) to a
-      list of controls, and only these controls can be excepted:
+      deploy_stack_exceptions maps a container name and its image repository
+      (deploy-<service>-1@<repository>, no tag or digest) to a list of
+      controls, and only these controls can be excepted:
       {{ deploy_stack_exception_controls | join(', ') }}.
+
+- name: Refuse a deploy_stack_gate that is neither warn nor enforce
+  ansible.builtin.assert:
+    that: deploy_stack_gate in ['warn', 'enforce']
+    fail_msg: "deploy_stack_gate is {{ deploy_stack_gate }}; it is warn (the default) or enforce."
+
+- name: Write the stack gate's mode
+  ansible.builtin.copy:
+    content: "{{ deploy_stack_gate }}\n"
+    dest: /etc/vps-scaffold/stack-gate-mode
+    owner: root
+    group: root
+    mode: "0644"
 
 - name: Write the stack gate's exceptions
   ansible.builtin.copy:

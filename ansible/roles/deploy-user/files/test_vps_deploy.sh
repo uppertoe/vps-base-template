@@ -890,9 +890,11 @@ if grep -q 'holding back' /tmp/out.log; then fail "the declaration check ran on 
 rm -f /tmp/egress-verifier
 ok "release tree: the stack gate refuses before the declaration check, with one alert"
 
-# 23c2. A service that asks for more privilege than a container may have is
-#       refused by the gate's privilege check, with one alert naming it, and
-#       the running release is kept.
+# 23c2. In enforce mode, a service that asks for more privilege than a
+#       container may have is refused by the gate's privilege check, with one
+#       alert naming it, and the running release is kept.
+mkdir -p /etc/vps-scaffold
+echo enforce >/etc/vps-scaffold/stack-gate-mode
 : >/tmp/notify.log
 before="$(live)"
 : >/tmp/privilege-fail
@@ -903,6 +905,19 @@ grep -q '^notify: Deploy refused: container privileges$' /tmp/notify.log || fail
 grep -q 'deploy-app-1: 5.4 not privileged' /tmp/notify.log || fail "the alert does not name the service: $(cat /tmp/notify.log)"
 rm -f /tmp/privilege-fail
 ok "release tree: a privileged service is refused by the stack gate, with one alert"
+
+# 23c3. In warn mode, the default, the same stack is deployed, and the gate's
+#       own alert says what an exception would need.
+rm -f /etc/vps-scaffold/stack-gate-mode /var/lib/vps-deploy/stack-gate-warned
+: >/tmp/notify.log
+: >/tmp/privilege-fail
+echo privileged-warn >>/srv/work/docker-compose.yml && commit "rt-privileged-warn"
+run >/tmp/out.log 2>&1 || fail "warn mode refused a privileged service: $(cat /tmp/out.log)"
+[[ "$(live)" == "$(tip)" ]] || fail "warn mode did not switch the release"
+if grep -q '^notify: Deploy refused: container privileges$' /tmp/notify.log; then fail "warn mode alerted as a refusal: $(cat /tmp/notify.log)"; fi
+grep -q 'deploy-app-1: 5.4 not privileged' /tmp/notify.log || fail "warn mode's alert does not name the service: $(cat /tmp/notify.log)"
+rm -f /tmp/privilege-fail /var/lib/vps-deploy/stack-gate-warned
+ok "release tree: in warn mode a privileged service deploys, with an alert naming it"
 
 # 23d. An image built while a hard-to-undo decision was still provisional is
 #      held back, with no switch turned on, and the alert gives the reason.

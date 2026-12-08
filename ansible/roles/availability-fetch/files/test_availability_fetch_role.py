@@ -90,7 +90,7 @@ class Settings(unittest.TestCase):
             "    - ansible.builtin.import_tasks: " + os.path.join(lib.ROLE, "tasks", "validate.yml") + "\n")
 
     def run_validate(self, **extra):
-        vars_ = dict({"availability_fetch_url": "https://raw.example/o/uptime/main/history.json",
+        vars_ = dict({"availability_fetch_url": "https://raw.example/o/uptime/data/history.json",
                       "availability_fetch_targets": ["club-site"], "availability_fetch_interval_seconds": 900,
                       "availability_fetch_scope_name": "the server",
                       "availability_fetch_source_name": "the o/uptime scheduled check",

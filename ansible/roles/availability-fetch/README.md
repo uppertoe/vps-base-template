@@ -28,7 +28,7 @@ which needs monitor-collector v0.4.0 or later.
 
 ```yaml
 availability_fetch_enabled: true
-availability_fetch_url: https://raw.githubusercontent.com/backbar-dev/uptime/main/history.json
+availability_fetch_url: https://raw.githubusercontent.com/backbar-dev/uptime/data/history.json
 availability_fetch_targets: [club-site, observatory, backbar]
 availability_fetch_interval_seconds: 900
 availability_fetch_scope_name: "the club's server"
@@ -43,26 +43,37 @@ calls its source "an independent availability checker".
 
 ## The history it reads
 
-The file must be `backbar.uptime-history/1`, served over HTTPS on port 443
+The file must be `backbar.uptime-history/2`, served over HTTPS on port 443
 with a valid certificate, uncompressed, as `application/json` or
 `text/plain`, in at most 1 MiB, with no redirect:
 
 ```json
-{"schema": "backbar.uptime-history/1",
+{"schema": "backbar.uptime-history/2",
+ "vantage": "GitHub Actions hosted runner, one provider",
  "interval_seconds": 900,
+ "gaps": [],
  "targets": {"club-site": {"url": "https://southbay.backbar.run/",
-                           "checks": [["2026-12-08T10:07:00Z", 200, 183],
-                                      ["2026-12-08T10:22:00Z", null, null]]}}}
+                           "marker": "South Bay Sailing Club",
+                           "checks": [["2026-12-08T10:07:00Z", 200, 183, true, null],
+                                      ["2026-12-08T10:22:00Z", null, null, null, null]]}}}
 ```
+
+Each check is the time, the status, the latency, whether the page's expected
+text was found, and the name of any error raised while reading the body. For
+one release the job also reads `backbar.uptime-history/1`, whose checks have
+only the first three values; that support will then be removed.
 
 The history is public, so the job treats it as untrusted. Its
 `interval_seconds` must equal the configured interval, each page may hold at
 most 10,000 checks, a time must be UTC to the second ending in `Z`, and a
 status must be a whole number or null. A check is answered only when its
-status is exactly 200; any other status, or none, is a check not answered.
-A malformed entry is dropped, so its slot counts as not checked. Only each
-check's time and status are read; latencies and the pages' URLs are never
-copied.
+status is exactly 200 and, in a `/2` history, its expected text was found and
+its body was read without error; any other result is a check not answered.
+A malformed entry is dropped, so its slot counts as not checked. The record
+counts the checks that had a 200 without the expected text, the checks that
+had a read error and the gaps the history lists, and names the history's
+`vantage` in its method when that is plain text. Latencies, the pages' URLs,
+the expected texts and the gaps' reasons are never copied.
 
 The history is public and can be rewritten, so the job also keeps its own
 30-day copy in `/var/lib/availability-fetch` (mode 0700, excluded from AIDE):

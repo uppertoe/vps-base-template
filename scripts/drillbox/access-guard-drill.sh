@@ -19,6 +19,14 @@ set -euo pipefail
 [[ -f /etc/backbar-drillbox ]] || { echo "access-guard-drill: this is not a drill box (/etc/backbar-drillbox)" >&2; exit 2; }
 HOLD=${HOLD:-30}
 case ${1:-} in
+  hash-noufw)
+    # As "hash", without the firewall's files, which ufw may rewrite at boot.
+    {
+      find /etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/sudoers /etc/sudoers.d /etc/pam.d /etc/security \
+        /etc/docker/daemon.json /home/admin/.ssh/authorized_keys /home/deploy/.ssh/authorized_keys \
+        -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum
+      getent passwd admin deploy; getent group sudo docker
+    } | sha256sum | cut -d' ' -f1 ;;
   hash)
     {
       find /etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/sudoers /etc/sudoers.d /etc/pam.d /etc/security \

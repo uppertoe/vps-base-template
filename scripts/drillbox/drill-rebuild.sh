@@ -350,7 +350,7 @@ txn_change() {
 
   # 2 to 4. A harm is held for a while: it must lock a fresh sign in out, and the guard must undo it.
   lockout() {
-    local name=$1 harm=$2 expect=$3 n=$4
+    local name=$1 harm=$2 expect=$3 n=$4 same=yes
     before=$(hash_)
     box_root "HOLD=40 vps-access-guard protect --minutes 3 --label drill-$name -- bash /root/drill/access-guard-drill.sh harm $harm; echo EXIT=\$?" \
       >"$OUT/txn-$name.protect" 2>&1 &
@@ -365,9 +365,13 @@ txn_change() {
     box_close
     out=$(last)
     after=$(hash_ 2>/dev/null || echo unreadable)
+    # A firewall failure is mended by re-adding the SSH allow rule, which is
+    # not the same bytes as the old rule files: the rest of the rule set is
+    # kept, so the hash may differ.
+    if [[ $harm == firewall && $(jfield firewall_rule_readded <<<"$out") == True ]]; then same=rule; fi
     if [[ $locked == yes && $rc == 64 && $(jfield outcome <<<"$out") == reverted && ,$(jfield failed <<<"$out"), == *",$expect,"* \
-          && $after == "$before" && $(armed) == no && $(fresh) == admin ]]; then
-      held_ "$n $name: a fresh sign in was refused while the harm held; the guard reverted it (failed: $(jfield failed <<<"$out")), the configuration is as it was, and a fresh sign in works"
+          && ( $after == "$before" || $same == rule ) && $(armed) == no && $(fresh) == admin ]]; then
+      held_ "$n $name: a fresh sign in was refused while the harm held; the guard reverted it (failed: $(jfield failed <<<"$out")), $([[ $same == rule ]] && echo 'the SSH allow rule was added back and the rest of the rules kept' || echo 'the configuration is as it was'), and a fresh sign in works"
     else
       failed_ "$n $name: locked=$locked exit=$rc hash-equal=$([[ $after == "$before" ]] && echo yes || echo no) last=$out"
     fi
@@ -378,7 +382,9 @@ txn_change() {
 
   # 5. The apply is killed part-way: no one finishes it, and the timer restores.
   before=$(hash_)
-  box_root 'systemd-run --quiet --collect --unit=drill-killme -- env HOLD=300 vps-access-guard protect --minutes 2 --label drill-killed -- bash /root/drill/access-guard-drill.sh harm keys'
+  box_close
+  box_root 'systemd-run --quiet --collect --unit=drill-killme -- env HOLD=300 vps-access-guard protect --minutes 2 --label drill-killed -- bash /root/drill/access-guard-drill.sh harm keys' \
+    || { box_close; box_root 'systemd-run --quiet --collect --unit=drill-killme -- env HOLD=300 vps-access-guard protect --minutes 2 --label drill-killed -- bash /root/drill/access-guard-drill.sh harm keys'; }
   locked=no
   for _ in $(seq 1 60); do
     if ! fresh >/dev/null; then locked=yes; break; fi
@@ -401,10 +407,10 @@ txn_change() {
   fi
 
   # 6. A reboot while armed: SSH could not start on this configuration, so the boot unit must restore it first.
-  before=$(hash_)
+  before=$(box_root 'bash /root/drill/access-guard-drill.sh hash-noufw')
   box_root 'vps-access-guard begin --minutes 10 --label drill-reboot && printf "\nBrokenDirective yes\n" >>/etc/ssh/sshd_config && ! sshd -t'
   if box_reboot; then
-    out=$(last); after=$(hash_ 2>/dev/null || echo unreadable)
+    out=$(last); after=$(box_root 'bash /root/drill/access-guard-drill.sh hash-noufw' 2>/dev/null || echo unreadable)
     if [[ $(jfield outcome <<<"$out") == reverted && $(jfield reason <<<"$out") == boot && $after == "$before" && $(armed) == no ]]; then
       held_ "6 reboot while armed: the box came back with SSH up on the restored configuration (reason boot)"
     else
@@ -441,8 +447,20 @@ txn_change() {
   ssh-keygen -q -t ed25519 -N '' -C drill-rotated-admin -f "$newkey"
   newpub=$(cut -d' ' -f1,2 "$newkey.pub")
   rc=0
-  box_job rotate-admin-key "$OUT/txn-rotate.log" \
-    "bash /root/drill/access-guard-drill.sh rotate-key $(printf '%q' "$newpub") && vps-access-guard protect --minutes 15 --label drill-rotate -- bash -c 'bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-quick; bash /root/drill/access-guard-drill.sh caddy-down'" || rc=$?
+  # The job rotates the key under it, so it is started over the old key and
+  # followed over the new one (box_job would keep asking with the old key).
+  box_root "rm -f /root/drill/rotate.rc /root/drill/rotate.log
+    systemd-run --quiet --collect --unit=drill-rotate -- bash -c $(printf '%q' "(bash /root/drill/access-guard-drill.sh rotate-key $(printf '%q' "$newpub") && vps-access-guard protect --minutes 15 --label drill-rotate -- bash -c 'bash /root/vps-base-template/scripts/cis/vm-apply.sh play site-quick; bash /root/drill/access-guard-drill.sh caddy-down') >/root/drill/rotate.log 2>&1; echo \$? >/root/drill/rotate.rc")" \
+    || rc=2
+  box_close
+  newssh() { ssh -F "$BOX_SSH_CONFIG" -l admin -i "$newkey" -o IdentitiesOnly=yes -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o ConnectTimeout=8 "$BOX_SSH_HOST" "$@"; }
+  local waited=0 rcf=""
+  while [[ -z $rcf && $waited -lt 90 ]]; do
+    sleep 15; waited=$((waited + 1))
+    rcf=$(newssh 'sudo -n cat /root/drill/rotate.rc 2>/dev/null' 2>/dev/null | tr -d '\r\n' || true)
+  done
+  [[ -n $rcf ]] && rc=$rcf || rc=timeout
+  newssh 'sudo -n cat /root/drill/rotate.log' >>"$OUT/txn-rotate.log" 2>&1 || true
   box_close
   local oldok=no newok=no
   fresh >/dev/null && oldok=yes

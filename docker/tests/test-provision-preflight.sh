@@ -53,10 +53,15 @@ rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" --dry-run clinic 2>&1)" || rc=$?
 [[ $rc -eq 1 ]] && ok_ "--dry-run with failed gates exits 1" || bad "--dry-run with failed gates exits 1 (got $rc)"
 for gate in "no git 'origin' remote" "not signed with an SSH key" "no .sops.yaml" "secrets/.env.sops has no DOMAIN" \
-            "provision_data_class" "notify_deadman_url is unset" "log_export_s3_uri is unset" \
+            "provision_data_class" "log_export_s3_uri is unset" \
             "deploy_repo_url in the inventory"; do
   [[ "$out" == *"$gate"* ]] && ok_ "--dry-run reports: $gate" || bad "--dry-run reports: $gate"
 done
+# The dead-man heartbeat is made by the run itself, in the AWS stage, so a
+# missing one is not a gate any more.
+[[ "$out" != *"notify_deadman_url is unset"* && "$out" == *"python3 scripts/heartbeat-setup.py enable --server clinic"* ]] \
+  && ok_ "--dry-run commissions the CloudWatch heartbeat in the AWS stage, not as a gate" \
+  || bad "--dry-run commissions the CloudWatch heartbeat in the AWS stage, not as a gate"
 [[ "$out" == *"11/11 Verify"* && "$out" == *"would run: scripts/post-provision-smoke-test.sh"* ]] \
   && ok_ "--dry-run previews every stage past the gates" || bad "--dry-run previews every stage past the gates"
 [[ "$out" == *"Dry run:"*"gate(s) would stop a real run"* ]] && ok_ "--dry-run ends with the list of gates" || bad "--dry-run ends with the list of gates"
@@ -68,7 +73,7 @@ done
 # --- a real run stops at the gates and lists them all
 rc=0
 out="$(cd "$repo" && bash "$here/scripts/server/provision.sh" clinic 2>&1)" || rc=$?
-[[ $rc -eq 1 && "$out" == *"8 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
+[[ $rc -eq 1 && "$out" == *"7 gate(s) failed"* && "$out" != *"1/11 Bootstrap"* ]] \
   && ok_ "a real run stops before bootstrap and counts every failed gate" || bad "a real run stops before bootstrap and counts every failed gate (rc $rc)"
 
 # --- the ssh alias check: ssh -G answers for any name
@@ -117,6 +122,11 @@ rc=0
 out="$(cd "$repo" && SSH_LOG="$work/ssh.log" SOPS_AGE_KEY_FILE="$work/age-key.txt" bash "$here/scripts/server/restore.sh" --real --dry-run 192.0.2.20 2>&1)" || rc=$?
 [[ $rc -eq 0 && "$out" == *"previewing from ansible/inventory.yml"* && "$out" == *"11/11 Verify"* ]] \
   && ok_ "restore.sh --dry-run on a fresh clone previews every stage" || bad "restore.sh --dry-run on a fresh clone previews every stage (rc $rc): $out"
+# restore.sh re-checks the heartbeat on a real rebuild (never on a drill box).
+grep -q 'MODE" != drill \]\] && inv_true notify_heartbeat_cloudwatch' "$here/scripts/server/restore.sh" \
+  && grep -q 'heartbeat-setup.py enable' "$here/scripts/server/restore.sh" \
+  && ok_ "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box" \
+  || bad "restore.sh re-checks the CloudWatch heartbeat on a rebuild, not on a drill box"
 [[ ! -e "$repo/ansible/hosts" ]] && ok_ "the dry run leaves no ansible/hosts behind" || bad "the dry run leaves no ansible/hosts behind"
 [[ "$out" == *"would run image-verify.yml (full) and bootstrap.yml --ask-pass"* ]] && ok_ "the dry run bootstraps with the root password by default" || bad "the dry run bootstraps with the root password by default"
 [[ "$out" == *"--identity $work/id_deploy"* ]] && ok_ "the smoke test is given the inventory key" || bad "the smoke test is given the inventory key: $out"

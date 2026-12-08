@@ -164,7 +164,8 @@ class Freshness(unittest.TestCase):
         self.assertEqual(jobs, {
             "backup.service": "3h", "log-export.service": "3h",
             "pending-security-updates.service": "48h", "vuln-scan.service": "8d",
-            "backup-verify.service": "8d", "vps-cis-scan.service": "8d", "restore-drill.service": "40d"})
+            "backup-verify.service": "8d", "vps-cis-scan.service": "8d", "restore-drill.service": "40d",
+            "vps-ownership-watch.service": "9d"})
         secs = {"h": HOUR, "d": DAY}
         with tempfile.TemporaryDirectory() as tmp:
             e = Env(tmp)
@@ -272,6 +273,71 @@ class Freshness(unittest.TestCase):
 
 
 class Configuration(unittest.TestCase):
+    def backup_env(self, tmp, services):
+        """A backup configuration: services is {name: (extra env lines, stamp age in hours or None)}."""
+        e = Env(tmp)
+        conf, stamps = e.d / "restic", e.d / "stamps"
+        (conf / "services").mkdir(parents=True)
+        stamps.mkdir()
+        (conf / "config.env").write_text("BACKUP_STALE_HOURS=3\n")
+        for name, (extra, age) in services.items():
+            (conf / "services" / f"{name}.env").write_text(f"SERVICE_NAME={name}\n{extra}")
+            if age is not None:
+                (stamps / name).write_text(str(int(time.time() - age * HOUR)))
+        e.config.write_text("")
+        scheduled(e, "backup.service")
+        e.extra = {"VPS_BACKUP_CONFIG_DIR": str(conf), "VPS_BACKUP_STAMP_DIR": str(stamps)}
+        orig = e.env
+        e.env = lambda **kw: orig(**{**e.extra, **kw})
+        return e
+
+    def test_each_backup_service_is_checked_by_its_stamp(self):
+        # What backup-freshness did, now in this check: a stamp older than the
+        # limit alerts, an optional service is ignored, an interval stretches the limit.
+        with tempfile.TemporaryDirectory() as tmp:
+            e = self.backup_env(tmp, {"web": ("", 1), "db": ("", 5), "scratch": ("OPTIONAL=true\n", 50),
+                                      "weekly": ("BACKUP_INTERVAL_HOURS=24\n", 20)})
+            self.assertEqual(e.statuses(), {"backup:db": "overdue", "backup:weekly": "ok", "backup:web": "ok"})
+            self.assertEqual(e.check("--notify").returncode, 0)
+            sent = e.notes_sent()
+            self.assertEqual(len(sent), 1)
+            self.assertIn("The backup of db last succeeded", sent[0][1])
+            self.assertNotIn("web", sent[0][1])
+
+    def test_a_backup_service_with_no_stamp_is_overdue_only_after_the_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = self.backup_env(tmp, {"web": ("", None)})
+            self.assertEqual(e.statuses(), {"backup:web": "ok"})
+            e.check("--notify")
+            state = json.loads((e.results / "freshness.json").read_text())
+            state["watching_since"]["backup:web"] = int(time.time()) - 4 * HOUR
+            (e.results / "freshness.json").write_text(json.dumps(state))
+            self.assertEqual(e.statuses(), {"backup:web": "overdue"})
+
+    def test_backup_services_are_not_checked_when_backups_are_not_scheduled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = self.backup_env(tmp, {"web": ("", 50)})
+            e.set_systemd()  # a drill box: no backup timer
+            self.assertEqual(e.statuses(), {})
+            self.assertEqual(e.check("--notify").returncode, 0)
+            self.assertEqual(e.notes_sent(), [])
+
+    def test_a_service_name_that_is_not_a_plain_name_raises_an_alert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            e = self.backup_env(tmp, {"web": ("", 1)})
+            (pathlib.Path(e.extra["VPS_BACKUP_CONFIG_DIR"]) / "services" / "odd.env").write_text("SERVICE_NAME=my app/x\n")
+            self.assertEqual(e.statuses(), {"backup:odd.env": "overdue", "backup:web": "ok"})
+            self.assertEqual(e.check("--notify").returncode, 0)
+            sent = e.notes_sent()
+            self.assertEqual(len(sent), 1)
+            self.assertIn("SERVICE_NAME", sent[0][1])
+
+    def test_backup_freshness_is_gone(self):
+        d = defaults()
+        self.assertNotIn("backup-freshness.service", d["notify_job_result_units"])
+        self.assertFalse([l for l in EXPECTATIONS.read_text().splitlines() if l.startswith("backup-freshness")])
+        self.assertFalse((ROOT / "ansible" / "roles" / "backup" / "files" / "backup-freshness").exists())
+
     def test_every_expected_timer_is_recorded(self):
         recorded = set(defaults()["notify_job_result_units"])
         for line in EXPECTATIONS.read_text().splitlines():

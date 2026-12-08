@@ -4,7 +4,7 @@
 - name: Read each backup timer's state
   ansible.builtin.systemd_service:
     name: "{{ item }}"
-  loop: [backup.timer, backup-verify.timer, backup-freshness.timer, restore-drill.timer]
+  loop: [backup.timer, backup-verify.timer, restore-drill.timer]
   register: backup_off_enabled
   changed_when: false
   failed_when: false
@@ -12,7 +12,7 @@
 - name: Read each backup timer's activity
   ansible.builtin.systemd_service:
     name: "{{ item }}"
-  loop: [backup.timer, backup-verify.timer, backup-freshness.timer, restore-drill.timer]
+  loop: [backup.timer, backup-verify.timer, restore-drill.timer]
   register: backup_off_active
   changed_when: false
   failed_when: false
@@ -23,7 +23,6 @@
   loop:
     - /etc/systemd/system/backup.timer
     - /etc/systemd/system/backup-verify.timer
-    - /etc/systemd/system/backup-freshness.timer
     - /etc/systemd/system/restore-drill.timer
     - /etc/vps-scaffold/backup-timers-off
   register: backup_off_files
@@ -32,8 +31,8 @@
   ansible.builtin.assert:
     that:
       - backup_off_enabled.results | map(attribute='status.UnitFileState') | unique == ['disabled']
-      - backup_off_active.results | map(attribute='status.ActiveState') | reject('equalto', 'active') | list | length == 4
-      - backup_off_files.results | selectattr('stat.exists') | list | length == 5
+      - backup_off_active.results | map(attribute='status.ActiveState') | reject('equalto', 'active') | list | length == 3
+      - backup_off_files.results | selectattr('stat.exists') | list | length == 4
     msg: >-
       expected every backup timer installed but disabled and stopped, with
       /etc/vps-scaffold/backup-timers-off present; got

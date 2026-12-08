@@ -233,6 +233,20 @@ elif grep -q "apps/notes/notes.caddy:1" <<<"$out"; then ok "a malformed scaffold
 else bad "a malformed scaffold-data marker fails, naming the line"; echo "$out"; fi
 rm -rf "$srv/apps"
 
+# The workflows the scaffold retired (the private-repo image scan, the weekly
+# digest check and the quarterly reminder) leave a server on its next sync.
+mkdir -p "$srv/.github/workflows"
+for w in container-security digest-freshness maintenance-day; do printf 'name: x\n' > "$srv/.github/workflows/$w.yml"; done
+out="$(run 2>&1 || true)"
+for w in container-security digest-freshness maintenance-day; do
+  if grep -qF "retired: .github/workflows/$w.yml" <<<"$out"; then ok "a server still carrying $w.yml is told it is retired"
+  else bad "a server still carrying $w.yml is told it is retired"; echo "$out"; fi
+done
+run --fix >/dev/null 2>&1 || true
+for w in container-security digest-freshness maintenance-day; do
+  if [[ ! -e "$srv/.github/workflows/$w.yml" ]]; then ok "--fix removes the retired $w.yml"; else bad "--fix removes the retired $w.yml"; fi
+done
+
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"
 

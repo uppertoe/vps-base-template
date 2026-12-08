@@ -98,6 +98,67 @@
   no_log: true  # renders NTFY_TOKEN / DEADMAN_TOKEN — never echo under --diff
   notify: Re-apply panic guard settings
 
+# The sign-in gateways (auth, auth-markbot) send their own operator alerts to
+# ntfy and need NTFY_URL (https) and an optional NTFY_TOKEN. The gateway's
+# compose file reads this file with `env_file: required: false`, so a server
+# with no ntfy sends nothing and the gateway still starts. The URL is the
+# public https address of this server's ntfy app, built from DOMAIN in the
+# deployed release's .env; the token belongs to gateway-bot, an ntfy user that may only write to the
+# alerts topic (vps-gateway-alerts). The file
+# is root-only, outside the repository, and never logged.
+- name: Read the server's domain from the deployed release
+  ansible.builtin.slurp:
+    src: /opt/deploy/.env
+  register: notify_release_env
+  failed_when: false
+  no_log: true
+
+- name: Work out the gateway alert settings
+  ansible.builtin.set_fact:
+    notify_release_domain: >-
+      {{ (notify_release_env.content | default('') | b64decode
+          | regex_search('(?m)^DOMAIN=([A-Za-z0-9.-]+)$', '\1') | default([''], true) | first) }}
+  when: notify_gateway_alerts_enabled | bool
+  no_log: true
+
+- name: Choose the gateway alert address
+  ansible.builtin.set_fact:
+    notify_gateway_alerts_url_effective: >-
+      {{ notify_gateway_ntfy_url if (notify_gateway_ntfy_url | length > 0)
+         else (('https://ntfy.' ~ (notify_release_domain | trim) ~ '/alerts') if ((notify_release_domain | trim) | length > 0) else '') }}
+  when: notify_gateway_alerts_enabled | bool
+  no_log: true
+
+- name: Install the gateway alert helper
+  ansible.builtin.copy:
+    src: vps-gateway-alerts
+    dest: /usr/local/sbin/vps-gateway-alerts
+    owner: root
+    group: root
+    mode: "0750"
+
+# Makes the write-only ntfy user gateway-bot and its token when they are
+# missing, and writes /etc/vps-scaffold/gateway-alerts.env (root, 0600). The
+# token is not the server's admin token, and it never appears in a command line
+# or in this play's output.
+- name: Install the gateway alert settings
+  ansible.builtin.command: /usr/local/sbin/vps-gateway-alerts
+  environment:
+    GATEWAY_ALERTS_URL: "{{ notify_gateway_alerts_url_effective | trim }}"
+  register: notify_gateway_alerts
+  changed_when: "'made a write-only' in notify_gateway_alerts.stdout or 'repaired' in notify_gateway_alerts.stdout or 'removed' in notify_gateway_alerts.stdout"
+  when:
+    - notify_gateway_alerts_enabled | bool
+    - (notify_gateway_alerts_url_effective | default('') | trim) is match('^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$')
+    - notify_ntfy_url | length > 0
+  no_log: true
+
+- name: Remove the gateway alert settings when they are off or there is no ntfy
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/gateway-alerts.env
+    state: absent
+  when: not (notify_gateway_alerts_enabled | bool) or (notify_ntfy_url | length == 0)
+
 # External dead-man's switch: the one alerting hole the on-box ntfy model has
 # is "the whole host is down". A tiny heartbeat timer pings an external monitor;
 # the monitor alarms when the pings stop. Opt-in via notify_deadman_url, for
@@ -266,6 +327,8 @@
     - vps-disk-watch
     - vps-sqlite-watch
     - vps-image-age
+    - vps-ownership-watch
+    - vps-earlyoom-watch
     - vps-container-watch
     - vps-boot-check
     - vps-log-digest
@@ -311,6 +374,8 @@
     - vps-log-digest.timer
     - vps-notify-retry.service
     - vps-notify-retry.timer
+    - vps-earlyoom-watch.service
+    - vps-earlyoom-watch.timer
     - vps-intervention-boot.service
   register: notify_watcher_units
   notify: Reload systemd
@@ -334,6 +399,8 @@
   loop:
     - vps-image-age.service
     - vps-image-age.timer
+    - vps-ownership-watch.service
+    - vps-ownership-watch.timer
   notify: Reload systemd
 
 - name: Install vps-sqlite-watch.timer
@@ -372,6 +439,8 @@
       want: "{{ notify_sqlite_watch_enabled | bool }}"
     - unit: vps-image-age.timer
       want: "{{ notify_image_age_enabled | bool }}"
+    - unit: vps-ownership-watch.timer
+      want: "{{ notify_ownership_watch_enabled | bool }}"
     - unit: vps-container-watch.timer
       want: "{{ notify_container_watch_enabled | bool }}"
     - unit: vps-notify-selftest.timer
@@ -380,6 +449,8 @@
       want: "{{ notify_log_digest_enabled | bool }}"
     - unit: vps-notify-retry.timer
       want: true
+    - unit: vps-earlyoom-watch.timer
+      want: "{{ (notify_earlyoom_watch_enabled | bool) and (host_earlyoom_enabled | default(true) | bool) }}"
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest

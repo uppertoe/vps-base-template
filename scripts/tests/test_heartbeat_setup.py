@@ -417,6 +417,93 @@ class Setup(unittest.TestCase):
         self.assertIn(url, p.stdout)
         self.assertIn("qrencode is not installed", p.stdout)
 
+    # --- enable: the one command for a server without the heartbeat ---------
+
+    INVENTORY = ("all:\n  children:\n    servers:\n      hosts:\n        club-prod:\n"
+                 "          ansible_host: 192.0.2.10\n          provision_data_class: public\n")
+
+    def git_repo(self, ini=False):
+        def git(*a):
+            return subprocess.run(["git", *a], cwd=self.repo, capture_output=True, text=True, check=True).stdout
+        os.makedirs(os.path.join(self.repo, "ansible"))
+        with open(os.path.join(self.repo, "ansible", "inventory.yml"), "w") as fh:
+            fh.write(self.INVENTORY)
+        if ini:
+            with open(os.path.join(self.repo, "ansible", "hosts"), "w") as fh:
+                fh.write("[servers]\n# a comment ansible_host=x\nclub-prod ansible_host=192.0.2.10 ansible_user=deploy\n\n[servers:vars]\nfoo=1\n")
+            with open(os.path.join(self.repo, "secrets", "recovery.sops"), "w") as fh:
+                fh.write("ANSIBLE_HOSTS_B64=old\n")
+        git("init", "-q", "-b", "main")
+        git("config", "user.email", "t@example.org")
+        git("config", "user.name", "T")
+        git("config", "commit.gpgsign", "false")
+        git("add", "-A")
+        git("commit", "-q", "-m", "start")
+        return git
+
+    def test_enable_sets_up_turns_on_and_commits_once(self):
+        git = self.git_repo()
+        p = self.run_cmd("enable")  # no --server: the inventory names the host
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.state()["params"]["ServerName"], "club-prod")
+        self.assertIn("notify_heartbeat_cloudwatch: true", read(os.path.join(self.repo, "ansible", "inventory.yml")))
+        files = git("show", "--name-only", "--format=%s", "HEAD").splitlines()
+        self.assertEqual(files[0], "heartbeat: CloudWatch dead-man for club-prod")
+        for f in ("ansible/inventory.yml", "secrets/host/vars.env.sops", "secrets/recovery.sops",
+                  "commissioning/evidence/heartbeat.json"):
+            self.assertIn(f, files)
+        self.assertEqual(git("status", "--porcelain").strip(), "")
+        commits = git("rev-list", "--count", "HEAD").strip()
+        # A second run is silent: no new key, no test alarm, no commit.
+        alarms = len([c for c in self.aws_calls() if "set-alarm-state" in c])
+        p = self.run_cmd("enable")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(git("rev-list", "--count", "HEAD").strip(), commits, git("show", "--stat", "HEAD"))
+        self.assertEqual(len([c for c in self.aws_calls() if "set-alarm-state" in c]), alarms)
+        self.assertEqual(self.ops().count("iam create-access-key"), 1)
+
+    def test_enable_no_commit_leaves_the_files_changed(self):
+        git = self.git_repo()
+        before = git("rev-list", "--count", "HEAD").strip()
+        p = self.run_cmd("enable", "--no-commit")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(git("rev-list", "--count", "HEAD").strip(), before)
+        self.assertIn("ansible/inventory.yml", git("status", "--porcelain"))
+
+    def test_enable_also_updates_the_ini_inventory_and_reseals_it(self):
+        self.git_repo(ini=True)
+        p = self.run_cmd("enable")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        ini = read(os.path.join(self.repo, "ansible", "hosts"))
+        self.assertIn("club-prod ansible_host=192.0.2.10 ansible_user=deploy notify_heartbeat_cloudwatch=true", ini)
+        self.assertIn("# a comment ansible_host=x\n", ini)
+        import base64
+        self.assertEqual(self.recovery()["ANSIBLE_HOSTS_B64"], base64.b64encode(ini.encode()).decode())
+
+    def test_enable_uses_notify_heartbeat_server_for_the_stack_name(self):
+        self.git_repo()
+        path = os.path.join(self.repo, "ansible", "inventory.yml")
+        with open(path, "a") as fh:
+            fh.write("          notify_heartbeat_server: other-name\n")
+        self.state(server="other-name")
+        p = self.run_cmd("enable", "--no-commit")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.state()["params"]["ServerName"], "other-name")
+
+    def test_enable_does_not_turn_on_when_the_test_alarm_never_arrives(self):
+        self.git_repo()
+        self.state(deliver=False)
+        p = self.run_cmd("enable")
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("notify_heartbeat_cloudwatch", read(os.path.join(self.repo, "ansible", "inventory.yml")))
+
+    def test_enable_dry_run_changes_nothing(self):
+        git = self.git_repo()
+        p = self.run_cmd("enable", "--dry-run")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(git("status", "--porcelain").strip(), "")
+        self.assertNotIn("cloudformation deploy", self.ops())
+
 
 if __name__ == "__main__":
     unittest.main()

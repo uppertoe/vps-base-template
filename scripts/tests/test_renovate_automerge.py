@@ -95,7 +95,6 @@ def base_state():
         "files": [{"filename": "docker-compose.yml", "patch": "-a\n+b"}],
         "runs": [
             {"check_suite_id": 100, "path": ".github/workflows/ci.yml", "event": "pull_request", "head_sha": HEAD},
-            {"check_suite_id": 200, "path": ".github/workflows/container-security.yml", "event": "pull_request", "head_sha": HEAD},
         ],
         "checks": [
             check(1, "ci / Static Checks", 100),
@@ -166,19 +165,8 @@ def cases():
     yield "an optional check failed", with_checks(b, set_check("ci / Gateway Chain", conclusion="failure")), False
     yield "an optional check is still running", with_checks(b, set_check("ci / Gateway Chain", status="queued")), False
 
-    def cs_missing(s):
-        compose_change(s)
-    yield "an app compose change without Container Security", with_checks(b, cs_missing), False
-
-    def cs_passed(s):
-        compose_change(s)
-        s["checks"].append(check(4, "container-security / App image and compose scan", 200))
-    yield "an app compose change with Container Security passed", with_checks(b, cs_passed), True
-
-    def cs_skipped(s):
-        compose_change(s)
-        s["checks"].append(check(4, "container-security / App image and compose scan", 200, conclusion="skipped"))
-    yield "an app compose change with Container Security skipped", with_checks(b, cs_skipped), False
+    yield ("an app compose change needs no image scan check (the on-box vulnerability scan covers it)",
+           with_checks(b, compose_change), True)
 
     def no_checks(s):
         s["checks"] = []
@@ -366,6 +354,11 @@ def main():
     print(f"{'ok  ' if full else 'FAIL'} the scaffold requires every job of its CI ({', '.join(names)})")
     failures += 0 if full else 1
 
+    text = WORKFLOW.read_text()
+    gone = "Container Security" not in text and 'workflows: ["CI"]' in text
+    print(f"{'ok  ' if gone else 'FAIL'} the workflow no longer waits on or mentions Container Security")
+    failures += 0 if gone else 1
+
     failures += staged_listing(WORKFLOW) + staged_listing(SCAFFOLD_WORKFLOW)
     same_staged = (yaml.safe_load(WORKFLOW.read_text())["jobs"]["staged"]
                    == yaml.safe_load(SCAFFOLD_WORKFLOW.read_text())["jobs"]["staged"])
@@ -381,3 +374,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

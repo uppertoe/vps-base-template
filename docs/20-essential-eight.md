@@ -90,9 +90,10 @@ What the platform does:
   finding remains (`ansible/roles/vuln-scan/defaults/main.yml`).
 - **The patching path.** Renovate proposes each new image digest, the server
   repo's CI checks it, and a green digest update merges and deploys without a
-  person (docs/08 "Unattended updates"). The weekly digest-freshness check
-  reports any pin that has fallen behind its tag
-  (`scripts/server/check-digest-freshness.sh`).
+  person (docs/08 "Unattended updates"). The on-box `vps-image-age` check
+  reports an image that has fallen behind, and
+  `scripts/server/check-digest-freshness.sh` compares every pin with its tag
+  on request.
 - **Unsupported services.** Renovate proposes version updates for third-party
   images, and Caddy and the gateway are kept current through the scaffold.
 

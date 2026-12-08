@@ -26,7 +26,7 @@ trap 'rm -f "$INVENTORY_FILE" "$SSH_KEY_FILE" "$SSH_KEY_FILE.pub" "$SSH_KEY_FILE
 
 cat > "$INVENTORY_FILE" <<'EOF'
 [all]
-ci_runner ansible_connection=local ansible_python_interpreter=/usr/bin/python3
+ci-runner ansible_connection=local ansible_python_interpreter=/usr/bin/python3
 EOF
 
 if [[ -z "${DEPLOY_USER_PUBLIC_KEY:-}" ]]; then
@@ -44,6 +44,18 @@ if [[ -z "${DEPLOY_ADMIN_PUBLIC_KEY:-}" ]]; then
 fi
 
 cd "$REPO_ROOT"
+
+# The runner's sshd is socket-activated, and this play runs locally, so it
+# cannot reboot to finish the move to ssh.service that the ssh-hardening role
+# makes (SSH-SOCKET-REBOOT-NEEDED, 2026-12-08). The runner is reached through
+# its own agent, not SSH, so mask the socket first, which the role treats as
+# already moved.
+if systemctl list-unit-files ssh.socket >/dev/null 2>&1 && ! systemctl is-enabled ssh.socket 2>&1 | grep -q masked; then
+  sudo systemctl enable ssh.service || true
+  sudo systemctl disable --now ssh.socket || true
+  sudo systemctl mask ssh.socket || true
+  sudo systemctl start ssh.service || true
+fi
 
 ansible-playbook -i "$INVENTORY_FILE" ansible/bootstrap.yml \
   -e "{\"deploy_user_public_key\": \"${DEPLOY_USER_PUBLIC_KEY}\"}"

@@ -27,7 +27,6 @@
         - /opt/backup/backup.sh
         - /etc/systemd/system/backup.timer
         - /etc/restic
-        - /usr/local/bin/backup-freshness
       register: backup_none
 
     - name: Assert the role installed nothing
@@ -66,15 +65,14 @@
         - /etc/systemd/system/backup.timer
         - /etc/systemd/system/backup-verify.timer
         - /etc/systemd/system/restore-drill.timer
-        - /etc/systemd/system/backup-freshness.timer
         - /etc/restic/config.env
       register: backup_sops
 
     - name: Assert the units are installed and no config was copied
       ansible.builtin.assert:
         that:
-          - backup_sops.results[:5] | rejectattr('stat.exists') | list | length == 0
-          - not backup_sops.results[5].stat.exists
+          - backup_sops.results[:4] | rejectattr('stat.exists') | list | length == 0
+          - not backup_sops.results[4].stat.exists
         msg: "with a SOPS set the role must install the units and leave /etc/restic/config.env to the deploy"
 
 - name: Leave msmtp and a stale msmtp config, as an older backup role did

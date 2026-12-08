@@ -131,18 +131,29 @@ the repository's `NTFY_URL` and `NTFY_TOKEN` secrets:
 | `domain-expiry-watch.yml`, weekly | RDAP's expiration event (or `renews:` for a `.au` name) for each domain in `docs/external-dependencies.yaml` | A domain expires within 60 days, has no published expiry and no `renews:`, or its RDAP server has been unreachable for 7 days. |
 | `moved-tag-review.yml`, daily | Renovate pull requests that move an Actions tag | One has waited 7 days. |
 
+These three watch this platform repository itself: `docs/external-dependencies.yaml`
+lists backbar.run, which is the platform's own domain. A server's domains and
+register are watched on the server (below), because the public workflow cannot
+read a private server repository.
+
+## What watches a server's register
+
+`vps-ownership-watch.timer` runs weekly on every server (notify role,
+`notify_ownership_watch_enabled`). It reads the deployed release's `vault.yaml`
+and runs the scaffold's two checks, `domain-expiry-watch.py` for the `domains:`
+list and `check-ownership.py` for the register, then sends one ntfy alert when
+something needs a person. A domain within 60 days of expiry, and a register
+date that has passed or falls due, are sent every week while they stand.
+Every other finding, and any fault in `vault.yaml` or an `accounts.yaml`, is
+sent when it first appears and again every 28 days. A release with no
+`vault.yaml` has nothing to watch and sends nothing. The result of each run is
+in `/var/lib/vps-notify/ownership-watch/status.json`, and `vps-job-freshness`
+alerts when the timer has not succeeded for nine days. Monitor does not yet
+publish these counts, and nothing watches a card's expiry, because no vault
+field records one.
+
 `python3 scripts/domain-expiry-watch.py --file vault.yaml` runs the domain
-check against a server's own `vault.yaml` from any computer. The public
-workflow cannot read a private server repository, so it does not do this
-for you.
-
-## Proposed: Monitor watches the register
-
-This part is not built. A weekly timer on the server would run
-`check-ownership.py --json` against the deployed release and send one ntfy
-alert when a finding first appears, with renewals alerted at 30, 7 and 1
-days before the date. Monitor would publish counts only. Nothing watches a
-card's expiry either, because no vault field records one.
+check against a server's own `vault.yaml` from any computer.
 
 ## Proposed: the laptop holds nothing
 

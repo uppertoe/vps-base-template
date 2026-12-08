@@ -179,7 +179,7 @@ fi
 # --- 3/11 AWS setup --------------------------------------------------------
 # The scripts write into SOPS (the backup key) and the inventory (the
 # log-export key) and never print a secret.
-stage "3/11 AWS setup (backups + log export)"
+stage "3/11 AWS setup (backups, log export and the dead-man heartbeat)"
 if [[ -z "$AWS_BACKUP_BUCKET$AWS_LOGS_BUCKET" ]]; then
   skip "no --aws-* flags — assuming AWS is configured manually"
 else
@@ -208,6 +208,18 @@ else
       skip "ansible/hosts already has log_export creds"
     fi
   fi
+fi
+
+# The dead-man heartbeat is part of commissioning: the same aws login session
+# makes the CloudWatch alarm, proves it with a test alarm that reaches ntfy,
+# turns it on in the inventory and commits it (scripts/heartbeat-setup.py).
+if inv_true notify_heartbeat_cloudwatch || ! is_placeholder "$(inv_get notify_deadman_url)" || inv_true notify_deadman_accept_none; then
+  skip "the inventory already has a dead-man heartbeat (or waives it)"
+else
+  hb_args=()
+  [[ -n "$AWS_PROFILE" ]] && hb_args+=(--profile "$AWS_PROFILE")
+  [[ -n "$AWS_REGION" ]] && hb_args+=(--region "$AWS_REGION")
+  run python3 scripts/heartbeat-setup.py enable --server "$HOST_ALIAS" ${hb_args[@]+"${hb_args[@]}"}
 fi
 
 # --- 4/11 secrets to the server's key (checkpoint) -------------------------

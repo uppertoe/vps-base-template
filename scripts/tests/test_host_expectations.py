@@ -62,13 +62,13 @@ class Table(unittest.TestCase):
 
     def test_backup_timers_stand_down_on_a_drill_box(self):
         # backup_timers_enabled=false or the drill-box marker makes the backup
-        # role write /etc/vps-scaffold/backup-timers-off; the four backup
+        # role write /etc/vps-scaffold/backup-timers-off; the three backup
         # timers are then not expected to run (docs/09).
         import tempfile
         rows, _ = conf.load_table(TABLE)
         backup = {r["timer"]: r for r in rows if r["timer"] in
-                  ("backup.timer", "backup-freshness.timer", "backup-verify.timer", "restore-drill.timer")}
-        self.assertEqual(len(backup), 4)
+                  ("backup.timer", "backup-verify.timer", "restore-drill.timer")}
+        self.assertEqual(len(backup), 3)
         with tempfile.TemporaryDirectory() as d:
             for name, r in backup.items():
                 when = r["when"] if isinstance(r["when"], str) else "&".join(r["when"])

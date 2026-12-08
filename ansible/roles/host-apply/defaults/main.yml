@@ -41,7 +41,7 @@ host_conformance_schedule: "Mon *-*-* 07:35:00"
 # The Ansible the box runs the play with: ansible-core in a root-owned venv
 # over Ubuntu's own Jinja2, PyYAML, cryptography, packaging and resolvelib,
 # and the collections the site play uses. Every artefact is pinned by
-# checksum. Renovate does not manage these; bump them on maintenance day
+# checksum. Renovate does not manage these; bump them in this repository
 # alongside the CI pin. ansible-core 2.21 is the last series that runs on
 # Ubuntu 24.04's Python 3.12 (2.22 needs 3.13).
 host_apply_ansible_core_version: "2.21.7"

@@ -163,7 +163,7 @@ container that skips them shows up as a finding. The rules:
 
 | Control | Why |
 |---------|-----|
-| `image: …@sha256:` digest, never `:latest` | reproducible, tamper-evident pulls (weekly digest-freshness check flags drift; Renovate, run by the fleet's self-hosted runner, opens the bump pull requests) |
+| `image: …@sha256:` digest, never `:latest` | reproducible, tamper-evident pulls (Renovate, run by the fleet's self-hosted runner, opens the bump pull requests) |
 | `user:` non-root | a container escape lands as an unprivileged user |
 | `cap_drop: [ALL]` (+ minimal `cap_add`) | remove kernel capabilities the app never uses |
 | `security_opt: [no-new-privileges:true]` | block setuid privilege escalation (also a daemon default) |
@@ -455,9 +455,9 @@ only what Renovate marked for automerge, so `renovate.json5` still decides.
 Renovate Automerge merges a pull request only when every check in its
 `REQUIRED_CHECKS` list has passed on the pull request's current head commit.
 Each check must come from GitHub Actions and from the workflow file named
-beside it: Static Checks and Compose Smoke from `ci.yml`, and the app image
-scan from `container-security.yml` when the pull request changes an app's
-compose file. A required check that is missing, skipped, neutral, cancelled,
+beside it: Static Checks and Compose Smoke from `ci.yml`. The on-box
+vulnerability scan covers the images once they run, so no image scan gates
+the merge. A required check that is missing, skipped, neutral, cancelled,
 failed or still running holds the merge, as does a check that ran on an
 older commit. Any other check on the commit must not have failed. The merge
 names the head commit it checked, so GitHub refuses it if anything was

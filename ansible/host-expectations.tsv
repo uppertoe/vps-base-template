@@ -22,7 +22,6 @@
 #
 # timer                          when                                                   max_age
 backup.timer                     file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 2h
-backup-freshness.timer           file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 2h
 backup-verify.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 8d
 restore-drill.timer              file:/etc/restic/config.env&!file:/etc/vps-scaffold/backup-timers-off 35d
 log-export.timer                 var:log_export_enabled:true&!var:log_export_accept_none&!file:/etc/vps-scaffold/drill-box 2h
@@ -41,10 +40,12 @@ apt-daily-upgrade.timer          always                                         
 docker-prune.timer               always                                                 8d
 vps-disk-watch.timer             var:notify_disk_watch_enabled:true                     2h
 vps-sqlite-watch.timer           var:notify_sqlite_watch_enabled:true                   26h
+vps-ownership-watch.timer        var:notify_ownership_watch_enabled:true                9d
 vps-image-age.timer              var:notify_image_age_enabled:true                      7h
 vps-cis-scan.timer               var:notify_cis_scan_enabled:false                      8d
 vps-container-watch.timer        var:notify_container_watch_enabled:true                1h
 vps-notify-retry.timer           always                                                 1h
+vps-earlyoom-watch.timer         var:notify_earlyoom_watch_enabled:true&var:host_earlyoom_enabled:true 1h
 vps-notify-selftest.timer        var:notify_selftest_enabled:true                       32d
 vps-log-digest.timer             var:notify_log_digest_enabled:true                     8d
 vps-trim-report.timer            var:trim_enabled:true                                  8d
@@ -58,3 +59,4 @@ exempt fwupd-refresh.timer                 Ubuntu's own, named only to exclude i
 exempt motd-news.timer                     Ubuntu's own, which the common role turns off
 exempt update-notifier-download.timer      Ubuntu's own, which the common role turns off
 exempt update-notifier-motd.timer          Ubuntu's own, which the common role turns off
+exempt backup-freshness.timer retired in 2026-12; the backup role removes it and vps-job-freshness checks each backup service

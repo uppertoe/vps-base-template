@@ -5,7 +5,7 @@ name: Renovate Automerge
 # Renovate merges only during one of its own runs, and GitHub's own
 # merge-when-green needs branch protection, which private repositories on the
 # free plan do not have. So this repository merges its own Renovate pull
-# requests: when CI or Container Security finishes on a Renovate branch, this
+# requests: when CI finishes on a Renovate branch, this
 # workflow merges the pull request if all of these hold:
 #   - Renovate opened it, from a branch of this repository;
 #   - Renovate marked it for automerge (its exact "Automerge: Enabled" line
@@ -39,7 +39,7 @@ name: Renovate Automerge
 
 on:
   workflow_run:
-    workflows: ["CI", "Container Security"]
+    workflows: ["CI"]
     types: [completed]
   # Daily, for a pull request staged by its age (the label staged-by-pr-age):
   # once it has been open STAGE_DAYS, it may merge without a new CI run.
@@ -132,7 +132,6 @@ jobs:
           REQUIRED_CHECKS: |
             ci / Static Checks | .github/workflows/ci.yml
             ci / Compose Smoke | .github/workflows/ci.yml
-            container-security / App image and compose scan | .github/workflows/container-security.yml | ^(apps/.+/docker-compose\.yml|\.github/workflows/container-security\.yml)$
         shell: bash
         run: |
           set -euo pipefail

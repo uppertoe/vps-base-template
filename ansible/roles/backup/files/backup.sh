@@ -63,7 +63,7 @@
 #                     every run). A run skips the service while its last
 #                     success (/var/lib/vps-backup/success/<service>) is less
 #                     than N hours old, give or take 15 minutes, and
-#                     backup-freshness allows N + 2 hours before alerting.
+#                     vps-job-freshness allows N + 2 hours before alerting.
 #                     For services whose data changes rarely but is large.
 #                     A Docker volume named *_guard (a sign-in gateway's
 #                     restore guard, under BACKUP_DOCKER_VOLUMES_DIR, default
@@ -324,7 +324,7 @@ run_restic_with_lock_retry() {
 # KEEP_MONTHLY months after its last snapshot, the same horizon a live family
 # gives its oldest monthly. A live family is never touched here, and nothing
 # younger than KEEP_MONTHLY months is ever removed, so a backup that has merely
-# been failing for a fortnight (backup-freshness alerts within hours) loses
+# been failing for a fortnight (vps-job-freshness alerts within hours) loses
 # nothing it would otherwise have kept.
 # Args: service label, tag, repo, password, B2 id, B2 key, keep_monthly.
 expire_stopped_family() {
@@ -969,7 +969,7 @@ backup_service() {
 
   : > "$success_file"
   # A lasting record of this service's last success, read by
-  # backup-freshness, which alerts when a backup silently stops.
+  # vps-job-freshness, which alerts when a backup silently stops.
   if [[ "$DRY_RUN" != "true" ]]; then
     local stamps="${BACKUP_STAMP_DIR:-/var/lib/vps-backup/success}"
     if mkdir -p "$stamps" 2>/dev/null; then

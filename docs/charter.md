@@ -8,6 +8,16 @@ Backbar aims to achieve sophisticated engineering outcomes with as little operat
 
 Backbar exists so that a small organisation, with few people and changing volunteers, can run secure, accessible and inexpensive software built with an AI assistant, and can keep running that software after the people who set it up have gone.
 
+## Good decisions are already made
+
+Backbar embodies considered, tested and maintained engineering decisions so that its operators do not have to make them again.
+
+The operator concentrates on their organisation, its people, its information and its work. Backbar handles the technical means of achieving those objectives.
+
+Where a decision genuinely depends on the operator's circumstances, Backbar explains it in the language of their domain, recommends a sensible default and asks only what it needs to know.
+
+Human sovereignty means retaining control, not being burdened with every decision.
+
 ## Principles
 
 The principles are strong presumptions, and a change that departs from a principle states the evidence that justifies the departure.
@@ -24,7 +34,7 @@ The principles are strong presumptions, and a change that departs from a princip
 | Prefer elimination to abstraction | Agents remove unnecessary machinery before building a mechanism to manage the machinery. |
 | Evidence before claims | Every claim states whether its property has been measured or inferred, or remains unknown. |
 | Recoverability by design | Every persistent state has an explicit recovery pathway. |
-| Human sovereignty | Operators keep control of their data, infrastructure, credentials and policy. Backbar does the work, and the operator makes the decisions. |
+| Human sovereignty | Operators keep control of their data, infrastructure, credentials and policy. Backbar does the work and makes the routine engineering decisions, and the operator makes the decisions that depend on their circumstances. |
 | Operable by a layperson | An interested layperson can set up and sustain a working installation consistently, with minimal clicks and no specialist help. Instructions are necessary, accurate and well ordered, and simulation tests them. |
 | No routine human work | Keys, host changes, rotation, deploys and recovery need no human in an installation. A person is needed only for a decision, a payment or an approval that a provider insists on, and any other human step is a fault. A risky change protects itself by reverting automatically, not by waiting for a person. |
 | Few, replaceable external dependencies | Each external dependency is registered and justified, and its continuing capability is checked, not just recorded. The order of preference is no dependency, then one that never expires, then one that renews itself, and only then one that a person renews, with a warning well ahead. No commercial service is an irreplaceable prerequisite for recovering, maintaining or extending an installation. |

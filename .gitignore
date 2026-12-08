@@ -46,3 +46,6 @@ reports/
 # A `go build` in the drill box tool's directory (scripts/drillbox/drillbox
 # builds into a cache instead).
 scripts/drillbox/tool/tool
+
+# The complexity ledger's output (scripts/complexity-ledger.py); CI compares it, nobody commits it.
+complexity.json

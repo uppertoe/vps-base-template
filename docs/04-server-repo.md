@@ -654,6 +654,15 @@ vps-deploy holds an image back in these cases:
   mounted file is not seen here, and the kit's own refusal at start-up then
   stands. This hold covers every service of the app, its database included,
   where an image's hold covers only the services that run that image.
+- An app whose snippet carries `# scaffold-tenant -- <why>` has no service
+  that sets `GATEWAY_SENDS_TENANT=true`. The marker opts the app in to
+  workspaces, so the gateway signs the workspace into the identity note and
+  `render-app-roles.sh` writes `@tenant<TAB><app>` to the app-roles manifest.
+  An app that does not expect that claim would serve every workspace alike.
+  One service of the app is enough, since a worker or a database never reads
+  the identity note, and the hold covers every service of the app, as the
+  hold above does. The check reads the same resolved settings, so it also
+  runs on the server and not in CI.
 
 When an image is held back, the services that run it keep the containers
 they had, the app's `deploy.sh` is skipped, and the rest of the deploy goes
@@ -732,7 +741,9 @@ The renderer does the rest, in `.generated/caddy/egress.yml`, which
 - An app with grants is given an egress proxy of its own, `egress-<app>`,
   and joins `<app>_egress`, an internal network it shares with that proxy
   alone, on a /28 from `10.231.0.0/16` (set `egress_subnet_pool` in
-  `.scaffold-server.yml` if that range is in use on the server). The proxy
+  `.scaffold-server.yml` if that range is in use on the server; the
+  renderer refuses a pool that overlaps `10.200.0.0/16`, from which Docker
+  numbers every other network, docs/08 "Docker networks"). The proxy
   takes the second address of the /28, and Docker gives the app's
   containers addresses from its upper half only, so no container can take
   the proxy's. The subnet is recorded in

@@ -159,6 +159,10 @@ class VersionManifest(unittest.TestCase):
             "atinpathnoscheme": ("host/r@v1", withheld),
             "schemeless": ("//tok@github.com/x", withheld),
             "oneslash": ("https:/tok@github.com/x", withheld),
+            "threeslash": ("https:///tok@h/x", "https://h/x"),
+            "manyslash": ("https://////u:tok@h/x", "https://h/x"),
+            "userpw": ("https://user:pw@h/x", "https://h/x"),
+            "emptyhost": ("https:///x", "https://x"),
             "noat": ("github.com/example/r", "github.com/example/r"),
             "query": ("https://u:tok@host?x=1", "https://host?x=1"),
             "git": ("git+ssh://git:tok@host/r.git", "git+ssh://host/r.git"),
@@ -173,7 +177,11 @@ class VersionManifest(unittest.TestCase):
         got = {r["service"]: r["source"] for r in b.read()["services"]}
         self.assertEqual(got, {name: want for name, (_, want) in cases.items()})
         with open(b.out) as f:
-            self.assertNotIn("tok", f.read())
+            text = f.read()
+        self.assertNotIn("tok", text)
+        self.assertNotIn("user:pw", text)
+        for src in got.values():
+            self.assertNotRegex(src, r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@.*|^[A-Za-z][A-Za-z0-9+.-]*:///+[^/?#]*@")
 
     def test_one_bad_label_does_not_stop_the_manifest(self):
         # A label value that is not a string at all (a broken image config).

@@ -29,6 +29,7 @@ expect(["docs/04-server-repo.md"], set())
 expect(["upgrading.d/2026-12-07-ci-scope.md"], set())
 expect(["README.md", "UPGRADING.md", "design-docs/content/x.md"], set())
 expect(["scripts/containment/README.md"], set())
+expect(["bench/waterfall/run.sh", "design-docs/research/perf-waterfall-2026-12.md"], set())
 expect(["scripts/tests/test_ci_scope.py", "renovate.json5", ".gitleaks.toml"], set())
 
 # The host layer, the Caddy layer, the server tooling and CI run everything,

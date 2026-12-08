@@ -12,3 +12,4 @@ OnFailure=notify@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/auto-deploy
+Environment=PYTHONDONTWRITEBYTECODE=1

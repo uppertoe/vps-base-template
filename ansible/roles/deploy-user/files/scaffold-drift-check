@@ -8,6 +8,10 @@
 #   2) the pointer itself is behind upstream main -- only meaningful on a
 #      repo where nothing bumps it automatically.
 set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 
 SCAFFOLD=/opt/deploy/scaffold
 HOLD=/etc/vps/host-auto-apply.hold

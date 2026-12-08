@@ -9,6 +9,7 @@ OnFailure=notify@%n.service
 Type=oneshot
 ExecStart=/usr/local/sbin/vps-host-apply
 Environment=VPS_HOST_APPLY_SERVICE=1
+Environment=PYTHONDONTWRITEBYTECODE=1
 # The play's secret variables live here, root-only, and systemd removes the
 # directory when the service stops, however it stops.
 RuntimeDirectory=vps-host-apply

@@ -53,10 +53,23 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    name the deploy account can influence.
 3. **Verify.** The signature check of today's `vps-deploy` runs against the
    mirror, with the same root-owned trust stores (`/etc/ssh/allowed_signers`,
-   `/etc/vps-scaffold/gnupg`).
+   `/etc/vps-scaffold/gnupg`). It covers every commit from the baseline to the
+   tip, not the tip alone. The baseline is the last tip `vps-release` verified
+   in full (`/var/lib/vps-deploy/verified`), else the commit last deployed
+   (`last-deployed`); a first run, with neither, takes the tip as the baseline
+   and records it. A baseline the mirror cannot place against the tip stops
+   the run until a person runs `sudo vps-release trust COMMIT`.
 4. **Fetch the scaffold.** The scaffold commit is the gitlink recorded in the
    verified commit. Root fetches it into `/var/lib/vps-deploy/scaffold.git`
-   from the URL in that commit's `.gitmodules`, which must be `https://`.
+   from Machine's canonical URL, pinned in the root-owned `release.env`
+   (`SCAFFOLD_URL`, default `https://github.com/uppertoe/vps-base-template`).
+   The `.gitmodules` URL must name the same repository, and the gitlink must
+   be an ancestor of Machine's `main` as root fetched it; a commit from an
+   unmerged branch, or from any other repository, is refused. A drill box (the
+   `/etc/vps-scaffold/drill-box` marker) may take a commit from any branch of
+   the pinned repository. The ancestry rule is one function
+   (`scaffold_commit_ok`), written so that a signed-release-tag rule can
+   replace it.
 5. **Export.** `git archive` of the verified commit, and of the recorded
    scaffold commit into `scaffold/`, unpacks into
    `/opt/deploy-releases/.<commit>.partial`. Every file is root-owned, files
@@ -179,6 +192,15 @@ below is the same in both.
 
 ## 5. What changes for people
 
+- Server repos must merge pull requests by squash. `vps-release` verifies the
+  signature of every commit from the last verified commit to the new tip, and
+  an ordinary merge commit brings the pull request's own commits into that
+  range, so a merge commit that carries an unsigned commit is refused even
+  though GitHub signs the merge itself. A squash merge is one commit signed
+  by GitHub. The Renovate automerge workflow already squashes in all five
+  server repos (`merge_method=squash`); only a person merging by hand needs
+  to choose "Squash and merge", and each repo's settings should allow no
+  other method.
 - `~/deploy` (both modes) runs `sudo vps-deploy`. In default mode the deploy
   account keeps its broad sudo, so this changes nothing about who can deploy.
 - The deploy account no longer has a checkout to pull into. The old checkout

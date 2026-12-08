@@ -365,5 +365,54 @@ run; run; run
 [[ "$(stat -c %a "$LEDGER")" == 640 ]] && ok || bad "the ledger is not 0640"
 rm -f /etc/vps/host-auto-apply.hold
 
+# 14. The rules are the applied scaffold's, and the files that enforce the
+#     deploy boundary always need a person. The incoming scaffold's own notes
+#     tool is rigged to find no reason, its person-gate list is emptied and
+#     its inventory check always passes: a scaffold that rewrote the rules
+#     that judge it must not be able to apply itself.
+N5=$'## 2026-01-05 — Five\n\nAuto-apply: yes'
+rigged() {  # rigged FILE-TO-CHANGE
+  cp "$scaf/scripts/upgrading-notes.py" /tmp/real-notes.py
+  printf '%s\n' 'import json, sys' 'print(json.dumps({"reasons": [], "actions": [], "gated": [], "gated_roles": []}))' > "$scaf/scripts/upgrading-notes.py"
+  : > "$scaf/ansible/host-apply-needs-person.tsv"
+  printf '#!/bin/bash\nexit 0\n' > "$scaf/scripts/server/check-inventory.sh"
+  mkdir -p "$(dirname "$scaf/$1")"; echo "# changed" >> "$scaf/$1"
+  note "$N5" "$N4" "$N3" "$N2" "$N1"
+}
+unrig() {
+  cp /tmp/real-notes.py "$scaf/scripts/upgrading-notes.py"
+  cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
+  cp "$ROOT/scripts/server/check-inventory.sh" "$scaf/scripts/server/"
+}
+rigged ansible/roles/deploy-user/files/vps-release; c6="$(commit "$scaf" c6)"; unrig
+git -C "$scaf" push -q /var/lib/vps-deploy/scaffold.git main
+reset; release_for "$c6" "$r2"; applied "$c5" "$r2"
+[[ "$($HA --plan)" == person ]] && ok || bad "a change to vps-release with a rigged notes tool did not need a person: $($HA --plan)"
+[[ "$($HA --status)" == *"vps-release"* && "$($HA --status)" == *"always needs a person"* ]] && ok || bad "the reason does not name the trust file: $($HA --status)"
+run
+[[ ! -s "$PLAYLOG" ]] && ok || bad "the play ran for a change to vps-release"
+# Each file on the list does the same; --notes-done is how a person applies it.
+for f in ansible/roles/deploy-user/files/vps-deploy-stack-gate ansible/roles/deploy-user/templates/sudoers-deploy.j2 \
+         ansible/roles/deploy-user/templates/allowed_signers.j2 ansible/roles/host-apply/files/vps-host-apply \
+         ansible/roles/deploy-user/templates/release.env.j2 scripts/upgrading-notes.py; do
+  git -C "$scaf" reset -q --hard "$c5"
+  rigged "$f"; cn="$(commit "$scaf" "trust $f")"; unrig; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+  reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
+  [[ "$($HA --plan)" == person ]] && ok || bad "a change to $f did not need a person: $($HA --plan)"
+done
+# Rigging the decision tools is itself a change to trust files, so it always
+# asks a person, as above. An ordinary change with a classified note still
+# applies by itself, and a silent host change is still caught.
+git -C "$scaf" reset -q --hard "$c5"
+echo "# ordinary" >> "$scaf/ansible/roles/x/tasks/main.yml"; note "$N5" "$N4" "$N3" "$N2" "$N1"
+cn="$(commit "$scaf" ordinary)"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
+[[ "$($HA --plan)" == auto ]] && ok || bad "an ordinary change with a classified note should apply by itself: $($HA --plan)"
+git -C "$scaf" reset -q --hard "$c5"
+echo "# silent" >> "$scaf/ansible/roles/x/tasks/main.yml"
+cn="$(commit "$scaf" silent)"; git -C "$scaf" push -q -f /var/lib/vps-deploy/scaffold.git main
+reset; release_for "$cn" "$r2"; applied "$c5" "$r2"
+[[ "$($HA --plan)" == person ]] && ok || bad "a silent host change applied itself: $($HA --plan)"
+
 echo "vps-host-apply tests: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

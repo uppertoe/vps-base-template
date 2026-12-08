@@ -1,11 +1,13 @@
 #!/bin/bash
 # Integration test for vps-release (docs/15-release-tree.md). Run as root in a
 # throwaway Ubuntu container with network access:
-#   docker run --rm -v "$PWD":/t:ro ubuntu:24.04 bash /t/test_vps_release.sh
+#   docker run --rm -v "$PWD/ansible/roles/deploy-user/files":/t:ro \
+#     -v "$PWD/ansible/files/compose-audit/check-compose-hardening.py":/c/check-compose-hardening.py:ro \
+#     ubuntu:24.04 bash /t/test_vps_release.sh
 # It deploys the public server-instance-template, whose scaffold submodule is
 # recorded in SSH form, so the https normalisation is exercised as well.
 set -euo pipefail
-apt-get update -qq >/dev/null && apt-get install -y -qq git openssh-client ca-certificates util-linux >/dev/null
+apt-get update -qq >/dev/null && apt-get install -y -qq git openssh-client ca-certificates util-linux python3 >/dev/null
 install -m 0755 /t/vps-release /usr/local/sbin/vps-release
 # The template carries a secrets/ directory, so every prepare runs the secrets
 # render step; stand in for the renderer before the first one. The stub records
@@ -123,6 +125,31 @@ chmod 0644 "$rel/$f"
 vps-release verify >/dev/null || fail "verify failed after the tree was restored"
 ok "the manifest is root-only, and verify finds changed, added and re-moded files"
 
+# F6: root's Python in the deploy path writes no bytecode into the release, so
+# the manifest still matches after the stack gate has run the release's own
+# checkers. The gate here is the real one, with a stub docker that prints one
+# hardened service, and root's copy of the privilege check.
+install -d -m 0755 /usr/local/lib/vps-scaffold/bin
+install -m 0755 /t/python3-nobytecode /usr/local/lib/vps-scaffold/bin/python3
+install -m 0755 /t/vps-deploy-stack-gate /usr/local/sbin/vps-deploy-stack-gate
+install -m 0644 /c/check-compose-hardening.py /usr/local/lib/vps-scaffold/check-compose-hardening.py
+cat >/usr/local/bin/docker <<'D'
+#!/bin/sh
+if [ "$1 $2" = "compose config" ]; then
+  echo '{"services":{"web":{"image":"x@sha256:aa","user":"10001:10001","cap_drop":["ALL"],"security_opt":["no-new-privileges:true"]}}}'
+  exit 0
+fi
+[ "$1" = version ] && { echo 29.0.0; exit 0; }
+exit 1
+D
+chmod 0755 /usr/local/bin/docker
+find "$rel" -name '__pycache__' | grep -q . && fail "the release had bytecode before the gate ran"
+/usr/local/sbin/vps-deploy-stack-gate "$rel" >/tmp/gate.out 2>&1 || true   # the stub stack may be refused; the checkers have run either way
+grep -q 'privilege check could not run' /tmp/gate.out && fail "the gate could not run its privilege check: $(cat /tmp/gate.out)"
+vps-release verify >/dev/null 2>/tmp/verify.out || fail "vps-release verify fails after the stack gate ran: $(cat /tmp/verify.out)"
+[[ -z "$(find "$rel" -name '__pycache__' -o -name '*.pyc')" ]] || fail "the gate wrote bytecode into the release"
+ok "the release still matches its manifest after the stack gate ran"
+
 # Three more releases, deployed in order A B C after the tip, by switching.
 mk() { local d="/opt/deploy-releases/$1"; mkdir -p "$d"; printf 'commit=%s\nscaffold=none\nexported=2020-01-01T00:00:00Z\n' "$1" >"$d/.release"; echo "$d"; }
 A=$(mk "$(printf 'a%.0s' {1..40})"); B=$(mk "$(printf 'b%.0s' {1..40})"); C=$(mk "$(printf 'c%.0s' {1..40})")
@@ -200,5 +227,157 @@ fi
 grep -qF "the gateway apps/auth-none" /tmp/prep.err || fail "prepare's refusal does not name the gateway: $(cat /tmp/prep.err)"
 [[ ! -e "/opt/deploy-releases/$tip" && -z "$(ls -d /opt/deploy-releases/.*.partial 2>/dev/null)" ]] || fail "a refused release was left behind"
 ok "prepare refuses a release without its gateway key set and removes the partial release"
+
+# --- F1: every commit from the baseline to the tip is verified -----------------
+# A local repository stands in for the server repo's mirror. Commits are signed
+# with a throwaway SSH key that /etc/ssh/allowed_signers trusts; the unsigned
+# ones are made without a signature.
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
+ssh-keygen -q -t ed25519 -N '' -f /tmp/sigkey
+mkdir -p /etc/ssh; echo "t@example.org $(cut -d' ' -f1,2 /tmp/sigkey.pub)" >/etc/ssh/allowed_signers
+W=/tmp/w; rm -rf "$W"; git init -q -b main "$W"
+sgit() { git -C "$W" -c gpg.format=ssh -c user.signingkey=/tmp/sigkey -c commit.gpgsign=true "$@"; }
+ugit() { git -C "$W" -c commit.gpgsign=false "$@"; }
+mkc() {  # mkc signed|unsigned NAME: one commit that adds a file
+  echo "$2" >"$W/$2"; git -C "$W" add "$2"
+  if [[ "$1" == signed ]]; then sgit commit -q -m "$2"; else ugit commit -q -m "$2"; fi
+  git -C "$W" rev-parse HEAD
+}
+# The mirror keeps what it has fetched, as root's does when a branch is rewritten.
+publish() { [[ -d /tmp/m.git ]] || git init -q --bare /tmp/m.git; git -C "$W" push -q /tmp/m.git "+refs/heads/*:refs/heads/*"; }
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+VERIFY_SIGNATURE=1
+# shellcheck disable=SC2034
+MIRROR=/tmp/m.git
+refuses() {  # refuses COMMIT [record]: verify exits non-zero
+  if ( verify "$@" ) 2>/tmp/verify.err; then fail "verify accepted $1"; fi
+}
+accepts() { ( verify "$@" ) 2>/tmp/verify.err || fail "verify refused $1: $(cat /tmp/verify.err)"; }
+rm -f "$VERIFIED" "$LAST_DEPLOYED"
+
+A=$(mkc signed a); publish
+accepts "$A" record
+[[ "$(cat "$VERIFIED")" == "$A" ]] || fail "a verified tip was not recorded"
+B=$(mkc unsigned b); C=$(mkc signed c); publish
+refuses "$B"
+ok "a bare unsigned tip is refused"
+refuses "$C" record
+grep -q "$B" /tmp/verify.err || fail "the refusal does not name the unsigned commit: $(cat /tmp/verify.err)"
+[[ "$(cat "$VERIFIED")" == "$A" ]] || fail "a refused tip moved the baseline"
+ok "an unsigned commit beneath a signed tip is refused, and the baseline stays put"
+
+# A signed chain from the baseline is accepted, and moves the baseline.
+git -C "$W" reset -q --hard "$A"
+D=$(mkc signed d); E=$(mkc signed e); publish
+accepts "$E" record
+[[ "$(cat "$VERIFIED")" == "$E" ]] || fail "the baseline did not move to the verified tip"
+ok "a signed chain is accepted and recorded"
+
+# Re-checking an older, already verified commit (a rollback) is accepted and does not move the baseline.
+accepts "$D"
+[[ "$(cat "$VERIFIED")" == "$E" ]] || fail "re-checking an older commit moved the baseline"
+ok "re-checking an older verified commit is accepted"
+
+# A branch rewritten beneath the baseline is judged from where it parted.
+git -C "$W" reset -q --hard "$A"
+mkc unsigned x >/dev/null; Y=$(mkc signed y); publish
+refuses "$Y" record
+git -C "$W" reset -q --hard "$A"
+Z=$(mkc signed z); publish
+accepts "$Z"
+ok "a rewritten branch is judged from the last commit it shares with the baseline"
+
+# An unsigned commit on a merged side branch counts, though the merge is signed.
+git -C "$W" reset -q --hard "$E"
+git -C "$W" checkout -q -b side; S=$(mkc unsigned s); git -C "$W" checkout -q main
+sgit merge -q --no-ff -m merge side; M=$(git -C "$W" rev-parse HEAD); publish
+refuses "$M"
+grep -q "$S" /tmp/verify.err || fail "the refusal does not name the side-branch commit: $(cat /tmp/verify.err)"
+ok "an unsigned commit inside a signed merge is refused"
+
+# A record the mirror cannot place stops the run, rather than falling back to the tip alone.
+printf 'd%.0s' {1..40} >"$VERIFIED"
+refuses "$E"
+grep -q 'vps-release trust' /tmp/verify.err || fail "the refusal does not say how a person accepts the rewrite: $(cat /tmp/verify.err)"
+echo "$E" >"$VERIFIED"
+ok "a baseline the mirror does not hold stops the run"
+
+# First-run rule: with no record the tip is the baseline, older history is not judged.
+git -C "$W" reset -q --hard "$E"; git -C "$W" branch -q -D side
+mkc unsigned p >/dev/null; Q=$(mkc signed q); publish
+rm -f "$VERIFIED" "$LAST_DEPLOYED"
+accepts "$Q" record
+grep -q 'first run' /tmp/verify.err || fail "the first-run rule was not said: $(cat /tmp/verify.err)"
+[[ "$(cat "$VERIFIED")" == "$Q" ]] || fail "the first run did not record its baseline"
+ok "a first run takes the tip as its baseline and records it"
+# ... a root-owned last-deployed record is a baseline too, and the old unsigned commit above it is not judged.
+rm -f "$VERIFIED"; echo "$Q" >"$LAST_DEPLOYED"
+R2=$(mkc signed r); publish
+accepts "$R2"
+rm -f "$VERIFIED"; echo "$E" >"$LAST_DEPLOYED"
+refuses "$R2"
+ok "last-deployed is the baseline when nothing is recorded as verified"
+# trust sets the baseline by hand.
+rm -f "$VERIFIED" "$LAST_DEPLOYED"
+do_trust "$Q" >/dev/null
+[[ "$(cat "$VERIFIED")" == "$Q" ]] || fail "trust did not record the baseline"
+accepts "$R2"
+ok "trust records a baseline by hand"
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+VERIFY_SIGNATURE=0
+# shellcheck disable=SC2034
+MIRROR=/var/lib/vps-deploy/repo.git
+
+# --- F9: the scaffold is Machine, and only Machine ------------------------------
+# A local repository stands in for Machine: main with M1 then M2, and a branch
+# with one commit that main never merged.
+SW=/tmp/machine; rm -rf "$SW"; git init -q -b main "$SW"
+mk1() { echo "$1" >"$SW/$1"; git -C "$SW" add "$1"; git -C "$SW" -c commit.gpgsign=false commit -q -m "$1"; git -C "$SW" rev-parse HEAD; }
+M1=$(mk1 m1); M2=$(mk1 m2)
+git -C "$SW" checkout -q -b feature "$M1"; F1=$(mk1 f1); git -C "$SW" checkout -q main
+# The test's own fetch, in place of root's fetch from the pinned URL.
+SCAFFOLD_MIRROR=/tmp/scaffold-test.git; rm -rf "$SCAFFOLD_MIRROR"
+# shellcheck disable=SC2317,SC2329  # scaffold_commit_ok calls this override
+scaffold_fetch() { init_mirror "$SCAFFOLD_MIRROR"; git --git-dir="$SCAFFOLD_MIRROR" fetch -q --no-tags "$SW" "$@"; }
+DRILL_MARKER=/nonexistent
+( scaffold_commit_ok "$M2" ) || fail "an ancestor of Machine's main was refused"
+( scaffold_commit_ok "$M1" ) || fail "an older ancestor of Machine's main was refused"
+ok "a scaffold commit on Machine's main is accepted"
+( scaffold_commit_ok "$F1" ) && fail "a commit on an unmerged branch was accepted"
+ok "a scaffold commit that is not an ancestor of Machine's main is refused"
+# The unmerged branch is in the mirror now (an earlier drill fetched it, say); that must not matter.
+git --git-dir="$SCAFFOLD_MIRROR" fetch -q "$SW" '+refs/heads/*:refs/heads/*'
+( scaffold_commit_ok "$F1" ) && fail "a commit that is in the mirror but not on main was accepted"
+ok "a commit left in the mirror by another branch is still refused"
+DRILL_MARKER=/tmp/drill-box; : >"$DRILL_MARKER"
+( scaffold_commit_ok "$F1" ) || fail "a drill box refused a commit on a branch of the pinned repository"
+rm -f "$DRILL_MARKER"; DRILL_MARKER=/nonexistent
+ok "a drill box takes a commit from any branch of the pinned repository"
+# shellcheck disable=SC2034  # read by the sourced vps-release functions
+SCAFFOLD_URL=https://github.com/uppertoe/vps-base-template
+scaffold_url_pinned https://github.com/uppertoe/vps-base-template || fail "the pinned URL was refused"
+scaffold_url_pinned https://github.com/uppertoe/vps-base-template.git || fail "the pinned URL with .git was refused"
+scaffold_url_pinned "$(normalise_scaffold_url git@github.com:uppertoe/vps-base-template.git)" || fail "the pinned URL in ssh form was refused"
+scaffold_url_pinned https://github.com/evil/vps-base-template && fail "another owner's scaffold was accepted"
+scaffold_url_pinned https://github.com/uppertoe/vps-base-template-fork && fail "a different repository of the same owner was accepted"
+ok "only Machine's canonical URL is accepted"
+# prepare refuses a .gitmodules that names another repository, before any fetch.
+# shellcheck disable=SC2317,SC2329  # do_prepare calls these overrides
+if out="$( scaffold_url_of() { echo https://github.com/evil/vps-base-template; }; scaffold_fetch() { echo "FETCHED"; }; do_prepare 2>&1 )"; then
+  fail "prepare accepted a scaffold URL other than the pinned one ($out)"
+fi
+grep -qF 'is not https://github.com/uppertoe/vps-base-template' <<<"$out" || fail "the URL refusal is not clear: $out"
+grep -q FETCHED <<<"$out" && fail "prepare fetched from a URL it does not accept"
+[[ -z "$(ls -d /opt/deploy-releases/.*.partial 2>/dev/null)" ]] || fail "a refused release was left behind"
+ok "prepare refuses a scaffold URL other than the pinned one"
+# prepare refuses a gitlink that is not on Machine's main.
+rm -rf "/opt/deploy-releases/$tip"
+# shellcheck disable=SC2317,SC2329  # do_prepare calls these overrides
+if out="$( scaffold_of() { echo "$F1"; }; scaffold_url_of() { echo https://github.com/uppertoe/vps-base-template; }; do_prepare 2>&1 )"; then
+  fail "prepare accepted a scaffold commit that is not on Machine's main ($out)"
+fi
+grep -qF 'is not an ancestor of the main branch' <<<"$out" || fail "the ancestry refusal is not clear: $out"
+[[ ! -e "/opt/deploy-releases/$tip" && -z "$(ls -d /opt/deploy-releases/.*.partial 2>/dev/null)" ]] || fail "a refused release was left behind"
+ok "prepare refuses a scaffold commit that is not on Machine's main, and leaves nothing behind"
 
 echo "all vps-release tests passed"

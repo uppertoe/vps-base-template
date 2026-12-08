@@ -325,6 +325,60 @@ Three network assertions ride along with the §5 checks:
 - **Database tier separation** (ISM-1269/1270/1271) — database containers
   publish no host ports and sit off all Caddy-reachable networks.
 
+### The stack gate refuses root-equivalent services before a deploy
+
+CI and the audit judge the §5 block after the fact, and a private server repo
+often pushes `[skip ci]`, so the box checks the controls that stand between a
+compose file and root on the host before it changes anything. The stack gate
+(`vps-deploy-stack-gate`, run by the shell wrapper and by `vps-deployd`) runs
+`check-compose-hardening.py --only privilege` over the resolved stack and
+refuses the deploy, with one alert naming the service, when a service:
+
+- sets `privileged: true`;
+- adds a capability outside `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`,
+  `SETUID` and `NET_BIND_SERVICE` (`cap_add: [SYS_ADMIN]`, `[ALL]` and the
+  rest);
+- maps a host device (`devices:` or `device_cgroup_rules:`);
+- runs as uid 0 or `root`, or declares no `user:` while its image's `USER` is
+  root or unset (the image is read after the pull);
+- sets `seccomp` or `apparmor` to `unconfined`, or turns off labelling;
+- lacks `cap_drop: [ALL]`.
+
+A volume-owner init container is root by design, and is held to the
+two-capability allow-list and `network_mode: none` instead. The check
+recognises one by the shape the scaffold's renderers write, and not by its
+label, which anyone can write: root, `cap_drop: [ALL]` with exactly `CHOWN`
+and `DAC_OVERRIDE`, `network_mode: none`, a read-only root filesystem,
+no-new-privileges, and named volumes only. A service that carries the
+`vps-scaffold.audit: init-volume-owner` label but lacks any part of that
+shape is held to every control.
+
+The gate starts in warn mode (`deploy_stack_gate: warn`, the default). In
+warn mode it refuses nothing: the deploy goes ahead, and one alert names each
+service the gate would refuse and the exact `deploy_stack_exceptions` entry
+that would excuse it. The alert is sent again only when the findings change.
+Once a server's exceptions are committed, `deploy_stack_gate: enforce` makes
+the gate refuse the deploy, as described above.
+
+The check runs from root-owned files only: the script is installed at
+`/usr/local/lib/vps-scaffold/check-compose-hardening.py` and the exceptions at
+`/etc/vps-scaffold/stack-exceptions.json`. Neither is read from the release
+being judged, because a commit that asks for a privileged container must not
+be able to excuse itself. An accepted exception is therefore a host variable
+in the server's inventory, with the reason beside it. A key is the container
+name, then `@`, then the image's repository (no tag, no digest), so a service
+that is renamed or given another image does not inherit the exception:
+
+    # ansible/inventory.yml (host vars)
+    deploy_stack_exceptions:
+      "deploy-jw_redis-1@redis": [non_root]   # the official image starts as root and drops to uid 999 itself
+
+The controls that can be excepted are `privileged`, `cap_drop_all`,
+`cap_add_minimal`, `non_root`, `confined`, `no_devices` and `network_none`.
+A change to the inventory makes `vps-host-apply` wait for a person, so adding
+an exception is always a person's act. Record the same exception in the
+server's `audit_compose_exceptions`, so CI and the audit agree.
+
 ## Host firewall
 
 UFW denies incoming, outgoing and routed traffic by default and allows SSH,

@@ -37,9 +37,16 @@
 #          roles those files belong to change nothing on this server;
 #        - ansible/inventory.yml or secrets/host/ changed in the server repo
 #          since the commit the last play applied;
+#        - a file that enforces the deploy boundary changed (TRUST_FILES below:
+#          the signature and stack gates, the sudoers and signer handling,
+#          this script and the tools that read the rules). No check run
+#          waives this one;
 #        - the inventory fails scripts/check-inventory.sh;
 #        - the deployed scaffold does not descend from the applied one, or
 #          this is the first play.
+#      The rules behind this step, and the inventory check, are those of the
+#      scaffold the last play applied, read from root's mirror, not the ones
+#      in the scaffold being judged; its notes are read only as data.
 #   4. Honours host_auto_apply and /etc/vps/host-auto-apply.hold, which are
 #      checked before anything in step 3: while either is in place the plan
 #      is "disabled" or "held", and no "needs you" alert is sent.
@@ -70,6 +77,10 @@
 #      escalation is sent when the nightly retries are spent. --retry runs at
 #      once and starts the count again.
 set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 umask 077
 
 CONF=/etc/vps-scaffold/host-apply.env
@@ -154,6 +165,38 @@ notify() { if [[ -x "$NOTIFY" ]]; then "$NOTIFY" "$@" || true; fi; }
 hex40() { [[ "$1" =~ ^[0-9a-f]{40}$ ]]; }
 first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || true)"; hex40 "$v" && printf '%s' "$v"; }
 
+# --- Who decides whether a person is needed ------------------------------------
+# The rules come from the scaffold the last play applied (trusted: it was
+# verified, and a play ran it), read from root's mirror. They never come from
+# the scaffold being judged, which could otherwise rewrite the rule that
+# gates it. The deployed scaffold's upgrade notes are data to those rules.
+#
+# TRUST_FILES are the files that enforce the deploy boundary: the signature
+# gate, the stack gate, the sudoers and signer handling, this script and the
+# tools that read the rules. A change to any of them always asks a person,
+# whatever the notes say and whatever a check run shows (it is not a
+# gated-role waiver). The list is part of this script, which the last play
+# installed, so a later scaffold cannot shorten it for its own transition.
+TRUST_FILES=(
+  ansible/roles/deploy-user/files/vps-release
+  ansible/roles/deploy-user/files/vps-deploy-stack-gate
+  ansible/roles/deploy-user/files/python3-nobytecode
+  ansible/roles/deploy-user/files/auto-deploy
+  ansible/roles/deploy-user/files/vps-release-bind-check
+  ansible/roles/deploy-user/files/vps-secrets-render
+  ansible/roles/deploy-user/templates/vps-deploy.j2
+  ansible/roles/deploy-user/templates/release.env.j2
+  ansible/roles/deploy-user/templates/allowed_signers.j2
+  'ansible/roles/deploy-user/templates/sudoers*'
+  ansible/roles/host-apply/files/vps-host-apply
+  ansible/roles/host-apply/templates/host-apply.env.j2
+  ansible/files/compose-audit/check-compose-hardening.py
+  ansible/host-apply-needs-person.tsv
+  scripts/upgrading-notes.py
+  scripts/host/gated-changes.py
+  scripts/server/check-inventory.sh
+)
+
 # --- What is deployed, and what was applied -----------------------------------
 plan=""; reason=""; actions=""; gate=0; gated_roles=""; gated_reasons=""
 GATE_DECISION="$STATE/gate-decision"   # "<scaffold> <what would change>", when a check run said a person is needed
@@ -202,6 +245,37 @@ rgit() {
     GIT_NO_REPLACE_OBJECTS=1 git -c core.hooksPath=/dev/null "$@"
 }
 
+TRUSTED="$workdir/trusted"; RULES="$workdir/rules"
+# trusted_rules extracts the applied scaffold's decision tools into $TRUSTED,
+# and builds $RULES, the directory the notes tool reads as "the deployed
+# scaffold": the deployed notes (data) beside the applied scaffold's list.
+trusted_rules() {
+  rm -rf -- "$TRUSTED" "$RULES"; install -d -m 0700 "$TRUSTED" "$RULES/ansible"
+  rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/upgrading-notes.py scripts/host/gated-changes.py \
+    scripts/server/check-inventory.sh ansible/host-apply-needs-person.tsv 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" || return 1
+  [[ -f "$TRUSTED/scripts/upgrading-notes.py" && -f "$TRUSTED/ansible/host-apply-needs-person.tsv" ]] || return 1
+  cp "$TRUSTED/ansible/host-apply-needs-person.tsv" "$RULES/ansible/"
+  [[ -f "$release/scaffold/UPGRADING.md" ]] && cp "$release/scaffold/UPGRADING.md" "$RULES/"
+  [[ -d "$release/scaffold/upgrading.d" ]] && cp -r "$release/scaffold/upgrading.d" "$RULES/"
+  return 0
+}
+# trust_files_changed prints the TRUST_FILES (comma-separated) that differ
+# between the applied and the deployed scaffold, nothing when none do, and
+# fails when root's mirror cannot say.
+trust_files_changed() {
+  local changed p g hits=()
+  changed="$(rgit --git-dir="$SCAFFOLD_GIT" diff --name-only "$applied" "$deployed" 2>/dev/null)" || return 1
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    for g in "${TRUST_FILES[@]}"; do
+      # shellcheck disable=SC2053  # the glob is meant to match
+      if [[ "$p" == $g ]]; then hits+=("$p"); break; fi
+    done
+  done <<<"$changed"
+  (( ${#hits[@]} )) && printf '%s' "$(printf '%s\n' "${hits[@]}" | head -n 3 | paste -sd, -)"
+  return 0
+}
+
 # The failure record: "<scaffold> <failures> <transient failures>".
 f_sha=""; f_count=0; f_transient=0
 if [[ -f "$STATE/last-failed" ]]; then
@@ -240,8 +314,10 @@ if [[ -z "$plan" ]]; then
     plan=person; reason="the site play has not yet recorded which inventory host this server is"
   elif [[ ! -f "$release/ansible/inventory.yml" || -L "$release/ansible/inventory.yml" ]]; then
     plan=person; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
-  elif ! python3 -I "$release/scaffold/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
-         --applied "$applied" --deployed "$deployed" --scaffold "$release/scaffold" > "$workdir/plan.json" 2>/dev/null; then
+  elif ! trusted_rules; then
+    plan=person; reason="the rules of the applied scaffold (${applied:0:7}) could not be read from root's mirror"
+  elif ! python3 -I -B "$TRUSTED/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
+         --applied "$applied" --deployed "$deployed" --scaffold "$RULES" > "$workdir/plan.json" 2>/dev/null; then
     plan=person; reason="the deployed scaffold's upgrade notes could not be read"
   else
     reasons="$(python3 -I -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' "$workdir/plan.json")"
@@ -260,7 +336,11 @@ if [[ -z "$plan" ]]; then
     elif [[ -n "$changed_inv" ]]; then
       reasons="${reasons:+$reasons; }the inventory or the host secrets changed since the last play ($(printf '%s' "$changed_inv" | paste -sd, -))"
     fi
-    if [[ -z "$reasons" || ( -n "$gated_reasons" && "$reasons" == "$gated_reasons" ) ]] && ! SERVER_ROOT="$release" bash "$release/scaffold/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
+    trust_hits="$(trust_files_changed)" || reasons="${reasons:+$reasons; }the files that changed between the applied and the deployed scaffold could not be read from root's mirror"
+    if [[ -n "$trust_hits" ]]; then
+      reasons="${reasons:+$reasons; }a file that enforces the deploy boundary changed ($trust_hits), and a change there always needs a person"
+    fi
+    if [[ -z "$reasons" || ( -n "$gated_reasons" && "$reasons" == "$gated_reasons" ) ]] && ! SERVER_ROOT="$release" bash "$TRUSTED/scripts/server/check-inventory.sh" > "$workdir/inventory-check.txt" 2>&1; then
       reasons="the inventory fails check-inventory.sh: $(grep -m3 'check-inventory:' "$workdir/inventory-check.txt" | sed 's/^check-inventory: //' | paste -sd';' - | head -c 400)"
     fi
     # Only person-gated files changed: a check run decides, unless one has
@@ -512,7 +592,7 @@ last_log=""
 if (( gate )); then
   # The check run decides whether the person-gated changes touch this server.
   run_play check --check -v
-  verdict="$(python3 -I "$release/scaffold/scripts/host/gated-changes.py" --log "$last_log" --roles "$gated_roles" 2>/dev/null || true)"
+  verdict="$(python3 -I -B "$TRUSTED/scripts/host/gated-changes.py" --log "$last_log" --roles "$gated_roles" 2>/dev/null || true)"
   what="$(printf '%s' "$verdict" | python3 -I -c '
 import json, sys
 try:

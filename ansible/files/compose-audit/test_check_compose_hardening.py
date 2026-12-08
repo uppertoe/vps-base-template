@@ -452,6 +452,34 @@ def main():
         else:
             print(f"[OK] volume_single_app: {label}")
 
+    # An init container is recognised by the shape the renderers write, and
+    # never by its label alone.
+    def ic(**over):
+        c = {"Config": {"User": "0:0", "Labels": {"vps-scaffold.audit": "init-volume-owner"}, "Image": "busybox"},
+             "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True, "CapDrop": ["ALL"],
+                            "CapAdd": ["CHOWN", "DAC_OVERRIDE"], "SecurityOpt": ["no-new-privileges:true"]},
+             "Mounts": [{"Type": "volume", "Name": "v"}]}
+        for k, v in over.items():
+            if "__" in k:
+                sect, key = k.split("__")
+                c[sect][key] = v
+            else:
+                c[k] = v
+        return c
+    for label, c, want in [
+        ("the scaffold's init shape", ic(), True),
+        ("the label alone, on a bridge network", ic(HostConfig__NetworkMode="bridge"), False),
+        ("the label with a further capability", ic(HostConfig__CapAdd=["CHOWN", "DAC_OVERRIDE", "SYS_ADMIN"]), False),
+        ("the label with a bind mount", ic(Mounts=[{"Type": "bind", "Source": "/etc"}]), False),
+        ("the label on a writable root", ic(HostConfig__ReadonlyRootfs=False), False),
+        ("the label with no mounts", ic(Mounts=[]), False),
+    ]:
+        got = cch.is_scaffold_init(c)
+        if got != want:
+            fails += 1
+            print(f"[FAIL] is_scaffold_init: {label}: {got} (want {want})")
+        else:
+            print(f"[OK] is_scaffold_init: {label}")
     # Review 2026-12-07, R3: a container's uid and app label agree with app-uids.tsv.
     uids = {60578: "alpha", 60579: "beta"}
     def uc(user, app=None, init=False):

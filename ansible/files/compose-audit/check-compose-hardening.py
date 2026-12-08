@@ -47,6 +47,7 @@ CONTROLS = [
     ("5.9 no host network namespace", "no_host_network"),
     ("5.21-5.22 default seccomp and AppArmor confinement", "confined"),
     ("5.16-5.20 no host user, PID, IPC or UTS namespace", "no_host_namespaces"),
+    ("5.17 no host devices", "no_devices"),
 ]
 
 INIT_CONTROLS = [
@@ -61,7 +62,20 @@ INIT_CONTROLS = [
     ("5.3 init: minimal cap_add", "cap_add_minimal"),
     ("5.21-5.22 init: default confinement", "confined"),
     ("5.16-5.20 init: no host namespaces", "no_host_namespaces"),
+    ("5.17 init: no host devices", "no_devices"),
 ]
+
+# The controls that stand between a compose file and root on the host. The
+# stack gate (ansible/roles/deploy-user/files/vps-deploy-stack-gate) runs
+# exactly these before a deploy, from a root-owned copy of this script, with
+# the exceptions the inventory declares (--only privilege). Everything else
+# here is hardening that CI and the audit judge after the fact. An init
+# container is root by design and has no network, so network_none stands in
+# for its non_root.
+PRIVILEGE_KEYS = {
+    "privileged", "cap_drop_all", "cap_add_minimal", "non_root", "confined",
+    "no_devices", "network_none",
+}
 
 # CIS 5.31 / host-fs escapes: a bind of the Docker socket (full daemon = host
 # root) or of a top-level system directory turns cap_drop/read-only into
@@ -175,6 +189,12 @@ def sensitive_mounts(c):
         elif m.get("DeviceBind") and device_bind_refused(src):
             bad.append(src)
     return bad
+
+
+def devices_ok(c):
+    """True when the service maps no host device and sets no device cgroup rule."""
+    host = c.get("HostConfig") or {}
+    return not (host.get("Devices") or host.get("DeviceCgroupRules"))
 
 
 def cap_add_ok(c):
@@ -375,6 +395,7 @@ def evaluate(c):
         "cap_add_minimal": cap_add_ok(c),
         "no_host_network": host.get("NetworkMode") != "host",
         "confined": confined(sec),
+        "no_devices": devices_ok(c),
         "no_host_namespaces": all(
             (host.get(k) or "") != "host" for k in ("UsernsMode", "PidMode", "IpcMode", "UTSMode", "CgroupnsMode")
         ),
@@ -384,6 +405,46 @@ def evaluate(c):
 def is_init_container(c):
     labels = ((c.get("Config") or {}).get("Labels") or {})
     return labels.get("vps-scaffold.audit") == "init-volume-owner"
+
+
+# The shape of the volume-owner init containers the scaffold itself writes
+# (docker/render-app-uids.py, docker/caddy.base.yml, scripts/server/
+# register-app.py): root with exactly CHOWN and DAC_OVERRIDE, no network, a
+# read-only rootfs, and only named volumes (the image is the app's own, or
+# busybox, or caddy's, so it is not part of the shape). A label is
+# not evidence of any of this, because anyone can write it; a service is an
+# init container, and so may run as root, only when it has this shape.
+INIT_CAPS = {"CHOWN", "DAC_OVERRIDE"}
+
+
+def is_scaffold_init(c):
+    if not is_init_container(c):
+        return False
+    host = c.get("HostConfig") or {}
+    cfg = c.get("Config") or {}
+    caps = {x.upper().replace("CAP_", "") for x in (host.get("CapAdd") or [])}
+    mounts = c.get("Mounts") or []
+    return bool(
+        (cfg.get("User") or "") in ("0:0", "0", "root", "root:root")
+        and [x.upper() for x in (host.get("CapDrop") or [])] == ["ALL"]
+        and caps == INIT_CAPS
+        and host.get("NetworkMode") == "none"
+        and host.get("ReadonlyRootfs")
+        and not host.get("Privileged")
+        and confined(host.get("SecurityOpt") or [])
+        and devices_ok(c)
+        and mounts
+        and all(m.get("Type") == "volume" for m in mounts)
+    )
+
+
+def image_repository(c):
+    """The image's repository: its reference without the digest and the tag."""
+    image = ((c.get("Config") or {}).get("Image") or "").split("@")[0]
+    last = image.rsplit("/", 1)[-1]
+    if ":" in last:
+        image = image[: len(image) - len(last)] + last.split(":", 1)[0]
+    return image
 
 
 def compose_service(c):
@@ -511,7 +572,7 @@ def link_controls(inspected, links, internal):
             on.setdefault(net, []).append(c)
     out = {}
     for name, c in inspected.items():
-        if compose_service(c) == "caddy" or is_init_container(c):
+        if compose_service(c) == "caddy" or is_scaffold_init(c):
             continue
         nets = [n for n in container_networks(c) if link_key(c, n, links) or link_shaped(c, n)]
         if not nets:
@@ -637,7 +698,7 @@ def network_controls(inspected, links=None):
     apps_per_net = {}
     nondb_apps_per_net = {}
     for c in inspected.values():
-        if compose_service(c) == "caddy" or is_init_container(c):
+        if compose_service(c) == "caddy" or is_scaffold_init(c):
             continue
         for net in container_networks(c):
             apps_per_net[net] = apps_per_net.get(net, 0) + 1
@@ -662,7 +723,7 @@ def network_controls(inspected, links=None):
 
     out = {}
     for name, c in inspected.items():
-        if compose_service(c) == "caddy" or is_init_container(c):
+        if compose_service(c) == "caddy" or is_scaffold_init(c):
             continue
         nets = container_networks(c)
         out[name] = {
@@ -820,6 +881,8 @@ def inspected_from_compose(cfg, project):
                 "Privileged": bool(svc.get("privileged")),
                 "CapDrop": [str(c) for c in (svc.get("cap_drop") or [])],
                 "CapAdd": [str(c) for c in (svc.get("cap_add") or [])],
+                "Devices": [str(d) for d in (svc.get("devices") or [])],
+                "DeviceCgroupRules": [str(d) for d in (svc.get("device_cgroup_rules") or [])],
                 "SecurityOpt": [str(s) for s in (svc.get("security_opt") or [])],
                 "ReadonlyRootfs": bool(svc.get("read_only")),
                 "Memory": mem,
@@ -864,6 +927,22 @@ def main():
     ap.add_argument(
         "--exceptions",
         help="JSON: {container_name: [control_key, ...]} to accept as documented exceptions",
+    )
+    ap.add_argument(
+        "--only",
+        choices=["privilege"],
+        help="Judge only the controls that stand between a compose file and root on the host "
+        "(privileged, capabilities, devices, root user, unconfined profiles, cap_drop ALL). "
+        "The stack gate runs the audit this way before a deploy.",
+    )
+    ap.add_argument(
+        "--exception-key",
+        choices=["name", "image"],
+        default="name",
+        help="How --exceptions names a container: by its name (the audit's register, the default), "
+        "or by name and image repository, deploy-web-1@ghcr.io/org/web (the stack gate), so that "
+        "a service renamed or given another image does not inherit an exception. With image, each "
+        "refusal is followed by a [NEED] line giving the exact entry it would take.",
     )
     ap.add_argument(
         "--forbid-uid",
@@ -917,6 +996,7 @@ def main():
                 internal[net] = False
     report = {"containers": {}, "summary": {"pass": 0, "warn": 0, "excepted": 0}, "advice": {}}
     failed = False
+    need = {}
     proxy_networks = set()
     for c in inspected.values():
         if compose_service(c) == "caddy":
@@ -935,11 +1015,11 @@ def main():
         if args.compose_config and not (c.get("Config") or {}).get("User") and not results["non_root"]:
             print(f"[NOTE] {name}: its compose file sets no user: and the image is not present "
                   "locally, so the image USER cannot be read; declare user: in the compose file")
-        controls = list(INIT_CONTROLS if is_init_container(c) else CONTROLS)
-        if not is_init_container(c):
+        controls = list(INIT_CONTROLS if is_scaffold_init(c) else CONTROLS)
+        if not is_scaffold_init(c):
             results.update(evaluate_tier(c))
             controls += TIER_CONTROLS
-        if not is_init_container(c) and compose_service(c) != "caddy":
+        if not is_scaffold_init(c) and compose_service(c) != "caddy":
             results.update(net_controls[name])
             controls += PROXY_CONTROLS + INTERNAL_NET_CONTROLS
             if container_networks(c) & proxy_networks:
@@ -966,7 +1046,10 @@ def main():
         if egress_enforced(c):
             results["egress_internal"] = egress_internal(c, internal)
             controls += EGRESS_CONTROLS
-        excepted = set(exceptions.get(name, []))
+        if args.only == "privilege":
+            controls = [(label, key) for label, key in controls if key in PRIVILEGE_KEYS]
+        ekey = f"{name}@{image_repository(c)}" if args.exception_key == "image" else name
+        excepted = set(exceptions.get(ekey, []))
         report["containers"][name] = {}
         for label, key in controls:
             ok = results[key]
@@ -980,9 +1063,13 @@ def main():
                 status = "WARN"
                 report["summary"]["warn"] += 1
                 failed = True
+                need.setdefault(ekey, []).append(key)
             report["containers"][name][key] = status
             print(f"[{status}] {name}: {label}")
 
+    if args.exception_key == "image":
+        for ekey, keys in need.items():
+            print(f'[NEED] {json.dumps(ekey)}: [{", ".join(keys)}]')
     s = report["summary"]
     print(f"\nSummary: {s['pass']} pass, {s['warn']} warn, {s['excepted']} excepted")
 

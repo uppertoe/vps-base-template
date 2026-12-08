@@ -9,6 +9,10 @@
 # Applies ONLY when the remote has new commits; every applied change is
 # announced via ntfy, and failure trips the unit's OnFailure alert.
 set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
 
 REPO=/opt/deploy
 # vps-deploy keeps a ledger of deploys a person starts; this one is not.

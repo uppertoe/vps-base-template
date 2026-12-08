@@ -8,6 +8,11 @@
 exec sudo /usr/local/sbin/vps-deploy "$@"
 {% else %}
 set -euo pipefail
+# Root runs code from the release in this script's name (checkers, renderers,
+# the playbooks): nothing may write bytecode into a release, or `vps-release
+# verify` finds the cache files as additions to its manifest.
+export PYTHONDONTWRITEBYTECODE=1
+export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
 
 cd /opt/deploy
 
@@ -36,7 +41,7 @@ checker=./scaffold/scripts/server/check-app-declarations.py
 if [[ -f "$checker" ]]; then
   holds="$(mktemp)"
   check_rc=0
-  python3 -I "$checker" --root /opt/deploy --labels local --holds "$holds" || check_rc=$?
+  python3 -I -B "$checker" --root /opt/deploy --labels local --holds "$holds" || check_rc=$?
   summary=""
   if [[ "$check_rc" -eq 1 ]]; then
     while IFS=$'\t' read -r app svcs why; do

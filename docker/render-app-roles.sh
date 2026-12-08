@@ -58,7 +58,8 @@
 # opts the app in to workspaces: the gateway then puts the person's workspace
 # in the signed identity note it sends the app, and the manifest says so with
 # "@tenant app". The app must expect that claim (GATEWAY_SENDS_TENANT=true,
-# which scripts/server/check-app-declarations.py requires).
+# which scripts/server/check-app-declarations.py requires). A tenanted app
+# cannot also declare card roles or card pages, and the render refuses it.
 #
 # A card role is one of the app's declared roles that only a break-glass card
 # can hold; the gateway never gives it to a person, list, group, network or
@@ -503,6 +504,14 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
       for (k = 1; k <= ncardroles; k++) {
         q = card_role_order[k]
         if (!(q in role_label)) { err(FILENAME, card_role[q], "card role \"" q "\" is not declared for app \"" app "\": declare it in # scaffold-roles: " q " \"<Label>\"") }
+      }
+      # A card holds a role outside any workspace, which a tenanted app has
+      # none of, so the gateway would skip these lines; refuse them here.
+      if (tenant_line && ncardroles) {
+        err(FILENAME, card_role[card_role_order[1]], "the app \"" app "\" declares scaffold-tenant, and a tenanted app cannot have card roles, because a break-glass card holds a role outside any workspace; remove the scaffold-card-roles marker, or remove the scaffold-tenant marker")
+      }
+      if (tenant_line && ncards) {
+        err(FILENAME, card_line[1], "the app \"" app "\" declares scaffold-tenant, and a tenanted app cannot have card pages, because a break-glass card holds a role outside any workspace; remove the scaffold-card-pages marker, or remove the scaffold-tenant marker")
       }
       # The records.
       buf = records(app)

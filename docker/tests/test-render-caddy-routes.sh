@@ -1221,6 +1221,28 @@ if grep -q '^@tenant' "$work/roles-no-tenant-out/app-roles.tsv"; then
 else
   pass "manifest: an app without the tenant marker has no @tenant line"
 fi
+render_case roles-tenant-card-role fail 'a tenanted app cannot have card roles' <<'XEOF'
+# scaffold-roles: emergency "Emergency card"
+# scaffold-card-roles: emergency
+# scaffold-tenant -- signs the workspace in the identity note
+app.{$DOMAIN} {
+	handle /handover {
+		import role "app" "emergency" app:8080
+	}
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+render_case roles-tenant-card-page fail 'a tenanted app cannot have card pages' <<'XEOF'
+# scaffold-tenant -- signs the workspace in the identity note
+# scaffold-card-pages: /status "Status"
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
 render_case roles-tenant-twice fail 'the tenant marker is declared twice' <<'XEOF'
 # scaffold-tenant -- signs the workspace in the identity note
 # scaffold-tenant -- again

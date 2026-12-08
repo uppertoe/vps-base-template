@@ -315,6 +315,32 @@ rendering, with Docker running:
 bash scaffold/scripts/server/check-caddy-adapt.sh
 ```
 
+### Connection reuse
+
+Server CI also refuses a Caddy setting that costs the server its reused
+connections, because the loss is silent: nothing errors, the server is simply
+slower. The performance waterfall (`design-docs/research/perf-waterfall-2026-12.md`)
+measured a fresh TLS connection for every request at three times the CPU of a
+reused one, and an idle upstream pool of 8 against 32 requests in flight at 27%
+less throughput. The check reads the committed `Caddyfile`, the rendered routes
+and the global options that `run-caddy.sh` writes, and refuses upstream
+keep-alive switched off or under 30 seconds, an idle pool or a connection cap
+under 32, `versions 1.0`, a `Connection: close` header, a client idle timeout
+under 30 seconds, `servers { protocols }` without `h2`, and `session_tickets`.
+Caddy's defaults pass, and nothing here changes them. The 32 is what the
+waterfall measured on the smallest server type, not a claim that it suits every
+server, so a server that needs another value declares it, with the reason, in
+a comment directly above the line:
+
+```caddy
+# scaffold-lint: pool-exception pool-idle-per-host -- a single-user tool with one request in flight
+keepalive_idle_conns_per_host 4
+```
+
+The exception covers that one line, names a rule from the check's header, and
+fails the check itself if it has no reason or excuses nothing. Run it locally
+with `python3 scaffold/docker/check-caddy-pool.py .`.
+
 ### A pre-deploy check
 
 An app whose image can check its own settings without serving can ask the

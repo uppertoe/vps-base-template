@@ -78,8 +78,11 @@ DEFAULT_POOL = "10.231.0.0/16"
 # The pool Docker gives every other network its subnet from (the docker
 # role's docker_default_address_pools). An egress pool inside it would let
 # Docker hand an egress subnet to another network first, and the deploy
-# would then fail to create the egress network.
+# would then fail to create the egress network. DOCKER_POOL is the role's
+# default; a server's ansible/inventory.yml may set its own
+# docker_default_address_pools, which docker_pools reads instead.
 DOCKER_POOL = "10.200.0.0/16"
+POOLS_KEY = "docker_default_address_pools"
 PREFIX = 28
 PROXY = "egress"
 LIMIT_CONN = 128
@@ -101,6 +104,44 @@ def server_setting(root, key):
         if m:
             return m.group(1).strip("'\"")
     return None
+
+
+def docker_pools(root):
+    """(networks, source): the address pools Docker numbers every other
+    network from on this server. That is the docker_default_address_pools a
+    server sets in ansible/inventory.yml (block or flow style, every
+    definition of it), or the docker role's default, 10.200.0.0/16. A
+    setting that is an empty list leaves Docker's built-in pools, which the
+    egress pool was never checked against, so it yields no networks."""
+    path = os.path.join(root, "ansible", "inventory.yml")
+    default = ([ipaddress.ip_network(DOCKER_POOL)], "the docker role's default")
+    if not os.path.isfile(path):
+        return default
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    nets, found = [], False
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*)" + POOLS_KEY + r":\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        found = True
+        indent, text = len(m.group(1)), re.sub(r"\s+#.*$", "", m.group(2))
+        if not text or text.startswith("#"):
+            for nxt in lines[i + 1:]:
+                body = nxt.strip()
+                if not body or body.startswith("#"):
+                    continue
+                n_indent = len(nxt) - len(nxt.lstrip())
+                if n_indent < indent or (n_indent == indent and not body.startswith("-")):
+                    break
+                text += " " + re.sub(r"\s+#.*$", "", body)
+        for base in re.findall(r"""\bbase:\s*['"]?([0-9a-fA-F:.]+/\d+)""", text):
+            try:
+                nets.append(ipaddress.ip_network(base, strict=False))
+            except ValueError:
+                pass
+    if not found:
+        return default
+    return nets, "docker_default_address_pools in ansible/inventory.yml"
 
 
 def compose_outline(path):
@@ -216,8 +257,10 @@ def allocate(root, apps, pool):
         raise Refused(f".scaffold-server.yml: egress_subnet_pool \"{pool}\" is not a network")
     if pool_net.version != 4 or pool_net.prefixlen > PREFIX:
         raise Refused(f".scaffold-server.yml: egress_subnet_pool must be an IPv4 network of /{PREFIX} or larger")
-    if pool_net.overlaps(ipaddress.ip_network(DOCKER_POOL)):
-        raise Refused(f".scaffold-server.yml: egress_subnet_pool {pool} overlaps {DOCKER_POOL}, the pool Docker gives every other network its subnet from")
+    docker_nets, source = docker_pools(root)
+    for docker_net in docker_nets:
+        if pool_net.overlaps(docker_net):
+            raise Refused(f".scaffold-server.yml: egress_subnet_pool {pool} overlaps {docker_net}, a pool Docker gives every other network its subnet from ({source})")
     kept = {a: n for a, n in previous_subnets(root).items() if a in apps}
     used = set()
     for a, n in kept.items():

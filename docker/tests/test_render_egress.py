@@ -140,6 +140,46 @@ class RenderEgress(unittest.TestCase):
             else:
                 self.assertEqual(rc, 0, f"{pool}: {err}")
 
+    def test_the_inventory_override_of_dockers_pool_is_what_is_checked(self):
+        # A server that sets docker_default_address_pools in its inventory is
+        # checked against that pool, not the default.
+        def inv(r, body):
+            os.makedirs(os.path.join(r.dir, "ansible"), exist_ok=True)
+            open(os.path.join(r.dir, "ansible", "inventory.yml"), "w").write(body)
+
+        block = "all:\n  vars:\n    docker_default_address_pools:  # mine\n      - base: 10.50.0.0/16\n        size: 24\n      - base: '10.60.0.0/16'\n        size: 24\n    other: 1\n"
+        flow = "all:\n  vars:\n    docker_default_address_pools: [{base: 10.50.0.0/16, size: 24}]\n"
+        cases = (
+            # (inventory, egress pool, refused)
+            (block, "10.50.4.0/22", True),
+            (block, "10.60.0.0/16", True),
+            (block, "10.200.0.0/16", False),     # the default no longer applies
+            (block, "10.231.0.0/16", False),
+            (flow, "10.50.0.0/20", True),
+            (flow, "10.200.0.0/16", False),
+            ("all:\n  vars:\n    docker_default_address_pools: []\n", "10.200.0.0/16", False),
+            ("all:\n  vars:\n    provision_data_class: personal\n", "10.200.0.0/16", True),
+            (None, "10.200.0.0/16", True),       # no inventory: the default
+        )
+        for body, pool, refused in cases:
+            r = Repo()
+            if body is not None:
+                inv(r, body)
+            r.setting(f"egress_enforced: true\negress_subnet_pool: {pool}\n")
+            r.app("notes", "# scaffold-egress: api.example.org -- x\n")
+            rc, _, err = r.run("notes")
+            label = f"{pool} with {body!r}"
+            if refused:
+                self.assertEqual(rc, 1, label)
+                self.assertIn("overlaps", err, label)
+            else:
+                self.assertEqual(rc, 0, f"{label}: {err}")
+        r = Repo()
+        inv(r, block)
+        r.setting("egress_enforced: true\negress_subnet_pool: 10.50.0.0/16\n")
+        r.app("notes", "# scaffold-egress: api.example.org -- x\n")
+        self.assertIn("docker_default_address_pools in ansible/inventory.yml", r.run("notes")[2])
+
     def test_refusals(self):
         cases = {
             "a bad host": "# scaffold-egress: bad_host! -- x\n# scaffold-egress-enforce -- y\n",

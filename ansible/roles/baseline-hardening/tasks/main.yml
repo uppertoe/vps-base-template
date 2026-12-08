@@ -128,6 +128,14 @@
         label: "{{ item.name }}"
       register: baseline_faillock_profiles
 
+    # The profiles above do not always produce a clean stack: a leftover
+    # profile on a server can add a second authfail line, and pam_unix's
+    # success= jump then counts it. This removes the duplicate and recounts the
+    # jump, and keeps the previous file. A missing line is left to the
+    # regeneration below.
+    - name: Remove duplicate pam_faillock lines and recount pam_unix's jump
+      ansible.builtin.include_tasks: pam_faillock_normalise.yml
+
     - name: Check the shape of the pam_faillock lines in the stack
       ansible.builtin.command:
         argv: [awk, -f, /dev/stdin, /etc/pam.d/common-auth, /etc/pam.d/common-account]
@@ -152,6 +160,12 @@
         DEBIAN_FRONTEND: noninteractive
       when: baseline_faillock_profiles is changed or baseline_pam_faillock_shape.rc != 0
       changed_when: true
+
+    # The regeneration writes one line for every profile that asks for one, so
+    # it can bring a duplicate back.
+    - name: Remove duplicate pam_faillock lines again after the regeneration
+      ansible.builtin.include_tasks: pam_faillock_normalise.yml
+      when: baseline_faillock_profiles is changed or baseline_pam_faillock_shape.rc != 0
 
     - name: Remove nullok from pam_unix auth rules
       tags:

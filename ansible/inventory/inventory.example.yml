@@ -21,6 +21,9 @@ all:
           ansible_host: 203.0.113.10
           # What the server holds: public, personal or health (docs/03, Step 1).
           provision_data_class: personal
+          # Only on a demonstration server, which runs the sign-in gateway's
+          # demonstration build (docs/04, "What an app may declare").
+          # provision_demo_server: true
           # In restricted mode the plays connect as admin (docs/05).
           ansible_user: admin
           ansible_ssh_private_key_file: ~/.ssh/myserver-admin

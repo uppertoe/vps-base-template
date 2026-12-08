@@ -210,31 +210,23 @@ Correct the release (docs/04, \"Outbound access\" and \"A uid for each app\") an
   exit 1
 }
 stack_gate() {
-  local dir="$1" out cfg
-  [[ -f "$dir/scaffold/docker/render-egress.py" ]] || return 0
-  if [[ -f "$dir/scaffold/scripts/server/check-generated-sync.sh" ]]; then
-    out="$(SERVER_ROOT="$dir" bash "$dir/scaffold/scripts/server/check-generated-sync.sh" 2>&1)" \
-      || stack_refuse "rendered files" "the committed .generated/caddy does not match a fresh render of the release's sources" "$out"
+  # One script for both deploy paths (the deploy engine runs it too), so they
+  # cannot drift: exit 1 is a refusal with "TITLE<TAB>WHY" on its first line,
+  # and anything else that is not 0 means the gate could not run, which also
+  # refuses the deploy.
+  local dir="$1" out rc=0 head
+  if [[ ! -x /usr/local/sbin/vps-deploy-stack-gate ]]; then
+    stack_refuse "the stack gate is missing" "/usr/local/sbin/vps-deploy-stack-gate is not installed (run the deploy-user play)" ""
   fi
-  cfg="$(mktemp)"
-  if ! out="$(cd "$dir" && docker compose config --format json 2>&1 >"$cfg")"; then
-    rm -f "$cfg"
-    stack_refuse "compose config" "docker compose could not resolve the release" "$out"
+  out="$(/usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)" || rc=$?
+  [[ $rc -eq 0 ]] && return 0
+  if [[ $rc -eq 1 ]]; then
+    head="${out%%$'\n'*}"
+    if [[ "$head" == *$'\t'* ]]; then
+      stack_refuse "${head%%$'\t'*}" "${head#*$'\t'}" "${out#*$'\n'}"
+    fi
   fi
-  if ! out="$(python3 -I "$dir/scaffold/docker/render-egress.py" --verify "$dir" \
-      "$(docker version -f '{{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null || echo 0)" <"$cfg" 2>&1)"; then
-    rm -f "$cfg"
-    stack_refuse "outbound access" "the resolved stack breaks the separation between apps or lets an enforced app reach the internet" "$out"
-  fi
-  # A uid for each app (docs/04): who runs as an app's uid, by the compose
-  # files or by the image (read from the pulled image, a name looked up in
-  # its /etc/passwd), and which volumes the inits reach.
-  if [[ -f "$dir/scaffold/docker/render-app-uids.py" ]] \
-      && ! out="$(python3 -I "$dir/scaffold/docker/render-app-uids.py" --verify "$dir" --images <"$cfg" 2>&1)"; then
-    rm -f "$cfg"
-    stack_refuse "volume owners" "a service runs as another app's uid, or an app's volume-owner init reaches a volume that is not its own" "$out"
-  fi
-  rm -f "$cfg"
+  stack_refuse "the stack gate could not run" "the stack gate could not check the release (exit $rc)" "$out"
 }
 
 # App declarations (docs/04 "What an app may declare"). After the pull and

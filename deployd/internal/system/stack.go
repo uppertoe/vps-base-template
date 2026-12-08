@@ -78,7 +78,7 @@ func (s *Stack) ImageIDs(refs []string) (map[string]string, error) {
 // ChangedNetworks returns the network keys whose definition (internal,
 // driver, IPv6) differs from the live network of the same name. Compose
 // would remove and recreate such a network and reconnect its containers
-// without their service aliases (MCH, 2026-11-04), so the services on it
+// without their service aliases (seen on a server, 2026-11-04), so the services on it
 // are recreated in a compose up of their own.
 func (s *Stack) ChangedNetworks(dir string) (map[string]bool, error) {
 	b, err := s.Config(dir)

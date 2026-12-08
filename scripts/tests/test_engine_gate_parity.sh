@@ -21,6 +21,7 @@ while IFS='|' read -r shell_token engine_file engine_token; do
     fail=1
   fi
 done <<'ROWS'
+vps-deploy-stack-gate|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-stack-gate
 check-app-declarations.py|deployd/internal/system/gates.go|check-app-declarations.py
 vps-deploy-precheck|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-precheck
 vps-container-logs save|deployd/internal/system/host.go|vps-container-logs
@@ -30,4 +31,15 @@ vps-deploy-probes|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-pro
 vps-secrets-render|deployd/internal/system/releases.go|vps-release
 docker image prune -af|deployd/internal/system/stack.go|"image", "prune", "-af"
 ROWS
+# The stack gate's checks live in one script both paths run; neither may
+# call them on its own, or the two would drift again.
+for token in render-egress.py render-app-uids.py check-generated-sync.sh; do
+  for f in "$wrapper" deployd/internal/system/*.go deployd/internal/engine/*.go; do
+    case "$f" in *_test.go) continue ;; esac
+    if grep -vE '^[[:space:]]*(#|//)' "$f" | grep -qF -- "$token"; then
+      echo "FAIL: $f calls $token itself; it belongs in vps-deploy-stack-gate"
+      fail=1
+    fi
+  done
+done
 exit "$fail"

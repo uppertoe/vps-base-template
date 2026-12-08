@@ -145,11 +145,13 @@ jobs:
           python3 scripts/tests/test_register_app_image.py
           python3 scripts/tests/test_register_app_image_adversarial.py
           python3 scripts/tests/test_gated_changes.py
+          python3 scripts/tests/test_advance_rings.py
           bash scripts/tests/test-drill-box-guards.sh
           bash scripts/tests/test-ssh-socket-marker.sh
           bash scripts/tests/test-check-inventory.sh
           bash ansible/roles/host-apply/files/test_vps_site_lock.sh
           bash ansible/roles/host-apply/files/test_vps_host_apply.sh
+          python3 ansible/roles/host-apply/files/test_vps_version_manifest.py
 
       - name: Compose-audit control unit checks
         run: |
@@ -169,7 +171,9 @@ jobs:
       # The outbound allow-list (render-egress.py): markers, internal
       # networks, the proxy's configuration and the kept subnets.
       - name: Egress renderer tests
-        run: python3 docker/tests/test_render_egress.py
+        run: |
+          python3 docker/tests/test_render_egress.py
+          python3 docker/tests/test_stack_gate_evidence.py
 
       # Declared links between two apps (render-app-links.py): markers, the
       # rendered network, the deploy check and the drift check.
@@ -252,6 +256,12 @@ jobs:
       - name: Moved tag review tests
         run: python3 scripts/tests/test_moved_tag_review.py
 
+      # The complexity ledger's counts on a fixture decided by hand, and a
+      # measurement of this repository (complexity-ledger.yml comments the
+      # change on a pull request).
+      - name: Complexity ledger tests
+        run: python3 scripts/tests/test_complexity_ledger.py
+
       # Which named volumes count as backed up, exempt or not backed up, and
       # that the coverage check only ever warns.
       - name: Backup coverage check tests
@@ -262,6 +272,12 @@ jobs:
       # declaration it cannot read is refused (stub docker, no network).
       - name: App declaration check tests
         run: python3 docker/tests/test_check_app_declarations.py
+
+      # The settings and gateway-build holds: a tenant claim needs enforced
+      # assertions, and the gateway's demo build runs only on a server marked
+      # as a demonstration server (stub docker, and server1's real shape).
+      - name: Gateway settings and build checks
+        run: python3 -I scripts/tests/test_gateway_settings_and_build.py
 
       # Which images the provenance check treats as first-party, from
       # first_party_owners, with a stub docker (no network).

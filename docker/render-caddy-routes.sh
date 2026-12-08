@@ -320,8 +320,10 @@ if [[ -d "$repo_root/apps" ]]; then
         # path that handle does not match, so it needs a guard or a marker at
         # the top level just as a handle would (2026-11-03 review, B-M4).
         # An import counts as serving too, because a snippet can wrap a
-        # reverse_proxy: only the role guards, the strip snippets and
-        # error_pages (a handle_errors block) are known to serve nothing.
+        # reverse_proxy: only the role guards, the strip snippets,
+        # error_pages (a handle_errors block) and the header snippets of the static
+        # sites (static_site_headers, static_page_csp: header lines only)
+        # are known to serve nothing.
         #
         # A gate written out by hand, import auth_gate_role, must sit in a
         # route block after import strip_client_identity in that same block,
@@ -349,7 +351,7 @@ if [[ -d "$repo_root/apps" ]]; then
               if (nframes > 0) { frame_marker[nframes] = 1 } else { top_marker = 1 }
               pending_open = 0
             }
-            serves = (trimmed ~ /^(reverse_proxy|file_server|respond)([[:space:]]|\{|$)/) || (trimmed ~ /^import[[:space:]]/ && trimmed !~ /^import[[:space:]]+(role|role_gate|role_gate_person|role_redir|auth_gate_role|strip_client_identity|strip_public|strip_auth_cookie|error_pages)([[:space:]]|$)/)
+            serves = (trimmed ~ /^(reverse_proxy|file_server|respond)([[:space:]]|\{|$)/) || (trimmed ~ /^import[[:space:]]/ && trimmed !~ /^import[[:space:]]+(role|role_gate|role_gate_person|role_redir|auth_gate_role|strip_client_identity|strip_public|strip_auth_cookie|error_pages|static_site_headers|static_page_csp)([[:space:]]|$)/)
             if (trimmed ~ /^import[[:space:]]+strip_client_identity([[:space:]]|$)/ && nframes > 0) { frame_sci[nframes] = 1 }
             if (trimmed ~ /^import[[:space:]]+auth_gate_role([[:space:]]|$)/ && (nframes == 0 || !frame_route[nframes] || !frame_sci[nframes])) {
               printf "ERROR: %s:%d: import auth_gate_role must sit in a route block after import strip_client_identity in that same block, so the Remote-* headers a client sends are deleted before the gate runs\n", FILENAME, FNR > "/dev/stderr"
@@ -414,11 +416,21 @@ if [[ -d "$repo_root/apps" ]]; then
           # which the request dumps in the error log go through; the offline
           # test in docker/tests/test-render-caddy-routes.sh keeps the two
           # identical and checks the token shapes above.
+          # The access log rolls at 50 MiB, keeps 20 rolled files for at
+          # most 90 days, and does not compress a rolled file. Caddy gzips a
+          # rolled file inside the request path, and a load test found that
+          # gzipping 20 MiB every 30 to 40 seconds stalled requests for up to
+          # a second; the hourly log export compresses what it ships. The
+          # worst case on disk is 21 files of 50 MiB, about 1 GiB. The hourly
+          # log export reads every file written since its last run, so it
+          # ships every entry while the log grows by less than about 1 GiB an
+          # hour (docs/08, "Caddy access log").
           print "    log {" >> target
           print "        output file /var/log/caddy/access.log {" >> target
-          print "            roll_size 20MiB" >> target
-          print "            roll_keep 12" >> target
+          print "            roll_size 50MiB" >> target
+          print "            roll_keep 20" >> target
           print "            roll_keep_for 2160h" >> target
+          print "            roll_compression none" >> target
           print "        }" >> target
           print "        format filter {" >> target
           print "            wrap json" >> target

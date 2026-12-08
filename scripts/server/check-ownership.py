@@ -305,7 +305,7 @@ def check_domains(rep, value, today, days):
     return out
 
 
-def check_secrets(rep, value, today, days):
+def check_outside_list(rep, value, today, days):
     """Check the secrets: list, which names credentials that live outside an app's file."""
     out = []
     for i, e in enumerate(entry_list(rep, "secrets", value)):
@@ -334,7 +334,7 @@ def check_secrets(rep, value, today, days):
     return out
 
 
-def check_workflow_secrets(rep, value, today, days):
+def check_actions_list(rep, value, today, days):
     """Check the workflow_secrets: list of GitHub Actions secrets, each a name or a mapping."""
     out = []
     for i, e in enumerate(entry_list(rep, "workflow_secrets", value)):
@@ -351,6 +351,15 @@ def check_workflow_secrets(rep, value, today, days):
         check_renewal(rep, label, entry, today, days)
         out.append(entry)
     return out
+
+
+# The lists vault.yaml may carry beyond its fixed items: the key, then the
+# function that checks it. The result is kept under the same key.
+REGISTER_LISTS = (
+    ("domains", check_domains),
+    ("secrets", check_outside_list),
+    ("workflow_secrets", check_actions_list),
+)
 
 
 def check_vault(rep, data, today, days):
@@ -419,10 +428,10 @@ def check_vault(rep, data, today, days):
             rep.find(fid, "no-totp",
                      "gateway-admin: vault.yaml does not record that the vault item holds the TOTP (totp: true).")
         check_renewal(rep, fid, entry, today, days)
-    return {"organisation": data.get("organisation"), "vault": vault, "items": items,
-            "domains": check_domains(rep, data.get("domains"), today, days),
-            "secrets": check_secrets(rep, data.get("secrets"), today, days),
-            "workflow_secrets": check_workflow_secrets(rep, data.get("workflow_secrets"), today, days)}
+    out = {"organisation": data.get("organisation"), "vault": vault, "items": items}
+    for section, checker in REGISTER_LISTS:
+        out[section] = checker(rep, data.get(section), today, days)
+    return out
 
 
 def check_app(rep, app, data, sops_file, today, days):
@@ -540,9 +549,9 @@ def build(repo: Path, today: dt.date, days: int):
                  "vault.yaml is missing, so nothing records where the estate's fixed items are kept.")
         vault = {"items": {}}
     register["domains"] = [d["name"] for d in vault.get("domains", [])]
-    register["outside_apps"] = [{"purpose": e.get("purpose"), "names": e["settings"] + e["files"]}
-                                for e in vault.get("secrets", [])]
-    register["workflow_names"] = [w["name"] for w in vault.get("workflow_secrets", [])]
+    outside, actions = vault.get(REGISTER_LISTS[1][0], []), vault.get(REGISTER_LISTS[2][0], [])
+    register["outside_apps"] = [{"purpose": e.get("purpose"), "names": e["settings"] + e["files"]} for e in outside]
+    register["workflow_names"] = [w["name"] for w in actions]
     for fid, what in FIXED:
         entry = vault["items"].get(fid)
         register["fixed"].append({"id": fid, "what": what, **(entry if isinstance(entry, dict) else {})})
@@ -568,8 +577,8 @@ def build(repo: Path, today: dt.date, days: int):
                 rep.find(app, "undeclared-secret",
                          f"secrets/apps/{app}/.env.sops sets {key}, which apps/{app}/accounts.yaml "
                          "lists neither under an account's settings nor under generated.")
-    scan_other_secrets(rep, repo, vault.get("secrets", []))
-    scan_workflow_secrets(rep, repo, vault.get("workflow_secrets", []))
+    scan_other_secrets(rep, repo, outside)
+    scan_workflow_secrets(rep, repo, actions)
     return rep, register
 
 

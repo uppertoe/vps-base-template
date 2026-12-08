@@ -308,8 +308,9 @@ func (c *client) getServerType(ctx context.Context, name string) (serverType, er
 // December 2026 cx22 and cpx11 were deprecated in Europe, cx23 and cax11 were
 // sold out, and cpx12 (1 vCPU, 2 GB, like the smallest production server)
 // was the cheapest offered in Europe; Validate asks Hetzner what is offered
-// at the time.
-var hetznerTypes = map[string]bool{"cpx12": true, "cpx22": true, "cx23": true, "cax11": true, "cpx11": true}
+// at the time. cpx32 (4 vCPU, 8 GB) is for test suites that need more than the
+// 4 GB of a cpx22 (drillbox test --type cpx32).
+var hetznerTypes = map[string]bool{"cpx12": true, "cpx22": true, "cpx32": true, "cx23": true, "cax11": true, "cpx11": true}
 var hetznerLocations = map[string]bool{"nbg1": true, "fsn1": true, "hel1": true, "ash": true, "hil": true}
 
 type hetzner struct{ c *client }

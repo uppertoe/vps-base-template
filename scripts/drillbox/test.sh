@@ -83,6 +83,7 @@ rc=1; cost=""
 # shellcheck disable=SC2329  # the traps below call it
 teardown() {
   ((downed)) && return; downed=1
+  pkill -P $$ 2>/dev/null || true   # the running command's connection and its tee
   [[ -n $stage ]] && rm -rf "$stage"
   local sig=$1
   say "deleting the box $run"
@@ -155,6 +156,11 @@ case \$need in *,go,*)
   curl -fsSL "https://go.dev/dl/\$v.linux-amd64.tar.gz" | tar -C /usr/local -xz;;
 esac
 case \$need in *,python,*) python3 -m venv /opt/venv; /opt/venv/bin/pip install -q --upgrade pip;; esac
+# A test run can use more memory than the 4 GB box has; swap keeps the kernel
+# from killing it.
+if ! swapon --show | grep -q .; then
+  fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile || true
+fi
 install -d /root/work /root/results
 echo ready
 SETUP
@@ -191,8 +197,11 @@ R
 )
 say "running: $usercmd (limit ${left}s)"
 t2=$SECONDS
-"${rsh[@]}" "$host" "$remote" 2>&1 | tee "$results/output.log"
-rc=${PIPESTATUS[0]}
+# In the background and waited for, so that a signal reaches the trap at once
+# (a shell holds a trap back while a foreground command runs).
+{ "${rsh[@]}" "$host" "$remote" 2>&1; echo "$?" >"$results/.rc"; } | tee "$results/output.log" &
+wait $!
+rc=$(cat "$results/.rc" 2>/dev/null || echo 255); rm -f "$results/.rc"
 t_run=$((SECONDS - t2))
 ((rc == 124)) && say "the command hit the time limit and was stopped"
 ((rc == 255)) && say "the connection dropped"

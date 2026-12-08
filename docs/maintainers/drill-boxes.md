@@ -132,7 +132,9 @@ scripts/drillbox/drillbox sweep [--dry-run]
 
 - The box is a `cpx22` (2 vCPU, 4 GB, about US$0.035 an hour in Helsinki, so US$0.04
   for a run of up to an hour), the cheapest allowed type with the memory Molecule
-  needs. `--type` and `--location` take any other allowed value.
+  needs. `--type` and `--location` take any other allowed value. A suite that the
+  kernel kills for memory on 4 GB (Interlock's `internal/server` tests do) needs `--type cpx32`
+  (4 vCPU, 8 GB, about US$0.07 an hour).
 - It installs only what the repository needs: Docker for Molecule, compose and
   `docker/` directories, Go when there is a `go.mod`, Node.js when there are JavaScript files, and a Python virtual
   environment (`/opt/venv`) when there is a `requirements.txt`. `--need docker,go,python`
@@ -206,7 +208,7 @@ server. The tests check this against a mock that ignores the label filter.
 | --- | --- |
 | Drill servers at once | 3, which `--max-servers` can lower, or raise to 5 at most |
 | Lifetime (TTL) | 12 hours at most; 14 days at most for a soak box (`--soak`) |
-| Server types | The small types `cpx12`, `cpx22`, `cx23`, `cax11` and `cpx11`, each only where Hetzner offers it at the time |
+| Server types | The small types `cpx12`, `cpx22`, `cpx32` (for test suites that need 8 GB), `cx23`, `cax11` and `cpx11`, each only where Hetzner offers it at the time |
 | Locations | `hel1`, `nbg1`, `fsn1`, `ash` and `hil` |
 
 The default is a `cpx12` in Helsinki (`hel1`), which has one vCPU and 2 GB,

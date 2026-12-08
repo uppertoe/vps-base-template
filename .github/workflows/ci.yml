@@ -256,6 +256,10 @@ jobs:
       - name: Moved tag review tests
         run: python3 scripts/tests/test_moved_tag_review.py
 
+      # The Renovate watch's staleness rules, against a fake GitHub API.
+      - name: Renovate watch tests
+        run: python3 scripts/tests/test_renovate_watch.py
+
       # The complexity ledger's counts on a fixture decided by hand, and a
       # measurement of this repository (complexity-ledger.yml comments the
       # change on a pull request).

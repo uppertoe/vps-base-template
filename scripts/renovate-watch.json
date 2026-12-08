@@ -1,0 +1,19 @@
+{
+  "runner": "uppertoe/renovate-runner",
+  "runner_workflow": "renovate.yml",
+  "runner_max_hours": 36,
+  "repo_max_days": 21,
+  "authors": ["uppertoe-fleet-bot[bot]", "renovate[bot]"],
+  "repos": [
+    "uppertoe/vps-base-template",
+    "uppertoe/vps-scaffold-auth",
+    "uppertoe/vps-app-kit",
+    "uppertoe/vps-app-template",
+    "uppertoe/vps-static-site-template",
+    "uppertoe/vps-site-brands",
+    "uppertoe/server-instance-template",
+    "backbar-dev/monitor",
+    "backbar-dev/monitor-collector"
+  ],
+  "exempt": {}
+}

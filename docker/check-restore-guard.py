@@ -19,17 +19,31 @@ works on a volume of its own that outlives the container:
 So each service that sets RESTORE_GUARD_DIR must mount, at exactly that
 directory, a writable named volume declared in the same project, whose key
 ends in _guard and whose Docker name is the project's default for it (no
-name:, external, driver or driver_opts); no other mount or tmpfs may lie at
-or inside the guard; and the service must run with read_only: true. The
+name:, external, driver or driver_opts), never through volume.subpath; no
+other mount or tmpfs may lie at or inside the guard; no other service may
+mount the guard volume writable; and the service must run with
+read_only: true. In every enabled app, no service may mount a *_guard volume
+writable other than a gateway at its RESTORE_GUARD_DIR, nor bind writable a
+guard's directory or a directory above /var/lib/docker/volumes (directly, or
+through a local volume's driver_opts), nor take volumes_from a gateway's
+service (directly or through another service) or any container, unless :ro.
+Because the files are read without interpolation, a writable mount whose
+bind source, volume name or driver_opts device holds a variable is refused:
+the variable could name the guard on the server. The
 variable belongs in the compose files, and never in the app's secrets.
 
 The check reads what Docker Compose itself makes of each enabled app, from
 `docker compose config --format json --no-interpolate`, so anchors,
 extends, nested includes, flow style, env_file and the root include list's
-override files are all resolved as on the box. Compose is run only when an
-enabled app's files mention RESTORE_GUARD_DIR; a server without the guard
-needs no Docker. A mention that resolves to no service is refused, so a
-shape Compose reads differently from the text fails closed.
+override files are all resolved as on the box. With Docker present, every
+enabled app's configuration is read, so a guard set from a file outside the
+app (an extends file, an env_file) is still seen; one Compose cannot read
+here is refused only when a file the app reads mentions RESTORE_GUARD_DIR.
+Without Docker, an app with such a mention (in its directory or any file
+named by extends, env_file or include, to any depth) is refused, and a
+server without the guard needs no Docker. A mention that resolves to no
+service is refused, so a shape Compose reads differently from the text fails
+closed.
 
     python3 scaffold/docker/check-restore-guard.py [SERVER_ROOT]
 
@@ -110,17 +124,50 @@ def include_entries(root):
     return apps
 
 
+PATH_TOKEN = re.compile(r"""(?:^|[\s'"\[,:=])((?:\.{1,2}/|/|~/)?[A-Za-z0-9_.@+-][A-Za-z0-9_./@+-]*\.(?:ya?ml|env)|(?:\.{1,2}/|/)[A-Za-z0-9_./@+-]*\.env[A-Za-z0-9_.-]*)""")
+
+
+def referenced(path):
+    """The files a compose or env file names by path (extends: file:, env_file,
+    include), resolved against its own directory, that exist."""
+    out = []
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return out
+    for raw in text.splitlines():
+        line = strip_comment(raw)
+        for tok in PATH_TOKEN.findall(line):
+            cand = Path(tok).expanduser()
+            cand = cand if cand.is_absolute() else (path.parent / cand)
+            try:
+                cand = cand.resolve()
+            except OSError:
+                continue
+            if cand.is_file() and not cand.name.endswith(".sops"):
+                out.append(cand)
+    return out
+
+
 def mentions(root, app, files):
-    """Whether any of the app's text files names the variable outside a comment."""
+    """Whether any file the app reads names the variable outside a comment:
+    its own directory, its compose files, and every file they name by path
+    (extends, env_file, include), followed to any depth, inside the repository
+    or not."""
     seen = set()
-    candidates = [root / f for f in files]
+    todo = [root / f for f in files]
     app_dir = root / "apps" / app
     if app_dir.is_dir():
         for p in app_dir.rglob("*"):
-            if p.is_file() and not p.is_symlink() and p.suffix in (".yml", ".yaml", ".env", "") and p.stat().st_size < 1 << 20:
-                candidates.append(p)
-    for p in candidates:
-        if p in seen or not p.is_file() or p.name.endswith(".sops"):
+            if p.is_file() and not p.is_symlink() and p.suffix in (".yml", ".yaml", ".env", ""):
+                todo.append(p)
+    while todo:
+        p = todo.pop()
+        try:
+            p = p.resolve()
+        except OSError:
+            continue
+        if p in seen or not p.is_file() or p.name.endswith(".sops") or p.stat().st_size > 1 << 20:
             continue
         seen.add(p)
         try:
@@ -128,6 +175,8 @@ def mentions(root, app, files):
                 return True
         except OSError:
             continue
+        if p.suffix in (".yml", ".yaml"):
+            todo.extend(referenced(p))
     return False
 
 
@@ -197,6 +246,9 @@ def check_project(cfg, where, problems):
                 continue
             if m.get("read_only"):
                 problems.append(f"{at} mounts {guard} read-only. The gateway writes its guard there.")
+            if (m.get("volume") or {}).get("subpath"):
+                problems.append(f"{at} mounts the guard volume {src} through a subpath, which puts the ledger where the log export never looks. Mount the whole volume at {guard}.")
+
             if not src.endswith("_guard"):
                 problems.append(f"{at} mounts the volume {src} at {guard}. A guard volume's name must end in _guard, because the backups leave out only volumes named so.")
             spec = vols.get(src)
@@ -214,9 +266,120 @@ def check_project(cfg, where, problems):
     return found
 
 
+VOLUMES_DIR = "/var/lib/docker/volumes"
+GUARD_DIR_RE = re.compile(r"^/var/lib/docker/volumes/[^/]+_guard(/|$)")
+
+
+def canonical_forms(path):
+    """A host path normalised as restic and the kernel read it (./, //, ..),
+    and with any links that exist resolved."""
+    if not path or not path.startswith("/"):
+        return []
+    forms = {os.path.normpath("/" + path.lstrip("/")), os.path.realpath(path)}
+    return sorted(forms)
+
+
+def bind_reaches_a_guard(source):
+    """A host path that is a guard volume's directory (or inside one), or
+    that holds the volumes directory: the volumes directory, /var/lib/docker,
+    ..., /. Judged in each canonical form."""
+    for src in canonical_forms(source):
+        if GUARD_DIR_RE.match(src + "/"):
+            return True
+        if src == "/" or VOLUMES_DIR == src or VOLUMES_DIR.startswith(src + "/"):
+            return True
+    return False
+
+
+def volumes_from_entry(entry):
+    """("service"|"container", name, read_only) for a volumes_from entry as
+    Compose resolves it: "name", "service:name[:ro|:rw]" or
+    "container:name[:ro|:rw]"."""
+    parts = str(entry).split(":")
+    kind = "service"
+    if parts[0] in ("service", "container"):
+        kind, parts = parts[0], parts[1:]
+    mode = parts[1] if len(parts) > 1 else "rw"
+    return kind, parts[0], mode == "ro"
+
+
+def gateways_of(cfg):
+    """{service: container name or None} for the services that set the variable."""
+    return {name: svc.get("container_name") for name, svc in (cfg.get("services") or {}).items()
+            if env_of(svc).get(GUARD_VAR)}
+
+
+def check_writers(cfg, where, problems):
+    """Only a gateway writes its guard (review of #389, finding 2): in every
+    app's resolved configuration, refuse a writable mount of a Docker volume
+    named *_guard other than a gateway's own mount at its RESTORE_GUARD_DIR,
+    and a writable bind of a guard's directory or of a directory above the
+    volumes directory. Read-only mounts are allowed."""
+    vols = cfg.get("volumes") or {}
+    project = cfg.get("name") or PROJECT
+    for name, svc in sorted((cfg.get("services") or {}).items()):
+        guard = norm(env_of(svc).get(GUARD_VAR) or "") if env_of(svc).get(GUARD_VAR) else None
+        for m in svc.get("volumes") or []:
+            if m.get("read_only"):
+                continue
+            target = norm(m.get("target") or "")
+            if m.get("type") == "volume" and m.get("source"):
+                spec = vols.get(m["source"]) or {}
+                real = spec.get("name") or f"{project}_{m['source']}"
+                # The check reads the files without interpolation, so a
+                # variable could name the guard on the box (the app's .env
+                # sets it). A writable mount must name its volume and its
+                # driver_opts device outright.
+                device = str((spec.get("driver_opts") or {}).get("device") or "")
+                # Unresolved, "${DIR}:/x" reads as a volume named "${DIR}",
+                # though on the box it is a bind of whatever DIR names.
+                for what, value in (("source", str(m["source"])), ("name", str(spec.get("name") or "")), ("driver_opts device", device)):
+                    if "$" in value:
+                        problems.append(f"{where}: service {name} mounts the volume {m['source']} writable, at {m.get('target')}, whose {what} ({value}) holds a variable, which could name a gateway's restore guard on the server. Write it out, or mount it read-only.")
+                if real.endswith("_guard") and not (guard and target == guard):
+                    problems.append(f"{where}: service {name} mounts the guard volume {real} writable, at {m.get('target')}. Only the gateway writes its guard; mount it read-only, or not at all.")
+                # A local volume whose driver_opts bind a host directory
+                # (type: none, o: bind, device: ...) is a bind by another name.
+                if device and bind_reaches_a_guard(device):
+                    problems.append(f"{where}: service {name} mounts the volume {m['source']} writable, at {m.get('target')}, whose driver_opts bind {device}, which reaches a gateway's restore guard. Only the gateway writes its guard; mount it read-only, or bind a narrower path.")
+            elif m.get("type") == "bind" and "$" in str(m.get("source") or ""):
+                problems.append(f"{where}: service {name} binds {m.get('source')} writable, at {m.get('target')}. The source holds a variable, which could name a gateway's restore guard on the server. Write the path out, or bind it read-only.")
+            elif m.get("type") == "bind" and bind_reaches_a_guard(m.get("source") or ""):
+                problems.append(f"{where}: service {name} binds {m.get('source')} writable, at {m.get('target')}, which reaches a gateway's restore guard. Only the gateway writes its guard; bind it read-only, or a narrower path.")
+    # volumes_from inherits every mount of the service or container it names,
+    # the gateway's writable guard included, unless it is taken read-only. A
+    # chain of services within the project is followed.
+    services = cfg.get("services") or {}
+    own = gateways_of(cfg)
+    reaching = set(own)
+    changed = True
+    while changed:
+        changed = False
+        for name, svc in services.items():
+            if name in reaching:
+                continue
+            for entry in svc.get("volumes_from") or []:
+                kind, ref, ro = volumes_from_entry(entry)
+                if ro:
+                    continue
+                if kind == "container":
+                    # Any container may be a gateway, under any name, so a
+                    # writable container reference is refused outright.
+                    reaching.add(name)
+                    changed = True
+                    problems.append(f"{where}: service {name} takes volumes_from {entry} writable. A container named there could be a gateway, whose restore guard it would then write. Take it read-only (:ro), or name a service of this app.")
+                    break
+                if ref in reaching:
+                    reaching.add(name)
+                    changed = True
+                    problems.append(f"{where}: service {name} takes volumes_from {entry}, which reaches a gateway's restore guard writable. Take it read-only (:ro), or not at all.")
+                    break
+
+
 def main(argv):
     root = Path(argv[0] if argv else ".").resolve()
     problems = []
+    resolved = []  # (app, resolved configuration), for the writer check
     for app, files in sorted(include_entries(root).items()):
         files = [f for f in files if (root / f).is_file()]
         if not files:
@@ -224,18 +387,29 @@ def main(argv):
         secret = root / "secrets" / "apps" / app / ".env.sops"
         if secret.is_file() and re.search(rf"^\s*(export\s+)?{GUARD_VAR}\s*[=:]", secret.read_text(errors="replace"), re.M):
             problems.append(f"secrets/apps/{app}/.env.sops sets {GUARD_VAR}, where no check can see the volume it needs. Set it in the app's compose file only, beside the volume it names.")
-        if not mentions(root, app, files):
-            continue
+        # With Docker present, every enabled app's resolved configuration is
+        # read, so a guard set from a file no scan names is still seen. A
+        # configuration Compose cannot read here (an env file only the box
+        # has, say) is refused only when a file the app reads mentions the
+        # variable.
+        mentioned = mentions(root, app, files)
         if not shutil.which("docker"):
-            problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
+            if mentioned:
+                problems.append(f"apps/{app} mentions {GUARD_VAR}, and checking it needs Docker Compose (docker compose config), which is not installed here.")
             continue
         try:
             cfg = compose_json(root, app, files)
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
-            problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")
+            if mentioned:
+                problems.append(f"apps/{app} mentions {GUARD_VAR}, and Docker Compose could not read its configuration: {e}")
             continue
-        if check_project(cfg, f"apps/{app}", problems) == 0:
+        resolved.append((app, cfg))
+        if check_project(cfg, f"apps/{app}", problems) == 0 and mentioned:
             problems.append(f"apps/{app} mentions {GUARD_VAR}, but in the configuration Docker Compose reads no service sets it. Write it as a plain environment entry of the gateway's service.")
+    # Only a gateway writes its guard, judged in every app's resolved
+    # configuration.
+    for app, cfg in resolved:
+        check_writers(cfg, f"apps/{app}", problems)
     for p in problems:
         print(f"check-restore-guard: {p}", file=sys.stderr)
     if problems:

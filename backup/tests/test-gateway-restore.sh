@@ -709,6 +709,46 @@ do_restore --service vols --gateway-ledger-dir "$W/ledgers"
 # stopped and marked as for its own path.
 [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" ]] \
   && ok "L2: a path above the data volume stops and marks the gateway" || bad "L2: parent path restore (exit $rrc): $(calls | tr '\n' ';')"
+
+# Final review, gap 2: BACKUP_PATHS of "/" (or "//") holds every volume, so
+# the gateway is stopped and marked as for its own path. The snapshot is the
+# volumes directory's, restored to / as any file restore is.
+for rootp in / //; do
+  restore_fixture
+  service_env vols "$rootp" "$W/repos/vols"
+  rm -rf "$W/repos/vols"
+  RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" init >/dev/null
+  # Without the side files, as backup.sh's consistent SQLite copies leave them.
+  RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" backup --tag vols-files \
+    --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$VOL" >/dev/null
+  do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && ! -e "$DATA/auth.db-wal" ]] \
+    && ok "gap 2: BACKUP_PATHS=$rootp stops and marks the gateway, and its WAL is not replayed" || bad "gap 2: BACKUP_PATHS=$rootp (exit $rrc): $(calls | tr '\n' ';')"
+done
+
+# Review of #389, finding 1: the gateway is stopped and marked whatever form
+# the path takes. vol_case <BACKUP_PATHS at restore> <snapshot path> <why>.
+# The snapshot holds the volumes directory, or the given path, without the
+# side files, as backup.sh's staged copies leave them.
+vol_case() {
+  restore_fixture
+  service_env vols "$1" "$W/repos/vols"
+  rm -rf "$W/repos/vols"
+  RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" init >/dev/null
+  printf 'db-snap' > "$DATA/auth.db"
+  RESTIC_PASSWORD=$PW restic -q -r "$W/repos/vols" backup --tag vols-files \
+    --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.db-journal' "$2" >/dev/null
+  printf 'db-v2' > "$DATA/auth.db"
+  do_restore --service vols --gateway-ledger-dir "$W/ledgers"
+  [[ $rrc -eq 0 && -n "$(first_line "$STOP_RE")" && -n "$(first_line "$AFTER_RE")" && "$(cat "$DATA/auth.db")" == db-snap ]] \
+    && ok "finding 1: $3: the gateway is stopped and marked, and its database restored" || bad "finding 1: $3 (exit $rrc, db $(cat "$DATA/auth.db")): $(calls | tr '\n' ';')"
+}
+vol_case "$VOL/./deploy_auth_data" "$DATA" "BACKUP_PATHS with ./ (…/volumes/./deploy_auth_data)"
+vol_case "${VOL%/volumes}//volumes" "$VOL" "BACKUP_PATHS with // (…/docker//volumes)"
+vol_case "$VOL/../volumes" "$VOL" "BACKUP_PATHS with ../ (…/volumes/../volumes)"
+# The configuration changed since the backup: BACKUP_PATHS now names another
+# volume, but the snapshot holds the gateway's; the snapshot's paths decide.
+vol_case "$VOL/deploy_notes/_data" "$DATA" "BACKUP_PATHS changed since the backup (the snapshot holds the gateway's volume)"
 rm -f "$W/config/services/vols.env"
 
 if ((failures)); then echo "$failures check(s) failed"; exit 1; fi

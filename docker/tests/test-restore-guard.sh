@@ -706,6 +706,390 @@ volumes:
 EOF
 expect_guard pass "M1: a longer name that merely contains the variable's is not a guard"
 
+# --- The final review's three gaps ---------------------------------------------
+# 1. The variable reaches the gateway from a file outside the app directory:
+#    Compose's resolved configuration is read, so it is still seen.
+fresh_root
+mkdir -p "$root/shared"
+cat > "$root/shared/gw.yml" <<EOF
+services:
+  base:
+    image: $IMAGE
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+EOF
+set_auth_compose <<EOF
+services:
+  auth:
+    extends:
+      file: ../../shared/gw.yml
+      service: base
+    read_only: true
+    tmpfs:
+      - /guard
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "gap 1: the variable from extends: in a file outside the app, with a tmpfs guard, is refused"
+
+fresh_root
+mkdir -p "$root/shared"
+printf 'RESTORE_GUARD_DIR=/guard\n' > "$root/shared/gw.env"
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    env_file:
+      - ../../shared/gw.env
+    tmpfs:
+      - /guard
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "gap 1: the variable from an env_file outside the app, with a tmpfs guard, is refused"
+
+fresh_root
+mkdir -p "$root/shared"
+printf 'RESTORE_GUARD_DIR=/guard\n' > "$root/shared/far.env"
+cat > "$root/shared/plain.yml" <<EOF
+services:
+  base:
+    image: $IMAGE
+    env_file:
+      - far.env
+EOF
+set_auth_compose <<EOF
+services:
+  auth:
+    extends:
+      file: ../../shared/plain.yml
+      service: base
+    read_only: true
+    volumes:
+      - auth_data:/data
+volumes:
+  auth_data:
+EOF
+expect_guard refuse "gap 1: the variable two files away (extends, then its env_file), with no guard mount, is refused"
+
+# An app whose configuration Compose cannot read here, and that never
+# mentions the variable, is not refused (an env file only the box has).
+fresh_root
+cat > "$root/apps/notes/docker-compose.yml" <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    env_file:
+      - ./only-on-the-box.env
+EOF
+expect_guard pass "gap 1: an app Compose cannot read here, with no mention of the variable, is not refused"
+
+# 3. A second service that writes the guard, and a guard through a subpath.
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  helper:
+    image: $IMAGE
+    volumes:
+      - auth_guard:/somewhere
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard refuse "gap 3: a second service mounting the guard volume writable is refused"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  reader:
+    image: $IMAGE
+    volumes:
+      - auth_guard:/somewhere:ro
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard pass "gap 3: a second service mounting the guard volume read-only passes"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - type: volume
+        source: auth_guard
+        target: /guard
+        volume:
+          subpath: inner
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard refuse "gap 3: a guard mounted through volume.subpath is refused"
+
+# --- Review of #389, finding 2: a second writer in another app ---------------
+# other_app <compose>: apps/notes replaced by the given compose (stdin).
+other_app() { cat > "$root/apps/notes/docker-compose.yml"; }
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - stolen:/somewhere
+volumes:
+  stolen:
+    external: true
+    name: deploy_auth_guard
+EOF
+expect_guard refuse "finding 2: another app mounting the guard as an external volume, writable, is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - stolen:/somewhere:ro
+volumes:
+  stolen:
+    external: true
+    name: deploy_auth_guard
+EOF
+expect_guard pass "finding 2: another app mounting the guard read-only passes"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker/volumes/deploy_auth_guard/_data:/somewhere
+EOF
+expect_guard refuse "finding 2: another app binding the guard's directory writable is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker//volumes/./deploy_auth_guard/_data/ledger:/somewhere
+EOF
+expect_guard refuse "finding 2: a bind of the guard written with // and ./ is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker:/somewhere
+EOF
+expect_guard refuse "finding 2: a writable bind of a directory above the volumes directory is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - /var/lib/docker/volumes/deploy_notes_data/_data:/somewhere
+EOF
+expect_guard pass "finding 2: a bind of another, non-guard volume's directory passes"
+
+# --- Re-check of #389: volumes_from and driver_opts --------------------------
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes_from:
+      - container:deploy-auth-1
+EOF
+expect_guard refuse "re-check: another app's volumes_from the gateway's container is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes_from:
+      - container:deploy-auth-1:ro
+EOF
+expect_guard pass "re-check: another app's volumes_from the gateway's container, read-only, passes"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  helper:
+    image: $IMAGE
+    volumes_from:
+      - service:auth
+  helper2:
+    image: $IMAGE
+    volumes_from:
+      - helper
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard refuse "re-check: volumes_from the gateway's service, and a chain through it, is refused"
+
+fresh_root
+set_auth_compose <<EOF
+services:
+  auth:
+    image: $IMAGE
+    read_only: true
+    environment:
+      - RESTORE_GUARD_DIR=/guard
+    volumes:
+      - auth_data:/data
+      - auth_guard:/guard
+  reader:
+    image: $IMAGE
+    volumes_from:
+      - auth:ro
+volumes:
+  auth_data:
+  auth_guard:
+EOF
+expect_guard pass "re-check: volumes_from the gateway's service, read-only, passes"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - sneaky:/somewhere
+volumes:
+  sneaky:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/docker//volumes/./deploy_auth_guard/_data
+EOF
+expect_guard refuse "re-check: a local volume whose driver_opts bind the guard, mounted writable, is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes:
+      - sneaky:/somewhere:ro
+volumes:
+  sneaky:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/docker/volumes
+EOF
+expect_guard pass "re-check: a driver_opts bind of the volumes directory, mounted read-only, passes"
+
+# --- Second re-check of #389: variables, and any writable container ---------
+# The files are read without interpolation, so a variable could name the
+# guard on the box; a writable mount must spell its source out.
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - ${NOTES_DIR}:/somewhere
+EOF
+expect_guard refuse "re-check 2: a writable bind whose source is a variable is refused"
+
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - $NOTES_DIR/sub:/somewhere:ro
+EOF
+expect_guard pass "re-check 2: a read-only bind whose source is a variable passes"
+
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - sneaky:/somewhere
+volumes:
+  sneaky:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${NOTES_DEVICE}
+EOF
+expect_guard refuse "re-check 2: a writable volume whose driver_opts device is a variable is refused"
+
+fresh_root
+other_app <<'EOF'
+services:
+  notes:
+    image: example/notes@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    volumes:
+      - stolen:/somewhere
+volumes:
+  stolen:
+    external: true
+    name: ${NOTES_VOLUME}
+EOF
+expect_guard refuse "re-check 2: a writable external volume whose name is a variable is refused"
+
+fresh_root
+other_app <<EOF
+services:
+  notes:
+    image: $IMAGE
+    volumes_from:
+      - container:some-other-app-1
+EOF
+expect_guard refuse "re-check 2: any writable volumes_from a container is refused"
+
 # =============================================================================
 # 2. The guard contract (dormant until the marker)
 # =============================================================================

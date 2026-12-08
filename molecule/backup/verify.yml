@@ -221,7 +221,7 @@
   gather_facts: false
   become: true
   vars:
-    backup_timer_names: [backup.timer, backup-verify.timer, backup-freshness.timer]
+    backup_timer_names: [backup.timer, backup-verify.timer]
   tasks:
     - name: Read each timer's state
       ansible.builtin.systemd_service:

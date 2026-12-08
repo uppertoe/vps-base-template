@@ -219,7 +219,7 @@ Each job waits for the lock for a bounded time, and then does the following:
 |---|---|---|
 | A deploy | 45 minutes (`deploy_heavy_lock_wait_sec`) | changes nothing, exits 75 and sends "A deploy did not run" |
 | A site play | 30 minutes for a shorter job; it refuses at once while another play runs | refuses, naming the holder; `vps-host-apply` tries again in the next window |
-| The hourly backup | 25 minutes | skips that hour; `backup-freshness` alerts if runs keep being skipped |
+| The hourly backup | 25 minutes | skips that hour; `vps-job-freshness` alerts if runs keep being skipped |
 | The backup verify and the restore drill | 2 hours | fails, so the usual failure alert is sent |
 | The daily AIDE check and the re-baseline | 4 hours | runs without the lock |
 
@@ -309,6 +309,7 @@ succeeded within its limit:
 | Job | Limit |
 |---|---|
 | Backup (`backup.service`) | 3 hours |
+| Each required backup service, by its success stamp | 3 hours (`BACKUP_STALE_HOURS`), or N + 2 hours for a service backed up every N hours |
 | Log export (`log-export.service`) | 3 hours |
 | Host security-update check (`pending-security-updates.service`) | 48 hours |
 | Vulnerability scan, backup verify and CIS scan | 8 days |
@@ -421,7 +422,7 @@ rather than silently shipping without it. If `site-quick` stops with a `fail:`
 message, it is telling you an operator action:
 
 - no dead-man's switch → set `notify_heartbeat_cloudwatch: true` after
-  `heartbeat-setup.py setup` (docs/03, Step 10), or set `notify_deadman_url`,
+  `heartbeat-setup.py enable` (docs/03, Step 10), which sets it for you, or set `notify_deadman_url`,
   or `notify_deadman_accept_none: true`
 - `notify_ntfy_url` unset → set it, or `notify_alerts_accept_none: true`
 - `log_export_s3_uri` unset (with export enabled) → set it, or
@@ -538,9 +539,9 @@ that submodule (Renovate's documentation says so), and
 - The host lane applies routine and security changes the night after they
   deploy. A "Host play needs you" alert is the only one that waits for a
   person; deal with it promptly when the change is security-relevant.
-- The quarterly maintenance window (`maintenance-day.yml` opens the reminder
-  issue on the first day of January, April, July and October) is the time to
-  bump the pins Renovate does not manage, including the pinned Ansible in the
-  host-apply role's defaults.
+- Renovate proposes the pins it manages, and the scaffold's own repository
+  bumps the pinned Ansible in the host-apply role's defaults. No reminder
+  issue is opened on a server repository, because an issue that a person must
+  close is not an alert.
 - A quiet drift channel and a passing conformance check mean you are
   current.

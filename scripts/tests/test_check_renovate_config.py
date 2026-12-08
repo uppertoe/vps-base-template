@@ -63,7 +63,7 @@ def effective(config, manager, update_type, file_name):
 
 
 config = json.loads(crc.strip_json5((ROOT / "renovate.json5").read_text()))
-WORKFLOWS = (".github/workflows/ci.yml", "server-files/.github/workflows/container-security.yml")
+WORKFLOWS = (".github/workflows/ci.yml", "server-files/.github/workflows/ci.yml")
 for manager in ("github-actions", "custom.regex"):
     what = "GitHub Actions" if manager == "github-actions" else "workflow tool image"
     for wf in WORKFLOWS:

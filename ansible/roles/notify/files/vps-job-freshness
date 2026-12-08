@@ -19,6 +19,14 @@ A job whose unit is not installed, or whose timer is not enabled, is not
 scheduled on this server and is reported as such without an alert;
 vps-conformance says whether it should be.
 
+Backups are also checked service by service. When backup.service is scheduled
+on this server, every service in /etc/restic/services/*.env that is not
+OPTIONAL must have a success stamp in /var/lib/vps-backup/success/<service>
+(written by backup.sh) no older than BACKUP_STALE_HOURS (config.env; default
+3), or N + 2 hours for a service backed up every N hours
+(BACKUP_INTERVAL_HOURS). This is what the retired backup-freshness check did,
+so one failing service is caught even while the run as a whole succeeds.
+
 --notify sends one ntfy alert listing each job that has become overdue, and
 repeats it every REPEAT_HOURS (24) while any stays overdue. It sends one
 notice when all are back on time. It writes /var/lib/vps-notify/job-results/
@@ -104,8 +112,7 @@ def scheduled(unit):
 def newest_mtime(path):
     try:
         if os.path.isdir(path):
-            # Dot files are the jobs' own bookkeeping (backup-freshness's
-            # .watching-since), not a run's output.
+            # Dot files are the jobs' own bookkeeping, not a run's output.
             times = [os.stat(os.path.join(path, e)).st_mtime for e in os.listdir(path)
                      if not e.startswith(".")]
             return int(max(times)) if times else None
@@ -130,6 +137,64 @@ def write_json(path, data):
         f.write("\n")
     os.chmod(tmp, 0o640)
     os.replace(tmp, path)
+
+
+BACKUP_CONF_DIR = os.environ.get("VPS_BACKUP_CONFIG_DIR", "/etc/restic")
+BACKUP_STAMPS = os.environ.get("VPS_BACKUP_STAMP_DIR", "/var/lib/vps-backup/success")
+
+
+def env_value(path, key):
+    try:
+        for line in reversed(open(path, encoding="utf-8").read().splitlines()):
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip("\"'")
+    except OSError:
+        pass
+    return ""
+
+
+def backup_services(state, now):
+    """One result per required backup service, from backup.sh's success stamps."""
+    ok, _ = scheduled("backup.service")
+    watching = state.setdefault("watching_since", {})
+    if not ok:
+        for k in [k for k in watching if k.startswith("backup:")]:
+            watching.pop(k)
+        return []
+    hours = env_value(os.path.join(BACKUP_CONF_DIR, "config.env"), "BACKUP_STALE_HOURS")
+    limit = (int(hours) if hours.isdigit() else 3) * 3600
+    results = []
+    try:
+        names = sorted(e for e in os.listdir(os.path.join(BACKUP_CONF_DIR, "services")) if e.endswith(".env"))
+    except OSError:
+        names = []
+    for entry in names:
+        env = os.path.join(BACKUP_CONF_DIR, "services", entry)
+        service = env_value(env, "SERVICE_NAME")
+        if not service or env_value(env, "OPTIONAL") == "true" or not re.match(r"^[A-Za-z0-9_.-]+$", service):
+            continue
+        every = env_value(env, "BACKUP_INTERVAL_HOURS")
+        svc_limit = max(limit, (int(every) + 2) * 3600) if every.isdigit() else limit
+        unit = f"backup:{service}"
+        watching.setdefault(unit, now)
+        try:
+            last = int(open(os.path.join(BACKUP_STAMPS, service), encoding="utf-8").read().strip())
+        except (OSError, ValueError):
+            last = None
+        r = {"unit": unit, "max_age": human(svc_limit), "last_success": last, "source": "stamp" if last else None}
+        age = now - (last if last is not None else watching[unit])
+        if age <= svc_limit:
+            r.update(status="ok", detail=f"The backup of {service} last succeeded {human(age)} ago." if last else
+                     f"The backup of {service} has not run yet; it is watched from {when(watching[unit])}.")
+        else:
+            r.update(status="overdue", detail=(
+                f"The backup of {service} last succeeded {human(age)} ago, and the limit is {human(svc_limit)}."
+                if last else f"The backup of {service} has no successful run recorded in {human(age)}, "
+                f"and the limit is {human(svc_limit)}.")
+                + " To see why: systemctl status backup.service; journalctl -u backup.service.")
+        r["person_needed"] = r["status"] == "overdue"
+        results.append(r)
+    return results
 
 
 def evaluate(jobs, state, now):
@@ -175,6 +240,7 @@ def evaluate(jobs, state, now):
             r.update(status="overdue", detail=" ".join(p.strip() for p in parts))
         r["person_needed"] = r["status"] == "overdue"
         results.append(r)
+    results.extend(backup_services(state, now))
     return results
 
 

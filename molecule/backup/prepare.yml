@@ -27,7 +27,6 @@
         - /opt/backup/backup.sh
         - /etc/systemd/system/backup.timer
         - /etc/restic
-        - /usr/local/bin/backup-freshness
       register: backup_none
 
     - name: Assert the role installed nothing
@@ -66,7 +65,6 @@
         - /etc/systemd/system/backup.timer
         - /etc/systemd/system/backup-verify.timer
         - /etc/systemd/system/restore-drill.timer
-        - /etc/systemd/system/backup-freshness.timer
         - /etc/restic/config.env
       register: backup_sops
 

@@ -100,6 +100,19 @@ notify_image_age_exclude:
   - ghcr.io/uppertoe/vps-scaffold-auth
   - ghcr.io/backbar-dev/interlock
 
+# Ownership register and domain expiry: weekly, from the deployed release's
+# vault.yaml (domains:) and the ownership register (scripts/server/
+# check-ownership.py). Alerts through ntfy on a domain within 60 days of expiry,
+# a date that has passed or falls due, and a new finding in the register. A
+# release with no vault.yaml has nothing to watch and says nothing.
+notify_ownership_watch_enabled: true
+notify_ownership_watch_schedule: "Mon *-*-* 22:47:00"
+
+# earlyoom stops the largest process when memory runs short and records it
+# only in the journal. This looks every five minutes and sends one ntfy alert
+# naming what was stopped. It follows host_earlyoom_enabled as well.
+notify_earlyoom_watch_enabled: true
+
 # Container health: unhealthy / restart-looping containers between deploys
 # (deploy's --wait only proves health at deploy time). Grace before the first
 # alert; cooldown before repeating it.
@@ -117,6 +130,15 @@ notify_boot_check_deadline_secs: 600
 # Monthly synthetic alert: end-to-end proof the ntfy→phone chain still works.
 notify_selftest_enabled: true
 
+# Operator alerts from the sign-in gateways. The notify role writes
+# /etc/vps-scaffold/gateway-alerts.env (root-only, 0600) with NTFY_URL (the
+# public https address of this server's ntfy app, from DOMAIN in the deployed
+# release) and NTFY_TOKEN (notify_ntfy_token), and each gateway's compose file
+# reads it with env_file (required: false). Set notify_gateway_ntfy_url only
+# when ntfy is served somewhere other than https://ntfy.<domain>/alerts.
+notify_gateway_alerts_enabled: true
+notify_gateway_ntfy_url: ""
+
 # Weekly security digest: the automated log review (ISM expects logs to be
 # REVIEWED, not just retained). SSH abuse, bans, sudo activity, listening-
 # socket deltas, container/disk state, patch SLA, web auth denials — one ntfy
@@ -131,7 +153,6 @@ notify_log_digest_enabled: true
 # ansible/host-expectations.tsv has its service here; CI holds that.
 notify_job_result_units:
   - backup.service
-  - backup-freshness.service
   - backup-verify.service
   - restore-drill.service
   - log-export.service
@@ -150,6 +171,8 @@ notify_job_result_units:
   - vps-disk-watch.service
   - vps-sqlite-watch.service
   - vps-image-age.service
+  - vps-ownership-watch.service
+  - vps-earlyoom-watch.service
   - vps-cis-scan.service
   - vps-container-watch.service
   - vps-notify-retry.service
@@ -177,6 +200,7 @@ notify_job_freshness:
   - { unit: backup-verify.service, max_age: 8d }
   - { unit: vps-cis-scan.service, max_age: 8d, seed: /var/lib/vps-notify/cis-scan/summary }
   - { unit: restore-drill.service, max_age: 40d, seed: /var/lib/backup-drill }
+  - { unit: vps-ownership-watch.service, max_age: 9d, seed: /var/lib/vps-notify/ownership-watch/status.json }
 
 # Units whose failure should trigger a push (OnFailure=). Only units that exist
 # on the host get a drop-in; the rest are skipped. dailyaidecheck failing is the
@@ -194,6 +218,7 @@ notify_onfailure_units:
   - pending-security-updates.service
   - log-export.service
   - vps-trim-report.service
+  - vps-ownership-watch.service
   # Fail-open safety units: if either fails at boot the box runs with Docker's
   # default (unconstrained) container egress, or without swap. Neither has a
   # user-visible symptom, so the failure itself must page.

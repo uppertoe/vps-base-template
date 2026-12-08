@@ -323,7 +323,7 @@ check_outside_services() {
   v="$(inv_get notify_deadman_url)"
   if is_placeholder "$v" && [[ "$(inv_get notify_heartbeat_cloudwatch)" != "true" ]] \
      && [[ "$(inv_get notify_deadman_accept_none)" != "true" ]]; then
-    gate_fail "the server needs a dead-man heartbeat. Run scripts/heartbeat-setup.py setup --server <inventory host name> (docs/03, Step 10); a person scans the QR code it shows into the ntfy app. Then set notify_heartbeat_cloudwatch=true in ansible/hosts."
+    info "the dead-man heartbeat is made by provision.sh in the same aws login session as the backups (scripts/heartbeat-setup.py enable does it for a server that is already running)."
   elif deadman_is_ip_literal "$v"; then
     gate_fail "notify_deadman_url points at an IP address. Use a hosted receiver, so a home or office line dropping does not page a false outage."
   fi

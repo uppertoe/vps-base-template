@@ -13,4 +13,9 @@
 # A server's own domains belong in that server's vault.yaml under the same
 # `domains:` key (docs/handover.md); `python3 scripts/domain-expiry-watch.py
 # --file vault.yaml` checks them from any computer.
-domains: []
+#
+# backbar.run is the platform's own: the demonstration estate, its website and
+# the sign-in gateway all sit under it. Organisation domains (a club's, a
+# hospital's) are not listed here; each belongs in its server's vault.yaml.
+domains:
+  - backbar.run

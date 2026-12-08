@@ -17,7 +17,7 @@ EnvironmentFile=/etc/restic/config.env
 
 # One heavy operation at a time (vps-heavy-lock, docs/12): wait up to 25 min
 # for a deploy, a site play, AIDE or the restore drill, then skip this hour's
-# run without failing it. backup-freshness alerts if runs keep being skipped.
+# run without failing it. vps-job-freshness alerts if runs keep being skipped.
 # "+" runs the wait with full privileges; a host whose host layer predates
 # the helper runs the backup as before.
 ExecCondition=+/bin/sh -c '[ -x /usr/local/sbin/vps-heavy-lock ] || exit 0; exec /usr/local/sbin/vps-heavy-lock hold-for %n --owner "the hourly backup" --wait 1500 --max-seconds 1800 --on-timeout skip'

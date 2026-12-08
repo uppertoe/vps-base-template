@@ -27,7 +27,7 @@ Each layer has one governing benchmark and one tool that measures it. Nothing is
 | **Host (2nd opinion)** | Lynis hardening index (not a benchmark — a drift signal) | same roles | `audit-lynis.yml` |
 | **Docker daemon / host** | CIS Docker Benchmark **§1–4** | `docker` + `firewall` + `baseline-hardening` roles | `audit-docker.yml` (docker-bench-security) |
 | **Containers (runtime)** | CIS Docker Benchmark **§5** | per-service compose declarations (`caddy.base.yml`, `apps/*/docker-compose.yml`) | `audit-compose.yml` on the host; the server repo's compose smoke test runs the same checker over the declared compose config and again on the containers it starts; KICS lints the scaffold's own compose files in `compliance-audits.yml` |
-| **Images (supply chain)** | Trivy CVE policy + Dockle best-practice | digest pins + weekly freshness check + Renovate bump PRs (self-hosted runner) | server repos: Trivy in the container-security workflow (the apps and the scaffold's pinned Caddy); scaffold: Trivy and Dockle on the pinned Caddy in `compliance-audits.yml` |
+| **Images (supply chain)** | Trivy CVE policy + Dockle best-practice | digest pins + `vps-image-age` + Renovate bump PRs (self-hosted runner) | servers: the on-box `vuln-scan` (Trivy, daily, every running image); scaffold: Trivy and Dockle on the pinned Caddy in `compliance-audits.yml` |
 
 ### Why these tools, and the version reality
 

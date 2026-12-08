@@ -398,7 +398,7 @@ Findings map to the app's `docker-compose.yml` (see
 `audit_compose_exceptions` and record it in
 [08-security-model.md](08-security-model.md). The same controls are verified
 against the live caddy in the server repo's compose smoke test; the
-container-security workflow scans the images with Trivy. KICS and Dockle run
+on-box `vuln-scan` scans the running images with Trivy every day. KICS and Dockle run
 only in the scaffold's own `compliance-audits.yml`, against the scaffold's
 compose files.
 

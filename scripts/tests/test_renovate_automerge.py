@@ -95,7 +95,6 @@ def base_state():
         "files": [{"filename": "docker-compose.yml", "patch": "-a\n+b"}],
         "runs": [
             {"check_suite_id": 100, "path": ".github/workflows/ci.yml", "event": "pull_request", "head_sha": HEAD},
-            {"check_suite_id": 200, "path": ".github/workflows/container-security.yml", "event": "pull_request", "head_sha": HEAD},
         ],
         "checks": [
             check(1, "ci / Static Checks", 100),
@@ -166,19 +165,8 @@ def cases():
     yield "an optional check failed", with_checks(b, set_check("ci / Gateway Chain", conclusion="failure")), False
     yield "an optional check is still running", with_checks(b, set_check("ci / Gateway Chain", status="queued")), False
 
-    def cs_missing(s):
-        compose_change(s)
-    yield "an app compose change without Container Security", with_checks(b, cs_missing), False
-
-    def cs_passed(s):
-        compose_change(s)
-        s["checks"].append(check(4, "container-security / App image and compose scan", 200))
-    yield "an app compose change with Container Security passed", with_checks(b, cs_passed), True
-
-    def cs_skipped(s):
-        compose_change(s)
-        s["checks"].append(check(4, "container-security / App image and compose scan", 200, conclusion="skipped"))
-    yield "an app compose change with Container Security skipped", with_checks(b, cs_skipped), False
+    yield ("an app compose change needs no image scan check (the on-box vulnerability scan covers it)",
+           with_checks(b, compose_change), True)
 
     def no_checks(s):
         s["checks"] = []

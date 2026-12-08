@@ -39,8 +39,7 @@ On a branch in `vps-base-template`:
    `grep -ri '24\.04\|noble' --exclude-dir=.git .` — expected hits: docs
    (01/03/08), CI workflow images, Molecule platform images,
    `scripts/render-compliance-pages.sh` (the `OS_EOL_DATE` constant),
-   `server-files/.github/workflows/maintenance-day.yml` (EOL text; the
-   canonical copy every server carries, docs/14), `ansible/hosts.example`.
+   `ansible/hosts.example`.
 4. Optionally run CI as a matrix over both releases while instances straddle
    the transition.
 
@@ -80,5 +79,4 @@ passing monthly self-test IS the evidence the release runs unattended.
 ## Phase 4 — retire the old release
 
 Once every instance has moved: drop the old release from CI, update docs/03,
-and close the loop on the maintenance-day issue that has been nagging about
-the EOL countdown.
+and record the migration in the compliance pack.

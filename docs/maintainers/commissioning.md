@@ -68,7 +68,7 @@ read-only and safe to run at any time.
 | `server` | A server labelled for this alias exists, is active and has an IPv4 address that matches `ansible_host` | `scripts/cloud-server create` | None |
 | `firewall` | The server's cloud firewall rules equal the desired set | `scripts/cloud-server firewall` | None |
 | `dns` | Every site host resolves, through public resolvers, to the server's addresses | `scripts/dns-route53.py records` | None |
-| `heartbeat` | The heartbeat stack exists, the ntfy.sh subscription is confirmed, and a test alarm reached the topic | `scripts/heartbeat-setup.py setup` | Scans the QR code in the ntfy app |
+| `heartbeat` | The heartbeat stack exists, the ntfy.sh subscription is confirmed, and a test alarm reached the topic | `scripts/heartbeat-setup.py enable` (`provision.sh` runs it) | Scans the QR code in the ntfy app |
 | `vault` | `check-ownership.py` reports no `missing-vault-item` finding | `check-ownership.py` | Fills the vault |
 
 Then `provision.sh` runs as today. One optional step follows:
@@ -240,8 +240,8 @@ Everything is inside AWS's always-free tier: one custom metric and one alarm
 per server (ten of each are free), about 8,700 `PutMetricData` calls a month
 (a million are free) and a handful of HTTPS notifications.
 
-`scripts/heartbeat-setup.py setup --server NAME [--region ap-southeast-2]`
-deploys the stack, creates the IAM user's access key only when the user has
+`scripts/heartbeat-setup.py enable [--server NAME] [--region ap-southeast-2]`
+(`setup` is the same without the inventory change and the commit) deploys the stack, creates the IAM user's access key only when the user has
 none and pipes it into `set-app-secret.sh --host` (never shown), reads the
 subscription's confirmation token from the ntfy.sh topic and confirms it with
 `aws sns confirm-subscription --authenticate-on-unsubscribe true` (so a

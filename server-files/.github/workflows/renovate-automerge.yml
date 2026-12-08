@@ -132,7 +132,6 @@ jobs:
           REQUIRED_CHECKS: |
             ci / Static Checks | .github/workflows/ci.yml
             ci / Compose Smoke | .github/workflows/ci.yml
-            container-security / App image and compose scan | .github/workflows/container-security.yml | ^(apps/.+/docker-compose\.yml|\.github/workflows/container-security\.yml)$
         shell: bash
         run: |
           set -euo pipefail

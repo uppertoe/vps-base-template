@@ -675,3 +675,14 @@ checker; re-check when changing SMTP providers (a stale SPF include silently
 breaks both security and delivery). Watch for auth-denial spikes in the weekly
 security digest — a burst of 401/429s against the auth host is the signature
 of someone probing the login wall.
+
+## Operator alerts from the gateway
+
+A gateway sends its own operator alerts (a held or failed group feed, for
+example) to ntfy. It reads `NTFY_URL` and `NTFY_TOKEN` from
+`/etc/vps-scaffold/gateway-alerts.env`, which the notify role writes on the
+server from the server's own settings: the address is
+`https://ntfy.<DOMAIN>/alerts` and the token is `notify_ntfy_token`. The file
+is root-only and stays out of the repository and the logs. Each gateway's
+compose file lists it under `env_file` with `required: false`; no per-server
+setting is needed (docs/12, the notify role's defaults).

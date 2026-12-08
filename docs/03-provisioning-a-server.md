@@ -491,34 +491,34 @@ a CloudWatch alarm in the organisation's AWS account, which posts to an
 ntfy.sh topic through SNS. It costs nothing inside AWS's free tier, and it
 does not depend on the server's own ntfy.
 
-After `aws login`, run this from the server repo, with the server's name as
-the inventory names the host:
+`provision.sh` makes the heartbeat in its AWS stage, in the same `aws login`
+session as the backups, so a new server needs nothing more from you than the
+sign-in. For a server that is already running without it, run this once from
+the server repo after `aws login`:
 
 ```bash
-python3 scripts/heartbeat-setup.py setup --server myserver
+python3 scripts/heartbeat-setup.py enable
 python3 scripts/heartbeat-setup.py qr
 ```
 
-`setup` makes a new ntfy.sh topic and keeps its address in
+`enable` makes a new ntfy.sh topic and keeps its address in
 `secrets/recovery.sops` as `HEARTBEAT_NTFY_URL`. It then deploys
 `cloudformation/heartbeat.yaml` (an IAM user that can put the heartbeat
 metric and nothing else, the SNS topic and the alarm), writes the user's
 access key into `secrets/host/vars.env.sops` without showing it, confirms
-the ntfy.sh subscription, and sends a test alarm to prove the path. The
-result is recorded in `commissioning/evidence/heartbeat.json`. `qr` shows
-the topic as a QR code: each person who should be paged when the server is
-down scans it in the ntfy app. The address is the only key to the topic, so
-keep it in the vault and nowhere else.
+the ntfy.sh subscription, and sends a test alarm that must reach the topic
+before it goes further. The result is recorded in
+`commissioning/evidence/heartbeat.json`. It then sets
+`notify_heartbeat_cloudwatch: true` in `ansible/inventory.yml` and makes one
+commit of the files it changed. Push that commit, and the server applies the
+setting by itself. A second run changes nothing and sends no test alarm.
+The server's name is read from the inventory (`notify_heartbeat_server`, when
+the stack was made under another name); `--server NAME` overrides it.
 
-Then set `notify_heartbeat_cloudwatch: true` on the host in the inventory,
-commit the secrets and the evidence, and apply. The alarm stays raised until
-the first heartbeat arrives, and a recovery message then follows. If the
-inventory names the host differently from `--server`, set
-`notify_heartbeat_server` to the name the stack was made with.
-
-```bash
-ansible-playbook -i ansible/hosts scaffold/ansible/site-quick.yml
-```
+`qr` shows the topic as a QR code: each person who should be paged when the
+server is down scans it in the ntfy app. The address is the only key to the
+topic, so keep it in the vault and nowhere else. The alarm stays raised until
+the first heartbeat arrives, and a recovery message then follows.
 
 An estate that already runs its own monitor, such as a self-hosted Gatus or
 Uptime Kuma, can set its ping URL as `notify_deadman_url` instead

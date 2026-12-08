@@ -384,59 +384,27 @@
     'Could not find the requested service' in (unit_enable_2.msg | default('')))
 
 # A backup that silently stops (a timer that no longer fires, a run that
-# hangs) raises no failure of its own; this hourly check notices it
-# (2026-11-04 review).
-- name: Install the backup freshness check
-  ansible.builtin.copy:
-    src: backup-freshness
-    dest: /usr/local/bin/backup-freshness
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Install the backup freshness units
-  ansible.builtin.copy:
-    dest: "/etc/systemd/system/{{ item.name }}"
-    owner: root
-    group: root
-    mode: "0644"
-    content: "{{ item.content }}"
-  loop:
-    - name: backup-freshness.service
-      content: |
-        # Managed by Ansible (backup role)
-        [Unit]
-        Description=Alert when a service's backups have stopped
-        [Service]
-        Type=oneshot
-        ExecStart=/usr/local/bin/backup-freshness
-        Nice=10
-    - name: backup-freshness.timer
-      content: |
-        # Managed by Ansible (backup role)
-        [Unit]
-        Description=Hourly check that every service's backups are recent
-        [Timer]
-        OnCalendar=*-*-* *:40:00
-        RandomizedDelaySec=5min
-        [Install]
-        WantedBy=timers.target
-  loop_control:
-    label: "{{ item.name }}"
-  notify: Reload systemd
-
-- name: Enable the backup freshness timer, or disable and stop it on a drill box
+# hangs) raises no failure of its own. vps-job-freshness (notify role) notices
+# it, service by service, from backup.sh's success stamps. The separate
+# backup-freshness check it replaced is removed from servers that still have it.
+- name: Stop and disable the retired backup-freshness timer
   ansible.builtin.systemd:
     name: backup-freshness.timer
-    enabled: "{{ backup_timers_run }}"
-    state: "{{ 'started' if backup_timers_run else 'stopped' }}"
-    daemon_reload: true
-  register: unit_enable_3
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_3.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_3.msg | default('')))
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: Remove the retired backup-freshness check
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/bin/backup-freshness
+    - /etc/systemd/system/backup-freshness.service
+    - /etc/systemd/system/backup-freshness.timer
+    - /etc/systemd/system/backup-freshness.service.d
+    - /var/lib/vps-notify/job-results/backup-freshness.service.json
+  notify: Reload systemd
 
 - name: Install restore-drill.service
   ansible.builtin.copy:

@@ -545,6 +545,18 @@ fi
 stage "7/11 Install restic and the backup units"
 ans ansible/backup.yml
 
+# The dead-man heartbeat resumes by itself on a rebuilt box: its key is in
+# secrets/host/ and its alarm stays in AWS. When an aws login session is open,
+# this checks that the stack, key and alarm still hold and repairs what does
+# not; the run is silent when they do. A drill box never sends heartbeats.
+if [[ "$MODE" != drill ]] && inv_true notify_heartbeat_cloudwatch; then
+  if aws configure export-credentials --format process 2>/dev/null | grep -q '"AccessKeyId": *"ASIA'; then
+    run python3 scripts/heartbeat-setup.py enable
+  else
+    warn "no aws login session, so the CloudWatch heartbeat was not re-checked. It resumes by itself; to check it, run: aws login, then python3 scripts/heartbeat-setup.py enable"
+  fi
+fi
+
 # --stop-before-deploy: nothing has started an app yet, so this is the moment
 # to confirm a drill box is cut off from production.
 if ((STOP_BEFORE_DEPLOY)); then

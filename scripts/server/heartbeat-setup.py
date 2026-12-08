@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
 """heartbeat-setup.py: the dead-man heartbeat through CloudWatch and ntfy.sh.
 
-    heartbeat-setup.py setup  --server NAME [--region ap-southeast-2] [--profile P] [--dry-run] [--json]
-    heartbeat-setup.py status --server NAME [--region ap-southeast-2] [--profile P] [--json]
+    heartbeat-setup.py enable [--server NAME] [--region ap-southeast-2] [--profile P] [--no-commit]
+    heartbeat-setup.py setup  [--server NAME] [--region ap-southeast-2] [--profile P] [--dry-run] [--json]
+    heartbeat-setup.py status [--server NAME] [--region ap-southeast-2] [--profile P] [--json]
     heartbeat-setup.py qr
+
+enable is the one command for a server that has no CloudWatch heartbeat yet
+(provision.sh runs it for a new server during its AWS stage). It runs setup,
+then sets notify_heartbeat_cloudwatch: true in ansible/inventory.yml (and in
+ansible/hosts when that file exists), re-seals ansible/hosts into
+secrets/recovery.sops when the recovery set already holds a copy, and makes
+one commit of the files it changed. The server then applies the setting by
+itself once the commit is pushed. A second run changes nothing and sends no
+test alarm. --server defaults to the inventory's one host.
 
 Run it from the server repository, on the laptop that holds the owner's age
 key, after `aws login`. It uses the AWS CLI v2 and Python's standard library.
@@ -136,6 +146,123 @@ def set_secret(root, flag, key, value):
             say("  " + line.replace(value, "<hidden>"))
     if p.returncode != 0:
         raise Refusal(f"set-app-secret.sh could not write {key}; nothing else was changed after that")
+
+
+# --- the inventory ----------------------------------------------------------
+
+INV_YML = os.path.join("ansible", "inventory.yml")
+INV_INI = os.path.join("ansible", "hosts")
+FLAG = "notify_heartbeat_cloudwatch"
+
+
+def inventory_server(root):
+    """The name the heartbeat stack is made with: notify_heartbeat_server, or
+    the inventory's one host."""
+    path = os.path.join(root, INV_YML)
+    if not os.path.isfile(path):
+        raise Refusal(f"there is no {INV_YML} in {root}, so pass --server with the inventory's host name")
+    try:
+        import yaml
+        data = yaml.safe_load(open(path, encoding="utf-8"))
+        hosts = data["all"]["children"]["servers"]["hosts"]
+    except Exception:
+        raise Refusal(f"could not read the host from {INV_YML}; pass --server with the inventory's host name")
+    if len(hosts) != 1:
+        raise Refusal(f"{INV_YML} must list exactly one host; pass --server to choose the name")
+    (name, hv), = hosts.items()
+    return str((hv or {}).get("notify_heartbeat_server") or name)
+
+
+def ini_set(path, key, value):
+    """Set key=value on the first host line of the INI inventory. True if changed."""
+    lines = open(path, encoding="utf-8").read().split("\n")
+    in_servers, done, changed = False, False, False
+    for i, line in enumerate(lines):
+        if line.startswith("[servers]"):
+            in_servers = True
+            continue
+        if line.startswith("["):
+            in_servers = False
+            continue
+        if in_servers and not done and not line.lstrip().startswith("#") and "ansible_host=" in line:
+            toks = line.split()
+            found = False
+            for j, t in enumerate(toks):
+                if t.startswith(key + "="):
+                    found = True
+                    if t != f"{key}={value}":
+                        toks[j] = f"{key}={value}"
+                        changed = True
+            if not found:
+                toks.append(f"{key}={value}")
+                changed = True
+            lines[i] = " ".join(toks)
+            done = True
+    if changed:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+    return changed
+
+
+def enable_in_inventory(root):
+    """Turn the heartbeat on in the tracked inventory and the local INI one.
+    Returns the paths (relative to root) that changed and are tracked."""
+    changed = []
+    yml = os.path.join(root, INV_YML)
+    if os.path.isfile(yml):
+        setter = os.path.join(SCAFFOLD, "scripts", "server", "inventory-set.py")
+        p = subprocess.run([sys.executable, "-I", setter, yml, f"{FLAG}=true"], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise Refusal(f"could not set {FLAG} in {INV_YML}: {p.stderr.strip() or p.stdout.strip()}")
+        if "unchanged" not in p.stdout:
+            changed.append(INV_YML)
+    ini = os.path.join(root, INV_INI)
+    if os.path.isfile(ini):
+        ini_set(ini, FLAG, "true")
+        recovery = sops_dotenv(root, "secrets/recovery.sops")
+        if "ANSIBLE_HOSTS_B64" in recovery:
+            import base64
+            want = base64.b64encode(open(ini, "rb").read()).decode()
+            if recovery["ANSIBLE_HOSTS_B64"] != want:
+                set_secret(root, "--recovery", "ANSIBLE_HOSTS_B64", want)
+                changed.append("secrets/recovery.sops")
+    if not os.path.isfile(yml) and not os.path.isfile(ini):
+        raise Refusal(f"there is no {INV_YML} or {INV_INI}; set {FLAG}: true on the host in the inventory yourself")
+    return changed
+
+
+def enable(args):
+    root = server_root()
+    args.proven_is_enough = True
+    result = setup(args)
+    if not isinstance(result, dict) or result.get("holds") is not True:
+        raise Refusal("the test alarm did not reach the ntfy.sh topic, so the heartbeat is not turned on; run this "
+                      "again in a few minutes")
+    changed = enable_in_inventory(root)
+    paths = [p for p in (INV_YML, "secrets/host/vars.env.sops", "secrets/recovery.sops",
+                         "commissioning/evidence/heartbeat.json") if os.path.exists(os.path.join(root, p))]
+    for p in changed:
+        if p not in paths:
+            paths.append(p)
+    if args.no_commit:
+        say(f"the heartbeat is on in the inventory. Commit these files: {' '.join(paths)}")
+        return {"step": "heartbeat", "enabled": True, "committed": False, "paths": paths}
+    inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root, capture_output=True, text=True)
+    if inside.returncode != 0:
+        say(f"this is not a git repository. Commit these files yourself: {' '.join(paths)}")
+        return {"step": "heartbeat", "enabled": True, "committed": False, "paths": paths}
+    subprocess.run(["git", "add", "--"] + paths, cwd=root, check=False)
+    staged = subprocess.run(["git", "diff", "--cached", "--quiet", "--"] + paths, cwd=root)
+    if staged.returncode == 0:
+        say("the heartbeat was on already and nothing needed committing.")
+        return {"step": "heartbeat", "enabled": True, "committed": False, "paths": paths}
+    c = subprocess.run(["git", "commit", "-q", "-m", f"heartbeat: CloudWatch dead-man for {args.server}", "--"] + paths,
+                       cwd=root, capture_output=True, text=True)
+    if c.returncode != 0:
+        raise Refusal("git could not commit (is commit signing set up?); the files are staged: "
+                      + " ".join(paths))
+    say("committed the heartbeat. Push it to main (git push origin HEAD:main); the server applies the setting by itself.")
+    return {"step": "heartbeat", "enabled": True, "committed": True, "paths": paths}
 
 
 # --- AWS --------------------------------------------------------------------
@@ -450,7 +577,10 @@ def setup(args):
             earlier = json.load(fh)
     except (OSError, ValueError):
         earlier = {}
-    if earlier.get("holds") is True and current[0].get("StateValue") == "OK" and not args.retest:
+    # enable also stops here while the alarm still waits for the first heartbeat,
+    # so running it twice before the push does not page anyone twice.
+    waiting = getattr(args, "proven_is_enough", False) and current[0].get("StateValue") in ("OK", "ALARM")
+    if earlier.get("holds") is True and (current[0].get("StateValue") == "OK" or waiting) and not args.retest:
         say("the heartbeat path was proven before and the alarm is OK, so no test alarm was sent "
             "(use --retest to send one).")
         return earlier
@@ -514,13 +644,15 @@ def main(argv=None):
     global JSON_OUT
     ap = argparse.ArgumentParser(description="The dead-man heartbeat through CloudWatch and ntfy.sh.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("setup", "status"):
+    for name in ("enable", "setup", "status"):
         p = sub.add_parser(name)
-        p.add_argument("--server", required=True)
+        p.add_argument("--server", default="", help="the inventory's host name; default: read from the inventory")
         p.add_argument("--region", default="ap-southeast-2")
         p.add_argument("--profile", default="")
         p.add_argument("--json", action="store_true")
-        if name == "setup":
+        if name == "enable":
+            p.add_argument("--no-commit", action="store_true", help="leave the changed files uncommitted")
+        if name in ("enable", "setup"):
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--missed-periods", type=int, default=3)
             p.add_argument("--retest", action="store_true",
@@ -530,16 +662,20 @@ def main(argv=None):
     args = ap.parse_args(argv)
     JSON_OUT = bool(getattr(args, "json", False))
     try:
-        if args.cmd in ("setup", "status"):
+        if args.cmd in ("enable", "setup", "status"):
+            if not args.server:
+                args.server = inventory_server(server_root())
+            if args.cmd == "enable" and args.dry_run:
+                args.cmd = "setup"
             if not SERVER_RE.match(args.server):
                 raise Refusal("--server must be lower case letters, digits and hyphens, as the inventory names the host")
             if not REGION_RE.match(args.region):
                 raise Refusal("--region must be an AWS region name, such as ap-southeast-2")
             if args.profile and not PROFILE_RE.match(args.profile):
                 raise Refusal("--profile is not a profile name")
-            if args.cmd == "setup" and not 2 <= args.missed_periods <= 12:
+            if args.cmd in ("enable", "setup") and not 2 <= args.missed_periods <= 12:
                 raise Refusal("--missed-periods must be between 2 and 12")
-        result = {"setup": setup, "status": status, "qr": show_qr}[args.cmd](args)
+        result = {"enable": enable, "setup": setup, "status": status, "qr": show_qr}[args.cmd](args)
     except Refusal as exc:
         if JSON_OUT:
             print(json.dumps({"step": "heartbeat", "error": scrub(str(exc))}))
@@ -551,7 +687,7 @@ def main(argv=None):
             say(f"  missing: {m}")
     elif JSON_OUT and result is not None:
         print(json.dumps(result, indent=2))
-    if args.cmd == "setup" and isinstance(result, dict) and result.get("holds") is False:
+    if args.cmd in ("enable", "setup") and isinstance(result, dict) and result.get("holds") is False:
         return 1
     return 0
 

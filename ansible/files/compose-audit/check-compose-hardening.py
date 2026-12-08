@@ -123,6 +123,35 @@ def _evidence_bind_refused(src, read_only, service):
     return not (norm == EVIDENCE_PUBLIC and read_only and service == EVIDENCE_SERVICE)
 
 
+def device_bind_source(spec):
+    """The host path a top-level volume binds through driver_opts, or None:
+    the local driver (the default) with type: none and o: bind or rbind, or
+    any absolute device. docker/stacklib.py holds the same definition
+    (device_bind); docker/tests/test_stack_gate_evidence.py fails if the two
+    differ."""
+    spec = spec or {}
+    if spec.get("driver") not in (None, "", "local"):
+        return None
+    opts = spec.get("driver_opts") or {}
+    device = str(opts.get("device") or "")
+    if not device:
+        return None
+    o = [x.strip() for x in str(opts.get("o") or "").split(",")]
+    if str(opts.get("type") or "") == "none" or "bind" in o or "rbind" in o or device.startswith("/"):
+        return device
+    return None
+
+
+def device_bind_refused(src):
+    """True when a volume's driver_opts bind src, which is allowed only inside
+    an apps/<app>/ folder (the stack gate judges it against the real server
+    root; this audit knows no root, so it asks for the path to run through
+    apps/<app>/). Monitor's evidence exception never applies to a device."""
+    if not src.startswith("/"):
+        return True
+    return re.search(r"/apps/[^/]+/.", _clean_path(src)) is None or ".." in src.split("/")
+
+
 def sensitive_mounts(c):
     """Host-path bind sources that must never be mounted. Named volumes and
     benign subpath binds are ignored; docker.sock, top-level system
@@ -142,6 +171,8 @@ def sensitive_mounts(c):
             continue
         src = m.get("Source", "")
         if _is_sensitive_source(src) or _evidence_bind_refused(src, m.get("RW") is False, service):
+            bad.append(src)
+        elif m.get("DeviceBind") and device_bind_refused(src):
             bad.append(src)
     return bad
 
@@ -724,8 +755,9 @@ def inspected_from_compose(cfg, project):
         opts = (vol or {}).get("driver_opts") or {}
         # Any absolute device: o may say bind, rbind or anything the local
         # driver accepts; a block device is in neither rule's roots.
-        if str(opts.get("device") or "").startswith("/"):
-            bind_devices[vname] = str(opts["device"])
+        device = device_bind_source(vol)
+        if device is not None:
+            bind_devices[vname] = device
     out = {}
     for svc_name, svc in sorted((cfg.get("services") or {}).items()):
         svc = svc or {}
@@ -752,12 +784,14 @@ def inspected_from_compose(cfg, project):
                 kind = "bind" if src.startswith(("/", ".", "~")) else "volume"
                 if kind == "volume" and src in bind_devices:
                     kind, src = "bind", bind_devices[src]
-                mounts.append({"Type": kind, "Source": src, "RW": "ro" not in opts})
+                mounts.append({"Type": kind, "Source": src, "RW": "ro" not in opts,
+                               "DeviceBind": parts[0] in bind_devices and parts[0] != src})
             elif isinstance(v, dict):
                 kind, src = v.get("type") or "volume", v.get("source") or ""
                 if kind == "volume" and src in bind_devices:
                     kind, src = "bind", bind_devices[src]
-                mounts.append({"Type": kind, "Source": src, "RW": not v.get("read_only", False)})
+                mounts.append({"Type": kind, "Source": src, "RW": not v.get("read_only", False),
+                               "DeviceBind": (v.get("source") or "") in bind_devices and v.get("source") != src})
         ports = {}
         for p in svc.get("ports") or []:
             if isinstance(p, dict):

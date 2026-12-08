@@ -84,6 +84,59 @@ class Definition(unittest.TestCase):
                     self.assertTrue(audit._evidence_bind_refused(src, True, svc), name)
 
 
+# (name, volume spec, allowed by the gate for apps/app/ at /srv/apps/app/)
+DEVICE_SPECS = [
+    ("none/bind outside", {"driver": "local", "driver_opts": {"type": "none", "o": "bind", "device": "/etc"}}, "/etc", False),
+    ("bind of /var/lib/backbar-monitor/public", {"driver": "local", "driver_opts": {"type": "none", "o": "bind", "device": PUB}}, PUB, False),
+    ("rbind outside", {"driver_opts": {"type": "none", "o": "rbind", "device": "/home"}}, "/home", False),
+    ("no driver, none/bind", {"driver_opts": {"type": "none", "o": "bind", "device": "/data"}}, "/data", False),
+    ("o: bind,ro outside", {"driver_opts": {"type": "none", "o": "bind,ro", "device": "/data"}}, "/data", False),
+    ("dot-dot out of the app", {"driver_opts": {"type": "none", "o": "bind", "device": "/srv/apps/app/../other/x"}}, "/srv/apps/app/../other/x", False),
+    ("sibling app", {"driver_opts": {"type": "none", "o": "bind", "device": "/srv/apps/other/x"}}, "/srv/apps/other/x", False),
+    ("relative device", {"driver_opts": {"type": "none", "o": "bind", "device": "data"}}, "data", False),
+    ("inside the app", {"driver": "local", "driver_opts": {"type": "none", "o": "bind", "device": "/srv/apps/app/data"}}, "/srv/apps/app/data", True),
+    ("plain named volume", {}, None, True),
+    ("named volume with a driver", {"driver": "local"}, None, True),
+    ("other driver", {"driver": "nfs-plugin", "driver_opts": {"device": "/x"}}, None, True),
+    ("tmpfs volume", {"driver_opts": {"type": "tmpfs", "device": "tmpfs", "o": "size=1m"}}, None, True),
+]
+
+
+class DeviceBinds(unittest.TestCase):
+    """A named volume whose driver_opts bind a host directory is a bind in
+    disguise. The gate and the compose audit read it the same way."""
+
+    def test_the_two_definitions_agree(self):
+        for name, spec, device, _ in DEVICE_SPECS:
+            with self.subTest(name):
+                self.assertEqual(stacklib.device_bind(spec), device)
+                self.assertEqual(audit.device_bind_source(spec), device)
+
+    def test_the_audit_refuses_what_the_gate_refuses(self):
+        for name, spec, device, allowed in DEVICE_SPECS:
+            # The audit knows no server root, so it cannot tell one app's folder
+            # from another's; the gate does.
+            if device is None or name == "sibling app":
+                continue
+            with self.subTest(name):
+                self.assertEqual(not audit.device_bind_refused(device), allowed)
+
+    def test_the_audit_never_applies_the_evidence_exception(self):
+        for ro in (True, False):
+            cfg = {"services": {"monitor": {"volumes": [{"type": "volume", "source": "ev", "target": "/e", "read_only": ro}]}},
+                   "volumes": {"ev": {"driver": "local", "driver_opts": {"type": "none", "o": "bind", "device": PUB}}}}
+            c = audit.inspected_from_compose(cfg, "deploy")["deploy-monitor-1"]
+            self.assertEqual(audit.sensitive_mounts(c), [PUB])
+        # The same folder as a direct read-only bind into monitor stays allowed.
+        cfg = {"services": {"monitor": {"volumes": [{"type": "bind", "source": PUB, "target": "/e", "read_only": True}]}}}
+        self.assertEqual(audit.sensitive_mounts(audit.inspected_from_compose(cfg, "deploy")["deploy-monitor-1"]), [])
+
+    def test_the_audit_allows_a_plain_volume_and_an_in_app_device(self):
+        for spec in ({}, {"driver_opts": {"type": "none", "o": "bind", "device": "/srv/apps/app/data"}}):
+            cfg = {"services": {"app": {"volumes": ["v:/d"]}}, "volumes": {"v": spec}}
+            self.assertEqual(audit.sensitive_mounts(audit.inspected_from_compose(cfg, "deploy")["deploy-app-1"]), [])
+
+
 @unittest.skipUnless(shutil.which("docker") and subprocess.run(["docker", "compose", "version"],
                      capture_output=True).returncode == 0, "needs docker compose")
 class Gate(unittest.TestCase):
@@ -114,6 +167,40 @@ class Gate(unittest.TestCase):
                                       extra=f"  worker:\n    image: x\n    volumes_from:\n      - monitor{mode}\n")
                 self.assertEqual(rc, 1, err)
                 self.assertIn("Monitor's evidence", err)
+
+    def device_volume(self, spec_lines, root_inside=False):
+        """The gate on app "app" with a volume declared with these driver_opts."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "apps", "app"))
+        spec = spec_lines.replace("@APP@", os.path.join(os.path.realpath(d), "apps", "app"))
+        with open(os.path.join(d, "apps", "app", "docker-compose.yml"), "w") as f:
+            f.write(f"services:\n  app:\n    image: x\n    volumes:\n      - data:/data\nvolumes:\n  data:\n{spec}")
+        with open(os.path.join(d, "apps", "app", "app.caddy"), "w") as f:
+            f.write("app.example.org {\n\trespond 200\n}\n")
+        with open(os.path.join(d, "docker-compose.yml"), "w") as f:
+            f.write("include:\n  - apps/app/docker-compose.yml\n")
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=d,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", d, "29.0"], input=c.stdout,
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_a_device_bind_outside_the_app_is_refused(self):
+        for device in ("/etc", PUB, "/var/lib/docker/volumes"):
+            with self.subTest(device):
+                rc, err = self.device_volume(f"    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: {device}\n")
+                self.assertEqual(rc, 1, err)
+                self.assertIn("driver_opts bind", err)
+
+    def test_a_device_bind_inside_the_app_is_allowed(self):
+        rc, err = self.device_volume("    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: @APP@/data\n")
+        self.assertEqual(rc, 0, err)
+
+    def test_a_plain_named_volume_is_allowed(self):
+        rc, err = self.device_volume("    driver: local\n")
+        self.assertEqual(rc, 0, err)
 
     def test_the_gate(self):
         for name, src, ro, svc, app, want in CASES:

@@ -123,6 +123,26 @@ def effective_volume(cfg_volumes, project, key):
     return vol.get("name") or f"{project}_{key}"
 
 
+def device_bind(spec):
+    """The host path a top-level volume binds through driver_opts, or None.
+    A volume with the local driver (the default) and a device is a bind
+    mount in disguise: type: none with o: bind (or rbind) and device: <host
+    path>, or any absolute device. ansible/files/compose-audit/
+    check-compose-hardening.py holds the same definition (device_bind_source);
+    docker/tests/test_stack_gate_evidence.py fails if the two differ."""
+    spec = spec or {}
+    if spec.get("driver") not in (None, "", "local"):
+        return None
+    opts = spec.get("driver_opts") or {}
+    device = str(opts.get("device") or "")
+    if not device:
+        return None
+    o = [x.strip() for x in str(opts.get("o") or "").split(",")]
+    if str(opts.get("type") or "") == "none" or "bind" in o or "rbind" in o or device.startswith("/"):
+        return device
+    return None
+
+
 def named_mounts(svc):
     """The named-volume keys a resolved service mounts."""
     return [m.get("source") for m in (svc.get("volumes") or [])
@@ -284,6 +304,17 @@ class Stack:
                         continue
                     if f and not inside(f, own):
                         out.append(f"apps/{app}: the {top[:-1]} \"{key}\" reads {f}, outside apps/{app}/")
+            # A named volume whose driver_opts bind a host directory is a bind
+            # mount in disguise, judged as one. Monitor's evidence exception
+            # covers direct binds only, so it never applies here.
+            for key, spec in sorted((alone.get("volumes") or {}).items()):
+                dev = device_bind(spec)
+                if dev is None:
+                    continue
+                if filled(dev, f"driver_opts device of the volume {key}", app):
+                    continue
+                if not (dev.startswith("/") and inside(dev, own)):
+                    out.append(f"volume {key}: driver_opts bind {dev}, outside apps/{app}/")
             for svc, body in sorted((alone.get("services") or {}).items()):
                 for e in body.get("env_file") or []:
                     path = e.get("path") if isinstance(e, dict) else e

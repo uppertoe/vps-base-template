@@ -20,7 +20,7 @@ def ago(**kw):
     return (NOW - dt.timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-CFG = {"runner": "o/runner", "runner_workflow": "renovate.yml", "runner_max_hours": 36,
+CFG = {"runner": "o/runner", "heartbeat_repo": "o/hb", "heartbeat_branch": "beat", "runner_max_hours": 36,
        "repo_max_days": 21, "authors": ["fleet[bot]"], "repos": ["o/a", "o/b"], "exempt": {}}
 
 
@@ -29,8 +29,10 @@ def fake(run_at=None, prs=None, dash=None, born=None):
     prs, dash, born = prs or {}, dash or {}, born or {}
 
     def api(path, token, **params):
-        if path.startswith("o/runner") or path.startswith("repos/o/runner"):
-            return {"workflow_runs": [{"status": "completed", "created_at": run_at}] if run_at else []}
+        if path == "repos/o/hb/branches/beat":
+            if not run_at:
+                raise RuntimeError("gh: Not Found (HTTP 404)")
+            return {"commit": {"commit": {"committer": {"date": run_at}}}}
         repo = "/".join(path.split("/")[1:3])
         if path.endswith("/pulls"):
             out = [{"user": {"login": "someone"}, "created_at": ago(hours=1)}]
@@ -44,8 +46,8 @@ def fake(run_at=None, prs=None, dash=None, born=None):
 
 
 class Watch(unittest.TestCase):
-    def run_check(self, cfg=CFG, skip=False, token="t", **kw):
-        return rw.check(cfg, NOW, fake(**kw), token, skip)
+    def run_check(self, cfg=CFG, **kw):
+        return rw.check(cfg, NOW, fake(**kw))
 
     def test_all_fresh(self):
         self.assertEqual(self.run_check(run_at=ago(hours=20), prs={"o/a": ago(days=3)}, dash={"o/b": ago(days=10)}), [])
@@ -54,16 +56,11 @@ class Watch(unittest.TestCase):
         p = self.run_check(run_at=ago(hours=40), prs={"o/a": ago(days=3), "o/b": ago(days=3)})
         self.assertEqual(len(p), 1)
         self.assertIn("o/runner", p[0])
-        self.assertIn("2026-12-06 15:00 UTC", p[0])
+        self.assertIn("no heartbeat since 2026-12-06 15:00 UTC", p[0])
 
-    def test_runner_never_ran(self):
+    def test_missing_heartbeat_branch_is_stale(self):
         p = self.run_check(prs={"o/a": ago(days=3), "o/b": ago(days=3)})
-        self.assertIn("no completed run", p[0])
-
-    def test_missing_token_is_a_problem_unless_skipped(self):
-        kw = dict(run_at=ago(hours=1), prs={"o/a": ago(days=1), "o/b": ago(days=1)})
-        self.assertIn("RUNNER_TOKEN", self.run_check(token=None, **kw)[0])
-        self.assertEqual(self.run_check(token=None, skip=True, **kw), [])
+        self.assertIn("does not exist", p[0])
 
     def test_repo_stale(self):
         p = self.run_check(run_at=ago(hours=1), prs={"o/a": ago(days=30), "o/b": ago(days=2)})

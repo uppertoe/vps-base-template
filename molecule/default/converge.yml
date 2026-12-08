@@ -18,6 +18,9 @@
     # The container has no server repo to fetch, so the release tree (the
     # default) is off here, as it was before it became the default.
     deploy_release_tree: false
+    deploy_access_exceptions:
+      - name: checkout-layout
+        reason: "The test container has no server repo to build a release from."
     deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
     # Exercise the signed-deploy trust store (allowed-signers file, web-flow
     # key fetch + import) with a throwaway key.

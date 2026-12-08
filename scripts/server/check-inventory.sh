@@ -86,6 +86,8 @@ try:
                 continue
             if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
                 err(f"secrets/host/vars.env.sops line {n}: '{name}' is not a lower-case Ansible variable name")
+            elif name == "molecule_test" or re.match(r"deploy_(restricted_mode|verify_signature|release_tree|access_exceptions|admin_public_key)$", name):
+                err(f"secrets/host/vars.env.sops sets {name}; access settings belong in the tracked inventory, where the preflight reads them")
             elif re.match(r"(ansible|vps)_", name):
                 err(f"secrets/host/vars.env.sops sets {name}; ansible_* and vps_* variables belong in the tracked inventory")
             secret_names.add(name)
@@ -256,20 +258,12 @@ for h, vs in sorted(hosts.items()):
             err(f"{where}: the access exception {n} needs a reason of at least a short sentence")
         else:
             names.add(n)
-    # A drill box (docs/maintainers/drill-boxes.md) is disposable and may be built weaker.
-    drill = on(val(vs, "vps_drill_box", False))
-    if drill:
-        names |= set(ACCESS_EXCEPTIONS)
+    # No drill-box exemption: the inventory alone cannot say a server is
+    # disposable, so a drill declares its exceptions like any other server.
+    if on(val(vs, "vps_drill_box", False)) and str(val(vs, "deploy_branch", "main")) == "main":
+        err(f"{where}: vps_drill_box is true on the main branch. A drill box deploys its own drill branch (deploy_branch), never main")
     for old in ("deploy_admin_key_allow_shared", "deploy_restricted_checkout_ok", "deploy_restricted_unsigned_ok"):
-        if on(val(vs, old, False)) and not drill:
-            err(f"{where}: {old} no longer has any effect. Declare the matching exception in deploy_access_exceptions "
-                "(shared-admin-key, checkout-layout or unsigned-deploy) with a reason, or remove it")
-    # A drill box (docs/maintainers/drill-boxes.md) is disposable and may be built weaker.
-    drill = on(val(vs, "vps_drill_box", False))
-    if drill:
-        names |= set(ACCESS_EXCEPTIONS)
-    for old in ("deploy_admin_key_allow_shared", "deploy_restricted_checkout_ok", "deploy_restricted_unsigned_ok"):
-        if on(val(vs, old, False)) and not drill:
+        if on(val(vs, old, False)):
             err(f"{where}: {old} no longer has any effect. Declare the matching exception in deploy_access_exceptions "
                 "(shared-admin-key, checkout-layout or unsigned-deploy) with a reason, or remove it")
     admin = val(vs, "deploy_admin_public_key", "")

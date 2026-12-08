@@ -1,6 +1,6 @@
 ## 2026-12-08 — A new server ends restricted, signed and with a distinct admin key, with no setting changed
 
-Auto-apply: no — a server that sets its admin key equal to its deploy key, or that does not set `deploy_restricted_mode`, `deploy_release_tree` or `deploy_verify_signature` while running unrestricted, needs an inventory change before the next site play
+Auto-apply: yes
 
 The role defaults now describe the secure posture: `deploy_restricted_mode: true`,
 `deploy_release_tree: true` and `deploy_verify_signature: true`, and
@@ -54,12 +54,14 @@ docs/08.
   `shared-admin-key` exception and the same kind of reason, until the owner
   issues a separate admin key.
 
-Until the inventory is changed, the server repo's `check-inventory.sh` fails,
-which stops the scaffold bump from merging, and the site play refuses before it
-narrows or widens any access.
-
-**Operator action:** before bumping the scaffold pointer in `markbot-server` and
-`backbar-run-server`, make the inventory change above.
+A server applies this note by itself wherever its inventory passes
+`check-inventory.sh`, which is every server that sets a dedicated admin key and
+no weaker access setting. Where the inventory fails, `vps-host-apply` asks a
+person, naming the failing line, and the server repo's CI fails so the
+scaffold bump cannot merge; the site play also refuses before it narrows or
+widens any access. `markbot-server` and `backbar-run-server` fail today, so
+they need the inventory change above before their bump; the owner will issue
+them separate keys in due course.
 
 **Three more changes in this note.** The deploy account may no longer enable
 lingering for itself: the role installs a polkit rule and ends any lingering
@@ -73,8 +75,9 @@ unrestricted model, the checkout layout, a shared admin key, a stray
 `/etc/sudoers.d` file or deploy lingering, unless the server declares the
 matching exception; `restore.sh` stops on the same findings (`--access-only`).
 `check-inventory.sh` refuses the three retired switches, and an unrestricted,
-unsigned, checkout or shared-key setting without its exception, except on a
-drill box (`vps_drill_box: true`).
+unsigned, checkout or shared-key setting without its exception. A drill box
+has no exemption: `vps_drill_box` on the main branch is refused, and the
+secrets file may not set `molecule_test` or any access setting.
 
 Bootstrap runs as root and sets the same narrowed sudoers as the site play,
 so no wider access from provisioning persists after it ends. The drill build

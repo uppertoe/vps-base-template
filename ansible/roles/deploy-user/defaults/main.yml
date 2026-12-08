@@ -22,7 +22,7 @@ deploy_restricted_mode: true
 # Without one the play and the inventory preflight refuse the setting. The
 # names are:
 #   unrestricted-deploy  deploy_restricted_mode: false
-#   unsigned-deploy      deploy_verify_signature: true
+#   unsigned-deploy      deploy_verify_signature: false
 #   checkout-layout      deploy_release_tree: false
 #   shared-admin-key     deploy_admin_public_key equal to deploy_user_public_key
 # Example:

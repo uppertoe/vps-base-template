@@ -22,7 +22,16 @@
       entry is {{ item }}.
     quiet: true
   loop: "{{ deploy_access_exceptions }}"
-  when: not (molecule_test | default(false) | bool)
+
+- name: Refuse a drill-box marker on the main branch
+  ansible.builtin.fail:
+    msg: >-
+      vps_drill_box is true while deploy_branch is main. A drill box deploys
+      its own drill branch and never main, so the marker cannot turn off
+      production's timers and egress rules on a server that serves.
+  when:
+    - vps_drill_box | default(false) | bool
+    - deploy_branch == 'main'
 
 - name: Refuse an empty admin key
   ansible.builtin.fail:
@@ -33,7 +42,6 @@
       mode, and a server with no admin key has no way in for site plays.
   when:
     - (deploy_admin_public_key | default('') | trim) | length == 0
-    - not (molecule_test | default(false) | bool)
 
 # If the admin key equals the deploy key, one stolen key authenticates the
 # NOPASSWD:ALL admin account, which is passwordless root, and the wrapper-only
@@ -48,7 +56,6 @@
   when:
     - (deploy_admin_public_key | trim) == (deploy_user_public_key | trim)
     - "'shared-admin-key' not in (deploy_access_exceptions | map(attribute='name') | list)"
-    - not (molecule_test | default(false) | bool)
 
 - name: Refuse unrestricted deploy without a declared exception
   ansible.builtin.fail:
@@ -60,7 +67,6 @@
   when:
     - not (deploy_restricted_mode | bool)
     - "'unrestricted-deploy' not in (deploy_access_exceptions | map(attribute='name') | list)"
-    - not (molecule_test | default(false) | bool)
 
 # In the checkout layout root still reads, checks and executes files the deploy
 # account owns, and the 2026-11-03 review showed that account can steer those
@@ -76,7 +82,6 @@
   when:
     - not (deploy_release_tree | bool)
     - "'checkout-layout' not in (deploy_access_exceptions | map(attribute='name') | list)"
-    - not (molecule_test | default(false) | bool)
 
 # Without the signature gate the deploy account can commit locally, move the
 # branch pointer it owns, and pass every other check; the boundary is then
@@ -91,7 +96,6 @@
   when:
     - not (deploy_verify_signature | bool)
     - "'unsigned-deploy' not in (deploy_access_exceptions | map(attribute='name') | list)"
-    - not (molecule_test | default(false) | bool)
 
 - name: Create deploy user
   ansible.builtin.user:

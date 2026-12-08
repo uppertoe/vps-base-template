@@ -56,6 +56,9 @@ provisioner:
         notify_deadman_accept_none: true
         deploy_restricted_mode: true
         deploy_release_tree: false
+        deploy_access_exceptions:
+          - name: checkout-layout
+            reason: "The test container has no server repo to build a release from."
         deploy_admin_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBmoleculeAdminFixtureKeyNotARealKeyAAAA molecule-admin"
         deploy_verify_signature: true
         deploy_allowed_signers:

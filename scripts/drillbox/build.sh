@@ -94,7 +94,7 @@ log_export_accept_none: true
 backup_timers_enabled: false
 EOF
   echo "trim_apply: $TRIM_APPLY"
-  if [[ $DRILL_MARKER == 1 ]]; then echo "vps_drill_box: true"; fi
+  if [[ $DRILL_MARKER == 1 ]]; then echo "vps_drill_box: true"; echo "deploy_branch: drill/$BOX_RUN"; fi
 } >"$WORK/vars.yml"
 
 copy_in() {

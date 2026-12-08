@@ -28,6 +28,7 @@ while (($#)); do
 done
 
 load_conf
+take_lock
 [[ -n "${PASSES:-}" ]] || die "PASSES is empty in $CONF_FILE"
 [[ -r "$INSTALL_DIR/config.js" ]] || die "missing $INSTALL_DIR/config.js"
 mkdir -p "$RUN_DIR" "$STATE_DIR"

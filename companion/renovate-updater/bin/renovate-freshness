@@ -8,6 +8,7 @@
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 load_conf
+take_lock
 [[ -n "${FRESHNESS_REPOS:-}" ]] || { log "FRESHNESS_REPOS is empty; nothing to check"; exit 0; }
 [[ -x "$INSTALL_DIR/vendor/gh" ]] || die "missing $INSTALL_DIR/vendor/gh (run install.sh)"
 mkdir -p "$RUN_DIR"

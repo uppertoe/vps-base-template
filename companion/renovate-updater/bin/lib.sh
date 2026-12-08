@@ -38,6 +38,13 @@ load_conf() {
   [[ -n "$FRESHNESS_PERMISSIONS" ]] || FRESHNESS_PERMISSIONS='{"contents":"read","actions":"read","issues":"write","pull_requests":"read"}'
 }
 
+# One job at a time on this machine: the daily passes and the weekly check
+# share this lock, so their containers never hold memory together.
+take_lock() {
+  exec 9>/run/lock/renovate-updater.lock
+  flock -w 21600 9 || die "another updater job held the lock for six hours"
+}
+
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
 # A GitHub App JWT, valid for nine minutes (GitHub allows ten).

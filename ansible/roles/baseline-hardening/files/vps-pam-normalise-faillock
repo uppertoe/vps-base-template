@@ -13,9 +13,10 @@ The script removes duplicate pam_faillock lines, counts the jump from the
 file in front of it, and before it replaces anything it walks the stack for a
 correct password, a wrong password and a locked account, and refuses unless
 the first succeeds and the other two fail. The previous file is kept in the
-backup directory. It prints "changed" or "unchanged".
+backup directory (the last five, each stamped). It prints "changed" or "unchanged".
 
-Exit codes: 0 done, 2 the file is not one it understands (nothing touched),
+Exit codes: 0 done, 2 the file is not one it understands, or holds two
+different pam_faillock lines of one kind (nothing touched),
 3 a pam_faillock line is missing (nothing touched; pam-auth-update puts it
 back), 4 the result would not pass the walk (nothing touched).
 """
@@ -24,15 +25,20 @@ import os
 import re
 import shutil
 import sys
+import time
 
-# What each module returns in each walk: True is success.
+# What each module returns in each walk. "success" and "auth_err" are the
+# return values libpam looks up in the control's [value=action] table.
+# The preauth line fails for a locked account whatever the password; pam_unix
+# succeeds only for the correct password. authfail returns an error when it
+# runs, which is what the [default=die] on it turns into the end of the stack.
 RESULTS = {
-    "pam_faillock.so preauth": {"correct": True, "wrong": True, "locked": False},
-    "pam_faillock.so authfail": {"correct": False, "wrong": False, "locked": False},
-    "pam_unix.so": {"correct": True, "wrong": False, "locked": False},
-    "pam_deny.so": {"correct": False, "wrong": False, "locked": False},
-    "pam_permit.so": {"correct": True, "wrong": True, "locked": True},
-    "pam_cap.so": {"correct": True, "wrong": True, "locked": True},
+    "pam_faillock.so preauth": {"correct": "success", "wrong": "success", "locked": "auth_err", "locked-wrong": "auth_err"},
+    "pam_faillock.so authfail": {"correct": "auth_err", "wrong": "auth_err", "locked": "auth_err", "locked-wrong": "auth_err"},
+    "pam_unix.so": {"correct": "success", "wrong": "auth_err", "locked": "success", "locked-wrong": "auth_err"},
+    "pam_deny.so": {"correct": "auth_err", "wrong": "auth_err", "locked": "auth_err", "locked-wrong": "auth_err"},
+    "pam_permit.so": {"correct": "success", "wrong": "success", "locked": "success", "locked-wrong": "success"},
+    "pam_cap.so": {"correct": "success", "wrong": "success", "locked": "success", "locked-wrong": "success"},
 }
 KEYWORDS = {
     "required": {"success": "ok", "default": "bad"},
@@ -60,6 +66,10 @@ def split_rule(line):
     return m.group(1), m.group(2), m.group(3), m.group(4).split()
 
 
+def squash(line):
+    return " ".join(line.split())
+
+
 def module_key(module, args):
     if module == "pam_faillock.so":
         if "preauth" in args:
@@ -83,9 +93,17 @@ def controls(control):
 
 
 def walk(lines, scenario):
-    """Follow the stack as libpam does; return True if authentication succeeds."""
+    """Follow the stack as libpam does.
+
+    Returns (succeeds, names of the modules that ran). Each action acts on the
+    module's real return value: ok and done let it contribute to the result
+    only while the stack so far stands at success, bad and die make it the
+    result, a number jumps over that many rules (0 means ignore), and a
+    stack nothing has spoken for refuses.
+    """
     rules = [split_rule(l) for l in lines if effective(l)]
-    status = None
+    status, impression = "auth_err", "undef"
+    ran = []
     i = 0
     while i < len(rules):
         kind, control, module, args = rules[i]
@@ -94,29 +112,51 @@ def walk(lines, scenario):
         key = module_key(module, args)
         if key not in RESULTS:
             raise Refuse(2, "no model for " + module)
-        ok = RESULTS[key][scenario]
+        ran.append(key)
+        ret = RESULTS[key][scenario]
         table = controls(control)
-        action = table.get("success" if ok else "auth_err", table.get("default", "ignore"))
+        action = table.get(ret, table.get("default", "ignore"))
         i += 1
-        if action == "ok":
-            status = status or "ok"
-        elif action == "bad":
-            status = "fail"
-        elif action == "die":
-            return False
-        elif action == "done":
-            if status != "fail":
-                return True
+        jump = 0
+        if action.isdigit():
+            if int(action) == 0:
+                action = "ignore"
+            else:
+                jump, action = int(action), "ok"
+        if action in ("ok", "done"):
+            if impression == "undef" or (impression == "pos" and status == "success"):
+                status, impression = ret, "pos"
+            if action == "done" and impression == "pos":
+                return status == "success", ran
+        elif action in ("bad", "die"):
+            if impression != "neg":
+                status, impression = ret, "neg"
+            if action == "die":
+                return False, ran
         elif action == "ignore":
             pass
-        elif action.isdigit():
-            i += int(action)
-            status = status or "ok"
         elif action == "reset":
-            status = None
+            status, impression = "auth_err", "undef"
         else:
             raise Refuse(2, "unfamiliar action " + action)
-    return status == "ok"
+        i += jump
+    return status == "success", ran
+
+
+def prove(lines):
+    """Refuse unless the stack admits the right password and nothing else."""
+    ok, _ = walk(lines, "correct")
+    if not ok:
+        raise Refuse(4, "a correct password would be refused")
+    ok, ran = walk(lines, "wrong")
+    if ok:
+        raise Refuse(4, "a wrong password would be accepted")
+    if "pam_faillock.so authfail" not in ran:
+        raise Refuse(4, "a wrong password would not be counted by pam_faillock authfail")
+    for scenario in ("locked", "locked-wrong"):
+        ok, _ = walk(lines, scenario)
+        if ok:
+            raise Refuse(4, "a locked account would be admitted (%s)" % scenario)
 
 
 def normalise(text):
@@ -127,7 +167,7 @@ def normalise(text):
         raise Refuse(2, "common-auth has %d pam_unix lines" % len(unix))
     unix = unix[0]
     drop = set()
-    seen = set()
+    kept_line = {}
     have = {"pre": False, "fail": False}
     for n in idx:
         if "pam_faillock.so" not in lines[n]:
@@ -139,9 +179,13 @@ def normalise(text):
         if (which == "pre") != (n < unix):
             raise Refuse(2, "pam_faillock %s is on the wrong side of pam_unix" % which)
         have[which] = True
-        if which in seen:
+        if which in kept_line:
+            if squash(lines[n]) != squash(lines[kept_line[which]]):
+                raise Refuse(2, "two different pam_faillock %s lines: %s / %s" % (
+                    which, lines[kept_line[which]].strip(), lines[n].strip()))
             drop.add(n)
-        seen.add(which)
+        else:
+            kept_line[which] = n
     if not have["pre"] or not have["fail"]:
         raise Refuse(3, "a pam_faillock preauth or authfail line is missing")
     kept = [l for n, l in enumerate(lines) if n not in drop]
@@ -156,13 +200,49 @@ def normalise(text):
         raise Refuse(2, "pam_unix has no success= jump to set")
     kept[unix] = new_unix
     result = "".join(kept)
-    if walk(kept, "correct") is not True:
-        raise Refuse(4, "a correct password would be refused")
-    if walk(kept, "wrong") is not False:
-        raise Refuse(4, "a wrong password would be accepted")
-    if walk(kept, "locked") is not False:
-        raise Refuse(4, "a locked account would be accepted")
+    prove(kept)
     return result
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def install(path, result, backup_dir, keep=5):
+    st = os.stat(path)
+    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    base = os.path.basename(path)
+    backup = os.path.join(backup_dir, "%s.%s.previous" % (base, stamp))
+    n = 0
+    while os.path.exists(backup):
+        n += 1
+        backup = os.path.join(backup_dir, "%s.%s-%d.previous" % (base, stamp, n))
+    with open(path, "rb") as src, open(backup, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+        dst.flush()
+        os.fsync(dst.fileno())
+    os.chmod(backup, 0o600)
+    fsync_dir(backup_dir)
+    tmp = os.path.join(os.path.dirname(path), "." + base + ".vps-new")
+    with open(tmp, "w") as f:
+        f.write(result)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, st.st_mode & 0o7777)
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except PermissionError:
+        pass
+    os.replace(tmp, path)
+    fsync_dir(os.path.dirname(path))
+    old = sorted(f for f in os.listdir(backup_dir) if f.startswith(base + ".") and f.endswith(".previous"))
+    for f in old[:-keep]:
+        os.unlink(os.path.join(backup_dir, f))
 
 
 def main():
@@ -182,20 +262,7 @@ def main():
         print("unchanged")
         return 0
     if not a.dry_run:
-        st = os.stat(a.path)
-        os.makedirs(a.backup_dir, mode=0o700, exist_ok=True)
-        shutil.copy2(a.path, os.path.join(a.backup_dir, os.path.basename(a.path) + ".previous"))
-        tmp = os.path.join(os.path.dirname(a.path), "." + os.path.basename(a.path) + ".vps-new")
-        with open(tmp, "w") as f:
-            f.write(result)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, st.st_mode & 0o7777)
-        try:
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except PermissionError:
-            pass
-        os.replace(tmp, a.path)
+        install(a.path, result, a.backup_dir)
     print("changed")
     return 0
 

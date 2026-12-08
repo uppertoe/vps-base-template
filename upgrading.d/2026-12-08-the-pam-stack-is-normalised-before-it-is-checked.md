@@ -8,8 +8,14 @@ faillock jump fault, no longer stops the host play at "Check that pam_faillock
 sits around pam_unix in the stack". The role removes the duplicate, counts
 pam_unix's `success=` jump from the file so that it lands on `pam_permit`, and
 walks the result for a correct password, a wrong password and a locked account
-before it replaces the file. The previous file is kept as
-`/var/backups/vps-scaffold/common-auth.previous`. A stack the role does not
-understand is left untouched, and the existing checks still stop the play.
+before it replaces the file. The last five previous files are kept in
+`/var/backups/vps-scaffold/` as `common-auth.<time>.previous`. The role drops a
+duplicate only when it matches the line it keeps, apart from spacing.
+
+A stack the role does not recognise, including two different pam_faillock lines
+of one kind, is left untouched. That produces a warning and an ntfy alert, and
+the earlier shape checks decide whether the play goes on, as they did before.
+A result that would admit a wrong password, skip the failure count, admit a
+locked account or refuse a correct password stops the play.
 
 **Operator actions.** None.

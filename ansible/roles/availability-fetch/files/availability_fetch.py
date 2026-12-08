@@ -3,7 +3,7 @@
 
 Installed by the scaffold's availability-fetch role and run by
 availability-fetch.service, as its own unprivileged user, every five minutes.
-It fetches one public file, a backbar.uptime-history/1 history kept by a
+It fetches one public file, a backbar.uptime-history/2 history kept by a
 scheduled check that runs away from the server (for Backbar's demonstration,
 the backbar-dev/uptime repository), turns it into one backbar.evidence/1
 record with the topic availability, checks that record with the examples
@@ -12,15 +12,27 @@ writes it atomically as
 /var/lib/backbar-monitor/external-records/availability.json, which the
 Monitor collector publishes. The collector itself never reaches the network.
 
-The history (backbar.uptime-history/1):
+The history (backbar.uptime-history/2):
 
-    {"schema": "backbar.uptime-history/1",
+    {"schema": "backbar.uptime-history/2",
+     "vantage": "GitHub's hosted runners",
      "interval_seconds": 900,
-     "targets": {"club-site": {"url": "https://...",
-                               "checks": [["2026-12-08T10:07:00Z", 200, 183], ...]}}}
+     "gaps": [{"at": "2026-12-08T10:07:00Z", "reason": "..."}],
+     "targets": {"club-site": {"url": "https://...", "marker": "...",
+                               "checks": [["2026-12-08T10:07:00Z", 200, 183, true, null], ...]}}}
 
-Only each check's time and status are read: a check is answered when its
-status is exactly 200. Latencies and URLs are never copied. The history is
+A /2 check is [time, status, latency, marker_found, read_error]. It is
+answered only when its status is exactly 200, marker_found is true and
+read_error is null; a 200 without the marker, or with a read error, is a
+check not answered, and is counted in its own measure. The vantage is carried
+into the record's method (when it is plain text) and the number of gaps the
+checker recorded into a measure. Latencies, URLs, markers and the gaps'
+reasons are never copied.
+
+Compatibility: backbar.uptime-history/1 (three-element checks [time, status,
+latency], answered when the status is 200) is still read, for one release
+only, and is to be removed in the release after this one. A /1 history has no
+marker, so its 200s count as answered, as before. The history is
 public and can be rewritten, so the fetcher keeps its own 30-day copy in
 /var/lib/availability-fetch, one entry a check interval for each page, a
 failure winning: a failure it has once seen stays counted for 30 days even
@@ -45,7 +57,9 @@ import sys
 import tempfile
 import urllib.parse
 
-HISTORY_SCHEMA = "backbar.uptime-history/1"
+HISTORY_SCHEMA = "backbar.uptime-history/2"
+# Read for one release after /2 arrived; remove with the /1 branch in load_history.
+HISTORY_SCHEMA_V1 = "backbar.uptime-history/1"
 HERE = "/usr/local/lib/availability-fetch"
 OUT_DIR = "/var/lib/backbar-monitor/external-records"
 OUT_NAME = "availability.json"
@@ -251,18 +265,22 @@ def iso(t):
     return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def load_history(body, settings):
+def load_history(body, settings, meta=None):
     """Each configured target's (time, answered) pairs. A check counts only
     with a strict UTC time; it is answered only when its status is exactly
-    200, and any other status, or none, is a check not answered. A malformed
-    entry is dropped, so its slot counts as not checked. A configured target
-    missing from the history has no checks."""
+    200 (and, in a /2 history, its marker was found and its body read without
+    error), and any other result is a check not answered. A malformed entry
+    is dropped, so its slot counts as not checked. A configured target
+    missing from the history has no checks. When meta is a dict it is filled
+    with schema, vantage, gaps, marker_missing and read_errors (the last
+    four only for a /2 history)."""
     try:
         h = json.loads(body)
     except (ValueError, RecursionError, UnicodeDecodeError):
         raise Refused("answer") from None
-    if not isinstance(h, dict) or h.get("schema") != HISTORY_SCHEMA:
+    if not isinstance(h, dict) or h.get("schema") not in (HISTORY_SCHEMA, HISTORY_SCHEMA_V1):
         raise Refused("answer")
+    v2 = h["schema"] == HISTORY_SCHEMA
     iv = h.get("interval_seconds")
     if isinstance(iv, bool) or iv != settings["interval"]:
         raise Refused("answer")
@@ -270,6 +288,7 @@ def load_history(body, settings):
     if not isinstance(targets, dict):
         raise Refused("answer")
     out = {}
+    marker_missing = read_errors = 0
     for name in settings["targets"]:
         t = targets.get(name)
         checks = t.get("checks") if isinstance(t, dict) else []
@@ -277,14 +296,34 @@ def load_history(body, settings):
             raise Refused("answer")
         pairs = []
         for c in checks:
-            if not isinstance(c, list) or len(c) != 3:
+            if not isinstance(c, list) or len(c) != (5 if v2 else 3):
                 continue
             when = parse_time(c[0])
             status = c[1]
             if when is None or isinstance(status, bool) or not (status is None or isinstance(status, int)):
                 continue
-            pairs.append((when, status == 200))
+            ok = status == 200
+            if v2:
+                found, error = c[3], c[4]
+                if not (found is None or isinstance(found, bool)) or not (error is None or isinstance(error, str)):
+                    continue
+                if ok and error is not None:
+                    read_errors += 1
+                    ok = False
+                elif ok and found is not True:
+                    marker_missing += 1
+                    ok = False
+            pairs.append((when, ok))
         out[name] = pairs
+    if meta is not None:
+        meta["schema"] = h["schema"]
+        if v2:
+            vantage = h.get("vantage")
+            meta["vantage"] = vantage if isinstance(vantage, str) and TEXT_RE.fullmatch(vantage) else None
+            gaps = h.get("gaps")
+            meta["gaps"] = len(gaps) if isinstance(gaps, list) else 0
+            meta["marker_missing"] = marker_missing
+            meta["read_errors"] = read_errors
     return out
 
 
@@ -353,11 +392,15 @@ def measure(name, label, unit, value=None, reason=None):
     return {"name": name, "label": label, "unit": unit, "value": value, "status": "measured"}
 
 
-def build_record(interval, per_target, now, settings):
+def build_record(interval, per_target, now, settings, meta=None):
     """One backbar.evidence/1 record from each page's checks. Every page is
     judged on its own and the record takes the worst: a pass needs every page
     to have at least seven days of history, 95 per cent of its expected
     checks and no failure."""
+    meta = meta or {}
+    method = METHOD
+    if meta.get("vantage"):
+        method += " The checks are run from one place only: " + meta["vantage"] + "."
     if settings["evidence_url"]:
         evidence = [{"label": "The checker's history", "url": settings["evidence_url"]}]
     else:
@@ -371,7 +414,7 @@ def build_record(interval, per_target, now, settings):
         "scope": {"kind": "server", "name": settings["scope_name"], "environment": "production",
                   "traffic": "synthetic"},
         "release": {"component": "server", "version": None, "commit": None},
-        "method": METHOD,
+        "method": method,
         # A scheduled check can run late; four intervals before the record
         # reads as out of date.
         "freshness": {"limit_seconds": max(4 * interval, 900)},
@@ -442,6 +485,16 @@ def build_record(interval, per_target, now, settings):
                 max(x["longest"] for x in per) * interval // 60),
         measure("check_interval_seconds", "Check interval", "seconds", interval),
     ]
+    if "marker_missing" in meta:
+        # Counted over the checker's current history only (not the 30-day copy
+        # kept here), and already included in "Checks not answered".
+        rec["measures"] += [
+            measure("marker_missing_checks", "Checks with status 200 but without the expected text", "",
+                    meta["marker_missing"]),
+            measure("read_error_checks", "Checks with status 200 and an error reading the body", "",
+                    meta["read_errors"]),
+            measure("recorded_gaps", "Gaps the checker recorded in its history", "", meta["gaps"]),
+        ]
     return rec
 
 
@@ -505,7 +558,8 @@ def run(cred_path, out_dir=OUT_DIR, state_dir=STATE_DIR, now=None, connect=None,
     now = now or dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     settings = read_settings(cred_path)
     body = fetch(settings, connect=connect, getaddrinfo=getaddrinfo)
-    fetched = load_history(body, settings)
+    meta = {}
+    fetched = load_history(body, settings, meta)
     kept = load_state(state_dir, settings)
     for target in settings["targets"]:
         merge(kept, target, fetched[target], now, settings["interval"])
@@ -513,7 +567,7 @@ def run(cred_path, out_dir=OUT_DIR, state_dir=STATE_DIR, now=None, connect=None,
     per_target = {k: [(dt.datetime.fromtimestamp(e, dt.timezone.utc), ok) for e, ok in kept.get(k, {}).items()]
                   for k in settings["targets"]}
     try:
-        rec = build_record(settings["interval"], per_target, now, settings)
+        rec = build_record(settings["interval"], per_target, now, settings, meta)
     except Refused:
         raise
     except Exception:  # noqa: BLE001

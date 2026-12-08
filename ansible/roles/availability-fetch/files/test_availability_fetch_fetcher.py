@@ -3,7 +3,7 @@
 record is never greener than the public uptime history it reads.
 
 Everything here runs in-process with a stub connection that serves a
-backbar.uptime-history/1 file: no network, no root.
+backbar.uptime-history/2 file (and, for one release, a /1 file): no network, no root.
 
 Run: python3 test_availability_fetch_fetcher.py
 """
@@ -31,7 +31,7 @@ DAY = 96   # checks a day at 900 s
 MONTH = 30 * DAY
 
 HOST = "raw.history.example"
-URL = "https://" + HOST + "/owner/uptime/main/history.json"
+URL = "https://" + HOST + "/owner/uptime/data/history.json"
 EVIDENCE = "https://history.example/owner/uptime"
 TARGETS = ["club-site", "observatory"]
 # Values in the history that must never reach the record or the output.
@@ -53,10 +53,24 @@ def checks(n=MONTH, status=lambda i: 200, end=NOW, interval=IV):
 
 
 def history(per_target, interval=IV, extra=None):
-    h = {"schema": af.HISTORY_SCHEMA, "interval_seconds": interval,
+    h = {"schema": af.HISTORY_SCHEMA_V1, "interval_seconds": interval,
          "targets": {k: {"url": "https://canary-page.example/" + k, "checks": v} for k, v in per_target.items()}}
     if extra:
         h.update(extra)
+    return h
+
+
+def checks2(n=MONTH, status=lambda i: 200, found=lambda i: True, error=lambda i: None, end=NOW):
+    """/2 checks: [time, status, latency, marker_found, read_error]."""
+    return [c[:2] + [424242, found(i), error(i)] for i, c in enumerate(checks(n, status, end))]
+
+
+def history2(per_target, interval=IV, **extra):
+    h = {"schema": af.HISTORY_SCHEMA, "vantage": "GitHub's hosted runners",
+         "interval_seconds": interval, "gaps": [],
+         "targets": {k: {"url": "https://canary-page.example/" + k, "marker": "424242", "checks": v}
+                     for k, v in per_target.items()}}
+    h.update(extra)
     return h
 
 
@@ -65,7 +79,7 @@ def both(cs):
 
 
 def settings(evidence=EVIDENCE, source="the owner/uptime scheduled check"):
-    return {"url": URL, "host": HOST, "path": "/owner/uptime/main/history.json", "targets": TARGETS,
+    return {"url": URL, "host": HOST, "path": "/owner/uptime/data/history.json", "targets": TARGETS,
             "interval": IV, "scope_name": "the server", "source_name": source, "evidence_url": evidence}
 
 
@@ -129,7 +143,7 @@ def write_cred(d, **over):
 
 class Settings(unittest.TestCase):
     def test_url_rules(self):
-        self.assertEqual(af.parse_url(URL), (HOST, "/owner/uptime/main/history.json"))
+        self.assertEqual(af.parse_url(URL), (HOST, "/owner/uptime/data/history.json"))
         for u in ("http://a.example/h", "https:///h", "https://user@a.example/h", "https://a.example/h?x=1",
                   "https://a.example/h#f", "https://a.example:8443/h", "https://a.example/h?", "", None, 5,
                   "https://a.example/ h", "https://a.example:notaport/h"):
@@ -184,7 +198,7 @@ class Fetch(unittest.TestCase):
         body, conn = self.fetch(FakeResponse(200, b'{"a": 1}'))
         self.assertEqual(body, b'{"a": 1}')
         method, path, headers = conn.requests[0]
-        self.assertEqual((method, path), ("GET", "/owner/uptime/main/history.json"))
+        self.assertEqual((method, path), ("GET", "/owner/uptime/data/history.json"))
         self.assertNotIn("Authorization", headers)
         self.assertEqual(headers["Accept-Encoding"], "identity")
         body, _ = self.fetch(FakeResponse(200, b"{}", {"Content-Type": "application/json"}))
@@ -262,6 +276,98 @@ class History(unittest.TestCase):
         for status in (201, 204, 301, 302, 404, 500, 503, None):
             per = af.load_history(body_of(history({TARGETS[0]: [[iso(NOW), status, 1]]})), settings())
             self.assertEqual(per[TARGETS[0]], [(NOW, False)], status)
+
+
+class VersionTwo(unittest.TestCase):
+    """backbar.uptime-history/2: the marker, the read error, the metadata."""
+
+    def load(self, h, meta=None):
+        return af.load_history(body_of(h), settings(), meta)
+
+    def test_schema_constants(self):
+        self.assertEqual(af.HISTORY_SCHEMA, "backbar.uptime-history/2")
+        self.assertEqual(af.HISTORY_SCHEMA_V1, "backbar.uptime-history/1")
+
+    def test_answered_needs_status_marker_and_a_clean_read(self):
+        cs = [[iso(NOW - dt.timedelta(minutes=15 * k)), *rest] for k, rest in enumerate((
+            [200, 5, True, None], [200, 5, False, None], [200, 5, None, None], [200, 5, True, "TimeoutError"],
+            [500, 5, True, None], [None, None, None, None]))]
+        meta = {}
+        per = self.load(history2({TARGETS[0]: cs}), meta)[TARGETS[0]]
+        self.assertEqual([ok for _, ok in per], [True, False, False, False, False, False])
+        self.assertEqual((meta["marker_missing"], meta["read_errors"]), (2, 1))
+
+    def test_malformed_v2_entries_are_dropped(self):
+        t = iso(NOW)
+        for bad in ([t, 200, 5], [t, 200, 5, "yes", None], [t, 200, 5, True, 7], [t, 200, 5, True], [t, "200", 5, True, None]):
+            self.assertEqual(self.load(history2({TARGETS[0]: [bad]}))[TARGETS[0]], [], bad)
+
+    def test_a_v1_check_in_a_v2_file_and_the_reverse_are_dropped(self):
+        t = iso(NOW)
+        self.assertEqual(self.load(history2({TARGETS[0]: [[t, 200, 5]]}))[TARGETS[0]], [])
+        self.assertEqual(self.load(history({TARGETS[0]: [[t, 200, 5, True, None]]}))[TARGETS[0]], [])
+
+    def test_v1_is_still_read(self):
+        meta = {}
+        per = self.load(history({TARGETS[0]: [[iso(NOW), 200, 5]]}), meta)
+        self.assertEqual(per[TARGETS[0]], [(NOW, True)])
+        self.assertEqual(meta, {"schema": af.HISTORY_SCHEMA_V1})
+        rec = build(both(checks()))
+        self.assertEqual(rec["outcome"], "pass")
+        self.assertNotIn("marker_missing_checks", measures(rec))
+
+    def test_unknown_schemas_are_refused(self):
+        for schema in ("backbar.uptime-history/3", "backbar.uptime-history/0", None):
+            with self.assertRaises(af.Refused):
+                self.load(history2({}, schema=schema))
+
+    def test_a_full_clean_v2_month_passes_and_carries_the_metadata(self):
+        meta = {}
+        per = self.load(history2(both(checks2()), gaps=[{"at": iso(NOW), "reason": "canary-page.example"}]), meta)
+        rec = af.build_record(IV, per, NOW, settings(), meta)
+        self.assertEqual(rec["outcome"], "pass")
+        self.assertEqual(VALIDATOR.check(rec, now=NOW + dt.timedelta(days=1), denylist=[]), [])
+        self.assertTrue(rec["method"].endswith(" The checks are run from one place only: GitHub's hosted runners."))
+        self.assertIsNotNone(af.TEXT_RE.fullmatch("GitHub's hosted runners"))
+        m = measures(rec)
+        self.assertEqual((m["marker_missing_checks"], m["read_error_checks"], m["recorded_gaps"]), (0, 0, 1))
+        self.assertNotIn("canary-page.example", json.dumps(rec))
+
+    def test_a_200_without_the_marker_is_not_shown_as_answered(self):
+        rec = build_v2(both(checks2(found=lambda i: i != 7)))
+        self.assertEqual(rec["outcome"], "fail")
+        m = measures(rec)
+        self.assertEqual((m["failed_checks"], m["marker_missing_checks"], m["read_error_checks"]), (2, 2, 0))
+        self.assertLess(m["availability"], 100)
+
+    def test_a_200_with_a_read_error_is_not_shown_as_answered(self):
+        rec = build_v2(both(checks2(error=lambda i: "IncompleteRead" if i == 9 else None)))
+        self.assertEqual(rec["outcome"], "fail")
+        m = measures(rec)
+        self.assertEqual((m["failed_checks"], m["read_error_checks"], m["marker_missing_checks"]), (2, 2, 0))
+
+    def test_a_bad_vantage_is_not_carried(self):
+        meta = {}
+        self.load(history2({}, vantage="<script>x</script>"), meta)
+        self.assertIsNone(meta["vantage"])
+        self.load(history2({}, vantage=7), meta)
+        self.assertIsNone(meta["vantage"])
+        rec = af.build_record(IV, {TARGETS[0]: [], TARGETS[1]: []}, NOW, settings(), meta)
+        self.assertEqual(rec["method"], af.METHOD)
+
+    def test_a_missing_gaps_list_counts_as_none(self):
+        meta = {}
+        h = history2({})
+        del h["gaps"]
+        self.load(h, meta)
+        self.assertEqual(meta["gaps"], 0)
+
+
+def build_v2(per_target, now=NOW, s=None):
+    s = dict(s or settings(), targets=list(per_target))
+    meta = {}
+    per = af.load_history(body_of(history2(per_target)), s, meta)
+    return af.build_record(IV, per, now, s, meta)
 
 
 class Greener(unittest.TestCase):

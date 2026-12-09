@@ -182,7 +182,8 @@ echo "${E##*/}" >/var/lib/vps-deploy/last-deployed        # E came up (as vps-de
 vps-release switch "$F"
 [[ "$(vps-release previous)" == "$E" ]] || fail "previous did not return E, which came up"
 rm -rf "$D" "$E" "$F" /var/lib/vps-deploy/ran; cp /tmp/history.keep /var/lib/vps-deploy/history; vps-release switch "$C"; cp /tmp/history.keep /var/lib/vps-deploy/history
-rm -f /var/lib/vps-deploy/ran; [[ -f /tmp/last.keep ]] && cp /tmp/last.keep /var/lib/vps-deploy/last-deployed || rm -f /var/lib/vps-deploy/last-deployed
+rm -f /var/lib/vps-deploy/ran /var/lib/vps-deploy/last-deployed
+if [[ -f /tmp/last.keep ]]; then cp /tmp/last.keep /var/lib/vps-deploy/last-deployed; fi
 ok "previous skips a release that never came up, whichever engine deployed the others"
 # A release a running container still mounts survives prune.
 line="3550 3540 253:1 /opt/deploy-releases/${rel##*/}/apps/www /srv rw,relatime - ext4 /dev/vda1 rw"

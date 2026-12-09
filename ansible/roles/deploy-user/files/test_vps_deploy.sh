@@ -713,7 +713,8 @@ touch -d '3 hours ago' /var/lib/vps-deploy/last-deployed
 rc=0; /usr/local/sbin/vps-deploy --watch="$late4" >/tmp/out.log 2>&1 || rc=$?
 rm -f /tmp/probes-fail
 [[ "$rc" == 3 ]] || fail "a stale watch exited $rc, not 3: $(cat /tmp/out.log)"
-[[ "$(live)" == "$late4" && ! -s /tmp/notify.log ]] && grep -q 'stands down' /tmp/out.log || fail "a watch long after its time acted: $(cat /tmp/out.log)"
+[[ "$(live)" == "$late4" && ! -s /tmp/notify.log ]] || fail "a watch long after its time acted: $(cat /tmp/out.log)"
+grep -q 'stands down' /tmp/out.log || fail "the late watch did not say it stood down"
 touch /var/lib/vps-deploy/last-deployed
 ok "a watch behind a busy lock gives up quietly, and a watch far past its time stands down"
 

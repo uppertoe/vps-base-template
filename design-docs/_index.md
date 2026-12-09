@@ -4,7 +4,7 @@ summary: Backbar and its components, which together run each department's web to
 status: live
 contact: Eamonn Upperton
 decided-by: Eamonn Upperton, as the platform's owner, with each server's department
-lastmod: 2026-12-06
+lastmod: 2026-12-09
 ---
 
 The department's web tools run on Backbar, a platform that one person built
@@ -58,6 +58,11 @@ between the app kit and the static site template, and explains how a new
 tool joins a server. [Starting a server](starting-a-server.md) explains how a
 new server repository is made and how the scaffold's shared tooling stays the
 same on every server.
+[The glossary](glossary.md) defines the names of Backbar's components and the
+words used for access, and lists the retired names that each one replaces. The
+[decision records](decisions/_index.md) keep each platform decision with its
+date, its alternatives and its reason, and say how a record is marked once a
+later decision replaces it.
 
 ## Work still open
 

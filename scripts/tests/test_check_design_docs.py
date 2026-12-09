@@ -59,5 +59,54 @@ class CheckDesignDocs(unittest.TestCase):
         self.assertEqual(designdocs.main(["x", bad]), 1)
 
 
+def record(date="2026-12-08", status="accepted", supersedes="[]", by="''", body=None):
+    body = body if body is not None else "## The decision\n\nX.\n\n## Alternatives considered\n\nY.\n\n## The reason\n\nZ.\n"
+    return f"---\ntitle: T\ndate: {date}\nstatus: {status}\nsupersedes: {supersedes}\nsuperseded_by: {by}\n---\n{body}"
+
+
+class DecisionRecords(unittest.TestCase):
+    def check(self, files):
+        return designdocs.check(tree({f"design-docs/decisions/{k}.md": v for k, v in files.items()}))
+
+    def test_a_chain_of_records_passes(self):
+        files = {
+            "old": record("2026-12-01", "superseded", by="new"),
+            "new": record("2026-12-08", supersedes="[old]"),
+            "_index": "---\ntitle: Decisions\n---\nNo status needed here.\n",
+        }
+        self.assertEqual(self.check(files), [])
+
+    def test_superseded_without_a_successor_fails(self):
+        out = self.check({"old": record(status="superseded")})
+        self.assertTrue(any("must name its successor" in m for m in out), out)
+
+    def test_successor_that_does_not_exist_fails(self):
+        out = self.check({"old": record(status="superseded", by="missing")})
+        self.assertTrue(any("missing, which is not a record" in m for m in out), out)
+
+    def test_link_must_be_matched_at_both_ends(self):
+        out = self.check({"old": record("2026-12-01", "superseded", by="new"), "new": record()})
+        self.assertTrue(any("does not list old in supersedes" in m for m in out), out)
+        out = self.check({"old": record("2026-12-01"), "new": record(supersedes="[old]")})
+        self.assertTrue(any("does not name new in superseded_by" in m for m in out), out)
+
+    def test_accepted_record_cannot_have_a_successor(self):
+        out = self.check({"old": record(by="new"), "new": record(supersedes="[old]")})
+        self.assertTrue(any("cannot have a successor" in m for m in out), out)
+
+    def test_status_date_and_headings_are_required(self):
+        self.assertTrue(any("status must be" in m for m in self.check({"a": record(status="decided")})))
+        self.assertTrue(any("YYYY-MM-DD" in m for m in self.check({"a": record(date="8 December")})))
+        out = self.check({"a": record(body="## The decision\n\nOnly this.\n")})
+        self.assertEqual(len(out), 2, out)
+
+    def test_successor_cannot_be_older(self):
+        out = self.check({"old": record("2026-12-08", "superseded", by="new"), "new": record("2026-12-01", supersedes="[old]")})
+        self.assertTrue(any("dated before" in m for m in out), out)
+
+    def test_pages_outside_decisions_need_none_of_it(self):
+        self.assertEqual(designdocs.check(tree({"design-docs/a.md": "---\ntitle: ok\n---\n"})), [])
+
+
 if __name__ == "__main__":
     unittest.main()

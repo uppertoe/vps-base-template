@@ -136,6 +136,20 @@ jobs:
           python3 scripts/tests/test_check_design_docs.py
           python3 scripts/check-design-docs.py
 
+      # A change may not add a retired name (the terms in
+      # scripts/retired-terms.json) in any file. The check reads
+      # only the lines the pull request adds, so history stays as it is. A line
+      # that quotes the old name to map it carries the marker retired-term-ok.
+      - name: No retired terms in added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_retired_terms.py
+          if [ -n "$BASE_SHA" ]; then
+            python3 scripts/check-retired-terms.py --base "$BASE_SHA"
+          fi
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and

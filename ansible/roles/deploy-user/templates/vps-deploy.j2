@@ -73,7 +73,12 @@ fi
 # already holds the lock (a play that deploys, with its token in
 # VPS_HEAVY_LOCK_TOKEN) is let through, so a play never waits for itself.
 # A server whose host layer predates the helper deploys without it.
-if [[ -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock held; then
+if [[ "$action" == watch && -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock held; then
+  # The post-deploy watch waits only briefly and gives up quietly (exit 75,
+  # no alert): behind a long job a late check would only act on a release
+  # that has been live for hours, and a deploy that did not run is not news.
+  exec /usr/local/sbin/vps-heavy-lock run --owner "the post-deploy watch" --wait "${VPS_DEPLOY_WATCH_LOCK_WAIT:-120}" -- /usr/local/sbin/vps-deploy "$@"
+elif [[ -x /usr/local/sbin/vps-heavy-lock ]] && ! /usr/local/sbin/vps-heavy-lock held; then
   exec /usr/local/sbin/vps-heavy-lock run --owner "a deploy" --notify \
     --wait {{ deploy_heavy_lock_wait_sec | default(2700) | int }} -- /usr/local/sbin/vps-deploy "$@"
 fi
@@ -112,7 +117,7 @@ apt_busy() {
   return 1
 }
 apt_wait_deadline=$(( $(date +%s) + 1800 ))
-while apt_busy; do
+while [[ "$action" != watch ]] && apt_busy; do
   if [[ $(date +%s) -ge $apt_wait_deadline ]]; then
     echo "vps-deploy: apt still busy after 30 min — proceeding anyway." >&2
     break
@@ -188,10 +193,6 @@ rewind_guard() {  # rewind_guard NEW_HEAD
 record_deployed() {  # record_deployed HEAD
   install -d -m 0700 -o root -g root /var/lib/vps-deploy
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
-{% if deploy_release_tree | default(false) | bool %}
-  # The release has now come up here, so it is one a rollback may return to.
-  /usr/local/sbin/vps-release ran "$1" || true
-{% endif %}
   # The shell has brought up the whole live release, which is all the engine's
   # bring-up marker asks for (docs/deploy-engine.md), so the marker is removed. Otherwise a
   # shell deploy, with the engine switched off or broken, would leave it and
@@ -405,6 +406,14 @@ if [[ "$action" == watch ]]; then
     echo "vps-deploy: the watch for ${watch_commit:0:7} has nothing to do: the live release is ${old_head:0:7}."
     exit 3
   fi
+  # The last check is due ten minutes after the deploy. A release that has been
+  # live much longer (the lock was busy for hours) is not the one the watch was
+  # meant to judge, so it stands down.
+  watch_age=$(( $(date +%s) - $(stat -c %Y /var/lib/vps-deploy/last-deployed 2>/dev/null || echo 0) ))
+  if [[ "$watch_age" -gt 1800 ]]; then
+    echo "vps-deploy: the watch for ${watch_commit:0:7} stands down: the release has been live for ${watch_age} s, well past the watch's ten minutes."
+    exit 3
+  fi
   release="$(readlink -f /opt/deploy)"
 elif [[ "$action" == rollback ]]; then
   release="$(/usr/local/sbin/vps-release previous)"
@@ -430,24 +439,6 @@ if [[ "$action" == auto && "$new_head" == "$(/usr/local/sbin/vps-release held)" 
   echo "vps-deploy: ${new_head:0:7} is held after a rollback; not deploying it."
   exit 3
 fi
-# An unattended deploy does not apply a change that cannot be undone. A
-# service that declares vps-scaffold.deploy.migration: incompatible (docs/04)
-# may migrate its data when its image changes, and the previous image might
-# not read the result, so --auto holds the commit, sends one alert and stops.
-# A person applies it with sudo vps-deploy, which this refusal does not touch.
-if [[ "$action" == auto && "$old_head" != none && -L /opt/deploy ]]; then
-  incompat_scan="$(migration_scan "$(readlink -f /opt/deploy)" "$release" 2>/dev/null || echo '?')"
-  if [[ "$incompat_scan" != "?" && -n "${incompat_scan%%|*}" ]]; then
-    /usr/local/sbin/vps-release hold "$new_head" || true
-    echo "vps-deploy: ${new_head:0:7} changes the image of ${incompat_scan%%|*}, which declares an incompatible migration; not applying it unattended." >&2
-    /usr/local/bin/vps-notify "Deploy needs you: ${incompat_scan%%|*} declares an incompatible migration" \
-"vps-deploy has not applied ${new_head:0:7}, because it changes the image of ${incompat_scan%%|*}, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip ${new_head:0:7}.
-
-Once the backup is current and you are ready, apply it with: sudo vps-deploy" \
-      high warning || true
-    exit 3
-  fi
-fi
 if [[ "$action" != rollback && "$new_head" == "$old_head" ]]; then
   echo "vps-deploy: ${new_head:0:7} is already deployed; recreating its containers."
 fi
@@ -471,6 +462,24 @@ rewind_guard "$new_head"
 # The stack gate first: a structural failure refuses the deploy. The
 # declaration check then reads the stack that passed.
 stack_gate "$release"
+# An unattended deploy does not apply a change that cannot be undone. A
+# service that declares vps-scaffold.deploy.migration: incompatible (docs/04)
+# may migrate its data when its image changes, and the previous image might
+# not read the result, so --auto holds the commit, sends one alert and stops.
+# A person applies it with sudo vps-deploy, which this refusal does not touch.
+if [[ "$action" == auto && "$old_head" != none && -L /opt/deploy ]]; then
+  incompat_scan="$(migration_scan "$(readlink -f /opt/deploy)" "$release" 2>/dev/null || echo '?')"
+  if [[ "$incompat_scan" != "?" && -n "${incompat_scan%%|*}" ]]; then
+    /usr/local/sbin/vps-release hold "$new_head" || true
+    echo "vps-deploy: ${new_head:0:7} changes the image of ${incompat_scan%%|*}, which declares an incompatible migration; not applying it unattended." >&2
+    /usr/local/bin/vps-notify "Deploy needs you: ${incompat_scan%%|*} declares an incompatible migration" \
+"vps-deploy has not applied ${new_head:0:7}, because it changes the image of ${incompat_scan%%|*}, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip ${new_head:0:7}.
+
+Once the backup is current and you are ready, apply it with: sudo vps-deploy" \
+      high warning || true
+    exit 3
+  fi
+fi
 check_declarations "$release"
 /usr/local/sbin/vps-release switch "$release"
 # A rollback holds auto-deploy off the commit rolled back from until a new
@@ -1185,6 +1194,12 @@ $probe_outcome" high warning || true
 # restarted since the deploy. A fault
 # is handled as a failed deploy is. Exit 0 healthy, 7 rolled back, 1 a fault
 # that was not rolled back, or a rollback that failed.
+WATCH_BASELINE=/var/lib/vps-deploy/watch-baseline
+# watch_restart_counts prints "ID NAME COUNT" for each container of the stack.
+watch_restart_counts() {
+  docker ps -aq --filter label=com.docker.compose.project=deploy 2>/dev/null \
+    | xargs -r docker inspect --format '{% raw %}{{.Id}} {{.Name}} {{.RestartCount}}{% endraw %}' 2>/dev/null || true
+}
 watch_check() {
   local pf failed bad lead rc=0
   pf="$(mktemp /run/vps-deploy.watch.XXXXXX)"
@@ -1192,10 +1207,13 @@ watch_check() {
   failed="$(cat "$pf" 2>/dev/null || true)"; rm -f "$pf"
   bad="$(docker ps -a --filter label=com.docker.compose.project=deploy --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -E 'Restarting|\(unhealthy\)' || true)"
   # A container that crashes and restarts spends most of its time Up, so the
-  # state alone can miss it: any restart by the restart policy since the
-  # deploy created the container counts as well.
-  bad+="$(docker ps -aq --filter label=com.docker.compose.project=deploy 2>/dev/null \
-    | xargs -r docker inspect --format '{% raw %}{{if gt .RestartCount 0}}{{.Name}}: restarted {{.RestartCount}} time(s) since the deploy{{end}}{% endraw %}' 2>/dev/null | grep . || true)"
+  # state alone can miss it. A restart counts when it happened after the deploy:
+  # start_watch recorded each container's restart count when the deploy ended,
+  # so a container that was restarted earlier, and that this deploy did not
+  # touch, does not count against it. Without the record nothing is counted.
+  if [[ -f "$WATCH_BASELINE" ]]; then
+    bad+="$(watch_restart_counts | awk 'NR==FNR { base[$1] = $3; next } ($1 in base ? $3 > base[$1] : $3 > 0) { printf "%s: restarted %d time(s) since the deploy\n", $2, $3 - ($1 in base ? base[$1] : 0) }' "$WATCH_BASELINE" - || true)"
+  fi
   if [[ "$rc" -eq 0 && -z "$bad" ]]; then
     echo "vps-deploy: the watch found ${new_head:0:7} healthy."
     exit 0
@@ -1213,13 +1231,14 @@ These containers are restarting, unhealthy or have restarted since the deploy:
 $bad"
   fi
   echo "vps-deploy: the watch found a fault in ${new_head:0:7}." >&2
-  rollback_or_alert "Deploy failed after going live" "$lead" || exit 1
+  rollback_or_alert "Deploy failed after going live" "$lead" || exit 8
   exit 7
 }
 # start_watch hands the watch to a transient unit that outlives this run
 # (vps-deploy-watch checks at 2, 5 and 10 minutes). A newer deploy replaces it.
 start_watch() {
   [[ -x /usr/local/sbin/vps-deploy-watch ]] && command -v systemd-run >/dev/null 2>&1 || return 0
+  (umask 077; watch_restart_counts >"$WATCH_BASELINE.tmp" && mv -f "$WATCH_BASELINE.tmp" "$WATCH_BASELINE") || rm -f "$WATCH_BASELINE"
   systemctl stop vps-deploy-watch.service >/dev/null 2>&1 || true
   systemd-run --quiet --collect --unit=vps-deploy-watch --description="Post-deploy watch of ${new_head:0:7}" \
     /usr/local/sbin/vps-deploy-watch "$new_head" >/dev/null 2>&1 \
@@ -1236,7 +1255,7 @@ if ! bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold"; then
   [[ "$compose_attempted" == 1 ]] || exit 1
   wait_bad="$(docker ps -a --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -vE ': (Up |Exited \(0\))' || true)"
   rollback_or_alert "Deploy did not become healthy" "compose up did not report the containers healthy. These are not running:
-${wait_bad:-(none listed; the deploy log has the detail)}" || exit 1
+${wait_bad:-(none listed; the deploy log has the detail)}" || exit 8
   exit 7
 fi
 {% else %}
@@ -1351,7 +1370,12 @@ if [[ "$probe_rc" -ne 0 ]]; then
   else
     echo "vps-deploy: the deploy is live, but the post-deploy probes failed (see above)." >&2
   fi
+{% if deploy_release_tree | default(false) | bool %}
+  # 8: the probes have already alerted, so auto-deploy does not alert again.
+  exit 8
+{% else %}
   exit "$probe_rc"
+{% endif %}
 fi
 {% if deploy_release_tree | default(false) | bool %}
 # The deploy is live and its probes passed. A fault that shows later is

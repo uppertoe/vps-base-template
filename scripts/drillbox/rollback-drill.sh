@@ -89,14 +89,24 @@ git remote add origin /srv/origin.git   # pushed by path; the box reads it over 
 # MODE good: serves. MODE bad: exits two seconds after it starts, so the health
 # wait fails. MODE late: serves and passes the health wait, then exits after a
 # minute and restarts, which is a failure that shows only after the deploy.
-write_compose() {  # write_compose MODE
+# The side service is never touched by a deploy; the drill restarts it once
+# before the watch runs, to show that an earlier restart does not count.
+# IMAGE and DECLARE (yes or no) let a release change the app's image without
+# declaring that the previous version can read its data.
+write_compose() {  # write_compose MODE [IMAGE [DECLARE]]
+  local image=${2:-busybox:1.36} labels='    labels:
+      vps-scaffold.deploy.migration: none'
+  [[ ${3:-yes} == yes ]] || labels=''
   cat >docker-compose.yml <<EOF
 name: deploy
 services:
-  app:
+  side:
     image: busybox:1.36
-    labels:
-      vps-scaffold.deploy.migration: none
+    command: ["sh", "-c", "while true; do sleep 3600; done"]
+    restart: unless-stopped
+  app:
+    image: $image
+$labels
     environment:
       MODE: $1
     command:
@@ -112,8 +122,8 @@ services:
       retries: 2
 EOF
 }
-ship() {  # ship MODE LABEL: commit the app in that mode and push
-  cd /srv/work; write_compose "$1"; echo "$2" >label.txt
+ship() {  # ship MODE LABEL [IMAGE [DECLARE]]: commit the app in that mode and push
+  cd /srv/work; write_compose "$1" "${3:-busybox:1.36}" "${4:-yes}"; echo "$2" >label.txt
   git add -A >/dev/null; git commit -qm "$2" || return 1; git push -q -f origin main || return 1
   git rev-parse HEAD
 }
@@ -147,10 +157,48 @@ rc=0; /usr/local/sbin/vps-deploy --auto >/tmp/d2b.log 2>&1 || rc=$?
 ok "the held commit is not retried by the poll (exit 3)"
 
 # --- 3. A fix deploys and clears the hold ------------------------------------
+# Before it, the untouched side container is restarted once, so that its restart
+# count is above zero when the watch starts.
+docker kill deploy-side-1 >/dev/null; sleep 5
+[[ $(docker inspect -f '{{.RestartCount}}' deploy-side-1) -ge 1 ]] || fail "the side container was not restarted"
 fix=$(ship good "drill: the fix")
 /usr/local/sbin/vps-deploy --auto >/tmp/d3.log 2>&1 || { cat /tmp/d3.log; fail "the fix did not deploy"; }
 [[ $(live) == "$fix" && -z $(held) ]] || fail "the fix is not live, or the hold remains"
 ok "a newer commit deploys and clears the hold (live ${fix:0:7})"
+systemctl is-active --quiet vps-deploy-watch.service || fail "the watch was not started for the fix"
+: >"$NOTIFY"
+/usr/local/sbin/vps-deploy --watch="$fix" >/tmp/d3w.log 2>&1 || { cat /tmp/d3w.log; fail "the watch rolled back for a restart that came before the deploy"; }
+[[ $(live) == "$fix" && $(notices) == 0 && -z $(held) ]] || fail "a container restarted before the deploy tripped the watch"
+ok "item 1: the watch ignores an untouched container that restarted before the deploy"
+# Item 2: the watch gives up quietly behind a busy lock, and stands down when late.
+( flock /run/vps-heavy.lock sleep 12 ) & sleep 1
+rc=0; VPS_DEPLOY_WATCH_LOCK_WAIT=2 /usr/local/sbin/vps-deploy --watch="$fix" >/tmp/d3l.log 2>&1 || rc=$?
+wait
+[[ $rc == 75 && $(notices) == 0 ]] || fail "the watch behind a busy lock exited $rc or sent a notice"
+touch -d '3 hours ago' /var/lib/vps-deploy/last-deployed
+rc=0; /usr/local/sbin/vps-deploy --watch="$fix" >/tmp/d3s.log 2>&1 || rc=$?
+touch /var/lib/vps-deploy/last-deployed
+[[ $rc == 3 && $(live) == "$fix" && $(notices) == 0 ]] || fail "a watch hours late acted (exit $rc)"
+ok "item 2: the watch gives up quietly behind a busy lock (75), and stands down hours late (3)"
+systemctl stop vps-deploy-watch.service 2>/dev/null || true
+
+# --- 3b. A failed health wait that the rule does not allow rolling back ------
+# The app's image changes and the service declares nothing, so the previous
+# version may not read its data. Run by auto-deploy itself: it must leave the
+# release live, hold it, and send one notice, not a second from the unit.
+install -m 0755 "$files/auto-deploy" /usr/local/sbin/auto-deploy
+: >"$NOTIFY"
+refused=$(ship bad "drill: image change with no declaration, failing" busybox:1.35 no)
+rc=0; /usr/local/sbin/auto-deploy >/tmp/d3b.log 2>&1 || rc=$?
+[[ $rc == 0 ]] || { tail -20 /tmp/d3b.log; fail "auto-deploy exited $rc, so its unit would raise a second alert"; }
+[[ $(live) == "$refused" && $(held) == "$refused" ]] || fail "the refused release is not live and held"
+[[ $(notices) == 1 ]] || fail "expected one notice, found $(notices)"
+grep -q "^== Deploy did not become healthy and was not rolled back$" "$NOTIFY" || fail "the notice title is wrong"
+ok "item 3: a failed health wait that cannot be rolled back raises one notice, and auto-deploy exits 0"
+fix2=$(ship good "drill: the second fix")
+/usr/local/sbin/auto-deploy >/tmp/d3c.log 2>&1 || { tail -20 /tmp/d3c.log; fail "the second fix did not deploy"; }
+[[ $(live) == "$fix2" && -z $(held) ]] || fail "the second fix is not live"
+fix=$fix2
 systemctl stop vps-deploy-watch.service 2>/dev/null || true
 
 # --- 4. A late failure: healthy at the deploy, failing a minute later --------
@@ -167,6 +215,7 @@ sleep 3
 [[ $(live) == "$fix" ]] || fail "the watch did not roll back to the fix (live $(live))"
 [[ $(held) == "$late" ]] || fail "the watch did not hold the late-failing commit"
 [[ $(notices) == 1 ]] || fail "expected one notice from the watch, found $(notices)"
+! grep -q "side-1" "$NOTIFY" || fail "the notice names the side container, which the deploy did not touch"
 grep -q "^== Deploy failed after going live: rolled back to ${fix:0:7}$" "$NOTIFY" || fail "the watch's notice title is wrong"
 served || fail "the fix does not answer after the watch's rollback"
 ok "the watch caught the late failure, rolled back to ${fix:0:7}, held ${late:0:7} and announced it once"

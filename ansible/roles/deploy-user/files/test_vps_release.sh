@@ -162,20 +162,28 @@ A=$(mk "$(printf 'a%.0s' {1..40})"); B=$(mk "$(printf 'b%.0s' {1..40})"); C=$(mk
 vps-release switch "$A"; vps-release switch "$B"; vps-release switch "$A"; vps-release switch "$C"
 [[ "$(vps-release previous)" == "$A" ]] || fail "previous after A B A C is '$(vps-release previous)', expected A"
 ok "previous follows the switch history, not export times"
-# `previous` returns only a release that has come up here (`ran`): one that
-# was switched to and never came up is skipped. A server with no record yet
-# gets every release in its history on the first `ran`, as before.
-cp /var/lib/vps-deploy/history /tmp/history.keep
-D=$(mk "$(printf 'd%.0s' {1..40})"); E=$(mk "$(printf 'e%.0s' {1..40})")
-vps-release ran "${C##*/}"
-[[ "$(vps-release previous)" == "$A" ]] || fail "the first ran did not seed the record from the history"
-vps-release switch "$D"; vps-release switch "$E"; vps-release ran "${E##*/}"
+# `previous` returns only a release that has come up here. `switch` enters the
+# commit in last-deployed (which either deploy engine writes once a release
+# has come up) just before the link moves away from it, so a release that was
+# switched to and never came up is skipped, whichever engine deployed. A server
+# with no record yet gets every release already in its history on the first
+# entry, and never the one being switched to.
+cp /var/lib/vps-deploy/history /tmp/history.keep; cp /var/lib/vps-deploy/last-deployed /tmp/last.keep 2>/dev/null || true
+D=$(mk "$(printf 'd%.0s' {1..40})"); E=$(mk "$(printf 'e%.0s' {1..40})"); F=$(mk "$(printf 'f%.0s' {1..40})")
+[[ ! -f /var/lib/vps-deploy/ran ]] || fail "the ran record exists before any release came up"
+echo "${C##*/}" >/var/lib/vps-deploy/last-deployed        # C came up
+vps-release switch "$D"                                    # D is switched to ...
+grep -qxF "$(printf 'd%.0s' {1..40})" /var/lib/vps-deploy/ran && fail "the release just switched to was entered as having run"
+grep -qxF "${C##*/}" /var/lib/vps-deploy/ran || fail "the release that came up was not entered when the link moved away"
+grep -qxF "$(printf 'a%.0s' {1..40})" /var/lib/vps-deploy/ran || fail "the first entry did not seed the record from the history"
+vps-release switch "$E"                                    # ... and never came up; E is switched to
 [[ "$(vps-release previous)" == "$C" ]] || fail "previous returned '$(vps-release previous)', not C, past D which never ran"
-vps-release ran "${D##*/}"
-[[ "$(vps-release previous)" == "$D" ]] || fail "previous skipped D after it was recorded as having run"
-if vps-release ran not-a-commit 2>/dev/null; then fail "ran accepted a name that is not a commit"; fi
-rm -rf "$D" "$E" /var/lib/vps-deploy/ran; cp /tmp/history.keep /var/lib/vps-deploy/history; vps-release switch "$C"; cp /tmp/history.keep /var/lib/vps-deploy/history
-ok "previous skips a release that never came up"
+echo "${E##*/}" >/var/lib/vps-deploy/last-deployed        # E came up (as vps-deployd records it)
+vps-release switch "$F"
+[[ "$(vps-release previous)" == "$E" ]] || fail "previous did not return E, which came up"
+rm -rf "$D" "$E" "$F" /var/lib/vps-deploy/ran; cp /tmp/history.keep /var/lib/vps-deploy/history; vps-release switch "$C"; cp /tmp/history.keep /var/lib/vps-deploy/history
+rm -f /var/lib/vps-deploy/ran; [[ -f /tmp/last.keep ]] && cp /tmp/last.keep /var/lib/vps-deploy/last-deployed || rm -f /var/lib/vps-deploy/last-deployed
+ok "previous skips a release that never came up, whichever engine deployed the others"
 # A release a running container still mounts survives prune.
 line="3550 3540 253:1 /opt/deploy-releases/${rel##*/}/apps/www /srv rw,relatime - ext4 /dev/vda1 rw"
 [[ "$(releases_in_mountinfo <<<"$line")" == "$rel" ]] || fail "mountinfo parsing missed the release"

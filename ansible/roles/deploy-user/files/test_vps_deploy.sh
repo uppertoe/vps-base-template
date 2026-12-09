@@ -64,7 +64,7 @@ fi
 # list and the post-deploy watch). compose up fails while the live release is
 # the commit named in /tmp/up-fail, as a health wait that never passes does.
 # docker ps -aq lists one container id, and docker inspect prints
-# /tmp/inspect.txt (the restart counts the watch reads).
+# /tmp/inspect.txt (lines of "ID NAME RESTARTS", which the watch reads).
 if [ "$1 $2" = "ps -aq" ] || [ "$1 $2 $3" = "ps -aq --filter" ]; then echo abc123; exit 0; fi
 if [ "$1" = ps ]; then cat /tmp/ps.txt 2>/dev/null; exit 0; fi
 if [ "$1" = inspect ]; then cat /tmp/inspect.txt 2>/dev/null; exit 0; fi
@@ -429,11 +429,13 @@ case "$1" in
       if [[ -f /tmp/uid-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/uid-verifier "$d/scaffold/docker/render-app-uids.py"; fi
     fi
     echo "$d" ;;
-  switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
+  switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi
+    last="$(cat $STATE/last-deployed 2>/dev/null || true)"; [[ -n "$last" ]] && echo "$last" >>"$STATE/ran"
+    ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
   # Like the real one: only a release that has come up here (recorded by ran)
   # is one to go back to.
   previous) cur="$(readlink -f /opt/deploy)"; tac "$H" | while read -r _ d; do if [[ "$d" != "$cur" ]] && { [[ ! -f $STATE/ran ]] || grep -qxF "$(basename "$d")" $STATE/ran; }; then echo "$d"; break; fi; done; true ;;
-  ran) echo "$2" >>"$STATE/ran" ;;
+  # (the real switch enters the commit in last-deployed, which has come up, as ran)
   hold) echo "$2" >"$STATE/hold" ;;
   held) cat "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
@@ -620,7 +622,7 @@ rm -f /srv/work/migration.txt; echo app:6 >/srv/work/images.txt && commit "w-und
 wund="$(tip)"; echo "$wund" >/tmp/up-fail
 rc=0; run >/tmp/out.log 2>&1 || rc=$?
 rm -f /tmp/up-fail
-[[ "$rc" == 1 ]] || fail "a health wait that failed and was not rolled back exited $rc, not 1: $(cat /tmp/out.log)"
+[[ "$rc" == 8 ]] || fail "a health wait that failed and was not rolled back exited $rc, not 8 (already announced): $(cat /tmp/out.log)"
 [[ "$(live)" == "$wund" && "$(/usr/local/sbin/vps-release held)" == "$wund" ]] || fail "the undeclared image change was rolled back, or not held"
 [[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
 grep -q '^notify: Deploy did not become healthy and was not rolled back$' /tmp/notify.log || fail "the alert title is wrong: $(cat /tmp/notify.log)"
@@ -680,18 +682,40 @@ rm -f /tmp/ps.txt
 grep -q 'These containers are restarting, unhealthy or have restarted since the deploy' /tmp/notify.log || fail "the alert does not name the restarting container: $(cat /tmp/notify.log)"
 ok "the watch catches a restarting container: rolled back and held"
 
-# 17f2. A container that crashes and is restarted spends most of its time Up, so
-#       the watch also counts restarts since the deploy.
+# 17f2. A container that crashes and is restarted spends most of its time Up,
+#       so the watch also counts restarts, but only those since the deploy: a
+#       container this deploy did not touch, restarted before it, does not count.
 : >/tmp/notify.log
 echo late3 >>/srv/work/docker-compose.yml && commit "w-late3"
 late3="$(tip)"
+echo "abc app-1 3" >/tmp/inspect.txt
 run >/tmp/out.log 2>&1 || fail "the deploy before the third watch failed: $(cat /tmp/out.log)"
-echo "app-1: restarted 3 time(s) since the deploy" >/tmp/inspect.txt
+/usr/local/sbin/vps-deploy --watch="$late3" >/tmp/out.log 2>&1 || fail "the watch rolled back for a restart that came before the deploy: $(cat /tmp/out.log)"
+[[ "$(live)" == "$late3" && ! -s /tmp/notify.log ]] || fail "a container restarted before the deploy tripped the watch: $(cat /tmp/notify.log)"
+echo "abc app-1 5" >/tmp/inspect.txt
 VPS_DEPLOY_WATCH_STEPS="0" /usr/local/sbin/vps-deploy-watch "$late3" >/tmp/out.log 2>&1 || fail "the watch failed: $(cat /tmp/out.log)"
 rm -f /tmp/inspect.txt
-[[ "$(live)" == "$gd" && "$(/usr/local/sbin/vps-release held)" == "$late3" ]] || fail "a container that restarted did not roll the deploy back"
-grep -q 'app-1: restarted 3 time(s) since the deploy' /tmp/notify.log || fail "the alert does not name the restarts: $(cat /tmp/notify.log)"
-ok "the watch catches a container that has restarted since the deploy: rolled back and held"
+[[ "$(live)" == "$gd" && "$(/usr/local/sbin/vps-release held)" == "$late3" ]] || fail "a container that restarted after the deploy did not roll it back"
+grep -q 'app-1: restarted 2 time(s) since the deploy' /tmp/notify.log || fail "the alert does not name the new restarts: $(cat /tmp/notify.log)"
+ok "the watch counts restarts since the deploy only: an earlier restart is ignored, a later one rolls back"
+
+# 17f3. The watch gives up quietly when the lock stays busy, and stands down
+#       for a release that has been live far longer than the watch's ten minutes.
+: >/tmp/notify.log
+echo late4 >>/srv/work/docker-compose.yml && commit "w-late4"
+late4="$(tip)"; run >/tmp/out.log 2>&1 || fail "the deploy before the lock check failed: $(cat /tmp/out.log)"
+echo "$late4" >/tmp/probes-fail
+( flock /run/vps-heavy.lock sleep 6 ) & sleep 0.5
+rc=0; VPS_DEPLOY_WATCH_LOCK_WAIT=1 /usr/local/sbin/vps-deploy --watch="$late4" >/tmp/out.log 2>&1 || rc=$?
+wait
+[[ "$rc" == 75 && "$(live)" == "$late4" && ! -s /tmp/notify.log ]] || fail "a watch behind a busy lock did not give up quietly (rc=$rc): $(cat /tmp/notify.log)"
+touch -d '3 hours ago' /var/lib/vps-deploy/last-deployed
+rc=0; /usr/local/sbin/vps-deploy --watch="$late4" >/tmp/out.log 2>&1 || rc=$?
+rm -f /tmp/probes-fail
+[[ "$rc" == 3 ]] || fail "a stale watch exited $rc, not 3: $(cat /tmp/out.log)"
+[[ "$(live)" == "$late4" && ! -s /tmp/notify.log ]] && grep -q 'stands down' /tmp/out.log || fail "a watch long after its time acted: $(cat /tmp/out.log)"
+touch /var/lib/vps-deploy/last-deployed
+ok "a watch behind a busy lock gives up quietly, and a watch far past its time stands down"
 
 # 17g. The race. A newer deploy lands while the watch for the older one is
 #      waiting. The older watch finds that its release is no longer the live
@@ -1245,6 +1269,8 @@ autodeploy || fail "exit 6 (live, a check after the deploy failed and was alerte
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "exit 6 was not the deploy's own"
 echo 7 >/tmp/ad-rc
 autodeploy || fail "exit 7 (rolled back cleanly, alerted) failed auto-deploy: $(cat /tmp/ad-out.log)"
+echo 8 >/tmp/ad-rc
+autodeploy || fail "exit 8 (failed, not rolled back, alerted) failed auto-deploy a second time: $(cat /tmp/ad-out.log)"
 echo 1 >/tmp/ad-rc
 if autodeploy; then fail "exit 1 (a failed rollback) did not fail auto-deploy"; fi
 echo 5 >/tmp/ad-rc

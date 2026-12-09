@@ -77,6 +77,10 @@ A check after the deploy failed, and the deploy is live, as the earlier alert sa
   # The commit is held and the previous release is live, so there is nothing
   # to announce as applied.
   [[ $rc -eq 7 ]] && exit 0
+  # 8: the deploy failed and was not rolled back (the rule forbids it, or the
+  # probes failed on the live release), and the deploy has sent its one alert,
+  # so the unit does not fail into a second.
+  [[ $rc -eq 8 ]] && exit 0
   [[ $rc -eq 0 ]] || exit "$rc"
   # Nothing new reached the branch: this run finished an interrupted deploy.
   [[ "$local_head" == "$remote_head" ]] && exit 0

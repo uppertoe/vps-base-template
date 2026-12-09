@@ -197,26 +197,33 @@ and holds the failed commit.
   is titled `Deploy did not become healthy: rolled back to <commit>` and lists
   the containers that are not running. When the rule forbids a rollback, the
   title is `Deploy did not become healthy and was not rolled back` and the
-  reason follows. The exit status is 7 after a rollback that came up, which
-  `auto-deploy` reads as already announced.
+  reason follows. The exit status is 7 after a rollback that came up, and 8 when the
+  deploy failed and was not rolled back; `auto-deploy` reads both as already
+  announced and does not alert a second time.
 - **The post-deploy watch.** A deploy that passes its probes starts
   `vps-deploy-watch` as the transient unit `vps-deploy-watch.service`. At 2, 5
   and 10 minutes it runs `vps-deploy --watch=<commit>`, which takes the deploy
   lock and does nothing unless `<commit>` is still the live release and the
   last one brought up, so a newer deploy is never rolled back by the watch of
   an older one. A check runs the acceptance probes again and looks for
-  containers that are restarting, unhealthy or have been restarted since the deploy. A fault is handled by the rule
+  containers that are restarting, unhealthy or have been restarted since the
+  deploy (`vps-deploy` records each container's restart count when the deploy
+  ends, so an earlier restart of a container the deploy did not touch does not
+  count). A check waits at most two minutes for the lock, gives up quietly
+  when it cannot get it, and stands down when the release has been live for
+  more than 30 minutes. A fault is handled by the rule
   above, with the title `Deploy failed after going live: rolled back to
   <commit>`, and the watch then stops. A newer deploy stops the previous
   watch and starts its own. The watch belongs to the shell wrapper: a deploy
   made by `deploy_engine: deployd` has its own layered checks and starts no
   watch.
-- **Only releases that have run.** `vps-release ran <commit>`, called when a
-  release has come up, records it in `/var/lib/vps-deploy/ran`. `previous`
-  returns the latest earlier release in that record, so neither a rollback nor
-  `--rollback` returns to a release that was switched to and never became
-  healthy. A server that predates the record has every release in its
-  history entered the first time it is written.
+- **Only releases that have run.** `vps-release switch` enters the commit in
+  `last-deployed`, which both deploy engines write only once a release has
+  come up, in `/var/lib/vps-deploy/ran` just before the link moves away from
+  it. `previous` returns the latest earlier release in that record, so neither
+  a rollback nor `--rollback` returns to a release that was switched to and
+  never became healthy. A server that predates the record has every release
+  already in its history entered the first time it is written.
 - **Changes that cannot be reversed.** Switching images cannot undo a
   migration an app has already run, a volume the new release changed, or a
   Postgres major version. The service's declaration decides: `none` and

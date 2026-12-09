@@ -298,7 +298,10 @@ ok "re-checking an older verified commit is accepted"
 [[ "$(cat "$VERIFIED")" == "$E" ]] || fail "the baseline is not where the checks expect it"
 ( do_check_commit "$E" ) 2>/tmp/verify.err || fail "check-commit refused a signed chain: $(cat /tmp/verify.err)"
 if ( do_check_commit "$B" ) 2>/tmp/verify.err; then fail "check-commit accepted an unsigned commit"; fi
-if ( do_check_commit "$(printf 'e%.0s' {1..40})" ) 2>/tmp/verify.err; then fail "check-commit accepted a commit the mirror does not hold"; fi
+rc=0; ( do_check_commit "$(printf 'e%.0s' {1..40})" ) 2>/tmp/verify.err || rc=$?
+[[ "$rc" == 2 ]] || fail "check-commit exited $rc for a commit the mirror does not hold (2 = not checked, so the deploy poll tries again; 1 would read as a refusal)"
+rc=0; ( do_check_commit "$B" ) 2>/dev/null || rc=$?
+[[ "$rc" == 1 ]] || fail "check-commit exited $rc for an unsigned commit (1 = refused)"
 if ( do_check_commit not-a-sha ) 2>/dev/null; then fail "check-commit accepted something that is not a commit id"; fi
 [[ "$(cat "$VERIFIED")" == "$E" ]] || fail "check-commit moved the baseline"
 ok "check-commit runs the signature gate on one commit and leaves the baseline alone"

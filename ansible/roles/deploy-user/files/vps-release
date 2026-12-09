@@ -5,6 +5,7 @@
 #   vps-release fetch          fetch the server repo into the root mirror; print the tip
 #   vps-release remote-head    print the commit the branch points at upstream, without fetching
 #   vps-release check-commit COMMIT  run the signature gate on a fetched COMMIT; change nothing
+#                              (exit 1 = refused; exit 2 = could not be checked, try again)
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
 #   vps-release switch DIR     point /opt/deploy at a prepared release
 #   vps-release recheck DIR    re-verify a kept release's commit (before a rollback)
@@ -600,12 +601,15 @@ do_remote_head() {
 }
 
 # The signature gate on a commit already in the mirror, with the same rules
-# prepare applies and no effect on the baseline. Exits 1 when it refuses.
+# prepare applies and no effect on the baseline. Exits 1 only when the gate
+# refuses the commit. Exit 2 means the check could not be made (an unusable
+# commit id, or a commit the mirror does not hold yet), which is not a verdict:
+# the deploy poll asks again at its next run.
 do_check_commit() {
   local commit="$1"
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: check-commit needs a full commit id" >&2; exit 2; }
   rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
-    echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
+    echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 2; }
   refuse_rewind "$commit" || exit 1
   verify "$commit"
 }

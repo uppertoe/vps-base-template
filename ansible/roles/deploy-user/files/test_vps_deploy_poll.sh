@@ -152,7 +152,8 @@ poll
 [ "$(starts)" -eq 1 ] && [ -f /etc/passwd ] && ok "a symlink in place of the record is not followed" || bad "symlink record"
 
 
-# 11. A check that did not finish (a timeout, a busy lock, a fault) is not a refusal:
+# 11. A check that did not finish (a timeout, a busy lock, status 2 for a commit not yet in
+# the mirror, a fault) is not a refusal:
 # no record of refusal, no alert, and the next poll asks again.
 for rc in 124 75 2 137; do
   reset; echo "$Bc" > "$TMP/remote"; echo "$A" > "$TMP/live"; echo "$rc" > "$TMP/check-rc"

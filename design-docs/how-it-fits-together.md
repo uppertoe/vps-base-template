@@ -102,10 +102,11 @@ Every other file in a copy is the copy's own from the day it is made.
 | Circuit | `vps-app-kit` | Pinned by each app's `go.mod` | The runtime behaviour that apps share. |
 | Interlock | `vps-scaffold-auth` | Pinned by the gateway image digest in each server | Identity and access, and the signed headers that apps trust. |
 | Label | `vps-site-brands` | Pinned as a module by each app and site | Appearance only. |
-| Observatory | `backbar-dev/monitor` | An app, pinned by its image digest | Reading and showing evidence, and never deciding or changing anything. |
+| Monitor | `backbar-dev/monitor` | An app, pinned by its image digest | Reading and showing evidence, and never deciding or changing anything. |
 | Induction | `backbar-dev/induction` | Installed by the person who uses it | Everything a person types, in the `backbar` command. |
 | Gas | `vps-app-template` | Copied once | The starting shape of an app, which calls Circuit. |
-| Server and site templates | `server-instance-template`, `vps-static-site-template` | Copied once | The starting shape of a server repository or a static site. |
+| Server template | `server-instance-template` | Copied once | The starting shape of a server repository. |
+| Block | `vps-static-site-template` | Copied once | The starting shape of a static site. |
 | Theatre | One repository per server | Made from the server template | That server's choices, and never logic. |
 
 Anything a person types lives in Induction. Induction calls the interface of

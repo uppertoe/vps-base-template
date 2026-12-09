@@ -446,6 +446,7 @@ txn_change() {
   box_job sudoers-admin "$OUT/txn-sudoers.log" \
     'HOLD=5 vps-access-guard protect --minutes 3 --label drill-sudoers -- bash /root/drill/access-guard-drill.sh harm sudoers' || rc=$?
   out=$(last)
+  # shellcheck disable=SC2016  # the commands run on the box
   if [[ $rc == 64 && $(jfield outcome <<<"$out") == reverted && ,$(jfield failed <<<"$out"), == *",sudo-admin,"* ]] \
      && [[ $(box_root 'ok=yes; while read -r f; do test -e "$f" || ok=no; done < /root/drill/admin-grants; test -e /etc/sudoers.d/zz-drill-extra && ok=no; echo $ok') == yes ]] \
      && [[ $(box_root 'runuser -u admin -- sudo -n true && echo yes || echo no') == yes ]] && fresh >/dev/null; then

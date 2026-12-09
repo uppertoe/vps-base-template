@@ -32,6 +32,14 @@
       "note": "Circuit called a team a tenant. A separate customer gets a separate Theatre."
     },
     {
+      "id": "observatory",
+      "term": "observatory",
+      "replacement": "Monitor",
+      "decided": "2026-12-06",
+      "paths": ["**"],
+      "note": "An earlier name for Monitor."
+    },
+    {
       "id": "bay",
       "term": "bay",
       "replacement": "team",

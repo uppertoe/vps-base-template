@@ -63,11 +63,16 @@
   notify: Reload systemd
 
 - name: Enable the peer probe timer while peers are listed
-  ansible.builtin.systemd:
-    name: vps-peer-probe.timer
-    enabled: "{{ notify_peers | length > 0 }}"
-    state: "{{ 'started' if notify_peers | length > 0 else 'stopped' }}"
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-peer-probe.timer
+    systemd_unit_enabled: "{{ notify_peers | length > 0 }}"
+    systemd_unit_state: "{{ 'started' if notify_peers | length > 0 else 'stopped' }}"
+    systemd_unit_daemon_reload: true
   when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest

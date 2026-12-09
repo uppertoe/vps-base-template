@@ -542,8 +542,37 @@ large can be given its own ceiling in `notify_disk_watch_volume_limits_mb`
 alert is sent once when its level changes, with an all-clear when the volume
 shrinks again.
 
-The alerts detect a fill; they do not stop one. Three ways of stopping one
-remain open, for the owner to decide:
+`vps-disk-reclaim` then acts on the part of the problem the server can fix by
+itself. Every 15 minutes, in `background.slice` at `Nice` 19 and idle I/O
+priority, it reads the use of the root file system and of the file system that
+holds Docker's data. Below 80% it does nothing. At or above 80% it runs only
+the steps that cannot lose anything, and logs what each one freed:
+
+| Step | What it removes | Why it is safe |
+|---|---|---|
+| Images | Docker images that no container uses and that no release still kept refers to, then the build cache | `docker image rm` without force refuses an image a container uses, and every image is pinned by digest, so a removed one is pulled again |
+| Releases | Release directories beyond the retention `vps-release prune` already defines | The live release, the previous releases and any a container mounts stay; this is the same command a deploy runs |
+| Journal | The journal, vacuumed to the `SystemMaxUse` cap journald already has | It is the cap journald enforces on itself |
+| apt | The apt package cache (`apt-get clean`) | The packages can be downloaded again |
+| Logs | Rotated rsyslog copies (`syslog.N`, `auth.log.N` and the like) older than 14 days | Only while the log export has run in the last three hours with nothing waiting to upload, and only a file last written before that run |
+
+The images and releases steps run under the heavy-operation lock, so they never
+run beside a deploy, a site play or a backup; when the lock is busy they wait
+for the next run. The script never touches a named volume, an app's data, the
+backups, the restic cache or `/opt/deploy`, and never the audit logs, `wtmp`,
+`btmp` or the apt logs, which are not in the journal. Growth inside a volume is
+for the app to prune.
+
+If the use is still at or above 85% afterwards, one alert goes through ntfy.
+It says what the clean-up freed and names the five largest consumers: each
+Docker volume by name, and a fixed set of directories, measured with `du` at
+the lowest priority and a time limit. It is repeated at most once every six
+hours. The thresholds are fixed in the script, and an instance has nothing to
+tune. `vps-disk-watch` still announces the 90% level on those file systems, as a
+last warning, but no longer announces 80%, which the clean-up handles first.
+
+The clean-up removes what is safe to remove; it does not stop a fill. Three
+ways of stopping one remain open, for the owner to decide:
 
 | Option | What it stops | Cost |
 |---|---|---|

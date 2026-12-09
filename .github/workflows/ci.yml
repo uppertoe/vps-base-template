@@ -334,6 +334,7 @@ jobs:
           bash ansible/roles/notify/files/test_vps_container_watch.sh
           bash ansible/roles/notify/files/test_vps_boot_check.sh
           bash ansible/roles/notify/files/test_vps_disk_watch.sh
+          bash ansible/roles/notify/files/test_vps_disk_reclaim.sh
 
       # vuln-scan.sh with a stub docker: one Trivy scan per image (to JSON,
       # with the socket), the table converted from it with no socket and no

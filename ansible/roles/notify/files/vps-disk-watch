@@ -10,6 +10,12 @@
 # Thresholds come from /etc/vps-scaffold/notify.env:
 #   DISK_WATCH_WARN (default 80), DISK_WATCH_CRIT (default 90)
 #
+# The root file system, and the one holding Docker's data, are looked after by
+# vps-disk-reclaim (docs/08, "Disk use"): it clears what is safe at 80% and
+# alerts at 85% if that was not enough. Announcing the 80% crossing as well
+# would send two alerts for one event, so on those two mounts only the
+# critical level, and the recovery from it, is announced here.
+#
 # Each Docker volume is measured too, at most once an hour, because a volume
 # has no quota and one app can fill the disk for every app (docs/08, "Disk
 # use"; scripts/containment, finding F5). A volume alerts on its own
@@ -29,6 +35,11 @@ WARN="${DISK_WATCH_WARN:-80}"
 CRIT="${DISK_WATCH_CRIT:-90}"
 STATE_DIR="${VPS_NOTIFY_STATE_DIR:-/var/lib/vps-notify}"
 mkdir -p "$STATE_DIR"
+if [ -x "${VPS_DISK_RECLAIM_BIN:-/usr/local/bin/vps-disk-reclaim}" ]; then
+  RECLAIMED_MOUNTS="/ $(df --output=target "${VPS_DISK_WATCH_DOCKER_ROOT:-/var/lib/docker}" 2>/dev/null | tail -1)"
+else
+  RECLAIMED_MOUNTS=""
+fi
 
 # Note: --output is incompatible with -P; GNU df only (this targets Ubuntu).
 df -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs --output=target,pcent 2>/dev/null \
@@ -36,8 +47,10 @@ df -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs --output=target,pcent
   use="${pcent%\%}"
   case "$use" in *[!0-9]*|"") continue ;; esac
 
+  warn_at="$WARN"
+  case " $RECLAIMED_MOUNTS " in *" $mount "*) warn_at="$CRIT" ;; esac
   level=ok
-  [ "$use" -ge "$WARN" ] && level=warn
+  [ "$use" -ge "$warn_at" ] && level=warn
   [ "$use" -ge "$CRIT" ] && level=crit
 
   state_file="$STATE_DIR/disk$(printf '%s' "$mount" | tr '/' '_').level"
@@ -50,7 +63,7 @@ df -x tmpfs -x devtmpfs -x overlay -x squashfs -x efivarfs --output=target,pcent
     crit)
       vps-notify "Disk ${use}% full: ${mount}" \
         "${detail}
-Filesystem is above ${CRIT}%. Likely growth: docker images/volumes (docker system df), journald, restic cache. docker-prune runs on a timer but may not be enough." \
+Filesystem is above ${CRIT}%. Likely growth: docker images/volumes (docker system df), journald, restic cache. docker-prune and vps-disk-reclaim run on timers but were not enough." \
         max rotating_light
       ;;
     warn)

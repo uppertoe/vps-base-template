@@ -75,6 +75,14 @@ notify_disk_watch_volume_warn_pct: 25
 notify_disk_watch_volume_crit_pct: 40
 notify_disk_watch_volume_growth_mb: 1024
 notify_disk_watch_volume_limits_mb: {}
+# Disk clean-up (vps-disk-reclaim): every 15 minutes, in background.slice, the
+# server checks the root file system and Docker's data directory. At 80% it
+# removes only what is safe to remove (unused images, the build cache, old
+# releases, the journal over its cap, the apt cache and rotated logs the log
+# export has already shipped), and at 85% after that it alerts, at most once
+# every six hours. The thresholds are fixed in the script: an instance has
+# nothing to tune, and the only switch is for a host that must not run it.
+notify_disk_reclaim_enabled: true
 
 # SQLite integrity: daily read-only quick_check of every SQLite file in the
 # Docker volumes; alerts once when a file turns corrupt, with an all-clear when
@@ -171,6 +179,7 @@ notify_job_result_units:
   - apt-daily-upgrade.service
   - docker-prune.service
   - vps-disk-watch.service
+  - vps-disk-reclaim.service
   - vps-sqlite-watch.service
   - vps-image-age.service
   - vps-ownership-watch.service

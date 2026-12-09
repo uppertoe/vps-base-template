@@ -1,5 +1,5 @@
 ---
-title: Keeping Caddy and the Docker bridge: nginx and Unix sockets considered and declined
+title: "Keeping Caddy and the Docker bridge: nginx and Unix sockets considered and declined"
 summary: The decision of 8 December 2026 to keep Caddy as the proxy and the Docker bridge between Caddy and each app, with the measurements behind declining nginx with auth_request and Unix sockets from Caddy to Interlock, and the conditions under which the decision would be reopened.
 weight: 10
 status: decided

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rotate.sh -- rotate this server's machine-made credentials (docs/17).
+# rotate.sh -- rotate this server's machine-made credentials (docs/24).
 #
 #   bash scripts/rotate.sh                  finish any rotation left part-way,
 #                                           then rotate everything due

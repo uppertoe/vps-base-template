@@ -1,9 +1,9 @@
 ## 2026-12-06 — Credential rotation: scripts/rotate.sh and a monthly reminder
 
-Auto-apply: yes
+Auto-apply: no — this change touches vps-deploy, one of the files that always ask a person before a server applies a change; run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
 
 `bash scripts/rotate.sh` rotates the secrets a server makes for itself
-(docs/17): shared secrets, ntfy passwords and tokens, restic passwords and
+(docs/24): shared secrets, ntfy passwords and tokens, restic passwords and
 Postgres passwords. It reads `rotation.yaml` at the root of the server
 repository, which lists each credential by name, place and date and never a
 value. A server without the file is unaffected. Run
@@ -25,3 +25,5 @@ action.
 An app with a Postgres database opts in to password rotation by adding
 `bash scaffold/docker/pg-password-sync.sh <db-service> <role> <database>` to
 its `deploy.sh`, in a commit of its own.
+
+**Operator actions.** Once the scaffold bump has deployed, sign in as the administrator (on a restricted-mode server, the `-admin` SSH alias) and run `sudo vps-host-apply --notes-done`.

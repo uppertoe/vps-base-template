@@ -19,7 +19,7 @@
 # verifier computed here, never the password itself, so a statement log
 # holds nothing that signs in.
 #
-# Rotation (docs/17) depends on this hook: a new password in the settings
+# Rotation (docs/24) depends on this hook: a new password in the settings
 # reaches the database at the deploy that renders it, and an automatic
 # rollback, which runs the hooks again, puts the old one back.
 #

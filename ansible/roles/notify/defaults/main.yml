@@ -121,7 +121,7 @@ notify_ownership_watch_schedule: "Mon *-*-* 22:47:00"
 # naming what was stopped. It follows host_earlyoom_enabled as well.
 notify_earlyoom_watch_enabled: true
 
-# Credential rotation reminder (docs/17): once a month, one alert naming the
+# Credential rotation reminder (docs/24): once a month, one alert naming the
 # credentials in the deployed rotation.yaml whose cadence has run out. Silent
 # when nothing is due or the server has no catalogue. 22:00 UTC on the first
 # is the morning of the second in Melbourne.

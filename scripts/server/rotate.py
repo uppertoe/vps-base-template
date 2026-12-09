@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rotate.py -- rotate a server's machine-made credentials (docs/17).
+"""rotate.py -- rotate a server's machine-made credentials (docs/24).
 
 Run through the server repo's shim, on the laptop that holds the owner's age
 key and the commit-signing key:
@@ -210,7 +210,7 @@ class Entry:
 
 def load_catalogue(path: Path) -> list[Entry]:
     if not path.is_file():
-        raise ValueError(f"{path} not found (docs/17 describes the catalogue)")
+        raise ValueError(f"{path} not found (docs/24 describes the catalogue)")
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict) or set(data) - {"credentials"}:
         raise ValueError("rotation.yaml must be a mapping with one key, credentials")
@@ -487,7 +487,7 @@ class Rotation:
             hook = self.repo.root / "apps" / e.p("app") / "deploy.sh"
             if not hook.is_file() or "pg-password-sync.sh" not in hook.read_text(encoding="utf-8"):
                 raise Stop(f"apps/{e.p('app')}/deploy.sh does not run scaffold/docker/pg-password-sync.sh, so "
-                           "nothing would give the database the new password; add the hook first (docs/17)")
+                           "nothing would give the database the new password; add the hook first (docs/24)")
         cur = self.current()
         pend = self.repo.load_pending(e.name)
         if pend:
@@ -541,7 +541,7 @@ class Rotation:
         self.stage = "commit"
         reason = " (suspected exposure)" if self.suspect else ""
         if self.repo.commit(files, f"Rotate {e.name}{reason} [skip ci]\n\n"
-                                   f"Method {e.method}, by scaffold/scripts/server/rotate.py (docs/17)."):
+                                   f"Method {e.method}, by scaffold/scripts/server/rotate.py (docs/24)."):
             self.note("committed")
         target = self.repo.git("log", "-1", "--format=%H", "--", *files)
 
@@ -831,7 +831,7 @@ def main(argv: list[str]) -> int:
         for n in todo:
             if not entries[n].rotatable():
                 raise Stop(f"{n} is not rotated by this command (class {entries[n].klass}"
-                           f"{', automatic: false' if not entries[n].automatic else ''}); docs/17 says how it is rotated")
+                           f"{', automatic: false' if not entries[n].automatic else ''}); docs/24 says how it is rotated")
         if not todo:
             say("nothing is due and nothing is in progress")
             return 0

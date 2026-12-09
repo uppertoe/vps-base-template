@@ -1138,7 +1138,7 @@ vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_h
   # The previous release's hooks run before its containers come back, as
   # they do under --rollback. A hook that brings state into line with the
   # rendered settings (a database password, scaffold/docker/pg-password-sync.sh,
-  # docs/17) then puts that state back with them. The two releases' hooks
+  # docs/24) then puts that state back with them. The two releases' hooks
   # are identical (rollback_risk), and hooks are idempotent. A failed hook
   # does not stop the rollback; the alert names it.
   for hook in ./apps/*/deploy.sh; do

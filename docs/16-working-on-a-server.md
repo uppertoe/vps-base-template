@@ -42,7 +42,7 @@ changed; no restart by hand is needed. A setting that is not secret, such as
 To replace a secret the server makes for itself (a shared secret, an ntfy
 password or token, a restic or database password), use
 `bash scripts/rotate.sh <name>` instead
-([17-credential-rotation.md](17-credential-rotation.md)): it also brings the
+([24-credential-rotation.md](24-credential-rotation.md)): it also brings the
 new value into effect on the server and retires the old one.
 
 To edit several values at once, run `sops` yourself, always with the dotenv

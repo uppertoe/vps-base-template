@@ -407,7 +407,7 @@
     - vps-ownership-watch.timer
   notify: Reload systemd
 
-# The monthly credential rotation reminder (docs/17) reads the deployed
+# The monthly credential rotation reminder (docs/24) reads the deployed
 # rotation.yaml with the scaffold's rotate.py, which needs PyYAML.
 - name: Install PyYAML for the rotation reminder
   ansible.builtin.apt:

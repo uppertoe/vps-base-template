@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rotate-box.sh -- the box's side of credential rotation (docs/17).
+# rotate-box.sh -- the box's side of credential rotation (docs/24).
 #
 # scripts/server/rotate.py on the laptop runs this over SSH, as root, from the
 # deployed release:

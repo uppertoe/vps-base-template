@@ -95,15 +95,21 @@ An agent prepares the change and runs the check, which signs nothing:
 python3 scripts/server-push check
 ```
 
-It stages every change, then works on a temporary export of the staged tree,
-so no real `.env` file is read or altered. It confirms that `.generated` is
-current, runs `check-inventory`, `check-server-files`,
+It stages every change, then works on a temporary export of the staged tree
+and of the scaffold at the commit the tree records, so no real `.env` file is
+read or altered and the checks see what the server's CI sees. It confirms
+that `.generated` is current, runs `check-inventory`, `check-server-files`,
 `check-template-consistency` and `check-image-pins` where the pinned scaffold
 has them, resolves the stack with `docker compose config` using throwaway
 `.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
-deploy's stack gate on it. Only when everything passes does it record the
-staged tree's hash. A stale bundle is reported with the command that fixes
-it; the check never rewrites your files.
+deploy's stack gate on it: outbound access, volume owners, and the privilege
+check with the inventory's `deploy_stack_exceptions`, which refuses only when
+the inventory sets `deploy_stack_gate: enforce` and otherwise shows a
+warning, as the deploy does. It also runs the app declaration check; an
+image's declaration that cannot be read from its registry from your computer
+is a warning. Only when everything passes does it record the staged tree's
+hash. A stale bundle is reported with the command that fixes it; the check
+never rewrites your files.
 
 The owner then writes the commit message to a file and signs and pushes:
 
@@ -111,15 +117,24 @@ The owner then writes the commit message to a file and signs and pushes:
 python3 scripts/server-push sign MESSAGE_FILE
 ```
 
-`sign` refuses unless the staged tree is exactly the checked tree, and unless
-the clone is on `main` and has every commit on `origin/main`. It matches the
-fingerprints of `~/.ssh/*.pub` against the signers declared in the pushed
-inventory, so the key it picks is the key the server accepts, and it stops
-with the declared fingerprints if none matches, or lists the files if two
-different keys do. A `.pub` file that is a symbolic link is not used. It then
-commits with `-S`, verifies every new commit against the declared signers,
-and pushes to `main` without forcing. A key with a passphrase is asked for by
-`ssh-keygen` on the terminal unless `ssh-agent` holds it.
+`sign` refuses unless the staged tree is exactly the checked tree, unless the
+clone is on `main`, and unless `HEAD` is exactly `origin/main` (a commit that
+is not pushed yet is refused, because the server's signers are read from
+`origin/main`). It prints the diffstat and any scaffold pointer move, then
+matches the fingerprints of `~/.ssh/*.pub` against the signers declared in
+`ansible/inventory.yml` at `origin/main`, so the key it picks is the key the
+server accepts. If no `.pub` file matches it asks `ssh-agent` for its keys.
+It stops with the declared fingerprints if none matches, or lists the keys if
+two different ones do. A `.pub` file that is a symbolic link is not used. A
+server that still keeps its signers in the untracked `ansible/hosts` is read
+from that file, and the output says so (`signers_source`).
+
+The commit is built from the checked tree and its checked parent with `git
+commit-tree -S`, never from the index, so anything staged while the key is in
+use is not signed. It is verified against the declared signers, `main` is
+moved to it only if the tree and parent are as checked, and it is pushed to
+`main` without forcing. A key with a passphrase is asked for by `ssh-keygen`
+on the terminal unless `ssh-agent` holds it.
 
 The helper runs the same through `scripts/server-push` and through
 `scaffold/scripts/server/server-push`; in the second form set `SERVER_ROOT` to
@@ -133,8 +148,10 @@ in the scaffold so that they match the version each server pins.
 - `server-push [--json] check` and `server-push [--json] sign MESSAGE_FILE`.
   Neither prompts. Human text goes to stderr. With `--json`, stdout carries
   one JSON object with `command`, `ok`, `exit`, `kind` and `message`, plus
-  `checks` (name and result of each) for `check`, `tree` once a check passes,
-  and `key` (a fingerprint) and `commit` for `sign`.
+  `checks` (name and result of each, with `warning` or `skipped` where they
+  apply) for `check`, `tree` once a check passes, and for `sign` the `key`
+  (a fingerprint), `signers_source`, `diff_stat`, `scaffold` (`from` and `to`
+  when the pointer moves) and, as soon as the commit exists, `commit`.
 - The exit code names the kind of failure:
 
 | Code | Kind | Meaning |
@@ -152,6 +169,9 @@ in the scaffold so that they match the version each server pins.
 | 18 | `bad_signature` | The new commit did not verify; it was undone and nothing pushed |
 | 19 | `push_refused` | The push failed after a good signature; the signed commit is kept |
 | 20 | `commit_failed` | git could not make the signed commit |
+| 21 | `unpushed` | `HEAD` has commits that are not on `origin/main` |
+| 3 | `internal` | A fault in the helper itself; nothing was signed or pushed |
+| 130 | `interrupted` | The person interrupted it |
 
 Adding a kind is a compatible change; changing a code is not.
 

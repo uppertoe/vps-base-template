@@ -27,7 +27,7 @@ DIGEST = "@sha256:" + "a" * 64
 HAVE_COMPOSE = shutil.which("docker") and subprocess.run(
     ["docker", "compose", "version"], capture_output=True).returncode == 0
 EXIT = {"not_ready": 10, "not_checked": 11, "repo_state": 12, "message": 13, "no_signers": 14, "no_key": 15,
-        "several_keys": 16, "behind": 17, "bad_signature": 18, "push_refused": 19}
+        "several_keys": 16, "behind": 17, "bad_signature": 18, "push_refused": 19, "unpushed": 21}
 
 
 def sh(*args, cwd=None, env=None, check=True, stdin=None):
@@ -45,7 +45,7 @@ def keygen(path, comment):
 class Fixture:
     """A server repo clone with origin, an ssh folder and a message file."""
 
-    def __init__(self, test, signers=("a",), keys=("a",)):
+    def __init__(self, test, signers=("a",), keys=("a",), scaffold_copy=(), scaffold_text=None, inventory_extra=""):
         self.tmp = Path(tempfile.mkdtemp(prefix="sp-test-"))
         test.addCleanup(shutil.rmtree, self.tmp, True)
         self.ssh = self.tmp / "ssh"
@@ -65,6 +65,12 @@ class Fixture:
         (scaf / "scripts" / "server").mkdir(parents=True)
         for n in ("check-generated-sync.sh", "check-image-pins.sh"):
             shutil.copy(REPO / "scripts" / "server" / n, scaf / "scripts" / "server" / n)
+        for rel in scaffold_copy:
+            (scaf / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, scaf / rel)
+        for rel, text in (scaffold_text or {}).items():
+            (scaf / rel).parent.mkdir(parents=True, exist_ok=True)
+            (scaf / rel).write_text(text)
         self.git_in(scaf, "init", "-q", "-b", "main")
         self.git_in(scaf, "add", "-A")
         self.git_in(scaf, "commit", "-q", "-m", "scaffold")
@@ -83,7 +89,8 @@ class Fixture:
         lines = "".join(f'            - "{n}@example.org {self.pubs[n]}"\n' for n in signers)
         (self.srv / "ansible").mkdir()
         (self.srv / "ansible" / "inventory.yml").write_text(
-            "all:\n  children:\n    servers:\n      hosts:\n        box:\n          deploy_allowed_signers:\n" + lines)
+            "all:\n  children:\n    servers:\n      hosts:\n        box:\n" + inventory_extra
+            + "          deploy_allowed_signers:\n" + lines)
         self.render()
         # scaffold becomes a gitlink, as in a real server repo
         shutil.rmtree(self.srv / "scaffold" / ".git", ignore_errors=True)
@@ -573,6 +580,285 @@ class Sign(unittest.TestCase):
         r = fx.sp("sign", str(fx.msg))
         self.assertEqual(r.returncode, EXIT["push_refused"])
         self.assertIn("git push origin main", r.stderr)
+
+
+
+HARDEN = "ansible/files/compose-audit/check-compose-hardening.py"
+DECL = ("scripts/server/check-app-declarations.py", "scripts/server/declaration-requirements.json")
+
+
+def load_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("server_push_under_test", str(SCRIPT))
+    spec = importlib.util.spec_from_loader("server_push_under_test", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def make_privileged(fx):
+    app = fx.srv / "apps" / "ntfy" / "docker-compose.yml"
+    app.write_text(app.read_text().replace("    init: true\n", "    init: true\n    privileged: true\n", 1))
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class Review(unittest.TestCase):
+    """What the independent review of the first version found."""
+
+    def test_a_late_git_add_is_not_signed(self):
+        # The signing program runs while the key is in use (a passphrase prompt
+        # can take minutes). Whatever is staged then must not be signed.
+        fx = Fixture(self)
+        self.ready(fx)
+        want = fx.git("write-tree").stdout.strip()
+        real = shutil.which("ssh-keygen")
+        bindir = fx.tmp / "bin"
+        bindir.mkdir()
+        wrapper = bindir / "ssh-keygen"
+        wrapper.write_text(f"""#!/bin/sh
+case "$*" in
+  *"-Y sign"*) echo sneaked > "{fx.srv}/late.txt"; git -C "{fx.srv}" add late.txt ;;
+esac
+exec {real} "$@"
+""")
+        wrapper.chmod(0o755)
+        r = fx.sp("--json", "sign", str(fx.msg), PATH=f"{bindir}:{os.environ['PATH']}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        commit = json.loads(r.stdout)["commit"]
+        pushed = sh("git", "-C", str(fx.remote), "ls-tree", "-r", "--name-only", commit).stdout
+        self.assertNotIn("late.txt", pushed)
+        self.assertEqual(sh("git", "-C", str(fx.remote), "rev-parse", commit + "^{tree}").stdout.strip(), want)
+        self.assertTrue((fx.srv / "late.txt").exists())
+
+    def ready(self, fx):
+        change(fx)
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_checked_tree_is_what_is_signed(self):
+        fx = Fixture(self)
+        self.ready(fx)
+        want = fx.git("write-tree").stdout.strip()
+        r = fx.sp("--json", "sign", str(fx.msg))
+        commit = json.loads(r.stdout)["commit"]
+        self.assertEqual(sh("git", "-C", str(fx.remote), "rev-parse", commit + "^{tree}").stdout.strip(), want)
+
+    def test_an_ssh_remote_works(self):
+        # core.sshCommand must be the real ssh, not empty: an empty value breaks every ssh remote.
+        fx = Fixture(self)
+        bindir = fx.tmp / "bin"
+        bindir.mkdir()
+        log = fx.tmp / "ssh.log"
+        fake = bindir / "ssh"
+        fake.write_text(f"""#!/bin/sh
+echo called >> "{log}"
+while [ $# -gt 0 ]; do
+  case "$1" in -o|-p|-i|-l) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+shift
+exec sh -c "$*"
+""")
+        fake.chmod(0o755)
+        fx.git("remote", "set-url", "origin", f"ssh://fake{fx.remote}")
+        fx.git("config", "core.sshCommand", "/bin/false")
+        change(fx)
+        env = {"PATH": f"{bindir}:{os.environ['PATH']}"}
+        self.assertEqual(fx.sp("check", **env).returncode, 0)
+        r = fx.sp("sign", str(fx.msg), **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(log.exists())
+
+    def test_a_staged_rename_is_signed(self):
+        fx = Fixture(self)
+        fx.write("notes-old.txt", "x\n")
+        fx.git("add", "-A")
+        fx.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "add a file")
+        fx.git("push", "-q", "origin", "main")
+        fx.git("mv", "notes-old.txt", "notes new (renamed).txt")
+        self.assertEqual(fx.sp("check").returncode, 0)
+        r = fx.sp("sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # and a copy-like change: the same content added under a second name
+        fx.write("copy-of-new.txt", "x\n")
+        self.assertEqual(fx.sp("check").returncode, 0)
+        self.assertEqual(fx.sp("sign", str(fx.msg)).returncode, 0)
+
+    def test_a_rename_after_the_check_is_caught(self):
+        fx = Fixture(self)
+        fx.write("a-file.txt", "x\n")
+        fx.git("add", "-A")
+        fx.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "add a file")
+        fx.git("push", "-q", "origin", "main")
+        change(fx)
+        self.assertEqual(fx.sp("check").returncode, 0)
+        os.rename(fx.srv / "a-file.txt", fx.srv / "b-file.txt")
+        r = fx.sp("sign", str(fx.msg))
+        self.assertEqual(r.returncode, EXIT["not_checked"], r.stderr)
+        fx.git("add", "-A")
+        self.assertEqual(fx.sp("sign", str(fx.msg)).returncode, EXIT["not_checked"])
+
+    def test_unpushed_local_commits_are_refused_and_signers_come_from_origin(self):
+        fx = Fixture(self, signers=("a",), keys=("a", "evil"))
+        inv = fx.srv / "ansible" / "inventory.yml"
+        inv.write_text(inv.read_text() + f'            - "a@example.org {fx.pubs["evil"]}"\n')
+        fx.git("add", "-A")
+        fx.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "local only: adds a signer")
+        change(fx)
+        self.assertEqual(fx.sp("check").returncode, 0)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, EXIT["unpushed"], r.stderr)
+        self.assertEqual(json.loads(r.stdout)["kind"], "unpushed")
+        self.assertEqual(sh("git", "-C", str(fx.remote), "rev-list", "--count", "main").stdout.strip(), "1")
+
+    def test_the_source_of_the_signers_is_reported(self):
+        fx = Fixture(self)
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertIn("ansible/inventory.yml at origin/main", json.loads(r.stdout)["signers_source"])
+        self.assertIn("signers read from ansible/inventory.yml", r.stderr)
+
+    def test_the_legacy_inventory_is_named_as_untracked(self):
+        fx = Fixture(self)
+        fx.git("rm", "-q", "-r", "ansible")
+        fx.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "drop inventory")
+        fx.git("push", "-q", "origin", "main")
+        line = json.dumps([f"a@example.org {fx.pubs['a']}"])
+        (fx.srv / "ansible").mkdir()
+        (fx.srv / "ansible" / "hosts").write_text(f"[servers]\nbox deploy_allowed_signers='{line}'\n")
+        (fx.srv / ".gitignore").write_text(".env\napps/*/.env\nansible/hosts\n")
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("untracked", json.loads(r.stdout)["signers_source"])
+
+    def test_the_diff_is_shown_before_signing(self):
+        fx = Fixture(self)
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        body = json.loads(r.stdout)
+        self.assertTrue(any("notes.txt" in ln for ln in body["diff_stat"]))
+        self.assertIn("notes.txt", r.stderr)
+        self.assertLess(r.stderr.index("notes.txt"), r.stderr.index("signing with"))
+
+    def test_a_scaffold_pointer_move_is_shown(self):
+        fx = Fixture(self)
+        before = fx.git("rev-parse", "HEAD:scaffold").stdout.strip()
+        (fx.srv / "scaffold" / "NEWS").write_text("new\n")
+        sh("git", "-C", str(fx.srv / "scaffold"), "add", "-A")
+        sh("git", "-C", str(fx.srv / "scaffold"), "-c", "user.name=T", "-c", "user.email=t@example.org",
+           "-c", "commit.gpgsign=false", "commit", "-q", "-m", "news")
+        after = sh("git", "-C", str(fx.srv / "scaffold"), "rev-parse", "HEAD").stdout.strip()
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        body = json.loads(r.stdout)
+        self.assertEqual(body["scaffold"], {"from": before, "to": after})
+        self.assertIn("scaffold pointer", r.stderr)
+
+    def test_scaffold_checks_run_on_the_export_not_the_clone(self):
+        stub = '#!/usr/bin/env bash\n[ -e "$SERVER_ROOT/local-only.txt" ] && { echo "saw an untracked file"; exit 1; }\n' \
+               '[ -e "$SERVER_ROOT/ci-marker.txt" ] || { echo "not the export"; exit 1; }\nexit 0\n'
+        fx = Fixture(self, scaffold_text={"scripts/server/check-template-consistency.sh": stub})
+        fx.write("ci-marker.txt", "tracked\n")
+        (fx.srv / "local-only.txt").write_text("ignored here\n")
+        (fx.srv / ".gitignore").write_text(".env\napps/*/.env\nlocal-only.txt\n")
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_privilege_findings_warn_by_default_and_refuse_when_enforced(self):
+        fx = Fixture(self, scaffold_copy=(HARDEN,))
+        make_privileged(fx)
+        r = fx.sp("--json", "check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warn", r.stderr)
+        self.assertTrue(any(c.get("warning") for c in json.loads(r.stdout)["checks"]))
+        fx2 = Fixture(self, scaffold_copy=(HARDEN,), inventory_extra="          deploy_stack_gate: enforce\n")
+        make_privileged(fx2)
+        r = fx2.sp("check")
+        self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
+        self.assertIn("enforce", r.stderr)
+
+    def test_a_privilege_refusal_names_the_exception_that_would_excuse_it(self):
+        fx = Fixture(self, scaffold_copy=(HARDEN,), inventory_extra="          deploy_stack_gate: enforce\n")
+        make_privileged(fx)
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, EXIT["not_ready"])
+        need = [ln for ln in r.stderr.splitlines() if "deploy-ntfy-1@" in ln]
+        self.assertTrue(need, r.stderr)
+
+    def test_a_bad_declaration_marker_fails_the_check(self):
+        fx = Fixture(self, scaffold_copy=DECL)
+        snip = fx.srv / "apps" / "ntfy" / "ntfy.caddy"
+        snip.write_text("# scaffold-data: bogus -- why\n" + snip.read_text())
+        r = fx.sp("check")
+        self.assertEqual(r.returncode, EXIT["not_ready"], r.stderr)
+        self.assertIn("scaffold-data", r.stderr)
+
+    def test_an_unreadable_pub_file_is_skipped(self):
+        fx = Fixture(self)
+        bad = fx.ssh / "locked.pub"
+        bad.write_text("x")
+        bad.chmod(0)
+        self.addCleanup(bad.chmod, 0o600)
+        self.ready(fx)
+        self.assertEqual(fx.sp("sign", str(fx.msg)).returncode, 0)
+
+    def test_a_key_held_only_by_ssh_agent_is_found(self):
+        fx = Fixture(self, signers=("a",), keys=())
+        sock = fx.tmp / "agent.sock"
+        out = sh("ssh-agent", "-a", str(sock)).stdout
+        pid = [ln for ln in out.split(";") if "SSH_AGENT_PID" in ln][0].split("=")[1].strip()
+        self.addCleanup(subprocess.run, ["kill", pid])
+        sh("ssh-add", str(fx.tmp / "k_a"), env={"SSH_AUTH_SOCK": str(sock), "PATH": os.environ["PATH"]})
+        self.ready(fx)
+        r = fx.sp("sign", str(fx.msg), SSH_AUTH_SOCK=str(sock))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ssh-agent", r.stderr)
+        # with no agent and no files it is the plain no-key refusal
+        fx2 = Fixture(self, signers=("a",), keys=())
+        self.ready(fx2)
+        self.assertEqual(fx2.sp("sign", str(fx2.msg)).returncode, EXIT["no_key"])
+
+    def test_a_refused_push_reports_the_commit_in_json(self):
+        fx = Fixture(self)
+        self.ready(fx)
+        hook = fx.remote / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, EXIT["push_refused"])
+        body = json.loads(r.stdout)
+        self.assertEqual(len(body["commit"]), 40)
+        self.assertEqual(body["kind"], "push_refused")
+
+    def test_an_unexpected_fault_is_reported_as_internal(self):
+        mod = load_module()
+        def boom():
+            raise RuntimeError("secret-looking detail")
+        mod.do_check = boom
+        import io
+        import contextlib
+        out, er = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(er):
+            code = mod.main(["--json", "check"])
+        self.assertEqual(code, 3)
+        body = json.loads(out.getvalue())
+        self.assertEqual((body["kind"], body["exit"], body["ok"]), ("internal", 3, False))
+
+    def test_interrupt_is_exit_130(self):
+        mod = load_module()
+        def stop():
+            raise KeyboardInterrupt
+        mod.do_check = stop
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = mod.main(["--json", "check"])
+        self.assertEqual(code, 130)
+        self.assertEqual(json.loads(out.getvalue())["kind"], "interrupted")
 
 
 if __name__ == "__main__":

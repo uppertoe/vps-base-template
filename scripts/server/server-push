@@ -67,7 +67,7 @@ KEY_RE = re.compile(r"(?:^|\s)(%s)\s+([A-Za-z0-9+/=]+)" % KEY_TYPE)
 # Variables a git command must not take from the caller's environment.
 GIT_ENV_DROP = re.compile(
     r"^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|NAMESPACE|"
-    r"CEILING_DIRECTORIES|AUTHOR_.*|COMMITTER_.*|CONFIG.*|EXTERNAL_DIFF|SSH_COMMAND_UNUSED)$")
+    r"CEILING_DIRECTORIES|AUTHOR_.*|COMMITTER_.*|CONFIG.*|EXTERNAL_DIFF)$")
 # What compose, docker and Python need and nothing else: a shell variable
 # such as DOMAIN or COMPOSE_FILE would otherwise outrank the stub .env files.
 CLEAN_ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT",
@@ -90,6 +90,9 @@ EXIT = {
     "bad_signature": 18,   # the signature does not verify against the declared signers
     "push_refused": 19,    # the push failed after a good signature
     "commit_failed": 20,   # git could not make the signed commit
+    "unpushed": 21,        # this clone has commits that are not on origin/main
+    "internal": 3,         # a fault in server-push itself; nothing was signed or pushed
+    "interrupted": 130,    # the person interrupted it
 }
 
 
@@ -140,9 +143,10 @@ def run(args, cwd=None, env=None, stdin=None, check=False, timeout=None):
 
 # Options on every git command that touches the server repo: a hook, a
 # filesystem monitor or an ssh program named in the clone's own config would
-# otherwise run on the owner's computer.
+# otherwise run on the owner's computer. core.sshCommand is the plain `ssh`
+# (an empty value would break every ssh remote), found on PATH.
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-        "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=ssh-keygen", "-c", "core.sshCommand="]
+        "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=ssh-keygen", "-c", "core.sshCommand=ssh"]
 
 
 class Repo:
@@ -233,18 +237,16 @@ def export_tree(repo, tree, scaffold_commit, dest):
     a.wait()
     if a.returncode != 0 or t.returncode != 0:
         raise Refuse(f"could not export the staged tree: {(a_err or t.stderr.decode('utf-8', 'replace')).strip()[:300]}")
+    # The scaffold is a real checkout at the recorded commit, so the checks
+    # that ask git about it (check-server-files) see what a server's CI sees.
     sdest = os.path.join(dest, "scaffold")
     shutil.rmtree(sdest, ignore_errors=True)
-    os.mkdir(sdest)
     sdir = os.path.join(repo.root, "scaffold")
-    a = subprocess.Popen(["git", *SAFE, "-C", sdir, "archive", "--format=tar", scaffold_commit],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_env())
-    t = subprocess.run(["tar", "-x", "-f", "-", "-C", sdest], stdin=a.stdout, capture_output=True)
-    a.stdout.close()
-    a_err = a.stderr.read().decode("utf-8", "replace")
-    a.wait()
-    if a.returncode != 0 or t.returncode != 0:
-        raise Refuse(f"could not export the scaffold: {(a_err or t.stderr.decode('utf-8', 'replace')).strip()[:300]}")
+    for args in (["clone", "-q", "--no-checkout", "--no-hardlinks", sdir, sdest],
+                 ["-C", sdest, "checkout", "-q", "--detach", scaffold_commit]):
+        code, out, er = run(["git", *SAFE, *args], env=git_env())
+        if code != 0:
+            raise Refuse(f"could not export the scaffold: {(er or out).strip()[:300]}")
 
 
 def write_new(path, text):
@@ -286,23 +288,28 @@ def make_stubs(dest):
 CHECKS = []
 
 
-def step(name, ok, detail=""):
-    CHECKS.append({"name": name, "ok": bool(ok)})
-    say(f"  {name:<34}{'ok' if ok else 'FAILED'}")
-    if detail and not ok:
+def step(name, ok, detail="", warn=False):
+    """Record and print one check. A warning passes, and is shown."""
+    entry = {"name": name, "ok": bool(ok)}
+    if warn:
+        entry["warning"] = True
+    CHECKS.append(entry)
+    say(f"  {name:<34}{'warning' if warn else ('ok' if ok else 'FAILED')}")
+    if detail and (warn or not ok):
         say(detail)
     return ok
 
 
-def run_scaffold_check(repo, script, label, results):
-    path = os.path.join(repo.root, "scaffold", "scripts", "server", script)
+def run_scaffold_check(tmp, script, label, results):
+    """A scaffold check, run on the export exactly as a server's CI runs it."""
+    path = os.path.join(tmp, "scaffold", "scripts", "server", script)
     if not os.path.isfile(path):
         CHECKS.append({"name": label, "ok": True, "skipped": True})
         say(f"  {label:<34}skipped (this scaffold has no {script})")
         return
     env = clean_env()
-    env["SERVER_ROOT"] = repo.root
-    code, out, er = run(["bash", path], cwd=repo.root, env=env)
+    env["SERVER_ROOT"] = tmp
+    code, out, er = run(["bash", path], cwd=tmp, env=env)
     results.append(step(label, code == 0, trim(er + out)))
 
 
@@ -327,9 +334,12 @@ def do_check():
     say(f"server-push: checking {root} (tree {tree[:10]})")
     results = []
     tmp = tempfile.mkdtemp(prefix="server-push-")
+    aux = tempfile.mkdtemp(prefix="server-push-aux-")
     try:
         os.chmod(tmp, 0o700)
         export_tree(repo, tree, commit, tmp)
+        # Some checks ask git about the repository (check-ignore), so the export is one, with nothing in it.
+        run(["git", "init", "-q", tmp], env=git_env(), check=True)
         make_stubs(tmp)
         env = clean_env()
         env["SERVER_ROOT"] = tmp
@@ -343,10 +353,12 @@ def do_check():
         for script, label in (("check-inventory.sh", "inventory"), ("check-server-files.sh", "server files"),
                               ("check-template-consistency.sh", "template consistency"),
                               ("check-image-pins.sh", "image pins")):
-            run_scaffold_check(repo, script, label, results)
-        results.append(compose_and_gate(tmp, env))
+            run_scaffold_check(tmp, script, label, results)
+        mode, exceptions, gate_source = stack_gate_settings(repo, "HEAD")
+        results.append(compose_and_gate(tmp, aux, env, mode, exceptions))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(aux, ignore_errors=True)
     if not all(results):
         say("server-push: not ready. Nothing has been signed or pushed.")
         return EXIT["not_ready"]
@@ -359,7 +371,25 @@ def do_check():
     return 0
 
 
-def compose_and_gate(tmp, env):
+def stack_gate_settings(repo, ref):
+    """(mode, exceptions, source) the server applies to the privilege check:
+    deploy_stack_gate and deploy_stack_exceptions from the inventory at ref
+    (what the server has been given), or warn and none when the inventory is
+    not a tracked one."""
+    code, text, _ = repo.git("show", f"{ref}:ansible/inventory.yml", check=False)
+    if code != 0:
+        return "warn", {}, "no tracked ansible/inventory.yml, so the default (warn, no exceptions)"
+    hv = yaml_vars(text)
+    mode = hv.get("deploy_stack_gate", "warn")
+    if mode not in ("warn", "enforce"):
+        raise Refuse(f"deploy_stack_gate is {mode!r} in ansible/inventory.yml; it is warn or enforce", "no_signers")
+    exc = hv.get("deploy_stack_exceptions") or {}
+    if not isinstance(exc, dict):
+        raise Refuse("deploy_stack_exceptions in ansible/inventory.yml must be a mapping", "no_signers")
+    return mode, exc, f"ansible/inventory.yml at {ref}"
+
+
+def compose_and_gate(tmp, aux, env, mode="warn", exceptions=None):
     code, out, er = run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=tmp, env=env)
     if code != 0:
         return step("docker compose resolves the stack", False, trim(er))
@@ -371,6 +401,8 @@ def compose_and_gate(tmp, env):
     if not services:
         return step("docker compose resolves the stack", False, "    compose resolved no services, so the gate has nothing to check")
     step("docker compose resolves the stack", True)
+    cfg_path = os.path.join(aux, "config.json")
+    write_new(cfg_path, out)
     # The daemon's version only tunes one rule; a daemon that does not answer
     # in a few seconds must not stall the check.
     try:
@@ -379,20 +411,86 @@ def compose_and_gate(tmp, env):
         ver = ""
     ver = ver.strip() or "0"
     ok = True
+    # The privilege check, as vps-deploy-stack-gate runs it: from the scaffold's
+    # copy of the checker, with the inventory's exceptions, and refusing only
+    # when the server's deploy_stack_gate is enforce.
+    # The box runs root's own copy, installed from the newest scaffold it has,
+    # whatever scaffold the release pins; so this tool's own copy comes first.
+    rel = os.path.join("ansible", "files", "compose-audit", "check-compose-hardening.py")
+    own = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", rel)
+    checker = own if os.path.isfile(own) else os.path.join(tmp, "scaffold", rel)
+    if os.path.isfile(checker):
+        args = ["python3", "-I", "-B", checker, "--only", "privilege", "--exception-key", "image",
+                "--compose-config", cfg_path, "--compose-project", "deploy"]
+        if exceptions:
+            exc_path = os.path.join(aux, "stack-exceptions.json")
+            write_new(exc_path, json.dumps(exceptions))
+            args += ["--exceptions", exc_path]
+        code, o, e = run(args, cwd=tmp, env=env)
+        label = "stack gate: privileges"
+        text = o + e
+        if code == 0:
+            step(label, True)
+        else:
+            # As the box reads it: exit 1 with a [WARN] line is a finding (shown
+            # with the entries that would excuse it); anything else is a check
+            # that could not run.
+            if code == 1 and "[WARN]" in text:
+                keep = [ln for ln in text.splitlines() if re.match(r"\[(WARN|NOTE|NEED)\]", ln)]
+                what = "a service asks for more privilege than a container may have here"
+            else:
+                keep = text.splitlines()
+                what = f"the privilege check could not run (exit {code})"
+            if mode == "enforce":
+                ok = step(label, False, trim("\n".join(keep)) + f"\n    {what}; deploy_stack_gate is enforce on this server, so the deploy would refuse this.") and ok
+            else:
+                step(label, True, trim("\n".join(keep)) + f"\n    {what}; deploy_stack_gate is warn on this server, so the deploy would go ahead and alert.", warn=True)
+    else:
+        CHECKS.append({"name": "stack gate: privileges", "ok": True, "skipped": True})
+        say("  stack gate: privileges            skipped (this scaffold has no check-compose-hardening.py)")
     gate = [("render-egress.py", ["--verify", tmp, ver], "stack gate: outbound access"),
             ("render-app-uids.py", ["--verify", tmp, "--images"], "stack gate: volume owners")]
-    ran = False
     for script, args, label in gate:
         path = os.path.join(tmp, "scaffold", "docker", script)
         if not os.path.isfile(path):
-            if script == "render-egress.py":
-                return step(label, False, "    this scaffold has no render-egress.py")
+            # A release whose scaffold predates the gate is let through by the
+            # deploy too, after the privilege check alone.
+            CHECKS.append({"name": label, "ok": True, "skipped": True})
+            say(f"  {label:<34}skipped (this scaffold has no {script})")
             continue
-        ran = True
         code, o, e = run(["python3", "-I", "-B", path, *args],
                          cwd=tmp, env=env, stdin=out.encode())
         ok = step(label, code == 0, trim(e + o)) and ok
-    return ok and ran
+    ok = declarations_gate(tmp, aux, cfg_path, env) and ok
+    return ok
+
+
+def declarations_gate(tmp, aux, cfg_path, env):
+    """check-app-declarations.py, as vps-deploy and the server's CI run it: the
+    markers must read, and no app's image may ask for more than the server
+    allows. The images' labels are read from their registries, so a registry
+    that cannot be reached is a warning, not a failure."""
+    path = os.path.join(tmp, "scaffold", "scripts", "server", "check-app-declarations.py")
+    label = "app declarations"
+    if not os.path.isfile(path):
+        CHECKS.append({"name": label, "ok": True, "skipped": True})
+        say(f"  {label:<34}skipped (this scaffold has no check-app-declarations.py)")
+        return True
+    code, o, e = run(["python3", "-I", "-B", path, "--root", tmp, "--markers-only"], cwd=tmp, env=env)
+    if code != 0:
+        return step(label, False, trim(e + o))
+    holds = os.path.join(aux, "holds.tsv")
+    try:
+        code, o, e = run(["python3", "-I", "-B", path, "--root", tmp, "--labels", "registry",
+                          "--compose-config", os.path.join(aux, "config.json"), "--holds", holds],
+                         cwd=tmp, env=env, timeout=90)
+    except subprocess.TimeoutExpired:
+        code, o, e = 2, "", "the registry did not answer in 90 seconds"
+    if code == 0:
+        return step(label, True)
+    if code == 1:
+        return step(label, False, trim(e + o))
+    return step(label, True, trim(e + o) + "\n    the images' declarations could not be read from their registries here; the server reads them on deploy.", warn=True)
 
 
 # ------------------------------------------------------------------- sign
@@ -427,12 +525,14 @@ def git_namespace_ok(options):
     return m is None or any(fnmatch.fnmatchcase("git", p) for p in m.group(1).split(","))
 
 
-def declared_signers(repo):
-    """The allowed-signers lines the server is built from."""
+def declared_signers(repo, ref):
+    """(source, lines): the allowed-signers lines the server is built from,
+    read from the inventory at ref (origin/main, which the server deploys), or
+    from this clone's untracked ansible/hosts on an older server."""
     inv = None
-    code, out, _ = repo.git("show", "HEAD:ansible/inventory.yml", check=False)
+    code, out, _ = repo.git("show", f"{ref}:ansible/inventory.yml", check=False)
     if code == 0:
-        inv = ("ansible/inventory.yml", out)
+        inv = ("ansible/inventory.yml", out, f"ansible/inventory.yml at origin/main ({ref[:10]})")
     else:
         hosts = os.path.join(repo.root, "ansible", "hosts")
         if os.path.lexists(hosts):
@@ -442,18 +542,19 @@ def declared_signers(repo):
             if st.st_size > MAX_INVENTORY:
                 raise Refuse("ansible/hosts is too large to be an inventory", "no_signers")
             with open(hosts, encoding="utf-8", errors="replace") as f:
-                inv = ("ansible/hosts", f.read())
+                inv = ("ansible/hosts", f.read(), "ansible/hosts (this clone's untracked copy; it is not under version control)")
     if inv is None:
         raise Refuse("no inventory names this server's signers: the repo has neither ansible/inventory.yml nor ansible/hosts", "no_signers")
-    name, text = inv
+    name, text, source = inv
     lines = signers_from_yaml(text) if name.endswith(".yml") else signers_from_ini(text)
     lines = [ln for ln in lines if parse_signer_line(ln)]
     if not lines:
         raise Refuse(f"{name} declares no deploy_allowed_signers, so the server has no key to sign for", "no_signers")
-    return name, lines
+    return source, lines
 
 
-def signers_from_yaml(text):
+def yaml_vars(text):
+    """The variables of the inventory's one host, over the group's own."""
     try:
         import yaml
     except ImportError:
@@ -465,11 +566,15 @@ def signers_from_yaml(text):
         if len(hosts) != 1:
             raise Refuse("ansible/inventory.yml must list exactly one host under all.children.servers.hosts", "no_signers")
         (host_vars,) = hosts.values()
-        value = (host_vars or {}).get("deploy_allowed_signers")
-        if value is None:
-            value = (servers.get("vars") or {}).get("deploy_allowed_signers")
-    except (KeyError, TypeError, AttributeError, yaml.YAMLError):
+        merged = dict(servers.get("vars") or {})
+        merged.update(host_vars or {})
+        return merged
+    except (KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError):
         raise Refuse("ansible/inventory.yml is not shaped as the scaffold expects (all.children.servers.hosts)", "no_signers")
+
+
+def signers_from_yaml(text):
+    value = yaml_vars(text).get("deploy_allowed_signers")
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise Refuse("deploy_allowed_signers in ansible/inventory.yml must be a list of allowed-signers lines", "no_signers")
     return value
@@ -498,6 +603,26 @@ def signers_from_ini(text):
     return found
 
 
+def agent_keys(tmpdir):
+    """{fingerprint: key line} for the keys ssh-agent holds."""
+    env = {k: os.environ[k] for k in ("SSH_AUTH_SOCK", "PATH", "HOME") if k in os.environ}
+    if "SSH_AUTH_SOCK" not in env or not env["SSH_AUTH_SOCK"]:
+        return {}
+    try:
+        code, out, _ = run(["ssh-add", "-L"], env=env, timeout=5)
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+    found = {}
+    if code != 0:
+        return found
+    for ln in out.splitlines():
+        parsed = parse_signer_line("x " + ln)
+        fp = fingerprint(parsed[2], parsed[3], tmpdir) if parsed else None
+        if fp:
+            found[fp] = f"{parsed[2]} {parsed[3]}"
+    return found
+
+
 def local_keys(ssh_dir, tmpdir):
     """{fingerprint: (pub path, private path or None)} for ~/.ssh/*.pub, and
     notes about what was skipped. A key file that is a link is not used."""
@@ -516,8 +641,12 @@ def local_keys(ssh_dir, tmpdir):
             continue
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PUB:
             continue
-        with open(p, encoding="utf-8", errors="replace") as f:
-            first = f.readline()
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                first = f.readline()
+        except OSError:
+            notes.append(f"{n} could not be read, so it was not used")
+            continue
         parsed = parse_signer_line("x " + first) if first.strip() else None
         if not parsed:
             continue
@@ -532,8 +661,8 @@ def local_keys(ssh_dir, tmpdir):
     return keys, notes
 
 
-def choose_key(repo, tmpdir):
-    name, lines = declared_signers(repo)
+def choose_key(repo, tmpdir, ref):
+    name, lines = declared_signers(repo, ref)
     declared = {}
     for ln in lines:
         principals, options, kt, blob = parse_signer_line(ln)
@@ -547,20 +676,27 @@ def choose_key(repo, tmpdir):
     ssh_dir = os.environ.get("SERVER_PUSH_SSH_DIR") or os.path.expanduser("~/.ssh")
     keys, notes = local_keys(ssh_dir, tmpdir)
     matches = sorted(fp for fp in keys if fp in declared)
+    agent = {}
     if not matches:
-        msg = [f"none of the keys in {ssh_dir} is one this server accepts.",
+        # No .pub file names a key the server accepts: ask ssh-agent.
+        agent = {fp: ln for fp, ln in agent_keys(tmpdir).items() if fp in declared}
+        matches = sorted(agent)
+    if not matches:
+        msg = [f"none of the keys in {ssh_dir}, or held by ssh-agent, is one this server accepts.",
                f"{name} declares {len(declared)} signer(s):"]
         msg += [f"    {fp}  ({pr.split(',')[0]})" for fp, pr in sorted(declared.items())]
         msg += [f"  ({n})" for n in notes]
         raise Refuse("\n".join(msg), "no_key")
     if len(matches) > 1:
-        msg = [f"more than one key in {ssh_dir} is accepted by this server, so none was chosen:"]
-        msg += [f"    {fp}  {os.path.basename(keys[fp][0])}" for fp in matches]
-        msg.append("  Remove or move the extra .pub file from that folder, then run this again.")
+        msg = ["more than one key is accepted by this server, so none was chosen:"]
+        msg += [f"    {fp}  {os.path.basename(keys[fp][0]) if fp in keys else 'ssh-agent'}" for fp in matches]
+        msg.append("  Remove or move the extra .pub file, or remove the extra key from ssh-agent, then run this again.")
         raise Refuse("\n".join(msg), "several_keys")
     fp = matches[0]
+    if fp in agent:
+        return fp, "ssh-agent", "key::" + agent[fp], declared[fp], lines, name
     pub, priv = keys[fp]
-    return fp, pub, priv, declared[fp], lines
+    return fp, os.path.basename(pub), priv or pub, declared[fp], lines, name
 
 
 def principal_for(repo, principals):
@@ -599,10 +735,18 @@ def read_message(path):
     return text
 
 
+def scaffold_pointer(repo, ref):
+    out = repo.out("ls-tree", "-z", ref, "scaffold", check=False).strip("\0")
+    parts = out.split("\t")[0].split()
+    return parts[2] if len(parts) == 3 and parts[0] == "160000" else None
+
+
 def do_sign(message_path):
     root = find_root()
     repo = Repo(root)
     message = read_message(message_path)
+    if not message.endswith("\n"):
+        message += "\n"
     marker = repo.marker_path()
     if not os.path.lexists(marker) or not stat.S_ISREG(os.lstat(marker).st_mode):
         raise Refuse("this change has not been checked. Run: python3 scripts/server-push check", "not_checked")
@@ -617,53 +761,71 @@ def do_sign(message_path):
         raise Refuse(f"the clone is on {branch or 'no branch'}, not main")
     if repo.out("rev-parse", "HEAD").strip() != want_head:
         raise Refuse("main has moved since the check. Run check again.", "not_checked")
-    tree = staged_tree(repo)
-    if tree != want_tree:
+    if staged_tree(repo) != want_tree:
         raise Refuse("the staged files are not the ones that were checked. Run check again.", "not_checked")
-    code, dirty, _ = repo.git("status", "--porcelain=v1", "-z", "--untracked-files=all", check=False)
-    if any(rec[1] != " " or rec[0] == "?" for rec in dirty.split("\0") if len(rec) > 2):
+    unstaged = repo.git("diff", "--quiet", check=False)[0] != 0
+    untracked = repo.out("ls-files", "--others", "--exclude-standard", "-z").strip("\0")
+    if unstaged or untracked:
         raise Refuse("there are changes that are not staged, or files not added, since the check. Run check again.", "not_checked")
     code, _, er = repo.git("fetch", "--quiet", "origin", "main", check=False)
     if code != 0:
         raise Refuse(f"could not fetch origin/main, so a push could not be made safely: {er.strip()[:200]}", "behind")
-    if repo.git("merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD", check=False)[0] != 0:
-        raise Refuse("origin/main has commits this clone does not have. Pull them, then run check again.", "behind")
     base = repo.out("rev-parse", "FETCH_HEAD").strip()
+    if base != want_head:
+        if repo.git("merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD", check=False)[0] == 0:
+            raise Refuse("this clone has commits that are not on origin/main. Push or remove them, then run check again; "
+                         "the server's signers are read from origin/main.", "unpushed")
+        raise Refuse("origin/main has commits this clone does not have. Pull them, then run check again.", "behind")
+    # What is about to be signed, shown before the key is touched.
+    stat_out = repo.out("diff", "--stat", "--no-color", want_head, want_tree).rstrip("\n")
+    old_ptr, new_ptr = scaffold_pointer(repo, want_head), scaffold_pointer(repo, want_tree)
+    RESULT["diff_stat"] = stat_out.splitlines()
+    say("server-push: this commit changes:")
+    say(trim(stat_out, 60))
+    if old_ptr != new_ptr:
+        RESULT["scaffold"] = {"from": old_ptr, "to": new_ptr}
+        say(f"  scaffold pointer: {(old_ptr or 'none')[:10]} -> {(new_ptr or 'none')[:10]}")
     tmp = tempfile.mkdtemp(prefix="server-push-")
     try:
         os.chmod(tmp, 0o700)
-        fp, pub, priv, principals, lines = choose_key(repo, tmp)
+        fp, label, signing_key, principals, lines, source = choose_key(repo, tmp, "FETCH_HEAD")
         RESULT["key"] = fp
-        say(f"server-push: signing with {os.path.basename(pub)} ({fp})")
-        extra = ["-c", f"user.signingkey={priv or pub}"]
+        RESULT["signers_source"] = source
+        say(f"server-push: signing with {label} ({fp})")
+        say(f"  signers read from {source}")
+        extra = ["-c", f"user.signingkey={signing_key}"]
         email = principal_for(repo, principals)
         if email:
             extra += ["-c", f"user.email={email}"]
-        code, _, er = repo.git("commit", "-S", "--cleanup=strip", "-F", "-", stdin=message.encode(), extra=extra, check=False)
+        # The commit is built from the checked tree and its parent, never from
+        # the index: whatever is staged while the key is in use is not signed.
+        code, out, er = repo.git("commit-tree", "-S", "-p", want_head, "-F", "-", want_tree,
+                                 stdin=message.encode(), extra=extra, check=False)
         if code != 0:
             raise Refuse(f"git could not make the signed commit: {er.strip()[:300]}", "commit_failed")
-        RESULT["key"] = fp
-        new = repo.out("rev-parse", "HEAD").strip()
+        new = out.strip()
         signers = os.path.join(tmp, "allowed_signers")
         with open(signers, "w") as f:
             f.write("\n".join(lines) + "\n")
         os.chmod(signers, 0o600)
-        bad = []
-        for c in repo.out("rev-list", f"{base}..{new}").split():
-            code, _, er = repo.git("verify-commit", c, check=False, extra=["-c", f"gpg.ssh.allowedSignersFile={signers}"])
-            if code != 0:
-                bad.append(c[:10])
-        if bad:
-            repo.git("reset", "--soft", "HEAD~1", check=False)
-            raise Refuse("the signature on " + ", ".join(bad) + " does not verify against the signers this server declares, "
-                         "so nothing was pushed. The commit has been undone and the staged files are as they were.", "bad_signature")
+        code, _, er = repo.git("verify-commit", new, check=False, extra=["-c", f"gpg.ssh.allowedSignersFile={signers}"])
+        if code != 0:
+            raise Refuse(f"the signature on {new[:10]} does not verify against the signers this server declares, "
+                         "so nothing was pushed. Nothing in the clone has changed.", "bad_signature")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    code, _, er = repo.git("push", "origin", "HEAD:refs/heads/main", check=False)
+    code, _, er = repo.git("update-ref", "refs/heads/main", new, want_head, check=False)
+    if code != 0:
+        raise Refuse(f"main moved while signing, so nothing was pushed: {er.strip()[:200]}", "not_checked")
+    if (repo.out("rev-parse", "HEAD^{tree}").strip() != want_tree or repo.out("rev-parse", "HEAD^").strip() != want_head
+            or repo.out("rev-parse", "HEAD").strip() != new):
+        repo.git("update-ref", "refs/heads/main", want_head, new, check=False)
+        raise Refuse("the signed commit is not the checked tree on the checked parent, so it was undone and nothing was pushed", "bad_signature")
+    RESULT["commit"] = new
+    code, _, er = repo.git("push", "origin", f"{new}:refs/heads/main", check=False)
     if code != 0:
         raise Refuse(f"the push was refused: {er.strip()[:300]}\n  The commit {new[:10]} is signed and kept here; fix the cause and run: git push origin main", "push_refused")
     os.unlink(marker)
-    RESULT["commit"] = new
     say(f"server-push: pushed {new[:10]} to main. The server deploys it by itself (docs/16).")
     return 0
 
@@ -699,7 +861,10 @@ def main(argv):
         return emit(as_json, command, EXIT[e.kind], e.kind, str(e))
     except KeyboardInterrupt:
         err("server-push: interrupted")
-        return emit(as_json, command, 130, "interrupted", "interrupted")
+        return emit(as_json, command, EXIT["interrupted"], "interrupted", "interrupted")
+    except Exception as e:  # a fault in server-push itself: nothing is left half done
+        err(f"server-push: unexpected fault ({type(e).__name__}): {e}")
+        return emit(as_json, command, EXIT["internal"], "internal", f"unexpected fault: {type(e).__name__}")
 
 
 if __name__ == "__main__":

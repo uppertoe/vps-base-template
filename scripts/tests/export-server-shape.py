@@ -160,6 +160,29 @@ def env_example(s, namer):
     return "\n".join(out) + "\n"
 
 
+def link_identical_files(shapes):
+    """In a server-shapes folder, turn each file that repeats an earlier one
+    (in sorted order) into a relative symlink to it. test-server-shapes.sh
+    copies with cp -RL, so a shape is still a plain tree when it is rendered."""
+    if os.path.basename(shapes) != "server-shapes":
+        return
+    import hashlib
+    first = {}
+    for d, dirs, files in os.walk(shapes):
+        dirs.sort()
+        for f in sorted(files):
+            path = os.path.join(d, f)
+            if os.path.islink(path):
+                continue
+            with open(path, "rb") as fh:
+                key = hashlib.sha256(fh.read()).hexdigest()
+            if key not in first:
+                first[key] = path
+                continue
+            os.remove(path)
+            os.symlink(os.path.relpath(first[key], d), path)
+
+
 def main(src, dest):
     root_compose = open(os.path.join(src, "docker-compose.yml"), encoding="utf-8").read()
     apps = re.findall(r"(?m)^\s*-\s+apps/([^/]+)/docker-compose\.yml\s*$", root_compose)
@@ -199,6 +222,7 @@ def main(src, dest):
             with open(os.path.join(dd, out), "w") as f:
                 f.write(body)
     print(f"exported {len(apps)} apps to {dest}")
+    link_identical_files(os.path.dirname(os.path.abspath(dest)))
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ for shape in "$REPO"/docker/tests/fixtures/server-shapes/*/; do
   name=$(basename "$shape")
   d="$WORK/$name"
   mkdir -p "$d/scaffold"
-  cp -R "$shape." "$d/"
+  cp -RL "$shape." "$d/"  # follow the symlinks that share identical fixture files
   (cd "$REPO" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | tar -xf - -C "$d/scaffold"
   if (
     cd "$d"

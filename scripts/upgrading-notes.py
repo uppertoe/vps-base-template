@@ -51,6 +51,9 @@ the scaffold it last applied with one in either layout.
         given in PR_AUTHOR, is one of the Renovate identities in
         RENOVATE_AUTHORS (space-separated; default "renovate[bot]") is exempt
         from that requirement: Renovate changes only digest and version pins.
+        A new note that says "Auto-apply: yes" fails when the diff touches a
+        file in TRUST_FILES (vps-host-apply), because such a change always
+        asks a person first.
 
     upgrading-notes.py plan --git-dir DIR --applied A --deployed D
                             --scaffold RELEASE_SCAFFOLD
@@ -79,6 +82,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -103,6 +107,7 @@ NOT_HOST_LAYER = [
     re.compile(r"^ansible/roles/[^/]+/files/test_[^/]+$"),
 ]
 NEEDS_PERSON = "ansible/host-apply-needs-person.tsv"
+HOST_APPLY = "ansible/roles/host-apply/files/vps-host-apply"
 
 
 def is_host_layer(path: str) -> bool:
@@ -393,6 +398,38 @@ def cmd_new(old_rev: str, new_rev: str) -> int:
     return 0
 
 
+def trust_globs(rev: str) -> list[str]:
+    """The TRUST_FILES globs in vps-host-apply at REV (a bash array: one word
+    a line, quotes allowed, comments skipped). Empty when the file is absent at
+    REV; raises ValueError when the file is there but the array is not, or is
+    empty, because a list that silently reads as empty would let every change
+    through."""
+    try:
+        text = git("show", f"{rev}:{HOST_APPLY}")
+    except subprocess.CalledProcessError:
+        try:
+            git("cat-file", "-e", f"{rev}:{HOST_APPLY}")
+        except subprocess.CalledProcessError:
+            return []
+        raise ValueError(f"{HOST_APPLY} at {rev} could not be read")
+    m = re.search(r"^TRUST_FILES=\(\n(.*?)^\)", text, re.S | re.M)
+    if not m:
+        raise ValueError(f"{HOST_APPLY} at {rev} has no TRUST_FILES=( ... ) block this check can read")
+    globs: list[str] = []
+    for line in m.group(1).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            globs.extend(shlex.split(line))
+    if not globs:
+        raise ValueError(f"{HOST_APPLY} at {rev} has an empty TRUST_FILES list")
+    return globs
+
+
+def on_boundary_list(path: str, globs: list[str]) -> bool:
+    """Whether PATH matches a TRUST_FILES glob (bash's [[ $p == $glob ]]: a * also crosses a slash)."""
+    return any(fnmatch.fnmatchcase(path, g) for g in globs)
+
+
 def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     rc = 0
     notes = load_rev(head)
@@ -408,7 +445,16 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
               "by its heading, so a merged heading must stay as it is.", file=sys.stderr)
         rc = 1
     changed = [p for p in git("diff", "--name-only", f"{mb}..{head}").splitlines() if p]
-    host = [p for p in changed if is_host_layer(p)]
+    try:
+        globs = sorted(set(trust_globs(mb)) | set(trust_globs(head)))
+    except ValueError as err:
+        print(f"upgrading-notes: {err}", file=sys.stderr)
+        return 1
+    # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
+    # whatever the notes say, wherever the file lives, so it needs a note of its own
+    # and the note cannot promise an unattended apply.
+    boundary_paths = [p for p in changed if on_boundary_list(p, globs)]
+    host = [p for p in changed if is_host_layer(p) or p in boundary_paths]
     if not host:
         print("upgrading-notes: no host-layer change; no entry required")
         return rc
@@ -428,6 +474,18 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
             print(f"  {p}", file=sys.stderr)
         return 1
     print(f"upgrading-notes: new entries: {', '.join(sorted(added))}")
+    if boundary_paths:
+        by_heading = {e["heading"]: e for e in notes.entries}
+        wrong = [h for h in sorted(added) if by_heading.get(h, {}).get("auto_apply")]
+        if wrong or not any(not by_heading.get(h, {}).get("auto_apply") for h in added):
+            why = (f"the note '{wrong[0]}' says 'Auto-apply: yes'" if wrong
+                   else "no new note says 'Auto-apply: no'")
+            print(f"upgrading-notes: {why}, but this change touches files that always ask a person "
+                  "before a server applies it. Add a note that says 'Auto-apply: no' and gives the "
+                  "'sudo vps-host-apply --notes-done' step. The files are:", file=sys.stderr)
+            for p in boundary_paths[:20]:
+                print(f"  {p}", file=sys.stderr)
+            rc = 1
     return rc
 
 

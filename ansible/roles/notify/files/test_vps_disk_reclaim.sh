@@ -29,6 +29,10 @@ STUB
 cat > "$B/docker" <<STUB
 #!/bin/sh
 echo "docker \$*" >> "$TMP/calls"
+# A test can make one docker subcommand fail or hang by creating fail-NAME or hang-NAME.
+k="\$(echo "\$1 \$2" | tr ' ' '-')"
+[ -e "$TMP/fail-\$k" ] && exit 1
+[ -e "$TMP/hang-\$k" ] && exec sleep 60
 case "\$1 \$2" in
   "info --format") echo "$TMP/dockerroot" ;;
   "container ls") echo c1 ;;
@@ -72,17 +76,25 @@ chmod +x "$B"/*
 # Images: id, repository, tag, digest (tab separated), as docker prints them.
 # used: running container's image.  kept: named by a kept release's compose file.
 # gone: unused and unreferenced, so removable.  untagged: dangling.
-printf 'sha256:usedimage\tghcr.io/x/app\tlatest\tsha256:aaa\nsha256:keptimage\tghcr.io/x/prev\tv1\tsha256:bbb\nsha256:goneimage\tghcr.io/x/old\tv0\tsha256:ccc\nsha256:dangling\t<none>\t<none>\tsha256:ddd\n' > "$TMP/images"
+printf 'sha256:usedimage\tghcr.io/x/app\tlatest\tsha256:aaa\nsha256:keptimage\tghcr.io/x/prev\tv1\tsha256:bbb\nsha256:goneimage\tghcr.io/x/old\tv0\tsha256:ccc\nsha256:dangling\t<none>\t<none>\tsha256:ddd\nsha256:envimage\tghcr.io/x/envimg\tv7\tsha256:eee\nsha256:defimage\tghcr.io/x/defimg\tv8\tsha256:fff\nsha256:nopeimage\tghcr.io/x/nope\tv9\tsha256:ggg\n' > "$TMP/images"
+mkdir -p "$R/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/apps/api"
+# shellcheck disable=SC2016  # the ${...} is literal compose text
+printf 'services:\n  api:\n    image: ghcr.io/x/envimg:${TAG}\n  w:\n    image: ghcr.io/x/defimg:${DEF_TAG:-v8}\n  n:\n    image: ghcr.io/x/nope:${NOPE_TAG}\n' > "$R/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/apps/api/docker-compose.yml"
+printf 'TAG=v7\n' > "$R/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/apps/api/.env"
+# The log export is current, so the journal may be vacuumed.
+: > "$X/last-run.stamp"; printf 'LOG_EXPORT_S3_URI=s3://bucket/host\n' > "$X/log-export.env"
 mkdir -p "$R/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/apps/web"
 printf 'services:\n  web:\n    image: ghcr.io/x/prev:v1@sha256:bbb\n    other: image: not-me\n' > "$R/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/apps/web/docker-compose.yml"
 
+# The alert stamp lives in two places; a test sets both.
+set_stamp() { echo "$1" > "$S/disk-reclaim.alerted"; echo "$1" > "$TMP/runstamp"; }
 # shellcheck disable=SC2120
 run() {
   : > "$TMP/calls"; : > "$TMP/sent"; : > "$TMP/removed"
   env PATH="$B:$PATH" VPS_NOTIFY_STATE_DIR="$S" VPS_DISK_RECLAIM_RELEASES="$R" VPS_DISK_RECLAIM_LOG_DIR="$L" \
     VPS_DISK_RECLAIM_EXPORT_STATE="$X" VPS_DISK_RECLAIM_EXPORT_ENV="$X/log-export.env" \
     VPS_DISK_RECLAIM_JOURNALD_DIR="$TMP/jd" VPS_DISK_RECLAIM_HEAVY_LOCK="$B/vps-heavy-lock" \
-    VPS_DISK_RECLAIM_RELEASE_TOOL="$B/vps-release" "$@" \
+    VPS_DISK_RECLAIM_RELEASE_TOOL="$B/vps-release" VPS_DISK_RECLAIM_RUN_STAMP="$TMP/runstamp" "$@" \
     bash "$HERE/vps-disk-reclaim" > "$TMP/out" 2>&1 || true
 }
 # docker info only asks where Docker keeps its data; it changes nothing.
@@ -102,10 +114,14 @@ calls | grep -q 'vps-release prune' && ok "old releases go through vps-release p
 calls | grep -q 'journalctl --vacuum-size=200M' && ok "the journal is vacuumed to its configured cap" || bad "no vacuum: $(calls)"
 calls | grep -q 'apt-get clean' && ok "the apt cache is cleaned" || bad "no apt clean"
 calls | grep -q 'docker builder prune' && ok "the build cache is pruned" || bad "no builder prune"
-grep -qx 'ghcr.io/x/old:v0' "$TMP/removed" && ok "an unused, unreferenced image is removed" || bad "old image kept: $(cat "$TMP/removed")"
-grep -q 'ghcr.io/x/app\|keptimage\|ghcr.io/x/prev' "$TMP/removed" && bad "a used or referenced image was removed: $(cat "$TMP/removed")" \
+grep -qx 'sha256:goneimage' "$TMP/removed" && ok "an unused, unreferenced image is removed, by its ID" || bad "old image kept: $(cat "$TMP/removed")"
+grep -q ':v0\|ghcr.io' "$TMP/removed" && bad "an image was removed by repo:tag: $(cat "$TMP/removed")" || ok "no image is ever removed by repo:tag"
+grep -qx 'sha256:envimage' "$TMP/removed" && bad "an image named by a resolvable \${TAG} was removed" || ok "an image named through a \${TAG} in the .env stays"
+grep -qx 'sha256:defimage' "$TMP/removed" && bad "an image named by a \${X:-default} was removed" || ok "an image named through a \${X:-default} stays"
+grep -qx 'sha256:nopeimage' "$TMP/removed" && ok "an image behind an unresolvable reference is treated as unreferenced" || bad "unresolvable ref kept: $(cat "$TMP/removed")"
+grep -q 'ghcr.io/x/app\|usedimage\|keptimage\|ghcr.io/x/prev' "$TMP/removed" && bad "a used or referenced image was removed: $(cat "$TMP/removed")" \
   || ok "an image a container uses, or a kept release names, stays"
-grep -qx 'ghcr.io/x/old:v0' "$TMP/removed" && grep -qx 'sha256:dangling' "$TMP/removed" && ok "a dangling image is removed by id" || bad "dangling image kept: $(cat "$TMP/removed")"
+grep -qx 'sha256:goneimage' "$TMP/removed" && grep -qx 'sha256:dangling' "$TMP/removed" && ok "a dangling image is removed by id" || bad "dangling image kept: $(cat "$TMP/removed")"
 grep -q 'freed' "$TMP/out" && ok "each step logs what it freed" || bad "no freed lines: $(cat "$TMP/out")"
 [ ! -s "$TMP/sent" ] && ok "below 85% after clean-up sends no alert" || bad "alerted below 85%: $(sent)"
 
@@ -125,7 +141,7 @@ if calls | grep -qE 'volume (rm|prune)|system prune|docker .* -v|image prune|opt
 
 # 4. Still 90% after the clean-up: one alert, naming the five largest consumers.
 echo 90 > "$TMP/pct"
-rm -f "$S/disk-reclaim.alerted"
+rm -f "$S/disk-reclaim.alerted" "$TMP/runstamp"
 run
 n="$(grep -c '^Disk 90% full' "$TMP/sent")"
 [ "$n" -eq 1 ] && ok "one alert is sent at 90% after clean-up" || bad "alerts sent: $n: $(sent)"
@@ -137,10 +153,10 @@ grep -q 'freed\|already removed' "$TMP/sent" && ok "the alert says what was recl
 # 5. Repeat limit: a second run within six hours stays quiet; after six hours it speaks.
 run
 [ ! -s "$TMP/sent" ] && ok "a second run within six hours sends nothing" || bad "alert repeated: $(sent)"
-echo $(( $(date +%s) - 21500 )) > "$S/disk-reclaim.alerted"
+set_stamp $(( $(date +%s) - 21500 ))
 run
 [ "$(grep -c '^Disk 90% full' "$TMP/sent")" -eq 1 ] && bad "alerted before six hours" || ok "no alert 100 seconds short of six hours"
-echo $(( $(date +%s) - 21700 )) > "$S/disk-reclaim.alerted"
+set_stamp $(( $(date +%s) - 21700 ))
 run
 [ "$(grep -c '^Disk 90% full' "$TMP/sent")" -eq 1 ] && ok "the alert repeats after six hours" || bad "no repeat after six hours: $(sent)"
 
@@ -150,6 +166,55 @@ run
 calls | grep -q 'vps-release\|docker image rm\|builder prune' && bad "images or releases ran while the lock was busy: $(calls)" || ok "a busy lock skips images and releases"
 calls | grep -q 'journalctl' && ok "the journal step still runs when the lock is busy" || bad "journal step skipped"
 rm -f "$TMP/lock-busy"
+
+# Hostile: a Docker that fails to list or inspect containers removes nothing.
+echo 82 > "$TMP/pct"
+for sub in container-ls container-inspect; do
+  : > "$TMP/fail-$sub"; run
+  [ ! -s "$TMP/removed" ] && ! calls | grep -q 'builder prune' && ok "a failing docker $sub removes no image and prunes nothing" || bad "images removed after docker $sub failed: $(cat "$TMP/removed")"
+  grep -q 'skipped' "$TMP/out" && ok "the skipped step is logged ($sub)" || bad "no skip log ($sub)"
+  rm -f "$TMP/fail-$sub"
+done
+# Hostile: with a container list that is empty, nothing is in use, and only unreferenced images go.
+# Hostile: a container whose inspect output is missing (fewer lines than listed) stops the step.
+# shellcheck disable=SC2016  # the stub's own $ variables
+printf '#!/bin/sh\necho "docker $*" >> "%s/calls"\ncase "$1 $2" in\n  "info --format") echo "%s" ;;\n  "container ls") printf "c1\\nc2\\n" ;;\n  "container inspect") echo sha256:usedimage ;;\n  "image ls") cat "%s" ;;\n  "image rm") echo "$3" >> "%s" ;;\nesac\nexit 0\n' "$TMP" "$TMP/dockerroot" "$TMP/images" "$TMP/removed" > "$TMP/docker.short"
+cp "$B/docker" "$TMP/docker.good"; cp "$TMP/docker.short" "$B/docker"; chmod +x "$B/docker"
+run
+[ ! -s "$TMP/removed" ] && ok "fewer containers inspected than listed removes no image" || bad "removed with a short inspect: $(cat "$TMP/removed")"
+cp "$TMP/docker.good" "$B/docker"; chmod +x "$B/docker"
+
+# Hostile: a wedged dockerd cannot hold the lock for long.
+: > "$TMP/hang-image-ls"
+t0=$SECONDS; run VPS_DISK_RECLAIM_DOCKER_TIMEOUT=30 VPS_DISK_RECLAIM_LOCKED_TIMEOUT=2; t1=$((SECONDS - t0))
+[ "$t1" -lt 15 ] && ok "a hung docker is stopped by the locked-steps limit (${t1}s)" || bad "a hung docker held the run for ${t1}s"
+grep -q 'ran past' "$TMP/out" && ok "the overrun is logged" || bad "no overrun log: $(cat "$TMP/out")"
+rm -f "$TMP/hang-image-ls"
+: > "$TMP/hang-container-ls"
+t0=$SECONDS; run VPS_DISK_RECLAIM_DOCKER_TIMEOUT=1; t1=$((SECONDS - t0))
+[ "$t1" -lt 15 ] && [ ! -s "$TMP/removed" ] && ok "a hung container list is cut off after one second and removes nothing" || bad "hung docker: ${t1}s, removed $(cat "$TMP/removed")"
+rm -f "$TMP/hang-container-ls"
+
+# Hostile: the journal is not vacuumed unless the log export is current.
+touch -d "@$(( $(date +%s) - 7 * 3600 ))" "$X/last-run.stamp"; run
+calls | grep -q 'journalctl --vacuum' && bad "the journal was vacuumed with a stale export" || ok "a stale export stops the journal vacuum"
+: > "$X/pending/x"; : > "$X/last-run.stamp"; run
+calls | grep -q 'journalctl --vacuum' && bad "the journal was vacuumed with an upload pending" || ok "a pending upload stops the journal vacuum"
+rm -f "$X/pending/x"; run
+calls | grep -q 'journalctl --vacuum' && ok "a current export allows the journal vacuum" || bad "no vacuum with a current export"
+
+# Hostile: a full disk that cannot hold the alert stamp must not turn six hours into 15 minutes.
+echo 90 > "$TMP/pct"; rm -f "$S/disk-reclaim.alerted" "$TMP/runstamp"
+mkdir "$S/disk-reclaim.alerted"   # the stamp cannot be read or written, as on a full disk
+run
+[ "$(grep -c '^Disk 90% full' "$TMP/sent")" -eq 1 ] && ok "the first alert goes out with the disk stamp unwritable" || bad "no first alert: $(sent)"
+[ -s "$TMP/runstamp" ] && ok "the copy of the stamp in /run is written" || bad "no /run stamp"
+run
+[ ! -s "$TMP/sent" ] && ok "the second run stays quiet on the /run stamp alone" || bad "alert repeated with the disk stamp lost: $(sent)"
+rmdir "$S/disk-reclaim.alerted"
+echo 1 > "$S/disk-reclaim.alerted"; date +%s > "$TMP/runstamp"; run
+[ ! -s "$TMP/sent" ] && ok "the newer of the two stamps wins" || bad "older stamp won: $(sent)"
+echo 82 > "$TMP/pct"; rm -f "$S/disk-reclaim.alerted" "$TMP/runstamp"
 
 # 7. Rotated logs: removed only when the export is current, and only the safe names.
 now="$(date +%s)"

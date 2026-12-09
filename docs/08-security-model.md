@@ -550,15 +550,17 @@ the steps that cannot lose anything, and logs what each one freed:
 
 | Step | What it removes | Why it is safe |
 |---|---|---|
-| Images | Docker images that no container uses and that no release still kept refers to, then the build cache | `docker image rm` without force refuses an image a container uses, and every image is pinned by digest, so a removed one is pulled again |
+| Images | Docker images that no container uses and that no release still kept refers to, then the build cache | Images are removed by ID, never by name, and without force, so Docker refuses one a container uses and the step can never untag it. If Docker cannot list or inspect the containers, the step stops and removes nothing. A reference written with `${NAME}` is resolved from the app's `.env` where it can be, and one that cannot be resolved protects nothing, so a rollback image behind such a reference may be pulled again |
 | Releases | Release directories beyond the retention `vps-release prune` already defines | The live release, the previous releases and any a container mounts stay; this is the same command a deploy runs |
-| Journal | The journal, vacuumed to the `SystemMaxUse` cap journald already has | It is the cap journald enforces on itself |
+| Journal | The journal, vacuumed to the `SystemMaxUse` cap journald already has, and only when the cap is 16 MiB or more | It is the cap journald enforces on itself, and the vacuum waits for a log export that has run in the last three hours with nothing waiting to upload, because it deletes entries the export may not have shipped |
 | apt | The apt package cache (`apt-get clean`) | The packages can be downloaded again |
 | Logs | Rotated rsyslog copies (`syslog.N`, `auth.log.N` and the like) older than 14 days | Only while the log export has run in the last three hours with nothing waiting to upload, and only a file last written before that run |
 
 The images and releases steps run under the heavy-operation lock, so they never
 run beside a deploy, a site play or a backup; when the lock is busy they wait
-for the next run. The script never touches a named volume, an app's data, the
+for the next run. Every Docker call has a time limit of a minute, and the locked
+part as a whole is stopped after five minutes, so a Docker that has stopped
+answering cannot hold the lock past a backup's wait. The script never touches a named volume, an app's data, the
 backups, the restic cache or `/opt/deploy`, and never the audit logs, `wtmp`,
 `btmp` or the apt logs, which are not in the journal. Growth inside a volume is
 for the app to prune.
@@ -567,7 +569,9 @@ If the use is still at or above 85% afterwards, one alert goes through ntfy.
 It says what the clean-up freed and names the five largest consumers: each
 Docker volume by name, and a fixed set of directories, measured with `du` at
 the lowest priority and a time limit. It is repeated at most once every six
-hours. The thresholds are fixed in the script, and an instance has nothing to
+hours, and the time of the last alert is kept in `/run` as well as in
+`/var/lib/vps-notify`, so a full disk that loses the second copy does not bring
+the alert back every 15 minutes. The thresholds are fixed in the script, and an instance has nothing to
 tune. `vps-disk-watch` still announces the 90% level on those file systems, as a
 last warning, but no longer announces 80%, which the clean-up handles first.
 

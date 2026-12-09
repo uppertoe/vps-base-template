@@ -51,12 +51,20 @@ LOG_AGE_DAYS=14
 EXPORT_FRESH_SECS=10800
 DU_BUDGET_SECS="${VPS_DISK_RECLAIM_DU_BUDGET:-150}"
 DU_ONE_SECS="${VPS_DISK_RECLAIM_DU_ONE:-45}"
+# Every Docker call is bounded, and so is the whole locked part, so that a
+# wedged dockerd cannot hold the heavy-operation lock past a backup's wait.
+DOCKER_SECS="${VPS_DISK_RECLAIM_DOCKER_TIMEOUT:-60}"
+LOCKED_SECS="${VPS_DISK_RECLAIM_LOCKED_TIMEOUT:-300}"
+# A second copy of the alert stamp on tmpfs, so that a full disk (which can
+# lose the first) does not turn a six-hourly alert into one every 15 minutes.
+RUN_STAMP="${VPS_DISK_RECLAIM_RUN_STAMP:-/run/vps-disk-reclaim.alerted}"
 
 mkdir -p "$STATE_DIR"
 RUN_FILE="$STATE_DIR/disk-reclaim.run"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 log() { echo "vps-disk-reclaim: $*"; }
+dk() { timeout -k 5 "$DOCKER_SECS" docker "$@"; }
 
 # Whole-number percentage used, for the file system holding $1.
 pct_of() {
@@ -96,38 +104,79 @@ step_done() {  # step_done STEP BEFORE AFTER NOTE
   log "$1: freed $(human "$freed")${4:+ ($4)}"
 }
 
+# Resolve ${NAME}, ${NAME:-default} and $NAME in an image reference from the
+# .env files given. Prints nothing when a name has neither a value nor a
+# default, so that reference is left out (and the docs say so).
+resolve_ref() {  # resolve_ref REF ENVFILE...
+  local ref="$1" guard=0 whole name def has_def v e
+  shift
+  # shellcheck disable=SC2016  # a pattern for ${NAME}, not an expansion
+  local re='\$\{([A-Za-z_][A-Za-z0-9_]*)(:?-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)'
+  while [[ "$ref" == *'$'* ]]; do
+    (( ++guard > 8 )) && return 0
+    [[ "$ref" =~ $re ]] || return 0
+    whole="${BASH_REMATCH[0]}"; name="${BASH_REMATCH[1]:-${BASH_REMATCH[4]}}"
+    def="${BASH_REMATCH[3]}"; has_def=0; [[ -n "${BASH_REMATCH[2]}" ]] && has_def=1
+    v=""
+    for e in "$@"; do
+      [[ -f "$e" ]] || continue
+      v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}=" "$e" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=//; s/^["'\'']//; s/["'\'']$//')"
+      [[ -n "$v" ]] && break
+    done
+    if [[ -z "$v" ]]; then
+      if (( has_def )); then v="$def"; else return 0; fi
+    fi
+    ref="${ref%%"$whole"*}${v}${ref#*"$whole"}"
+  done
+  printf '%s\n' "$ref"
+}
+
 # ---------------------------------------------------------------- the steps
 
 step_images() {
   command -v docker >/dev/null 2>&1 || { log "images: Docker is not installed; skipped"; return; }
   timeout 20 docker info >/dev/null 2>&1 || { log "images: Docker does not answer; skipped"; return; }
-  local root before after used refs="" f
+  local root before after used="" refs="" f rel ids
   root="$(docker_root)"
   before="$(used_of "$root")"
 
   # What a release that is still kept refers to. A release is kept by
   # vps-release prune, which has already run, so what remains is the live
   # release, the previous ones and any a container mounts.
+  # A reference written with ${NAME} is resolved from the .env beside the
+  # compose file or at the release's root; one that cannot be resolved is left
+  # out, so a rollback image behind such a reference may be pulled again.
   refs="$(
-    for f in "$RELEASES"/*/docker-compose.yml "$RELEASES"/*/apps/*/docker-compose.yml \
-             "$RELEASES"/*/scaffold/docker/*.yml "$RELEASES"/*/.generated/*/*.yml; do
-      [[ -f "$f" ]] && grep -hoE '^[[:space:]]*image:[[:space:]]*[^[:space:]#]+' "$f" 2>/dev/null
-    done | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/^["'\'']//; s/["'\'']$//' | sort -u
+    for rel in "$RELEASES"/*/; do
+      for f in "${rel}docker-compose.yml" "${rel}"apps/*/docker-compose.yml \
+               "${rel}"scaffold/docker/*.yml "${rel}".generated/*/*.yml; do
+        [[ -f "$f" ]] || continue
+        while IFS= read -r r; do
+          [[ -n "$r" ]] || continue
+          resolve_ref "$r" "$(dirname "$f")/.env" "${rel}.env"
+        done < <(grep -hoE '^[[:space:]]*image:[[:space:]]*[^[:space:]#]+' "$f" 2>/dev/null \
+                   | sed -E 's/^[[:space:]]*image:[[:space:]]*//; s/^["'\'']//; s/["'\'']$//')
+      done
+    done | sort -u
   )"
 
-  # Images that a container, running or stopped, uses.
-  used="$(docker container ls -aq 2>/dev/null | xargs -r docker container inspect --format '{{.Image}}' 2>/dev/null | sort -u)"
+  # Images that a container, running or stopped, uses. If either listing
+  # fails, no image can be judged unused, so the step stops here.
+  ids="$(dk container ls -aq 2>/dev/null)" || { log "images: the container list failed; skipped, so that no image in use is judged unused"; return; }
+  if [[ -n "$ids" ]]; then
+    used="$(printf '%s\n' "$ids" | xargs -r timeout -k 5 "$DOCKER_SECS" docker container inspect --format '{{.Image}}' 2>/dev/null)" \
+      || { log "images: inspecting the containers failed; skipped, so that no image in use is judged unused"; return; }
+    if (( $(grep -c . <<<"$used") < $(grep -c . <<<"$ids") )); then
+      log "images: fewer containers were inspected than listed; skipped"; return
+    fi
+    used="$(sort -u <<<"$used")"
+  fi
 
-  declare -A keep_id=() row_ref=() row_id=()
+  declare -A keep_id=() row_id=()
   local n=0 id repo tag digest r
   while IFS=$'\t' read -r id repo tag digest; do
     [[ -n "$id" ]] || continue
     n=$((n + 1)); row_id[$n]="$id"
-    if [[ "$tag" == '<none>' || -z "$tag" ]]; then
-      if [[ "$digest" == sha256:* && "$repo" != '<none>' ]]; then row_ref[$n]="${repo}@${digest}"; else row_ref[$n]="$id"; fi
-    else
-      row_ref[$n]="${repo}:${tag}"
-    fi
     if grep -qxF "$id" <<<"$used"; then keep_id[$id]=1; fi
     # A kept release names the image by digest, by repo:tag, or both.
     while read -r r; do
@@ -138,21 +187,24 @@ step_images() {
       if [[ "$digest" == sha256:* && "$r" == *"@${digest}" ]]; then keep_id[$id]=1; fi
       if [[ "$tag" != '<none>' && ( "$r" == "${repo}:${tag}" || "$r" == "${repo}:${tag}@"* ) ]]; then keep_id[$id]=1; fi
     done <<<"$refs"
-  done < <(docker image ls -a --no-trunc --digests --format '{{.ID}}	{{.Repository}}	{{.Tag}}	{{.Digest}}' 2>/dev/null)
+  done < <(dk image ls -a --no-trunc --digests --format '{{.ID}}	{{.Repository}}	{{.Tag}}	{{.Digest}}' 2>/dev/null)
 
   local removed=0 i
+  declare -A tried=()
   for ((i = 1; i <= n; i++)); do
     id="${row_id[$i]}"
-    [[ -n "${keep_id[$id]:-}" ]] && continue
-    # No -f: Docker refuses an image a container still uses, which is one more
-    # guard under the ones above.
-    if docker image rm "${row_ref[$i]}" >/dev/null 2>&1; then removed=$((removed + 1)); fi
+    [[ -n "${keep_id[$id]:-}" || -n "${tried[$id]:-}" ]] && continue
+    tried[$id]=1
+    # By image ID, never by repo:tag, so that this can never untag an image a
+    # container has started to use. No -f either: Docker refuses an image a
+    # container still uses, and an ID with several tags, which stays.
+    if dk image rm "$id" >/dev/null 2>&1; then removed=$((removed + 1)); fi
   done
   after="$(used_of "$root")"
   step_done "unused Docker images" "$before" "$after" "$removed removed"
 
   before="$(used_of "$root")"
-  timeout 600 docker builder prune --all --force >/dev/null 2>&1 || true
+  dk builder prune --all --force >/dev/null 2>&1 || true
   after="$(used_of "$root")"
   step_done "Docker build cache" "$before" "$after"
 }
@@ -187,6 +239,11 @@ cap_bytes() {  # 200M -> bytes; a bare number is bytes
 
 step_journal() {
   command -v journalctl >/dev/null 2>&1 || return 0
+  # The vacuum deletes journal entries the log export may not have shipped
+  # yet, so it waits for an export that is recent and has nothing pending.
+  if ! export_current >/dev/null; then
+    log "journal: the log export has not run recently, so the journal is not vacuumed"; return
+  fi
   local cap before after
   cap="$(journal_cap)"
   if [[ -z "$cap" ]]; then log "journal: no size cap is configured; skipped"; return; fi
@@ -265,7 +322,7 @@ top_consumers() {  # prints "bytes<TAB>label", five largest first
     while read -r vol; do
       [[ "$vol" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
       (( SECONDS < deadline )) || break
-      mp="$(docker volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null)" || continue
+      mp="$(dk volume inspect -f '{{.Mountpoint}}' "$vol" 2>/dev/null)" || continue
       [[ -d "$mp" ]] || continue
       b="$(bounded_du "$mp")"
       [[ "$b" =~ ^[0-9]+$ ]] && list+="${b}	Docker volume ${vol}"$'\n'
@@ -301,8 +358,13 @@ log "the file system is ${before_pct}% used, at or above ${RECLAIM_AT}%; reclaim
 # The images and releases steps wait for no one: a busy lock means a deploy,
 # a site play or a backup is running, and they run on the next tick instead.
 if [[ -x "$HEAVY_LOCK" ]]; then
-  "$HEAVY_LOCK" run --owner "disk reclaim" --wait 1 -- "$SELF" --locked-steps \
-    || log "images and releases: the heavy-operation lock is busy; skipped until the next run"
+  "$HEAVY_LOCK" run --owner "disk reclaim" --wait 1 -- timeout -k 10 "$LOCKED_SECS" "$SELF" --locked-steps
+  case $? in
+    0) ;;
+    75) log "images and releases: the heavy-operation lock is busy; skipped until the next run" ;;
+    124|137) log "images and releases: ran past ${LOCKED_SECS} seconds and were stopped, so the lock is free again" ;;
+    *) log "images and releases: stopped with a problem; the lock is free again" ;;
+  esac
 else
   log "images and releases: vps-heavy-lock is missing; skipped"
 fi
@@ -319,8 +381,12 @@ if (( after_pct < ALERT_AT )); then exit 0; fi
 
 # Still at or above the alert level: one alert, then quiet for six hours.
 stamp="$STATE_DIR/disk-reclaim.alerted"
-now="$(date +%s)"; last="$(cat "$stamp" 2>/dev/null || echo 0)"
-[[ "$last" =~ ^[0-9]+$ ]] || last=0
+now="$(date +%s)"; last=0
+for f in "$stamp" "$RUN_STAMP"; do
+  v="$(cat "$f" 2>/dev/null || echo 0)"
+  [[ "$v" =~ ^[0-9]+$ ]] || v=0
+  (( v > last )) && last=$v
+done
 if (( now - last < ALERT_EVERY )); then
   log "alert held back: the last one went out $(( (now - last) / 60 )) minutes ago"
   exit 0
@@ -359,6 +425,7 @@ File system: ${host_fs}
 This alert is sent at most once every six hours."
 
 if vps-notify "Disk ${after_pct}% full after automatic clean-up" "$body" high warning; then
-  printf '%s\n' "$now" >"$stamp"
+  { printf '%s\n' "$now" >"$stamp"; } 2>/dev/null || true
+  { printf '%s\n' "$now" >"$RUN_STAMP"; } 2>/dev/null || true
 fi
 exit 0

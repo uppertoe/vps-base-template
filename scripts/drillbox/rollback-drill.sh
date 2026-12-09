@@ -76,7 +76,7 @@ systemctl start ssh >/dev/null 2>&1 || systemctl start sshd
 ssh-keygen -q -t ed25519 -N '' -f /etc/vps-scaffold/deploy-key
 install -d -m 0700 /root/.ssh
 cat /etc/vps-scaffold/deploy-key.pub >>/root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
-ssh-keyscan -t ed25519 127.0.0.1 >/etc/vps-scaffold/known_hosts 2>/dev/null
+ssh-keyscan 127.0.0.1 >/etc/vps-scaffold/known_hosts 2>/dev/null
 touch /etc/vps-scaffold/drill-box
 printf 'REPO_URL=ssh://root@127.0.0.1/srv/origin.git\nBRANCH=main\nKEEP=3\nVERIFY_SIGNATURE=0\nPROBE_ROLLBACK=1\n' >/etc/vps-scaffold/release.env
 git config --global user.email drill@example.org; git config --global user.name drill
@@ -85,7 +85,7 @@ git init -q --bare /srv/origin.git
 mkdir -p /srv/work && cd /srv/work && git init -q
 printf '[submodule "scaffold"]\n\tpath = scaffold\n\turl = https://github.com/uppertoe/vps-base-template\n' >.gitmodules
 git update-index --add --cacheinfo "160000,$SCAFFOLD,scaffold"
-git remote add origin ssh://root@127.0.0.1/srv/origin.git
+git remote add origin /srv/origin.git   # pushed by path; the box reads it over ssh
 # MODE good: serves. MODE bad: exits two seconds after it starts, so the health
 # wait fails. MODE late: serves and passes the health wait, then exits after a
 # minute and restarts, which is a failure that shows only after the deploy.
@@ -114,7 +114,7 @@ EOF
 }
 ship() {  # ship MODE LABEL: commit the app in that mode and push
   cd /srv/work; write_compose "$1"; echo "$2" >label.txt
-  git add -A >/dev/null; git commit -qm "$2"; git push -q origin main 2>/dev/null || git push -q -f origin main
+  git add -A >/dev/null; git commit -qm "$2" || return 1; git push -q -f origin main || return 1
   git rev-parse HEAD
 }
 live() { sed -n 's/^commit=//p' /opt/deploy/.release; }

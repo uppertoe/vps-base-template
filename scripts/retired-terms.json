@@ -11,6 +11,7 @@
     "**/package-lock.json",
     "**/go.sum",
     "scripts/retired-terms.json",
+    "scripts/check-retired-terms.py",
     "scripts/tests/test_check_retired_terms.py"
   ],
   "terms": [

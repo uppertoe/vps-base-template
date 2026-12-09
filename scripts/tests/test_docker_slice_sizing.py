@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The docker role's memory-tier ceilings follow the host's memory, and a 2 GB
-host (1967 MiB, prod-rch-vps) or larger renders exactly the figures that were
+host (1967 MiB) or larger renders exactly the figures that were
 fixed before. Run: python3 scripts/tests/test_docker_slice_sizing.py"""
 
 import os

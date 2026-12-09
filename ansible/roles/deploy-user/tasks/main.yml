@@ -1400,6 +1400,7 @@
   loop:
     - auto-deploy
     - scaffold-drift-check
+    - vps-deploy-poll
 
 - name: Install auto-deploy and scaffold-drift units
   ansible.builtin.template:
@@ -1411,6 +1412,8 @@
   loop:
     - auto-deploy.service
     - auto-deploy.timer
+    - vps-deploy-poll.service
+    - vps-deploy-poll.timer
     - scaffold-drift.service
     - scaffold-drift.timer
   notify: Reload systemd
@@ -1430,6 +1433,23 @@
   failed_when: >-
     unit_enable_10.failed | default(false) and not (ansible_check_mode and
     'Could not find the requested service' in (unit_enable_10.msg | default('')))
+
+# The poll starts auto-deploy when the branch has moved, so a commit marked
+# [skip ci] is deployed without anyone starting the unit. It exists only where
+# automatic deploys are on and the server deploys from the release tree.
+- name: Enable or disable the deploy poll timer
+  ansible.builtin.systemd:
+    name: vps-deploy-poll.timer
+    enabled: "{{ (deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool) }}"
+    state: "{{ 'started' if ((deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool)) else 'stopped' }}"
+    daemon_reload: true
+  when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest
+  register: unit_enable_poll
+  failed_when: >-
+    unit_enable_poll.failed | default(false) and not (ansible_check_mode and
+    'Could not find the requested service' in (unit_enable_poll.msg | default('')))
 
 - name: Enable or disable the scaffold-drift timer
   ansible.builtin.systemd:

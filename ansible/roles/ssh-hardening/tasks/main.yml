@@ -78,6 +78,10 @@
     - ansible_facts.service_mgr | default('') == 'systemd'
 
 - name: Apply SSH hardening via dev-sec.io
+  vars:
+    lint_escape_tags_without_apply: >-
+      The tags select the CIS rules this include applies, and were already
+      limited to the include before the shared unit task; left unchanged here.
   tags:
     - cis:disable_host_auth
     - cis:file_permissions_sshd_config

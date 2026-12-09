@@ -646,5 +646,49 @@ class TextMatchCondition(unittest.TestCase):
         self.assertEqual(len(found), 1)
 
 
+class TagsWithoutApply(unittest.TestCase):
+    def found(self, body):
+        return traps.find_tags_without_apply(tree({"ansible/roles/r/tasks/main.yml": body}))
+
+    def test_tags_on_a_dynamic_include_without_apply_are_refused(self):
+        self.assertEqual(len(self.found("""
+            - name: Include
+              ansible.builtin.include_role:
+                name: x
+              tags: [docker]
+        """)), 1)
+        self.assertEqual(len(self.found("""
+            - name: Include
+              ansible.builtin.include_tasks: y.yml
+              tags: [docker]
+        """)), 1)
+
+    def test_apply_tags_or_no_tags_are_allowed(self):
+        self.assertEqual(self.found("""
+            - name: Include
+              ansible.builtin.include_role:
+                name: x
+                apply:
+                  tags: [docker]
+              tags: [docker]
+            - name: Plain
+              ansible.builtin.include_role:
+                name: x
+            - name: Static
+              ansible.builtin.import_tasks: y.yml
+              tags: [docker]
+        """), [])
+
+    def test_apply_without_tags_is_refused(self):
+        self.assertEqual(len(self.found("""
+            - name: Include
+              ansible.builtin.include_role:
+                name: x
+                apply:
+                  become: true
+              tags: [docker]
+        """)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

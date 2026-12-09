@@ -1413,6 +1413,9 @@
 - name: Enable or disable the auto-deploy timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: auto-deploy.timer
     systemd_unit_enabled: "{{ deploy_auto_update | bool }}"
@@ -1428,6 +1431,9 @@
 - name: Enable or disable the deploy poll timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: vps-deploy-poll.timer
     systemd_unit_enabled: "{{ (deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool) }}"
@@ -1440,6 +1446,9 @@
 - name: Enable or disable the scaffold-drift timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: scaffold-drift.timer
     systemd_unit_enabled: "{{ scaffold_drift_check | bool }}"
@@ -1504,6 +1513,9 @@
 - name: Enable or disable the deploy-trigger subscriber
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: deploy-trigger.service
     systemd_unit_enabled: "{{ deploy_trigger_run | bool }}"
@@ -1516,6 +1528,9 @@
 - name: Restart deploy-trigger on config change
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: deploy-trigger.service
     systemd_unit_state: restarted

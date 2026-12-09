@@ -8,7 +8,8 @@ of a block that forgave the error "Could not find the requested service" in a
 dry run. In a dry run (`--check`) the shared task looks for the unit's file in
 systemd's directories and skips the unit when no file is there yet, because a
 dry run installs nothing. It no longer reads the text of an error. A real
-apply passes each unit to the systemd module exactly as before, and every
+apply passes each unit to the systemd module with the same arguments as
+before, and every
 failure other than a missing unit file fails a dry run as it always did.
 
 A unit that a dry run used to report as failed for another reason, such as a

@@ -87,6 +87,9 @@
 - name: Enable the freshness check timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: vps-job-freshness.timer
     systemd_unit_enabled: "{{ notify_job_freshness_enabled | bool }}"

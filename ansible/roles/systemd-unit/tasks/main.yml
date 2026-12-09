@@ -69,7 +69,9 @@
   changed_when: >-
     (systemd_unit_report_changed | default(true) | bool)
     and (systemd_unit_result.changed | default(false))
-  ignore_errors: "{{ systemd_unit_tolerate_failure | default(false) | bool }}"
+  failed_when: >-
+    (systemd_unit_result.failed | default(false))
+    and not (systemd_unit_tolerate_failure | default(false) | bool)
   when: >-
     not ansible_check_mode
     or systemd_unit_files.matched > 0

@@ -596,6 +596,9 @@
     - name: Ensure auditd is enabled and started on real hosts
       ansible.builtin.include_role:
         name: systemd-unit
+        apply:
+          tags:
+            - cis:service_auditd_enabled
       vars:
         systemd_unit_name: auditd
         systemd_unit_enabled: true
@@ -1237,6 +1240,9 @@
 - name: Enable periodic AIDE integrity check timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - cis:aide_periodic_checking_systemd_timer
   vars:
     systemd_unit_name: dailyaidecheck.timer
     systemd_unit_masked: false

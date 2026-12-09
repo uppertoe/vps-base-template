@@ -207,6 +207,9 @@
 - name: Enable and start dead-man's-switch heartbeat
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: vps-deadman.timer
     systemd_unit_enabled: true
@@ -284,6 +287,9 @@
 - name: Enable and start the CloudWatch heartbeat
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: vps-heartbeat.timer
     systemd_unit_enabled: true
@@ -426,6 +432,9 @@
 - name: Enable watcher timers
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: "{{ item.unit }}"
     systemd_unit_enabled: "{{ item.want }}"
@@ -459,6 +468,9 @@
 - name: Enable post-boot health report (runs once per boot)
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: vps-boot-check.service
     systemd_unit_enabled: "{{ notify_boot_check_enabled | bool }}"
@@ -470,6 +482,9 @@
 - name: Enable crash-loop-guarded auto-reboot
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: "{{ item }}"
     systemd_unit_enabled: "{{ notify_panic_guard_enabled | bool }}"
@@ -504,6 +519,9 @@
 - name: Start the stable-run re-arm timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: vps-panic-guard-stable.timer
     systemd_unit_state: started

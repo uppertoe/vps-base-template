@@ -32,6 +32,8 @@ an error. Two rules keep it that way:
   unit-outside-shared-task  a systemd, systemd_service or service task (or a
       command that runs systemctl) that enables or starts a unit anywhere but
       the shared task. Disabling, stopping and masking are not refused.
+  tags-without-apply        tags on an include_role or include_tasks without the same
+      tags under apply, so that --tags reaches the tasks inside.
   text-match-condition      a failed_when or changed_when that tests error or
       message text: .msg, .stderr, .exception, a quoted string with in or not
       in, search, match or regex.
@@ -444,6 +446,23 @@ def find_unit_outside_shared_task(root):
     return out
 
 
+def find_tags_without_apply(root):
+    """The tags-without-apply rule: tags on a dynamic include reach only the include."""
+    out = []
+    for path, task, inherited in load_all_tasks(root):
+        mod, args = _module_args(task, {"include_role", "include_tasks"})
+        if mod is None or not task.get("tags") or _escaped(inherited, "lint_escape_tags_without_apply"):
+            continue
+        apply_tags = (args.get("apply") or {}).get("tags") if isinstance(args.get("apply"), dict) else None
+        if not apply_tags:
+            out.append(
+                f"{os.path.relpath(path, root)}: tags-without-apply: '{task.get('name', '?')}' puts tags on a "
+                f"dynamic {mod}, which reach only the include, so --tags skips the tasks inside. "
+                "Repeat the tags under apply: tags:, or name the reason in vars: lint_escape_tags_without_apply."
+            )
+    return out
+
+
 def _condition_text(value):
     if isinstance(value, str):
         return value
@@ -497,7 +516,7 @@ def find_text_matches(root):
 
 
 def find_all(root):
-    return find_traps(root) + find_unit_outside_shared_task(root) + find_text_matches(root)
+    return find_traps(root) + find_unit_outside_shared_task(root) + find_text_matches(root) + find_tags_without_apply(root)
 
 
 def main():

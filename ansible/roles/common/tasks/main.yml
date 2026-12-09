@@ -385,6 +385,9 @@
 - name: Enable and start pending-security-updates timer
   ansible.builtin.include_role:
     name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
   vars:
     systemd_unit_name: pending-security-updates.timer
     systemd_unit_enabled: true

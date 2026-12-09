@@ -98,6 +98,8 @@
     - name: Re-baseline AIDE after the play
       ansible.builtin.include_role:
         name: systemd-unit
+        apply:
+          tags: [always]
       vars:
         systemd_unit_name: aide-rebaseline-after-deploy.timer
         systemd_unit_state: restarted

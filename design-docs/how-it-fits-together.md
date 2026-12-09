@@ -2,7 +2,7 @@
 title: How it fits together
 summary: The layers from the shared scaffold to a single tool, what runs on every server, and one diagram of the parts.
 weight: 1
-lastmod: 2026-12-05
+lastmod: 2026-12-09
 ---
 
 ## The layers
@@ -83,6 +83,63 @@ flowchart LR
   builder --> files
   editor -- "commit in the editor's name" --> siterepo
 ```
+
+## Where a new piece belongs
+
+Logic that must agree with what a server or an app actually runs belongs in a
+component that is pinned by version, because pinning keeps a check and the
+thing it checks in step. A template is copied once and is never updated in
+place, so durable logic placed in a template drifts in every copy. A template
+therefore holds only the starting shape and calls the pinned components.
+The one softening is the server template's managed files: the manifest in
+`server-files/` lists the files that `check-server-files` holds equal to the
+scaffold's copy, and its `--fix` rewrites them, so those files do not drift.
+Every other file in a copy is the copy's own from the day it is made.
+
+| Component | Repository | How it is pinned or copied | What it owns |
+|---|---|---|---|
+| Machine | `vps-base-template` | Pinned by each server's `scaffold/` pointer | The host, the deploy, the checks that every server's CI runs, and the operator scripts. |
+| Circuit | `vps-app-kit` | Pinned by each app's `go.mod` | The runtime behaviour that apps share. |
+| Interlock | `vps-scaffold-auth` | Pinned by the gateway image digest in each server | Identity and access, and the signed headers that apps trust. |
+| Label | `vps-site-brands` | Pinned as a module by each app and site | Appearance only. |
+| Monitor | `backbar-dev/monitor` | An app, pinned by its image digest | Reading and showing evidence, and never deciding or changing anything. |
+| Induction | `backbar-dev/induction` | Installed by the person who uses it | Everything a person types, in the `backbar` command. |
+| Gas | `vps-app-template` | Copied once | The starting shape of an app, which calls Circuit. |
+| Server template | `server-instance-template` | Copied once | The starting shape of a server repository. |
+| Block | `vps-static-site-template` | Copied once | The starting shape of a static site. |
+| Theatre | One repository per server | Made from the server template | That server's choices, and never logic. |
+
+Anything a person types lives in Induction. Induction calls the interface of
+the pinned component and does not reimplement its logic. The first example
+is the `server-push` helper in Machine, which `backbar push` will wrap.
+
+Backbar is the platform, which means the named parts above. Each VPS is a
+Backbar instance: RCH, MCH, markbot, journal watch and the demonstration
+server at backbar.run. Each instance is a Theatre, one server repository that
+runs its own Gas apps and Block sites, and those apps and sites belong to the
+instance and not to the platform. Some instances still run apps that are not
+built on Gas yet, such as the earlier Python versions, the Planka fork and
+journal watch's Django app. They are on the way to becoming Gas or Block apps
+over time, and a superseded app's repository stays live until its replacement
+is built. Personal projects outside these instances are not part of the estate.
+The remaining repositories fall into six categories, and each category has one
+rule.
+
+| Category | Examples | Rule |
+|---|---|---|
+| Shared services | `hugo-orchestrate` (the site builder), `cms-auth` (the editing broker), `submissions` (forms), `kanban-gateway-signin` (the Planka fork), `monitor-collector` | A shared service is an app that any server may run, built in its own repository, pinned by digest and configured in the server repository. It stays generic and holds no deployment's content. |
+| An instance's apps | `caffeination-go`, `neverdrugs-go`, `roster-insights-go`, `block-skills`, `rvg-feed`, `rch-fellowship-applicants` | An app belongs to one instance, is built from Gas and Circuit in its own repository, and is pinned by digest in that instance's server repository. |
+| An instance's sites | The `rch-*-hugo` and `mch-*-hugo` sites, `southbay-site`, and each organisation's private `site-brand` pack | A site holds data and never logic. Hospital names and marks stay in the private packs and never enter the public Label. |
+| Fleet automation | `renovate-runner`, `uptime`, Machine's drillbox | Automation outside the servers may open pull requests or report, holds no production authority, and runs any check of a server from outside that server. |
+| Evidence and demonstration | `examples`, `build-journal`, `monitor`, `website`, `backbar-run-server` | These show what the platform does. The private `*-history` repositories are pre-publication mirrors, scanned before anything goes public. |
+| Knowledge | The charter, the design docs, `AGENTS.md` and the runbooks | Anything an agent needs in order to act correctly lives in a repository and never only in one agent's memory. The design-docs sites publish it. |
+
+An agent deciding where a new piece goes can ask three questions in order.
+If the piece must agree with what a server or an app runs, it goes in
+Machine, Circuit or Interlock, whichever owns that job. If a person types it,
+it goes in Induction as a call to that component. If it is a choice about one
+server, it goes in that server's repository, and if it is only a starting
+shape, it goes in a template.
 
 ## How the tools are kept apart
 

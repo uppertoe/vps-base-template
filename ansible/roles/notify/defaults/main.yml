@@ -218,7 +218,7 @@ notify_job_freshness:
 # Cross-server probes (vps-peer-probe): this box watches the public face of
 # the other servers, so a server that is down, or whose certificate is about
 # to lapse, is reported by a peer through that peer's own ntfy. Each entry:
-#   name:           a short label used in alerts (mch)
+#   name:           a short label used in alerts (beta)
 #   url:            a public https URL that should answer (any status < 500)
 #   signin_url:     optional; the sign-in page, which should answer 200
 #                   (https://auth.example.org/login; the gateway's own health
@@ -226,7 +226,7 @@ notify_job_freshness:
 #   protected_url:  optional; a gated route that should redirect to the
 #                   sign-in host, or refuse with 401 or 403, rather than
 #                   serve content
-# Empty installs nothing that runs. RCH and MCH name each other first.
+# Empty installs nothing that runs. Two servers name each other first.
 notify_peers: []
 notify_peer_interval_min: 5
 # Alert when a certificate has fewer days left than this.

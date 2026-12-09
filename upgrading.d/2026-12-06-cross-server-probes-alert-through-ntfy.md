@@ -14,6 +14,6 @@ counting anything, the probe fetches `notify_peer_control_url`; if that fails
 as well, the run counts nothing, because this server's own connection is the
 likely fault. One run takes about a second and 25 MB.
 
-Nothing runs until `notify_peers` is set. To start, give RCH and MCH each
-other's entries in their inventories; the next site play installs the timer.
+Nothing runs until `notify_peers` is set. To start, give each of two servers the
+other's entry in its inventory; the next site play installs the timer.
 The dead-man's switch is unchanged.

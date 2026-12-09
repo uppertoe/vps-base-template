@@ -93,7 +93,7 @@ def main() -> int:
             "ca_file": str(ca), "timeout_secs": 5, "cert_days": 14, "failures_before_alert": 2,
             "control_url": f"https://127.0.0.1:{closed}/control",
             "peers": [{
-                "name": "mch",
+                "name": "beta",
                 "url": f"https://127.0.0.1:{site}/",
                 "signin_url": f"https://localhost:{auth}/login",
                 "protected_url": f"https://127.0.0.1:{site}/handbook/",
@@ -163,7 +163,7 @@ def main() -> int:
         p, msgs = run()
         check(not msgs and "counts nothing" in p.stdout, "a failed control URL suppresses the run")
         state = json.loads((tmp / "state" / "peer-probe.json").read_text())
-        check(state["mch"]["https"]["alerted"], "the suppressed run left the state as it was")
+        check(state["beta"]["https"]["alerted"], "the suppressed run left the state as it was")
         conf.write_text(json.dumps(dict(base, cert_days=3)))
         ROUTES["/control"] = (204, "")
         p, msgs = run()

@@ -540,10 +540,10 @@ server's own connection, and the run counts nothing.
 
 ```yaml
 notify_peers:
-  - name: mch
-    url: https://mch-anaesthesia.org/
-    signin_url: https://auth.mch-anaesthesia.org/login
-    protected_url: https://handbook.mch-anaesthesia.org/
+  - name: beta
+    url: https://beta.example.org/
+    signin_url: https://auth.beta.example.org/login
+    protected_url: https://handbook.beta.example.org/
 ```
 
 Commit the inventory and push it, and the server applies the setting by itself.

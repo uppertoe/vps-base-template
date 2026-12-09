@@ -392,6 +392,20 @@ class GuardTest(unittest.TestCase):
         self.assertIn("ufw allow 22/tcp", self.b.calls())
         self.assertEqual(self.b.r("etc/ufw/user.rules"), "-A ufw-user-input -p tcp --dport 80 -j ACCEPT\n")
 
+    def test_a_shadow_line_reaches_no_log_alert_record_or_manifest(self):
+        h = "$6$saltsalt$SECRETHASHSECRETHASHSECRETHASH"
+        self.b.w("etc/shadow", f"root:*:1:0:::::\nadmin:{h}:1:0:::::\ndeploy:!:1:0:::::\n")
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/shadow", "root:*:1:0:::::\nadmin:!:1:0:::::\ndeploy:!:1:0:::::\n")
+        self.b.w("etc/ssh/sshd_config", "BROKEN\n")
+        rc, out = self.b.guard("finish")
+        self.assertEqual(rc, 64, out)
+        self.assertIn(h, self.b.r("etc/shadow"), "the shadow line was not restored")
+        seen = out + self.b.notes() + self.b.r("var/lib/vps-access-guard/last.json")
+        snap = os.path.join(self.b.root, "var/lib/vps-access-guard/snap/last-reverted/manifest.json")
+        seen += open(snap).read()
+        self.assertNotIn("SECRETHASH", seen)
+
     def test_a_symlinked_dot_ssh_is_never_followed(self):
         outside = os.path.join(self.b.root, "outside")
         os.makedirs(outside)

@@ -147,7 +147,7 @@ TREES = [
 # Files of which only some lines are restored (the lines of the two accounts
 # and of the groups that give them rights), because other lines change for
 # reasons of their own, such as a package adding a system account.
-LINE_FILES = ["/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow"]
+LINE_FILES = ["/etc/passwd", "/etc/group"]
 RIGHTS_GROUPS = ["sudo", "docker", "adm"]
 # What each kind of failure puts back (see the docstring). Applied markers are
 # always restored, so a reverted apply is tried again.
@@ -166,8 +166,24 @@ NEVER_OPEN = [2375, 2376, 2377, 3306, 5432, 6379, 9200, 11211, 27017]
 SHELL_SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
 
+SECRET_FILES = ("/etc/shadow",)   # kept apart from the manifest, never formatted, logged or sent
+HASH_LIKE = re.compile(r"\$[0-9a-z./-]+\$[^\s:]+")
+
+
+def scrub(text: str) -> str:
+    """Nothing that looks like a password hash leaves this program."""
+    return HASH_LIKE.sub("[hash removed]", text)
+
+
+def describe(e: BaseException) -> str:
+    """An exception named without its message, which could carry file content."""
+    if isinstance(e, OSError):
+        return f"{type(e).__name__}: {e.strerror or 'error'}"
+    return type(e).__name__
+
+
 def log(msg: str) -> None:
-    print(f"vps-access-guard: {msg}", file=sys.stderr, flush=True)
+    print(f"vps-access-guard: {scrub(msg)}", file=sys.stderr, flush=True)
 
 
 def run(argv: list[str], timeout: int = 60, stdin: str | None = None) -> tuple[int, str]:
@@ -325,7 +341,7 @@ def snapshot(snap_id: str, acc: dict[str, str]) -> str:
     names = set(acc.values())
     groups = set(RIGHTS_GROUPS) | names
     for f in LINE_FILES:
-        keys = groups if "group" in f or "gshadow" in f else names
+        keys = groups if "group" in f else names
         found: dict[str, str | None] = {k: None for k in keys}
         try:
             with open(P(f), encoding="utf-8") as fh:
@@ -336,6 +352,23 @@ def snapshot(snap_id: str, acc: dict[str, str]) -> str:
         except OSError:
             continue
         lines[f] = found
+    # The two accounts' shadow lines go to a file of their own, read only by
+    # restore_secret_lines: they are never part of anything that is logged.
+    secret: dict[str, dict] = {}
+    for f in SECRET_FILES:
+        found_s: dict[str, str | None] = {k: None for k in names}
+        try:
+            with open(P(f), encoding="utf-8") as fh:
+                for ln in fh:
+                    k = ln.split(":", 1)[0]
+                    if k in found_s:
+                        found_s[k] = ln.rstrip("\n")
+        except OSError:
+            continue
+        secret[f] = found_s
+    sfd = os.open(os.path.join(d, "secret.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(sfd, "w", encoding="utf-8") as sf:
+        json.dump(secret, sf)
     manifest = {"id": snap_id, "created": int(time.time()), "trees": trees, "lines": lines}
     with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f)
@@ -489,6 +522,18 @@ def classes_for(failed: list[str]) -> dict:
 ALL_CLASSES = {"ssh": True, "keys": {"admin", "deploy"}, "firewall": True, "sudo": True}
 
 
+def restore_secret_lines(snapdir: str, names: set[str]) -> bool:
+    """Put the two accounts' /etc/shadow lines back. The lines are read, compared
+    and written here and nowhere else: nothing in this function formats, returns
+    or logs one, and it returns only whether the file changed."""
+    try:
+        with open(os.path.join(snapdir, "secret.json"), encoding="utf-8") as f:
+            old = json.load(f).get("/etc/shadow", {})
+    except (OSError, ValueError):
+        return False
+    return restore_lines("/etc/shadow", {k: v for k, v in old.items() if k in names})
+
+
 def restore(snap_id: str, want: dict | None = None) -> list[str]:
     """Put back what the failed checks need (want, see classes_for); None puts
     everything back, which only an operator's manual revert asks for."""
@@ -524,9 +569,10 @@ def restore(snap_id: str, want: dict | None = None) -> list[str]:
     lines = m["lines"]
     if want["ssh"]:
         names = {acc["admin"], acc["deploy"]}
-        for f_ in ("/etc/passwd", "/etc/shadow"):
-            if f_ in lines and restore_lines(f_, {k: v for k, v in lines[f_].items() if k in names}):
-                changed.append(f_)
+        if "/etc/passwd" in lines and restore_lines("/etc/passwd", {k: v for k, v in lines["/etc/passwd"].items() if k in names}):
+            changed.append("/etc/passwd")
+        if restore_secret_lines(d, names):
+            changed.append("/etc/shadow")
     if want["sudo"] and "/etc/group" in lines:
         for g in RIGHTS_GROUPS:
             if readd_member(lines["/etc/group"].get(g), g, acc["admin"]):
@@ -788,7 +834,7 @@ def run_checks(acc: dict[str, str], posture: bool | None = None) -> dict[str, tu
                 res[f"ssh-{k}"] = (ok, detail)
     except (RuntimeError, OSError) as e:
         for k, u in present:
-            res[f"ssh-{k}"] = (False, f"the SSH probe could not run: {e}")
+            res[f"ssh-{k}"] = (False, f"the SSH probe could not run: {describe(e)}")
     res.update(check_sudo(acc, posture))
     res.update(check_firewall())
     rc, _ = run(["systemctl", "is-active", "--quiet", "docker.service"])
@@ -842,12 +888,12 @@ def notify(title: str, body: str, priority: str = "urgent", tags: str = "rotatin
             host = os.uname().nodename.split(".")[0]
             fd, tmp = tempfile.mkstemp(prefix=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + ".", dir=d)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(f"title=[{host}] {title}\npriority={priority}\ntags={tags}\n\n{body[:3500]}")
+                f.write(f"title=[{host}] {title}\npriority={priority}\ntags={tags}\n\n{scrub(body)[:3500]}")
         except OSError as e:
             log(f"could not spool the alert: {e.strerror}")
         return
     if os.access(NOTIFY, os.X_OK):
-        run([NOTIFY, title, body, priority, tags], timeout=90)
+        run([NOTIFY, title, scrub(body), priority, tags], timeout=90)
 
 
 def timer_stop() -> None:
@@ -905,7 +951,7 @@ def cmd_begin(minutes: int, label: str) -> int:
             snapshot(snap_id, acc)
             before = run_checks(acc, posture)
         except (OSError, RuntimeError) as e:
-            log(f"could not take the snapshot: {e}")
+            log(f"could not take the snapshot: {describe(e)}")
             return EX_NOT_ARMED
         state = {"id": snap_id, "armed_at": int(time.time()), "minutes": minutes,
                  "deadline": int(time.time()) + minutes * 60, "label": label, "restricted": posture,
@@ -1035,7 +1081,7 @@ def _revert(st: dict, reason: str, restart: bool, stop_play: bool, failed: list[
         st["deadline"] = int(time.time()) + 300
         save_json(STATE, st)
         timer_arm(300, no_block=reason == "boot")
-        msg = f"the revert itself failed ({e}); it will try again in five minutes"
+        msg = f"the revert itself failed ({describe(e)}); it will try again in five minutes"
         log(msg)
         notify("Access guard could not restore the configuration", msg, spool=reason == "boot")
         return 1

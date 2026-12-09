@@ -111,6 +111,9 @@ jobs:
       # An assert or fail that reads a command or shell result --check skips
       # fails that dry run (one production server, 2026-12-07), so each such result is read
       # with check_mode: false or the check is guarded with ansible_check_mode.
+      # The same check refuses a unit enabled or started outside the shared
+      # task (roles/systemd-unit) and a failed_when or changed_when that
+      # matches on message text, each with an explicit escape marker.
       - name: Dry-run traps
         run: |
           set -euo pipefail

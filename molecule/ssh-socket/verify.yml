@@ -59,6 +59,9 @@
   become: true
   tasks:
     - name: Leave an untracked sshd on port 22 with the socket enabled
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
       ansible.builtin.shell: |
         set -eu
         systemctl unmask ssh.socket

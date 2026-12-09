@@ -50,22 +50,21 @@
   notify: Reload systemd
 
 - name: Enable and start vuln-scan timer
-  ansible.builtin.systemd:
-    name: vuln-scan.timer
-    enabled: true
-    state: started
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vuln-scan.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
   when:
     - vuln_scan_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_29
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_29.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_29.msg | default('')))
 
 - name: Disable vuln-scan timer when scanning is turned off
   ansible.builtin.systemd:

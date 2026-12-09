@@ -14,7 +14,9 @@
 - the timer fires every 30 s and is the only unit enabled;
 - the task that enables the timer survives the dry run vps-host-apply makes
   first: --check copies nothing, so on the first run the timer does not exist
-  yet, and the task must forgive systemd's "could not find" message in --check.
+  yet, so the task is a call to the shared unit task (roles/systemd-unit), which
+  skips a unit whose file is not on the host in --check and decides from that
+  fact, never from the text of an error.
 
 Run: python3 test_monitor_collector_unit.py
 """
@@ -200,17 +202,15 @@ class Timer(unittest.TestCase):
 
 
 class DryRun(unittest.TestCase):
-    def test_enabling_the_timer_forgives_a_missing_unit_in_check_mode_only(self):
+    def test_the_timer_is_enabled_through_the_shared_unit_task(self):
         rows = [r for r in lib.flatten()
                 if r["module"] == "systemd" and r["args"].get("enabled") is True]
         self.assertEqual(len(rows), 1, "one task enables the timer")
         task = rows[0]["task"]
+        self.assertTrue(rows[0].get("shared"), "enable the timer with include_role: systemd-unit")
         self.assertEqual(rows[0]["args"]["name"], lib.UNIT + ".timer")
-        self.assertIn("register", task)
-        fw = str(task.get("failed_when", ""))
-        self.assertIn("ansible_check_mode", fw)
-        self.assertIn("Could not find the requested service", fw)
-        self.assertIn(task["register"], fw)
+        for key in ("register", "failed_when", "ignore_errors"):
+            self.assertNotIn(key, task, "the shared task owns the dry-run decision")
 
 
 if __name__ == "__main__":

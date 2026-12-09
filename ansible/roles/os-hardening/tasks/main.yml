@@ -48,6 +48,9 @@
   ansible.builtin.include_role:
     name: devsec.hardening.os_hardening
   vars:
+    lint_escape_tags_without_apply: >-
+      The tags select the CIS rules this include applies, and were already
+      limited to the include before the shared unit task; left unchanged here.
     # Harden /tmp and /var/tmp as size-capped tmpfs so the CIS partition_for_tmp
     # and mount_option_tmp_* / mount_option_var_tmp_* rules pass on a single-disk
     # cloud image. /dev/shm is already hardened by devsec defaults.

@@ -42,6 +42,10 @@
   check_mode: false
 
 - name: Move sshd from socket activation to ssh.service before devsec runs
+  vars:
+    lint_escape_systemd_unit: >-
+      The script switches sshd between socket activation and ssh.service in one step,
+      and checks that ssh.service came up, which the shared task cannot do.
   ansible.builtin.shell: |
     set -eu
     rm -f /etc/systemd/system/ssh.service.d/00-socket.conf

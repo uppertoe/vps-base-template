@@ -32,6 +32,11 @@ The [Backbar charter](https://github.com/uppertoe/vps-base-template/blob/main/do
 - A script a server repo runs lives in `scripts/server/`, with a shim in
   `server-files/scripts/` listed in `server-files/MANIFEST`. A server repo
   never edits its copy (`docs/14-server-tooling.md`).
+- A role enables, starts or restarts a systemd unit only through the shared task,
+  `ansible/roles/systemd-unit` (`include_role`, or `include_tasks` from a
+  handler), which decides in a dry run from whether the unit's file exists. The
+  lint refuses a unit task outside it and a `failed_when` or `changed_when`
+  that matches on message text (`scripts/check-dry-run-traps.py`).
 - Secrets never appear in a command line, a log line or a commit. Settings
   are SOPS files (`docs/13-secrets.md`).
 - Each new check or behaviour has a test in `docker/tests/` or

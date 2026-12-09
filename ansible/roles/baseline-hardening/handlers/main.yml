@@ -1,18 +1,21 @@
 ---
 - name: Restart systemd-journald
-  ansible.builtin.systemd:
-    name: systemd-journald
-    state: restarted
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: systemd-journald
+    systemd_unit_state: restarted
 
 - name: Restart rsyslog
-  ansible.builtin.systemd:
-    name: rsyslog
-    state: restarted
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: rsyslog
+    systemd_unit_state: restarted
 
 - name: Restart auditd
-  ansible.builtin.systemd:
-    name: auditd
-    state: restarted
+  ansible.builtin.include_tasks: "{{ role_path }}/../systemd-unit/tasks/main.yml"
+  vars:
+    systemd_unit_name: auditd
+    systemd_unit_state: restarted
   when:
     - os_auditd_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

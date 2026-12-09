@@ -87,9 +87,15 @@ process, a container or a network with a credential.
   `--strict-mcp-config` stops anything else being loaded.
 - **`run_proof`** runs the reviewer's command in a separate throwaway container
   with no network, no credential, a fresh copy of the head commit, a 120 second
-  limit, a 1 GiB memory limit and no root filesystem writes. It returns the output
-  and the exit status. The reviewer asks through a shared folder, and the poster
-  runs the proof, so the reviewer never touches Docker.
+  limit, a 1 GiB memory limit and no root filesystem writes. The worktree is mounted
+  read-only and copied into a 512 MiB memory-backed folder, so a proof can neither
+  change the worktree nor fill the runner's disk. It returns the output and the exit
+  status. The reviewer asks through a shared folder, and the poster runs the proof,
+  so the reviewer never touches Docker.
+- The **egress proxy** is a small container, started by the poster from the
+  reviewer image, that is the reviewer's only way out. The reviewer's network has
+  no route to the internet. The proxy tunnels HTTPS only to hosts on its allowlist,
+  and logs every refusal.
 
 Build the two images once on the runner box (the proof image is where each
 repository's toolchains go, and it runs with no network, so a dependency that a
@@ -100,25 +106,47 @@ docker build -f review/docker/reviewer.Dockerfile -t backbar-review-reviewer:1 r
 docker build -f review/docker/proof.Dockerfile -t backbar-review-proof:1 review/docker
 ```
 
+### How the token is kept from the model
+
+The token never appears in the reviewer's environment. The poster sends it on the
+container's input, a small shell reads it into a file descriptor, and `claude` is
+started with `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3`, so `/proc/self/environ`,
+`/dev/fd/../environ` and the command line hold nothing. The reviewer's Read tool
+is also denied `/proc`, `/dev`, `/run`, `/sys` and `/etc`. As a last check the
+poster discards any reply that contains the token as it is, reversed, in hex, in
+base64 (at any alignment) or split with spaces.
+
+### The network
+
+The reviewer runs on an internal Docker network with no route out, with
+`HTTPS_PROXY` pointing at the egress proxy. The proxy allows `api.anthropic.com`
+on port 443 and nothing else, and the reviewer is started with the traffic that
+is not needed turned off (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+`DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, `DISABLE_AUTOUPDATER`).
+
+I could not confirm offline that `api.anthropic.com` is the only host that
+`claude -p` needs with a `claude setup-token` token. Strings in the 2.1.340 binary
+also name `platform.claude.com`, `claude.ai` and a telemetry vendor, and I expect
+none of them to be needed. If the first real run fails because a host is missing,
+the failed check names the hosts the proxy refused, and you add one with
+`REVIEW_PROXY_ALLOW=host1,host2` and restart the service. The check stays failed
+until then, which is the safe result. `--reviewer-network-unrestricted` puts the
+reviewer on Docker's bridge instead. It prints a warning and marks every check it
+posts, and it should be used only to find a missing host.
+
 ### The limits that remain
 
-- The reviewer container needs the Anthropic API, so it has network access. By
-  default that is Docker's bridge, which reaches the whole internet. To limit it
-  to the API, put it on a Docker network behind an egress proxy that allows only
-  `api.anthropic.com` (Machine's `docker/egress-proxy.yml` is the pattern) and name
-  that network with `--reviewer-network` or `REVIEW_REVIEWER_NETWORK`. Until that
-  is done, a reviewer that has been talked round could send what it can read, which
-  is the repository and its own token, to anywhere. The token never appears in a
-  reply the poster posts, because the poster discards any reply that contains it.
 - The poster uses Docker, so the service user can start containers, which is
   powerful. The poster is Machine code from one pinned commit and runs none of the
   pull request's code. The runner checks that it is running from a clean checkout
   of the commit named in `REVIEW_MACHINE_SHA` and refuses to start otherwise.
-- `--max-turns`, `--permission-mode dontAsk`, `--strict-mcp-config`,
-  `--setting-sources` and the `run_proof` tool are used as `claude` documents them
-  and have not been run against the real model. If the first real run is rejected
-  for any of them, the check fails and the pull request stays blocked, which is the
-  safe result.
+- The proof container has no network, so a dependency that a repository neither
+  vendors nor has in the proof image cannot be fetched.
+- Not yet run against the real model, and so unconfirmed: `--max-turns`,
+  `--permission-mode dontAsk`, `--strict-mcp-config`, the `Read(//dev/**)` style of
+  deny rule, `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`, and the proxy's host list.
+  If the first real run is rejected for any of them, the check fails and the pull
+  request stays blocked, which is the safe result.
 
 ## What each repository lists
 
@@ -255,4 +283,5 @@ gh api -X DELETE "repos/uppertoe/vps-base-template/rulesets/RULESET_ID"
 ```
 
 The tests for all of this run without secrets or model usage, and need only
-Docker and the `python:3.13-alpine` image: `python3 review/tests/test_review.py`.
+Docker and the `python:3.13-alpine` image (it makes two networks and one small
+container named `backbar-review-proxy`, which it removes afterwards): `python3 review/tests/test_review.py`.

@@ -22,7 +22,7 @@ On 9 December 2026 the owner approved enforcing the independent review that the 
 
 The runner is `review/run-review` in Machine and the procedure is `review/prompt.md`. One poll loop on a box the owner controls reviews every repository, public or private, and nothing runs in GitHub Actions. The cost of a review is capped at 40 model turns and 20 minutes, with at most 30 proofs, and the owner can change each.
 
-The review is three parts separated by privilege. The poster holds the App key and posts the check, and it never runs the model or any pull request code. The reviewer is `claude -p` in a container that holds only the OAuth token, with read-only tools and one tool, `run_proof`. The proof tool runs the reviewer's command in a separate throwaway container with no network, no credential, a fresh copy of the head commit, and time and memory limits. A commit that already has a completed check is never reviewed again, and the poster counts rounds from the App's own record of the pull request, so a force-push or a reopen does not reset the count.
+The review is three parts separated by privilege. The poster holds the App key and posts the check, and it never runs the model or any pull request code. The reviewer is `claude -p` in a container that holds only the OAuth token, with read-only tools and one tool, `run_proof`. The proof tool runs the reviewer's command in a separate throwaway container with no network, no credential, a fresh copy of the head commit, and time and memory limits. The reviewer holds the token on a file descriptor and not in its environment, its reads are denied the paths that lead into `/proc`, each proof runs in a size-capped memory-backed folder, and the reviewer's only way out is an egress proxy that allows the Anthropic API alone. A commit that already has a completed check is never reviewed again, and the poster counts rounds from the App's own record of the pull request, so a force-push or a reopen does not reset the count.
 
 ## Alternatives considered
 
@@ -32,7 +32,7 @@ Reading the tier file from the pull request's own head was also considered and r
 
 A reusable workflow in Actions was the first design, and it was withdrawn on review for two faults. A workflow that runs on `pull_request` uses the branch's own copy, so anyone who can push a branch could edit the workflow, read the App key and the token, and post a passing check, and a caller could also change which reviewer it fetched. And a reviewer that ran the change's tests as the same user could read its parent's environment, and so both credentials. The repositories' own rulesets cannot repair either fault, because the credentials were in the wrong place. The secrets now live only on the runner box, and the code under review runs only where no credential is.
 
-A hostile author is contained by Machine and not by this review, which the procedure states plainly. The reviewer's container still has the network that it needs to reach the Anthropic API, and the runbook names the egress limit that closes that gap and says it is not yet applied.
+A hostile author is contained by Machine and not by this review, which the procedure states plainly. The proxy's host list could not be confirmed without a real run, so the first run may fail closed and name the host to add.
 
 ## The reason
 

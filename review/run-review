@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import datetime as dt
 import json
 import os
@@ -98,7 +99,18 @@ CLOUD_FLAGS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE
 
 ALLOWED_TOOLS = ["Read", "Grep", "Glob", "mcp__proof__run_proof"]
 DENIED_TOOLS = ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task",
-                "Read(//proc/**)", "Read(//run/**)", "Read(//sys/**)"]
+                "Read(//proc/**)", "Read(//dev/**)", "Read(//run/**)", "Read(//sys/**)", "Read(//etc/**)"]
+NET_INTERNAL = "backbar-review-internal"
+NET_EGRESS = "backbar-review-egress"
+PROXY_NAME = "backbar-review-proxy"
+PROXY_PORT = 3128
+PROXY_DEFAULT_ALLOW = ("api.anthropic.com",)
+WORK_TMPFS = "512m"
+# Hand the token to claude on a file descriptor, never in its environment: /proc/self/environ and
+# /dev/fd/../environ then hold no credential. The shell reads the first stdin line, puts it on fd 3,
+# and replaces itself with claude.
+WRAPPER = ('IFS= read -r T || exit 97; exec 3<<EOF\n$T\nEOF\n'
+           'unset T; export CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR=3; exec "$@"')
 MAX_PROOFS = 30
 PROOF_TIMEOUT = 120
 PROOF_MEMORY = "1g"
@@ -140,6 +152,28 @@ def guard_environment(env) -> str:
     if not token:
         raise ReviewError("CLAUDE_CODE_OAUTH_TOKEN is not set (create one with `claude setup-token`)")
     return token
+
+
+def credential_forms(token: str) -> list[str]:
+    """Forms in which a token could be smuggled out: raw, reversed, hex, and base64 at each alignment."""
+    n = len(token)
+    pieces = [token, token[max(0, n // 4): max(0, n // 4) + max(8, min(16, n // 2))]]
+    forms: list[str] = []
+    for piece in pieces:
+        raw = piece.encode()
+        forms += [piece, piece[::-1], binascii.hexlify(raw).decode(), binascii.hexlify(raw).decode().upper()]
+        for k in range(3):  # a base64 stream can cut the text at any of three alignments
+            for enc in (base64.b64encode, base64.urlsafe_b64encode):
+                text = enc(b"x" * k + raw).decode().rstrip("=")
+                core = text[4:] if k else text
+                forms.append(core[:-2] if len(core) > 8 else core)
+    return [f for f in dict.fromkeys(forms) if len(f) >= 8]
+
+
+def credential_in(token: str, *texts: str) -> bool:
+    """True when any text holds the token in a recognisable form, with or without separators."""
+    squashed = [re.sub(r"[^A-Za-z0-9+/_-]", "", t) for t in texts]
+    return any(form in t for t in list(texts) + squashed for form in credential_forms(token))
 
 
 # ---- GitHub ---------------------------------------------------------------
@@ -370,13 +404,14 @@ def _inside(link: str, root: str) -> bool:
     return target == root or target.startswith(root + os.sep)
 
 
-def make_writable(path: str) -> None:
+def make_readable(path: str) -> None:
+    """Let the container's user (65534) read the tree, whatever the poster's umask was."""
     for base, dirs, files in os.walk(path):
         for name in dirs + files:
             full = os.path.join(base, name)
             if not os.path.islink(full):
-                os.chmod(full, os.stat(full).st_mode | 0o666 | (0o111 if os.path.isdir(full) else 0))
-    os.chmod(path, 0o777)
+                os.chmod(full, os.stat(full).st_mode | 0o044 | (0o011 if os.path.isdir(full) else 0))
+    os.chmod(path, os.stat(path).st_mode | 0o055)
 
 
 def prepare_worktree(workdir: str, git_base: str, repo: str, token: str, base_sha: str, head_sha: str) -> dict:
@@ -402,6 +437,7 @@ def prepare_worktree(workdir: str, git_base: str, repo: str, token: str, base_sh
     if untar.returncode != 0:
         raise ReviewError("tar failed: " + untar.stderr.decode(errors="replace")[:200])
     removed = sanitise(work)
+    make_readable(work)
     review = os.path.join(workdir, "review")
     os.mkdir(review)
     diff = git_run(clone, "diff", f"{base_sha}...{head_sha}")
@@ -411,6 +447,7 @@ def prepare_worktree(workdir: str, git_base: str, repo: str, token: str, base_sh
     for name, text in (("change.diff", diff), ("head-sha", head_sha + "\n"), ("base-sha", base_sha + "\n")):
         with open(os.path.join(review, name), "w", encoding="utf-8") as f:
             f.write(text)
+    make_readable(review)
     return {"work": work, "review": review, "sensitive_diff": sensitive[:DATA_LIMIT], "removed": removed}
 
 
@@ -491,27 +528,31 @@ class ProofService(threading.Thread):
 
 
 def run_proof_container(opts, work: str, scratch: str, n: int, command: str, files: dict) -> dict:
-    copy = os.path.join(scratch, f"proof-{n}")
-    shutil.copytree(work, copy, symlinks=True)
+    """Run one proof. The worktree is mounted read-only and copied into a size-capped tmpfs, so a proof can
+    neither change the worktree nor fill the runner's disk. Extra files go in through a second read-only mount."""
+    extra = os.path.join(scratch, f"extra-{n}")
+    os.mkdir(extra)
     try:
-        root = os.path.realpath(copy)
+        root = os.path.realpath(extra)
         for rel, content in files.items():
             if not isinstance(rel, str) or not isinstance(content, str) or os.path.isabs(rel):
                 raise ValueError("each file needs a relative path and text content")
-            dest = os.path.realpath(os.path.join(copy, rel))
+            dest = os.path.realpath(os.path.join(extra, rel))
             if not dest.startswith(root + os.sep):
                 raise ValueError(f"{rel} is outside the repository")
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "w", encoding="utf-8") as f:
                 f.write(content)
-        make_writable(copy)
+        make_readable(extra)
         name = "review-proof-" + uuid.uuid4().hex[:12]
+        script = 'cp -a /src/. /work/ && cp -a /extra/. /work/ && cd /work && exec sh -c "$1"'
         cmd = [opts.docker, "run", "--rm", "--name", name, "--network", "none", "--read-only",
-               "--tmpfs", "/tmp:rw,mode=1777,size=512m", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "--tmpfs", f"/work:rw,exec,mode=1777,size={WORK_TMPFS}", "--tmpfs", "/tmp:rw,exec,mode=1777,size=256m",
+               "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                "--pids-limit", "256", "--memory", opts.proof_memory, "--memory-swap", opts.proof_memory,
                "--cpus", "2", "--user", "65534:65534", "-e", "HOME=/tmp", "-e", "GOCACHE=/tmp/gocache",
-               "-e", "PYTHONDONTWRITEBYTECODE=1", "-v", f"{copy}:/work", "-w", "/work",
-               opts.proof_image, "sh", "-c", command]
+               "-e", "PYTHONDONTWRITEBYTECODE=1", "-v", f"{work}:/src:ro", "-v", f"{extra}:/extra:ro", "-w", "/work",
+               opts.proof_image, "sh", "-c", script, "sh", command]
         try:
             done = subprocess.run(cmd, capture_output=True, errors="replace", timeout=opts.proof_timeout,
                                   env=docker_env())
@@ -522,7 +563,54 @@ def run_proof_container(opts, work: str, scratch: str, n: int, command: str, fil
         return {"exit_status": done.returncode, "stdout": done.stdout[-PROOF_OUTPUT:],
                 "stderr": done.stderr[-PROOF_OUTPUT:], "timed_out": False}
     finally:
-        shutil.rmtree(copy, ignore_errors=True)
+        shutil.rmtree(extra, ignore_errors=True)
+
+
+# ---- the egress proxy -------------------------------------------------------
+
+def proxy_allow(opts, env=os.environ) -> list[str]:
+    extra = [h.strip() for h in (opts.proxy_allow or env.get("REVIEW_PROXY_ALLOW", "")).split(",") if h.strip()]
+    return list(dict.fromkeys(list(PROXY_DEFAULT_ALLOW) + extra))
+
+
+def docker_run(opts, *args, check=True) -> subprocess.CompletedProcess:
+    done = subprocess.run([opts.docker, *args], capture_output=True, text=True, errors="replace", env=docker_env())
+    if check and done.returncode != 0:
+        raise ReviewError(f"docker {args[0]} {args[1] if len(args) > 1 else ''} failed: {done.stderr.strip()[:300]}")
+    return done
+
+
+def ensure_egress(opts, env=os.environ) -> None:
+    """Make the networks and the proxy that is the reviewer's only way out. Safe to call again."""
+    if opts.reviewer_network_unrestricted:
+        log("WARNING: --reviewer-network-unrestricted: the reviewer container can reach the whole internet")
+        return
+    for net, extra in ((NET_INTERNAL, ["--internal"]), (NET_EGRESS, [])):
+        if docker_run(opts, "network", "inspect", net, check=False).returncode != 0:
+            docker_run(opts, "network", "create", *extra, net)
+    allow = proxy_allow(opts, env)
+    label = base64.urlsafe_b64encode(json.dumps([opts.proxy_image or opts.reviewer_image, allow]).encode()).decode()[:60]
+    seen = docker_run(opts, "inspect", "-f", '{{.State.Running}} {{index .Config.Labels "review.proxy"}}',
+                      PROXY_NAME, check=False)
+    if seen.returncode == 0 and seen.stdout.strip() == f"true {label}":
+        return
+    docker_run(opts, "rm", "-f", PROXY_NAME, check=False)
+    docker_run(opts, "run", "-d", "--name", PROXY_NAME, "--restart", "unless-stopped", "--network", NET_EGRESS,
+               "--label", f"review.proxy={label}", "--read-only", "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges", "--pids-limit", "128", "--memory", "128m",
+               "--user", "65534:65534", "-e", f"PROXY_ALLOW={','.join(allow)}", "-e", f"PROXY_PORT={PROXY_PORT}",
+               "-v", f"{HERE}:/opt/review:ro", opts.proxy_image or opts.reviewer_image,
+               "python3", "/opt/review/egress_proxy.py")
+    docker_run(opts, "network", "connect", NET_INTERNAL, PROXY_NAME)
+
+
+def proxy_refusals(opts, since: str) -> list[str]:
+    """Hosts the proxy refused since the given time, so that a failed first run says what was missing."""
+    if opts.reviewer_network_unrestricted:
+        return []
+    out = docker_run(opts, "logs", "--since", since, PROXY_NAME, check=False)
+    hosts = [ln.split(" ", 1)[1] for ln in (out.stdout + out.stderr).splitlines() if ln.startswith("REFUSED ")]
+    return list(dict.fromkeys(hosts))[:5]
 
 
 # ---- the reviewer container -------------------------------------------------
@@ -538,25 +626,31 @@ def run_reviewer(opts, env, prep: dict, workdir: str, token: str, prompt: str, t
     name = "review-model-" + uuid.uuid4().hex[:12]
     mcp = {"mcpServers": {"proof": {"command": "python3", "args": ["/opt/review/proof_mcp.py"],
                                     "env": {"PROOF_DIR": "/run/proof", "PROOF_WAIT": str(opts.proof_timeout + 60)}}}}
-    cmd = [opts.docker, "run", "--rm", "-i", "--name", name, "--network", opts.reviewer_network,
+    net = "bridge" if opts.reviewer_network_unrestricted else NET_INTERNAL
+    cmd = [opts.docker, "run", "--rm", "-i", "--name", name, "--network", net,
            "--read-only", "--tmpfs", "/tmp:rw,mode=1777,size=512m", "--cap-drop", "ALL",
            "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "2g", "--user", "65534:65534",
-           "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1", "-e", "HOME=/tmp/home",
-           "-v", f"{prep['work']}:/work:ro", "-v", f"{prep['review']}:/review:ro", "-v", f"{proof_dir}:/run/proof",
-           "-v", f"{HERE}:/opt/review:ro", "-w", "/work"]
+           "-e", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1", "-e", "HOME=/tmp/home",
+           "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "-e", "DISABLE_AUTOUPDATER=1",
+           "-e", "DISABLE_TELEMETRY=1", "-e", "DISABLE_ERROR_REPORTING=1"]
+    if not opts.reviewer_network_unrestricted:
+        proxy = f"http://{PROXY_NAME}:{PROXY_PORT}"
+        cmd += ["-e", f"HTTPS_PROXY={proxy}", "-e", f"https_proxy={proxy}", "-e", "NO_PROXY=localhost,127.0.0.1",
+                "-e", "no_proxy=localhost,127.0.0.1"]
+    cmd += ["-v", f"{prep['work']}:/work:ro", "-v", f"{prep['review']}:/review:ro", "-v", f"{proof_dir}:/run/proof",
+            "-v", f"{HERE}:/opt/review:ro", "-w", "/work"]
     for mount in opts.mount:
         cmd += ["-v", mount]
-    cmd += [opts.reviewer_image, opts.claude, "-p", "--output-format", "json",
+    cmd += [opts.reviewer_image, "sh", "-c", WRAPPER, "sh", opts.claude, "-p", "--output-format", "json",
             "--max-turns", str(opts.max_turns), "--permission-mode", "dontAsk",
             "--allowedTools", ",".join(ALLOWED_TOOLS), "--disallowedTools", ",".join(DENIED_TOOLS),
             "--strict-mcp-config", "--mcp-config", json.dumps(mcp),
             "--setting-sources", "user", "--no-session-persistence", "--disable-slash-commands",
             "--append-system-prompt", prompt]
-    child_env = {**docker_env(), "CLAUDE_CODE_OAUTH_TOKEN": token}
-    proc = subprocess.Popen(cmd, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(cmd, env=docker_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
     try:
-        out, err = proc.communicate(task, timeout=opts.timeout)
+        out, err = proc.communicate(token + "\n" + task, timeout=opts.timeout)
     except subprocess.TimeoutExpired:
         subprocess.run([opts.docker, "kill", name], capture_output=True, env=docker_env())
         try:
@@ -567,11 +661,10 @@ def run_reviewer(opts, env, prep: dict, workdir: str, token: str, prompt: str, t
         raise Incomplete(f"the review ran past its {opts.timeout} second limit and was stopped") from None
     finally:
         service.stop.set()
+    if credential_in(token, out, err):
+        raise Incomplete("the reply contained the credential, in some form, and was discarded")
     if proc.returncode != 0:
-        detail = (err or out).replace(token, "[token]").strip()[-300:]
-        raise Incomplete(f"the model run exited with status {proc.returncode}: {detail}")
-    if token in out:
-        raise Incomplete("the reply contained the credential and was discarded")
+        raise Incomplete(f"the model run exited with status {proc.returncode}: {(err or out).strip()[-300:]}")
     return extract_text(out)
 
 
@@ -730,6 +823,9 @@ def review_pr(repo: str, pr_number: int, opts, env=os.environ, gh: GitHub | None
     paths = [f["filename"] for f in files]
     check_id = start_check(gh, repo, head_sha)
     why = ("Second tier: " + (", ".join(hit[:5]) or "no path listed") + (f" ({note})" if note else ""))
+    if opts.reviewer_network_unrestricted:
+        why += "\n\nWARNING: the reviewer ran with an unrestricted network."
+    since = str(int(time.time()) - 2)
     try:
         with tempfile.TemporaryDirectory(prefix="review-") as workdir:
             prep = prepare_worktree(workdir, opts.git_base, repo, gh.token, base_sha, head_sha)
@@ -737,8 +833,11 @@ def review_pr(repo: str, pr_number: int, opts, env=os.environ, gh: GitHub | None
             reply = run_reviewer(opts, env, prep, workdir, token, prompt, task)
         verdict = parse_verdict(reply)
     except (Incomplete, ReviewError) as exc:
+        refused = proxy_refusals(opts, since)
+        hint = (f"\n\nThe egress proxy refused: {', '.join(refused)}. If the reviewer needs one of these, "
+                "add it with REVIEW_PROXY_ALLOW.") if refused else ""
         post_check(gh, repo, head_sha, "failure", T_INCOMPLETE,
-                   f"{why}\n\nThe review produced no usable verdict, so the pull request stays blocked: {exc}",
+                   f"{why}\n\nThe review produced no usable verdict, so the pull request stays blocked: {exc}{hint}",
                    check_id=check_id)
         state.record(repo, pr_number, head_sha, "incomplete")
         return "incomplete"
@@ -822,8 +921,13 @@ def parse_args(argv, env=os.environ):
     ap.add_argument("--docker", default=env.get("REVIEW_DOCKER", "docker"))
     ap.add_argument("--reviewer-image", default=env.get("REVIEW_REVIEWER_IMAGE", "backbar-review-reviewer:1"))
     ap.add_argument("--proof-image", default=env.get("REVIEW_PROOF_IMAGE", "backbar-review-proof:1"))
-    ap.add_argument("--reviewer-network", default=env.get("REVIEW_REVIEWER_NETWORK", "bridge"),
-                    help="docker network for the reviewer (should reach only the Anthropic API)")
+    ap.add_argument("--reviewer-network-unrestricted", action="store_true",
+                    help="WARNING: put the reviewer on Docker's bridge, which reaches the whole internet, "
+                         "instead of behind the egress proxy that allows only the Anthropic API")
+    ap.add_argument("--proxy-image", default=env.get("REVIEW_PROXY_IMAGE", ""),
+                    help="image for the egress proxy (default: the reviewer image)")
+    ap.add_argument("--proxy-allow", default="", help="extra hosts the proxy may reach, comma separated "
+                    "(also REVIEW_PROXY_ALLOW); api.anthropic.com is always allowed")
     ap.add_argument("--mount", action="append", default=[], help="an extra docker -v spec for the reviewer container (tests)")
     ap.add_argument("--state-file", default=env.get("REVIEW_STATE_FILE", os.path.expanduser("~/.local/state/backbar-review/state.json")))
     ap.add_argument("--allow-unpinned", action="store_true", help="skip the REVIEW_MACHINE_SHA check (tests only)")
@@ -838,6 +942,7 @@ def main(argv=None, env=os.environ) -> int:
         guard_environment(env)
         check_pin(opts, env)
         check_docker(opts)
+        ensure_egress(opts, env)
         if opts.poll:
             if not opts.targets:
                 raise ReviewError("--poll needs at least one REPO")

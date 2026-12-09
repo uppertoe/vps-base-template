@@ -3,7 +3,7 @@
 Auto-apply: no — this change touches vps-deploy, one of the files that always ask a person before a server applies a change; run `sudo vps-host-apply --notes-done` once the scaffold bump has deployed
 
 `bash scripts/rotate.sh` rotates the secrets a server makes for itself
-(docs/24): shared secrets, ntfy passwords and tokens, restic passwords and
+(docs/credential-rotation.md): shared secrets, ntfy passwords and tokens, restic passwords and
 Postgres passwords. It reads `rotation.yaml` at the root of the server
 repository, which lists each credential by name, place and date and never a
 value. A server without the file is unaffected. Run

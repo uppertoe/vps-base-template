@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for credential rotation (scripts/server/rotate.py, scripts/host/rotate-box.sh,
-# docker/pg-password-sync.sh; docs/24), against a fake box reached over a fake ssh.
+# docker/pg-password-sync.sh; docs/credential-rotation.md), against a fake box reached over a fake ssh.
 #
 #   bash docker/tests/test-rotate.sh                 fake sops
 #   ROTATE_TEST_REAL_SOPS=1 bash docker/tests/test-rotate.sh   real sops and age

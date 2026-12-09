@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # vps-rotation-due — the monthly reminder that credentials are due for
-# rotation (docs/24). Installed by the notify role, started by
+# rotation (docs/credential-rotation.md). Installed by the notify role, started by
 # vps-rotation-due.timer.
 #
 # Reads rotation.yaml in the deployed release (names, cadences and dates,

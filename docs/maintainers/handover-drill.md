@@ -61,7 +61,7 @@ and the recovery key is a finding.
 | `github-owner` | Server repos can live in an organisation. | The scaffold, several apps, their images, the fleet GitHub App and the Renovate runner can live under a personal account. Nothing requires two owners or two-factor sign-in. |
 | `registrar`, `dns` | docs/01 asks for a domain. | Older estates do not record the registrar or the renewal date. |
 | `vps-provider` | docs/09 asks for the provider login. | The route from the console to a new admin key is not written down. |
-| `cloud-admin` | The setup scripts make narrowly scoped IAM users, and CloudFormation (#292) will describe them. | An account can be a person's and shared with unrelated projects. Rotating access keys (phase 2 of docs/24) is not built. |
+| `cloud-admin` | The setup scripts make narrowly scoped IAM users, and CloudFormation (#292) will describe them. | An account can be a person's and shared with unrelated projects. Rotating access keys (phase 2 of docs/credential-rotation.md) is not built. |
 | `signing-key` | `deploy_allowed_signers` lists the keys the server accepts. | Adding the successor's own key takes a site play as admin. |
 | `admin-ssh-key` | The inventory names the key's path. | Older estates keep the private key on one laptop only. |
 | `gateway-admin` | `ADMIN_EMAILS` is in SOPS. | The steps that reset an administrator's TOTP are not written for a successor. |

@@ -45,7 +45,7 @@ repository, in CI, in GitHub Actions secrets or on a Renovate runner.
 **Rule:** retiring a key, or suspecting one has been exposed, means rotating
 every secret it could decrypt, not only re-encrypting the files. Git history
 keeps the old ciphertext, and the old key still opens it. `bash scripts/rotate.sh` rotates the machine-made ones
-([24-credential-rotation.md](24-credential-rotation.md)).
+([credential-rotation.md](credential-rotation.md)).
 
 ## Where the encrypted files live
 

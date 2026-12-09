@@ -136,8 +136,8 @@ jobs:
           python3 scripts/tests/test_check_design_docs.py
           python3 scripts/check-design-docs.py
 
-      # A change may not add a retired name (workspace, tenant, bay and the  # retired-term-ok
-      # other terms in scripts/retired-terms.json) in any file. The check reads
+      # A change may not add a retired name (the terms in
+      # scripts/retired-terms.json) in any file. The check reads
       # only the lines the pull request adds, so history stays as it is. A line
       # that quotes the old name to map it carries the marker retired-term-ok.
       - name: No retired terms in added lines

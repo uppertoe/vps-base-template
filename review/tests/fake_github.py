@@ -126,8 +126,9 @@ class FakeGitHub:
                                (body.get("output") or {}).get("title", ""), (body.get("output") or {}).get("text", ""),
                                body.get("started_at"))
             return 201, run, False
-        if m := re.fullmatch(rf"/repos/{repo}/check-runs/(\d+)", path) and method == "PATCH":
-            rid = int(re.search(r"(\d+)$", path).group(1))
+        prefix = f"/repos/{self.repo}/check-runs/"
+        if method == "PATCH" and path.startswith(prefix) and path[len(prefix):].isdigit():
+            rid = int(path[len(prefix):])
             run = next(r for r in self.runs if r["id"] == rid)
             run.update(status=body["status"], conclusion=body["conclusion"])
             run["output"] = body["output"]

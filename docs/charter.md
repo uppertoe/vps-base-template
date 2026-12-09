@@ -29,7 +29,7 @@ When a problem recurs, Backbar prefers the earliest rung of the following order 
 | 3 | Make wrong behaviour impossible | The wrong behaviour is refused by construction, whatever the caller does. |
 | 4 | Detect it early | A lint, test or check reports the mistake before the change is merged or deployed. |
 | 5 | A retrievable recipe | A short recipe, found when it is needed, shows the right way. |
-| 6 | A mandatory instruction | An instruction every agent must carry in its context, used last of all because it costs context on every task and the evidence shows it often does not change behaviour. |
+| 6 | A mandatory instruction | An instruction every agent must carry in its context, used last of all because it costs context on every task and an instruction alone often fails to change behaviour. |
 
 ## Principles
 

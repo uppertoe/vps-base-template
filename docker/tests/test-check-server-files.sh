@@ -75,9 +75,10 @@ for ignore in "\"$first_ref\"" '".github/workflows/**"'; do
   else bad "ignorePaths $ignore failure names the workflow"; echo "$out"; fi
 done
 
-# A config of the server's own, not extending the preset, carries the preset's
-# manager for the scaffold commit and the ignorePaths for the other workflows.
+# The digest-age lesson is judged by the checker alone, on a config of its own
+# that does not extend the preset (the preset itself sets timestamp-optional).
 # mkcfg EXTRA_JSON writes it, with the extra top-level settings added.
+chk() { python3 -I "$REPO/scripts/server/check-renovate-config.py" "$srv/renovate.json5"; }
 mkcfg() {
   python3 -I - "$REPO" "$1" "$(managed_with_actions | paste -sd, -)" > "$srv/renovate.json5" <<'PY'
 import importlib.util, json, sys
@@ -93,15 +94,15 @@ PY
 
 # minimumReleaseAge on a digest rule fails, unless timestamp-optional.
 mkcfg '{"packageRules": [{"description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAge": "3 days"}]}'
-if out="$(run 2>&1)"; then bad "minimumReleaseAge on a digest rule fails"
+if out="$(chk 2>&1)"; then bad "minimumReleaseAge on a digest rule fails"
 elif grep -q "minimumReleaseAge \"3 days\"" <<<"$out"; then ok "minimumReleaseAge on a digest rule fails"
 else bad "the failure names the rule"; echo "$out"; fi
 mkcfg '{"minimumReleaseAgeBehaviour": "timestamp-optional", "packageRules": [{"description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAge": "3 days"}]}'
-expect_pass "timestamp-optional allows an age on digest rules" run
+expect_pass "timestamp-optional allows an age on digest rules" chk
 
 # "0 days" on a digest rule is not an age requirement.
 mkcfg '{"packageRules": [{"matchUpdateTypes": ["digest"], "minimumReleaseAge": "0 days"}]}'
-expect_pass "\"0 days\" on a digest rule passes" run
+expect_pass "\"0 days\" on a digest rule passes" chk
 
 # A config that does not parse fails with a message, not a traceback.
 printf '{ "ignorePaths": [ \n' > "$srv/renovate.json5"
@@ -267,6 +268,25 @@ run --fix >/dev/null 2>&1 || true
 for w in container-security digest-freshness maintenance-day; do
   if [[ ! -e "$srv/.github/workflows/$w.yml" ]]; then ok "--fix removes the retired $w.yml"; else bad "--fix removes the retired $w.yml"; fi
 done
+
+# The outcome is judged, not the config's shape: a server rule that matches every
+# custom.regex digest update, with no datasource filter, takes the scaffold commit
+# into another group, so the bump becomes two pull requests that each fail. That
+# config must fail; the same rule with the docker filter passes.
+for filt in '' ', "matchDatasources": ["docker"]'; do
+  printf '{ %s "packageRules": [ { "matchManagers": ["custom.regex"], "matchUpdateTypes": ["digest", "pin", "pinDigest"], "groupName": "docker image digests", "automerge": true%s } ] }\n' "$preset_line" "$filt" > "$srv/renovate.json5"
+  out="$(run 2>&1 || true)"
+  if [[ -z "$filt" ]]; then
+    if grep -qF "must share one group" <<<"$out"; then ok "a datasource-less custom.regex grouping rule that splits the scaffold bump fails"
+    else bad "a datasource-less custom.regex grouping rule that splits the scaffold bump fails"; echo "$out"; fi
+  elif grep -qF "must share one group" <<<"$out"; then bad "the same rule with the docker filter passes"; echo "$out"
+  else ok "the same rule with the docker filter keeps the scaffold group"; fi
+done
+# A config that does not extend the preset is refused for the callers, whatever else it holds.
+mkcfg '{}'
+if out="$(run 2>&1)"; then bad "a config that does not extend the preset is refused"
+elif grep -qF "does not extend the shared preset" <<<"$out"; then ok "a config that does not extend the preset is refused"
+else bad "a config that does not extend the preset is refused"; echo "$out"; fi
 
 # The scaffold bump of 2026-12-09, the regression this case holds. Renovate
 # moves the submodule, and it cannot run check-server-files.sh --fix afterwards

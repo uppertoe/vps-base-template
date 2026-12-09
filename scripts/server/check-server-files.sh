@@ -310,7 +310,7 @@ fi
 # themselves are compared in the server CI, which can read the registry.
 if ! python3 "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
   note "invalid: a scaffold-data or scaffold-egress marker (above); --fix does not edit snippets, so correct it by hand"
-  drift=$((drift + 1)); hand=1; hand=1
+  drift=$((drift + 1)); hand=1
 fi
 
 # An app's named volume that no backup service covers, and that

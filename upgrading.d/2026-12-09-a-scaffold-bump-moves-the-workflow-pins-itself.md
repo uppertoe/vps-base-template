@@ -19,11 +19,14 @@ A server that extends the preset does one thing, once. The first scaffold bump
 that reaches a release holding this change still fails, because the server's
 preset tag is the old one and Renovate reads the preset as it was at that tag. On
 that bump's branch, run `bash scripts/check-server-files.sh --fix`, then review
-and commit. That writes the new tag, and every later bump is green on its own.
+and commit. That writes the new tag, and the bumps after it pass on their own
+whenever the release moves nothing else. A release that changes another file the
+MANIFEST lists (a `scripts/` shim, say) still needs that one command on the
+bump's branch, as docs/12 ("What the scaffold bump runs") says, and the failing
+check names it.
 
-A server with its own copy of the rules (not extending the preset) makes one
-change in `renovate.json5`, in the same commit as the bump: remove `ci.yml` and
-`secret-scan.yml` from `ignorePaths`, and add the custom manager named "The
-scaffold commit in the CI and secret scan callers" from `renovate/server.json5`.
-Extending the preset is simpler, and docs/12 ("Moving a server to the preset")
-lists the steps.
+A server that does not extend the preset must do so: the check now fails a
+config that does not. Docs/12 ("Moving a server to the preset") lists the steps.
+Where the server has rules of its own that match `custom.regex` digest updates,
+each needs `"matchDatasources": ["docker"]`, or it takes the scaffold commit into
+another group and the check fails, saying so.

@@ -120,6 +120,18 @@
       "description": "Scaffold callers and preset tag move with the submodule, in the same pull request",
       "matchManagers": ["custom.regex"],
       "matchDatasources": ["git-refs", "github-tags"],
+      // Only the two callers and the Renovate config files: a server's own
+      // regex manager is not swept into the scaffold group.
+      "matchFileNames": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/secret-scan.yml",
+        "renovate.json5",
+        "renovate.json",
+        ".github/renovate.json5",
+        ".github/renovate.json",
+        ".renovaterc",
+        ".renovaterc.json",
+      ],
       "groupName": "scaffold",
       "automerge": true,
     },

@@ -1276,8 +1276,8 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-render_case roles-tenant-renamed fail 'the scaffold-tenant marker has been renamed' <<'XEOF'
-# scaffold-tenant -- signs the team in the identity note
+render_case roles-tenant-renamed fail 'the scaffold-tenant marker has been renamed' <<'XEOF'  # retired-term-ok
+# scaffold-tenant -- signs the team in the identity note (retired-term-ok)
 app.{$DOMAIN} {
 	handle {
 		import role "app" "user" app:8080

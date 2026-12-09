@@ -225,7 +225,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         }
         has_marker = 1; if (!marker_line) { marker_line = n }
       } else if (trimmed ~ /scaffold-tenant([^a-z-]|$)/) {
-        err(FILENAME, n, "the scaffold-tenant marker has been renamed: the marker must read: # scaffold-team -- <why>"); return
+        err(FILENAME, n, "the scaffold-tenant marker has been renamed: the marker must read: # scaffold-team -- <why>"); return  # retired-term-ok: the old name
       } else if (trimmed ~ /scaffold-team([^a-z-]|$)/) {
         if (trimmed !~ /^#[[:space:]]*scaffold-team([[:space:]]+--[[:space:]]+[^[:space:]].*)?$/) { err(FILENAME, n, "the marker must read: # scaffold-team -- <why>"); return }
         if (team_line) { err(FILENAME, n, "the team marker is declared twice"); return }
@@ -245,7 +245,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
         has_marker = 1; if (!marker_line) { marker_line = n }
       }
     }
-    function is_app_marker(t) { return t ~ /scaffold-(app|roles|card-pages|card-roles|app-label):/ || t ~ /^#[[:space:]]*scaffold-(team|tenant)([^a-z-]|$)/ }
+    function is_app_marker(t) { return t ~ /scaffold-(app|roles|card-pages|card-roles|app-label):/ || t ~ /^#[[:space:]]*scaffold-(team|tenant)([^a-z-]|$)/ }  # retired-term-ok: the old name
     function reset_site(    k) {
       split("", role_label); split("", role_order); nroles = 0
       split("", card_path); split("", card_label); split("", card_line); ncards = 0
@@ -512,7 +512,7 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
       if (team_line && ncardroles) {
         err(FILENAME, card_role[card_role_order[1]], "the app \"" app "\" declares scaffold-team, and a team app cannot have card roles, because a break-glass card holds a role outside any team; remove the scaffold-card-roles marker, or remove the scaffold-team marker")
       }
-      # A gateway from before the rename reads only @tenant and skips @team,
+      # A gateway from before the rename reads only @tenant and skips @team,  # retired-term-ok: the old name
       # so the app would lose its team-only rule without a word. Guard
       # contract 3 is the first that ships with a gateway that reads @team,
       # so the catalogue in apps/auth/auth.caddy must declare 3 or later.

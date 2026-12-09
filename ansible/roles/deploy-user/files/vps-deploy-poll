@@ -25,7 +25,8 @@
 #
 # It never fails its own unit: a network fault, a busy lock or a slow fetch
 # ends the run quietly and the next poll tries again. Only the signature gate's
-# own refusal (exit status 1 from check-commit) marks a commit as refused; a
+# own refusal (exit status 1 from check-commit; status 2 means the commit is
+# not in the mirror yet) marks a commit as refused; a
 # timeout, a busy release lock or any other status means the check did not
 # finish, and the next poll asks again without an alert. The poll waits only
 # ten seconds for the release lock, so it never queues behind a deploy.

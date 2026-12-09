@@ -61,7 +61,7 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    the run until a person runs `sudo vps-release trust COMMIT`. A tip that is
    strictly older than that baseline (a force push or a reset to an earlier
    commit) is refused by `prepare` and `check-commit` in the same way, and is
-   accepted only after `sudo vps-release trust COMMIT` names it. `trust` also clears the deploy poll's record of any commit it refused, so the poll looks at the branch again.
+   accepted only after `sudo vps-release trust COMMIT` names it. `check-commit` exits 1 only when the gate refuses a commit, and exits 2 when it could not make the check (for example, the mirror does not hold the commit yet); the deploy poll alerts on 1 and tries again on any other status. `trust` also clears the deploy poll's record of any commit it refused, so the poll looks at the branch again.
 4. **Fetch the scaffold.** The scaffold commit is the gitlink recorded in the
    verified commit. Root fetches it into `/var/lib/vps-deploy/scaffold.git`
    from Machine's canonical URL, pinned in the root-owned `release.env`

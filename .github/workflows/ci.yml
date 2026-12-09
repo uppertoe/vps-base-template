@@ -126,6 +126,16 @@ jobs:
           python3 scripts/tests/test_check_doc_names.py
           python3 scripts/check-doc-names.py
 
+      # The docs site cannot build a design doc whose front matter is not
+      # valid YAML (an unquoted colon in a title is the usual fault), and its
+      # build then fails for every page. The check names the file and line.
+      - name: Design doc front matter is valid YAML
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
+          python3 scripts/tests/test_check_design_docs.py
+          python3 scripts/check-design-docs.py
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and

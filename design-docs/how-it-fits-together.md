@@ -113,14 +113,23 @@ Anything a person types lives in Induction. Induction calls the interface of
 the pinned component and does not reimplement its logic. The first example
 is the `server-push` helper in Machine, which `backbar push` will wrap.
 
-The remaining repositories fall into six categories, and each category has
-one rule.
+Backbar is the platform, which means the named parts above. Each VPS is a
+Backbar instance: RCH, MCH, markbot, journal watch and the demonstration
+server at backbar.run. Each instance is a Theatre, one server repository that
+runs its own Gas apps and Block sites, and those apps and sites belong to the
+instance and not to the platform. Some instances still run apps that are not
+built on Gas yet, such as the earlier Python versions, the Planka fork and
+journal watch's Django app. They are on the way to becoming Gas or Block apps
+over time, and a superseded app's repository stays live until its replacement
+is built. Personal projects outside these instances are not part of the estate.
+The remaining repositories fall into six categories, and each category has one
+rule.
 
 | Category | Examples | Rule |
 |---|---|---|
 | Shared services | `hugo-orchestrate` (the site builder), `cms-auth` (the editing broker), `submissions` (forms), `kanban-gateway-signin` (the Planka fork), `monitor-collector` | A shared service is an app that any server may run, built in its own repository, pinned by digest and configured in the server repository. It stays generic and holds no deployment's content. |
-| Tools | `caffeination-go`, `neverdrugs-go`, `roster-insights-go`, `block-skills`, `rvg-feed`, `rch-fellowship-applicants` | A tool is one deployment's app, built from Gas and Circuit in its own repository. |
-| Content | The `rch-*-hugo` and `mch-*-hugo` sites, `southbay-site`, and each organisation's private `site-brand` pack | Content holds data and never logic. Hospital names and marks stay in the private packs and never enter the public Label. |
+| An instance's apps | `caffeination-go`, `neverdrugs-go`, `roster-insights-go`, `block-skills`, `rvg-feed`, `rch-fellowship-applicants` | An app belongs to one instance, is built from Gas and Circuit in its own repository, and is pinned by digest in that instance's server repository. |
+| An instance's sites | The `rch-*-hugo` and `mch-*-hugo` sites, `southbay-site`, and each organisation's private `site-brand` pack | A site holds data and never logic. Hospital names and marks stay in the private packs and never enter the public Label. |
 | Fleet automation | `renovate-runner`, `uptime`, Machine's drillbox | Automation outside the servers may open pull requests or report, holds no production authority, and runs any check of a server from outside that server. |
 | Evidence and demonstration | `examples`, `build-journal`, `monitor`, `website`, `backbar-run-server` | These show what the platform does. The private `*-history` repositories are pre-publication mirrors, scanned before anything goes public. |
 | Knowledge | The charter, the design docs, `AGENTS.md` and the runbooks | Anything an agent needs in order to act correctly lives in a repository and never only in one agent's memory. The design-docs sites publish it. |

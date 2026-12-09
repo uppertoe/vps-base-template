@@ -56,6 +56,26 @@ def enabled_apps(root):
     return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
 
 
+def server_setting(root, key):
+    """The value of a top-level key in .scaffold-server.yml, or None."""
+    path = os.path.join(root, ".scaffold-server.yml")
+    if not os.path.isfile(path):
+        return None
+    for line in open(path, encoding="utf-8", errors="replace"):
+        m = re.match(r"^" + re.escape(key) + r":\s*(.*?)\s*(#.*)?$", line.rstrip("\n"))
+        if m:
+            return m.group(1).strip("'\"")
+    return None
+
+
+def write_atomic(out_dir, name, text):
+    """Write out_dir/name through a temporary file, so a reader never sees half of it."""
+    p = os.path.join(out_dir, name)
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(p + ".tmp", p)
+
+
 def app_files(root):
     """{app: [file, ...]}: each app's docker-compose.yml, and any other file
     under apps/<app>/ that the root docker-compose.yml includes."""

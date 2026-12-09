@@ -284,7 +284,7 @@ report(all(p in ignored for p in live + retired),
        str([p for p in live + retired if p not in ignored]))
 proc = subprocess.run(
     [sys.executable, "-I", str(CHECKER), str(ROOT / "renovate/server.json5")]
-    + [a for p in live for a in ("--managed-workflow", p)]),
+    + [a for p in live for a in ("--managed-workflow", p)],
     capture_output=True, text=True)
 report(proc.returncode == 0 and not proc.stderr.strip(), "server preset: the checker passes it with every managed workflow, and no warning",
        proc.stderr + proc.stdout)

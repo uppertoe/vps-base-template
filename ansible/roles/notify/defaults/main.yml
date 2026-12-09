@@ -121,6 +121,13 @@ notify_ownership_watch_schedule: "Mon *-*-* 22:47:00"
 # naming what was stopped. It follows host_earlyoom_enabled as well.
 notify_earlyoom_watch_enabled: true
 
+# Credential rotation reminder (docs/credential-rotation.md): once a month, one alert naming the
+# credentials in the deployed rotation.yaml whose cadence has run out. Silent
+# when nothing is due or the server has no catalogue. 22:00 UTC on the first
+# is the morning of the second in Melbourne.
+notify_rotation_reminder_enabled: true
+notify_rotation_reminder_schedule: "*-*-01 22:00:00"
+
 # Container health: unhealthy / restart-looping containers between deploys
 # (deploy's --wait only proves health at deploy time). Grace before the first
 # alert; cooldown before repeating it.
@@ -184,6 +191,7 @@ notify_job_result_units:
   - vps-sqlite-watch.service
   - vps-image-age.service
   - vps-ownership-watch.service
+  - vps-rotation-due.service
   - vps-earlyoom-watch.service
   - vps-cis-scan.service
   - vps-container-watch.service

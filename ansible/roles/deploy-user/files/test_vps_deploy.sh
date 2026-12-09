@@ -468,10 +468,15 @@ ok "a release whose probes pass is live, recorded and not held"
 #     re-probes it, records it, holds the failed commit and sends one alert
 #     that names the host, the rollback and the unhold command.
 : >/tmp/notify.log
+: >/tmp/hook.log
 echo bad >>/srv/work/docker-compose.yml && commit "rt-bad"
 bad="$(tip)"; echo "$bad" >/tmp/probes-fail
 if run >/tmp/out.log 2>&1; then fail "a rolled-back deploy exited 0: $(cat /tmp/out.log)"; fi
 grep -q hook-ran /tmp/hook.log || fail "the unchanged hook did not run: $(cat /tmp/out.log)"
+# Once for the deploy, once for the rollback, so a hook that converges state
+# on the rendered settings puts the previous release's state back.
+[[ "$(grep -c '^hook-ran$' /tmp/hook.log)" == 2 ]] || fail "the hook did not run again for the rollback: $(cat /tmp/hook.log)"
+grep -q 'Running app deploy hook for the rollback: apps/x/deploy.sh' /tmp/out.log || fail "the rollback's hook run is not logged"
 [[ "$(live)" == "$base" ]] || fail "/opt/deploy was not switched back to the previous release: $(cat /tmp/out.log)"
 [[ "$(/usr/local/sbin/vps-release held)" == "$bad" ]] || fail "the failed commit is not held"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$base" ]] || fail "last-deployed does not name the release that is live again"

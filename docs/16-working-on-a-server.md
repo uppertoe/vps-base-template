@@ -39,6 +39,12 @@ renders it, and compose recreates the app by itself because its environment
 changed; no restart by hand is needed. A setting that is not secret, such as
 `PUBLIC_URL`, goes in the same file.
 
+To replace a secret the server makes for itself (a shared secret, an ntfy
+password or token, a restic or database password), use
+`bash scripts/rotate.sh <name>` instead
+([credential-rotation.md](credential-rotation.md)): it also brings the
+new value into effect on the server and retires the old one.
+
 To edit several values at once, run `sops` yourself, always with the dotenv
 types, because SOPS otherwise reads a `.env.sops` file as JSON and stops with
 "invalid character '#'":

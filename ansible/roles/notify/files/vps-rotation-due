@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# vps-rotation-due — the monthly reminder that credentials are due for
+# rotation (docs/credential-rotation.md). Installed by the notify role, started by
+# vps-rotation-due.timer.
+#
+# Reads rotation.yaml in the deployed release (names, cadences and dates,
+# never a value) with the scaffold's own rotate.py from the same release, so
+# the box and the laptop command agree on what is due. The catalogue is read
+# as nobody; only the alert is sent as root. Nothing is sent when nothing is
+# due, when the server has no catalogue, or when it is not on the release
+# tree, whose files are root-owned exports of a verified commit (docs/15).
+#
+#   vps-rotation-due            check, and alert through vps-notify
+#   vps-rotation-due --dry-run  check and print, without alerting
+set -euo pipefail
+
+TREE="${ROTATION_TREE:-/opt/deploy}"
+DRY=0
+[[ "${1:-}" == --dry-run ]] && DRY=1
+[[ -L "$TREE" ]] || { echo "vps-rotation-due: $TREE is not a release link; nothing to check."; exit 0; }
+catalogue="$TREE/rotation.yaml"
+script="$TREE/scaffold/scripts/server/rotate.py"
+[[ -f "$catalogue" ]] || { echo "vps-rotation-due: the server repo has no rotation.yaml; nothing to check."; exit 0; }
+[[ -f "$script" ]] || { echo "vps-rotation-due: the deployed scaffold has no rotate.py; nothing to check."; exit 0; }
+
+if ! due="$(setpriv --reuid=nobody --regid=nogroup --clear-groups -- /usr/bin/python3 -I "$script" --due-report "$catalogue" 2>&1)"; then
+  msg="rotation.yaml in the deployed release could not be read: ${due:0:300}"
+  if (( DRY )); then echo "$msg"; else /usr/local/bin/vps-notify "Credential catalogue unreadable" "$msg" default key || true; fi
+  exit 0
+fi
+[[ -n "$due" ]] || { echo "vps-rotation-due: nothing is due."; exit 0; }
+count="$(printf '%s\n' "$due" | grep -c .)"
+names="$(printf '%s\n' "$due" | sed 's/^/• /')"
+body="${names}
+
+Run bash scripts/rotate.sh from the server repository on your laptop."
+if (( DRY )); then
+  printf '%s credential(s) due:\n%s\n' "$count" "$body"
+else
+  /usr/local/bin/vps-notify "Credentials are due for rotation (${count})" "$body" default key || true
+fi

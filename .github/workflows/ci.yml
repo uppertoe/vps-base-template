@@ -421,6 +421,10 @@ jobs:
           bash docker/tests/test-inventory-to-ini.sh
           bash docker/tests/test-restore-rekey.sh
           bash docker/tests/test-fleet-set-secret.sh
+          # Credential rotation (docs/credential-rotation.md) against a fake box: once with the
+          # test's stand-in sops, once with the real sops and age above.
+          bash docker/tests/test-rotate.sh
+          ROTATE_TEST_REAL_SOPS=1 bash docker/tests/test-rotate.sh
 
       # provision.sh's preflight and --dry-run, with stub ssh and ansible: every
       # failed gate is listed at once and every stage is still previewed. After

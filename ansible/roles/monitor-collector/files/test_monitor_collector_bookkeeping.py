@@ -113,7 +113,7 @@ class Playbooks(unittest.TestCase):
         return out
 
     def test_role_runs_before_notify_in_both_site_playbooks(self):
-        for pb in ("site-first-run.yml", "site-quick.yml"):
+        for pb in ("site-common.yml",):
             with self.subTest(pb):
                 r = self.roles(pb)
                 self.assertEqual(r.count("monitor-collector"), 1)
@@ -123,7 +123,7 @@ class Playbooks(unittest.TestCase):
                 self.assertGreater(i, r.index("baseline-hardening"), "after the umask and AIDE setup")
 
     def test_role_is_tagged(self):
-        for pb in ("site-first-run.yml", "site-quick.yml"):
+        for pb in ("site-common.yml",):
             plays = lib.load_yaml(os.path.join(ROOT, "ansible", pb))
             for play in plays:
                 for r in play.get("roles", []) or []:

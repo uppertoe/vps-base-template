@@ -206,7 +206,14 @@ for name in req_colls:
 # nightly host apply never delivered a fix to them (2026-12-05). Both site
 # plays carry the role, before notify (which wires OnFailure to the units it
 # finds), and only where the server repo keeps its backup set in SOPS.
-for play in ("site-quick.yml", "site-first-run.yml"):
+# Both entry playbooks run the one shared play, each with its own three settings.
+for entry, mode, upgrade in (("site-quick.yml", "quick apply", "false"), ("site-first-run.yml", "first-run", "true")):
+    text = (ROOT / "ansible" / entry).read_text()
+    for needle in ("- import_playbook: site-common.yml", f"site_mode: {mode}", f"common_run_safe_upgrade: {upgrade}",
+                   f"baseline_initialize_aide_database: {upgrade}"):
+        if needle not in text:
+            problem(ROOT / "ansible" / entry, f"must carry '{needle}' (it runs the shared play site-common.yml)")
+for play in ("site-common.yml",):
     path = ROOT / "ansible" / play
     text = path.read_text()
     m = re.search(r"^    - role: backup\n((?:      .*\n)+)", text, re.M)

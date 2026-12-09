@@ -89,8 +89,8 @@ git remote add origin /srv/origin.git   # pushed by path; the box reads it over 
 # MODE good: serves. MODE bad: exits two seconds after it starts, so the health
 # wait fails. MODE late: serves and passes the health wait, then exits after a
 # minute and restarts, which is a failure that shows only after the deploy.
-# The side service is never touched by a deploy; the drill restarts it once
-# before the watch runs, to show that an earlier restart does not count.
+# The side service is never touched by a deploy; it restarts itself
+# once, to show that an earlier restart does not count.
 # IMAGE and DECLARE (yes or no) let a release change the app's image without
 # declaring that the previous version can read its data.
 write_compose() {  # write_compose MODE [IMAGE [DECLARE]]
@@ -102,7 +102,9 @@ name: deploy
 services:
   side:
     image: busybox:1.36
-    command: ["sh", "-c", "while true; do sleep 3600; done"]
+    # It exits once, soon after it first starts, so its restart count is 1 for
+    # the rest of the drill.
+    command: ["sh", "-c", "if [ ! -f /once ]; then touch /once; sleep 3; exit 1; fi; while true; do sleep 3600; done"]
     restart: unless-stopped
   app:
     image: $image
@@ -157,9 +159,8 @@ rc=0; /usr/local/sbin/vps-deploy --auto >/tmp/d2b.log 2>&1 || rc=$?
 ok "the held commit is not retried by the poll (exit 3)"
 
 # --- 3. A fix deploys and clears the hold ------------------------------------
-# Before it, the untouched side container is restarted once, so that its restart
-# count is above zero when the watch starts.
-docker kill deploy-side-1 >/dev/null
+# The untouched side container restarted once when it first started, so its
+# restart count is above zero when the watch starts.
 for _ in $(seq 1 20); do
   [[ $(docker inspect -f '{{.RestartCount}}' deploy-side-1) -ge 1 ]] && break; sleep 1
 done

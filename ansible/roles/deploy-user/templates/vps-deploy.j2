@@ -1181,7 +1181,8 @@ $probe_outcome" high warning || true
   perform_rollback "$1" "$2"
 }
 # watch_check is one pass of the post-deploy watch: the acceptance probes
-# again, and a look for containers that are restarting or unhealthy. A fault
+# again, and a look for containers that are restarting, unhealthy or have
+# restarted since the deploy. A fault
 # is handled as a failed deploy is. Exit 0 healthy, 7 rolled back, 1 a fault
 # that was not rolled back, or a rollback that failed.
 watch_check() {
@@ -1190,6 +1191,11 @@ watch_check() {
   VPS_DEPLOY_PROBES_NOTIFY="" VPS_DEPLOY_PROBES_FAILED_FILE="$pf" /usr/local/sbin/vps-deploy-probes /opt/deploy || rc=$?
   failed="$(cat "$pf" 2>/dev/null || true)"; rm -f "$pf"
   bad="$(docker ps -a --filter label=com.docker.compose.project=deploy --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -E 'Restarting|\(unhealthy\)' || true)"
+  # A container that crashes and restarts spends most of its time Up, so the
+  # state alone can miss it: any restart by the restart policy since the
+  # deploy created the container counts as well.
+  bad+="$(docker ps -aq --filter label=com.docker.compose.project=deploy 2>/dev/null \
+    | xargs -r docker inspect --format '{% raw %}{{if gt .RestartCount 0}}{{.Name}}: restarted {{.RestartCount}} time(s) since the deploy{{end}}{% endraw %}' 2>/dev/null | grep . || true)"
   if [[ "$rc" -eq 0 && -z "$bad" ]]; then
     echo "vps-deploy: the watch found ${new_head:0:7} healthy."
     exit 0
@@ -1203,7 +1209,7 @@ $failed"
   fi
   if [[ -n "$bad" ]]; then
     lead+="
-These containers are restarting or unhealthy:
+These containers are restarting, unhealthy or have restarted since the deploy:
 $bad"
   fi
   echo "vps-deploy: the watch found a fault in ${new_head:0:7}." >&2

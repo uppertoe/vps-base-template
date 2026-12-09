@@ -63,7 +63,11 @@ fi
 # docker ps prints /tmp/ps.txt (the containers' states, for the health wait's
 # list and the post-deploy watch). compose up fails while the live release is
 # the commit named in /tmp/up-fail, as a health wait that never passes does.
+# docker ps -aq lists one container id, and docker inspect prints
+# /tmp/inspect.txt (the restart counts the watch reads).
+if [ "$1 $2" = "ps -aq" ] || [ "$1 $2 $3" = "ps -aq --filter" ]; then echo abc123; exit 0; fi
 if [ "$1" = ps ]; then cat /tmp/ps.txt 2>/dev/null; exit 0; fi
+if [ "$1" = inspect ]; then cat /tmp/inspect.txt 2>/dev/null; exit 0; fi
 if [ "$1 $2" = "compose up" ] && [ -s /tmp/up-fail ] && [ "$(sed -n 's/^commit=//p' /opt/deploy/.release 2>/dev/null)" = "$(cat /tmp/up-fail)" ]; then exit 1; fi
 if [ "$1 $2" = "image inspect" ]; then
   for ref in "$@"; do :; done
@@ -673,8 +677,21 @@ echo "app-1: Restarting (1) 2 seconds ago" >/tmp/ps.txt
 VPS_DEPLOY_WATCH_STEPS="0" /usr/local/sbin/vps-deploy-watch "$late2" >/tmp/out.log 2>&1 || fail "the watch failed: $(cat /tmp/out.log)"
 rm -f /tmp/ps.txt
 [[ "$(live)" == "$gd" && "$(/usr/local/sbin/vps-release held)" == "$late2" ]] || fail "a restarting container did not roll the deploy back"
-grep -q 'These containers are restarting or unhealthy' /tmp/notify.log || fail "the alert does not name the restarting container: $(cat /tmp/notify.log)"
+grep -q 'These containers are restarting, unhealthy or have restarted since the deploy' /tmp/notify.log || fail "the alert does not name the restarting container: $(cat /tmp/notify.log)"
 ok "the watch catches a restarting container: rolled back and held"
+
+# 17f2. A container that crashes and is restarted spends most of its time Up, so
+#       the watch also counts restarts since the deploy.
+: >/tmp/notify.log
+echo late3 >>/srv/work/docker-compose.yml && commit "w-late3"
+late3="$(tip)"
+run >/tmp/out.log 2>&1 || fail "the deploy before the third watch failed: $(cat /tmp/out.log)"
+echo "app-1: restarted 3 time(s) since the deploy" >/tmp/inspect.txt
+VPS_DEPLOY_WATCH_STEPS="0" /usr/local/sbin/vps-deploy-watch "$late3" >/tmp/out.log 2>&1 || fail "the watch failed: $(cat /tmp/out.log)"
+rm -f /tmp/inspect.txt
+[[ "$(live)" == "$gd" && "$(/usr/local/sbin/vps-release held)" == "$late3" ]] || fail "a container that restarted did not roll the deploy back"
+grep -q 'app-1: restarted 3 time(s) since the deploy' /tmp/notify.log || fail "the alert does not name the restarts: $(cat /tmp/notify.log)"
+ok "the watch catches a container that has restarted since the deploy: rolled back and held"
 
 # 17g. The race. A newer deploy lands while the watch for the older one is
 #      waiting. The older watch finds that its release is no longer the live

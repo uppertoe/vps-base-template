@@ -205,7 +205,7 @@ and holds the failed commit.
   lock and does nothing unless `<commit>` is still the live release and the
   last one brought up, so a newer deploy is never rolled back by the watch of
   an older one. A check runs the acceptance probes again and looks for
-  containers that are restarting or unhealthy. A fault is handled by the rule
+  containers that are restarting, unhealthy or have been restarted since the deploy. A fault is handled by the rule
   above, with the title `Deploy failed after going live: rolled back to
   <commit>`, and the watch then stops. A newer deploy stops the previous
   watch and starts its own. The watch belongs to the shell wrapper: a deploy

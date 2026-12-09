@@ -1,6 +1,6 @@
 ---
-# The rescue of both site plays (site-quick.yml, site-first-run.yml): a role
-# failed part-way. The handlers the roles have already notified run first, as
+# The rescue of the shared site play (site-common.yml, which site-quick.yml
+# and site-first-run.yml run): a role failed part-way. The handlers the roles have already notified run first, as
 # force_handlers would have run them, then the play gives back the site-play
 # lock it took (tasks/site-lock-release.yml), even if a handler fails, and
 # then the play fails with the original error. A lock held for the play by

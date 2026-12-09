@@ -45,7 +45,7 @@ def load(rel):
 class SitePlayShape(unittest.TestCase):
     def test_every_role_runs_inside_the_rescued_block(self):
         roles_dir = os.path.join(ROOT, "ansible", "roles")
-        for play_file in ("ansible/site-quick.yml", "ansible/site-first-run.yml"):
+        for play_file in ("ansible/site-common.yml",):
             play = load(play_file)[0]
             self.assertNotIn("roles", play, f"{play_file}: roles: runs outside the rescued block")
             self.assertTrue(play.get("force_handlers"), play_file)
@@ -106,7 +106,7 @@ class RescueRuns(unittest.TestCase):
                   failed_when: handler_fails | bool
                 """))
         # The site plays' own structure around a stand-in role.
-        site = load("ansible/site-quick.yml")[0]
+        site = load("ansible/site-common.yml")[0]
         rescue = site["tasks"][0]["rescue"]
         play = [{
             "hosts": "localhost", "gather_facts": False, "force_handlers": True,

@@ -460,7 +460,9 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     print(f"upgrading-notes: new entries: {', '.join(sorted(added))}")
     # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
     # whatever a note says, so a note that promises an unattended apply is wrong.
-    trusted = trust_files_touched(changed, mb, head)
+    hit = set(trust_files_touched(changed, mb, head))
+    # Named from the diff itself, with the globs used only to choose.
+    trusted = [p for p in changed if p in hit]
     if trusted:
         by_heading = {e["heading"]: e for e in notes.entries}
         for h in sorted(added):

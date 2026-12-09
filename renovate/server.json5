@@ -1,11 +1,13 @@
 // The Renovate settings every server repository shares (docs/12, "The shared
 // Renovate preset"). A server extends it with
-//   "extends": ["config:recommended", "github>uppertoe/vps-base-template//renovate/server.json5"]
+//   "extends": ["config:recommended", "github>uppertoe/vps-base-template//renovate/server.json5#vYYYY.MM.DD"]
 // and keeps in its own renovate.json5 only what belongs to that server: the
 // rule for its first-party images, and anything it needs beyond the shared
-// rules. Renovate reads this file from the default branch of this repository
-// each time it runs, so a change here reaches every server at its next run,
-// without waiting for a scaffold bump.
+// rules. Renovate reads this file from this repository,
+// at the release tag the server names (the "#vYYYY.MM.DD" on the end of the
+// line above), so a change here reaches a server when its scaffold moves to a
+// release that holds it, and check-server-files.sh --fix keeps the tag equal to
+// the scaffold's.
 //
 // A rule in a server's own file comes after the rules here, and a later rule
 // overrides an earlier one. The server's first-party rule therefore names the
@@ -15,8 +17,12 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Backbar servers: the Renovate settings every server shares",
   // Third-party image digests wait 3 days, and a server's first-party rule sets
-  // 0 days after this (renovate/image-waits.json5).
-  "extends": ["github>uppertoe/vps-base-template//renovate/image-waits.json5"],
+  // 0 days after this. These two settings are the same as renovate/
+  // image-waits.json5, written out here instead of extended: a preset that
+  // extended another scaffold preset could not name that preset's release tag,
+  // so it would be read from the moving main branch beside a pinned parent.
+  // A test holds the two copies equal.
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
   "labels": ["dependencies"],
   // Renovate comments on a green pull request instead of merging it, so that
   // only the Renovate Automerge gate, which reads the named checks, merges.
@@ -45,6 +51,12 @@
     "enabled": true,
   },
   "packageRules": [
+    {
+      "description": "Third-party image digests wait 3 days; a server's first-party rule sets 0 days after this",
+      "matchManagers": ["docker-compose", "dockerfile", "custom.regex"],
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "minimumReleaseAge": "3 days",
+    },
     // Postgres majors need a planned dump and restore: Postgres will not open
     // a data directory written by an older major. Renovate stops proposing
     // them, and a planned upgrade changes the tag by hand.

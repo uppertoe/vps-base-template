@@ -657,14 +657,27 @@ runs after a scaffold bump, GitHub Actions updates staged (a digest update is
 read by a person, a release waits 14 days), the gateway held for a reviewed
 pin in a pull request of its own, `automergeType` set to `pr-comment`,
 `recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
-manages, and the 3-day wait for third-party image digests from
-`renovate/image-waits.json5`.
+manages, and the 3-day wait for third-party image digests (the same settings
+as `renovate/image-waits.json5`, written into the preset so that it extends
+nothing).
 
 A server extends it:
 
 ```json5
-"extends": ["config:recommended", "github>uppertoe/vps-base-template//renovate/server.json5"],
+"extends": ["config:recommended", "github>uppertoe/vps-base-template//renovate/server.json5#v2026.12.09.6"],
 ```
+
+The line ends with a release tag, and the tag is the newest release the
+server's scaffold contains. Renovate therefore reads the preset as it was at
+that release, and a change to the preset reaches a server only when its
+scaffold moves to a release that holds the change. The scaffold bump keeps the
+tag in step: `check-server-files.sh --fix` writes the scaffold's tag on every
+scaffold preset in the config (and on nothing else), and the check fails when
+the tag is missing, is not a release tag, or differs from the scaffold's. The
+tag is found from the tags the scaffold checkout holds, after one attempt to
+fetch them from the repository `.gitmodules` names; with no tag readable, the
+check says so and skips the comparison. A preset the scaffold does not hold
+fails the check as well, rather than being skipped.
 
 and keeps in its own `renovate.json5` only what belongs to that server: the
 first-party image rule, and anything it needs beyond the shared rules. A
@@ -682,17 +695,19 @@ presets from the scaffold's `renovate/` directory and judges the config as
 Renovate assembles it, so `check-server-files.sh` holds a server that uses the
 preset to the same lessons as one that does not.
 
-Renovate reads a preset from this repository's default branch each time it
-runs. A change to the preset therefore reaches every server at its next run,
-without a scaffold bump and without waiting for a ring; the change itself goes
-through this repository's pull request checks like any other.
+A change to the preset reaches a server through its scaffold bump, after the
+change has passed this repository's pull request checks and been released, so
+it follows the ring that governs the bump and never reaches every server at
+once. An unpinned reference would be read from the main branch at each run, and
+the check refuses it.
 
 ### Moving a server to the preset
 
 A server moves to the preset with its next scaffold bump, in one commit, by
 hand or by whoever makes the bump:
 
-1. In `renovate.json5`, change `extends` to the line above.
+1. In `renovate.json5`, change `extends` to the line above, then run
+   `bash scripts/check-server-files.sh --fix`, which writes the right tag.
 2. Delete everything the preset now holds: `labels`, `automergeType`,
    `recreateWhen`, `ignorePaths`, `minimumReleaseAgeBehaviour`, the `docker`
    and `git-submodules` blocks, the `customManagers` entry for scanner

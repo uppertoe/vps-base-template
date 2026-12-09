@@ -158,7 +158,8 @@ report(proc.returncode == 0 and not proc.stderr.strip(), "the scaffold's renovat
        proc.stderr + proc.stdout)
 
 # --- The shared server preset (renovate/server.json5) -------------------------
-PRESET_REF = "github>uppertoe/vps-base-template//renovate/server.json5"
+TAG = "v2026.12.09.6"
+PRESET_REF = "github>uppertoe/vps-base-template//renovate/server.json5#" + TAG
 preset_text = (ROOT / "renovate/server.json5").read_text()
 preset = json.loads(crc.strip_json5(preset_text))
 report(preset.get("automergeType") == "pr-comment"
@@ -311,10 +312,118 @@ with tempfile.TemporaryDirectory() as tmp:
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
     report(proc.returncode == 0 and "'oops' automerges GitHub Actions digest updates" in proc.stderr,
            "server preset: the checker still warns about a local rule that automerges Actions digests", proc.stderr)
-    # a preset name that does not exist is ignored, not a crash
-    cfg.write_text(json.dumps({"extends": ["github>uppertoe/vps-base-template//renovate/nope.json5"]}))
+    # a scaffold preset the scaffold does not hold fails, rather than being skipped
+    cfg.write_text(json.dumps({"extends": ["github>uppertoe/vps-base-template//renovate/nope.json5#" + TAG]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)], capture_output=True, text=True)
-    report(proc.returncode == 0, "server preset: an unknown preset name does not crash the checker", proc.stderr + proc.stdout)
+    report(proc.returncode == 1 and "nope.json5, which this scaffold does not hold" in proc.stdout,
+           "server preset: a preset the scaffold does not hold is a problem, not skipped", proc.stderr + proc.stdout)
+
+# --- The release tag on a scaffold preset ---------------------------------------
+def check(extends, *args):
+    cfg.write_text(json.dumps({"extends": extends}))
+    return subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), *args], capture_output=True, text=True)
+
+SRV = "github>uppertoe/vps-base-template//renovate/server.json5"
+with tempfile.TemporaryDirectory() as tmp:
+    cfg = pathlib.Path(tmp) / "renovate.json5"
+    for label, ref in [("no tag", SRV), ("a branch", SRV + "#main"), ("a sha", SRV + "#4e565d60"),
+                       ("an empty tag", SRV + "#"), ("a tag-like branch name", SRV + "#v1")]:
+        proc = check(["config:recommended", ref])
+        report(proc.returncode == 1 and "without a release tag" in proc.stdout,
+               f"tag pin: a preset named with {label} is refused", proc.stdout)
+    proc = check(["config:recommended", SRV + "#v2026.12.09"])
+    report(proc.returncode == 0, "tag pin: a vYYYY.MM.DD tag is accepted", proc.stdout)
+    proc = check(["config:recommended", SRV + "#v2026.12.09.12"])
+    report(proc.returncode == 0, "tag pin: a vYYYY.MM.DD.N tag is accepted", proc.stdout)
+    proc = check(["config:recommended", "github>uppertoe/vps-base-template//renovate/image-waits.json5"])
+    report(proc.returncode == 1 and "image-waits.json5 is named without a release tag" in proc.stdout,
+           "tag pin: image-waits.json5 is held to the same rule", proc.stdout)
+
+    # The scaffold checkout: A (tagged v2026.12.01), B (untagged, HEAD); a later tag on a branch HEAD does not contain.
+    sc = pathlib.Path(tmp) / "scaffold"
+    def git(*a):
+        return subprocess.run(["git", "-C", str(sc), "-c", "user.name=t", "-c", "user.email=t@example.org",
+                               "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *a],
+                              capture_output=True, text=True, check=True).stdout
+    subprocess.run(["git", "init", "-q", "-b", "main", str(sc)], check=True)
+    (sc / "a").write_text("a"); git("add", "a"); git("commit", "-q", "-m", "a")
+    git("tag", "v2026.12.01"); git("tag", "v2026.12.09.9"); git("tag", "v2026.12.09.10"); git("tag", "not-a-release")
+    (sc / "b").write_text("b"); git("add", "b"); git("commit", "-q", "-m", "b")
+    git("checkout", "-q", "-b", "other"); (sc / "c").write_text("c"); git("add", "c"); git("commit", "-q", "-m", "c")
+    git("tag", "v2026.12.20"); git("checkout", "-q", "main")
+    report(crc.scaffold_release_tag(str(sc)) == "v2026.12.09.10",
+           "tag pin: the scaffold's tag is the newest release tag it contains (numeric order, merged only)",
+           str(crc.scaffold_release_tag(str(sc))))
+    proc = check(["config:recommended", SRV + "#v2026.12.09.10"], "--scaffold-dir", str(sc))
+    report(proc.returncode == 0, "tag pin: a tag equal to the scaffold's passes", proc.stdout)
+    for stale in ("v2026.12.09.9", "v2026.12.20", "v2026.12.01"):
+        proc = check(["config:recommended", SRV + "#" + stale], "--scaffold-dir", str(sc))
+        report(proc.returncode == 1 and "the scaffold is at v2026.12.09.10" in proc.stdout,
+               f"tag pin: a tag that differs from the scaffold's ({stale}) fails", proc.stdout)
+    proc = check(["config:recommended", SRV + "#v2026.12.20"], "--scaffold-dir", str(sc), "--fix")
+    report(proc.returncode == 0 and "#v2026.12.09.10" in cfg.read_text() and "v2026.12.20" not in cfg.read_text(),
+           "tag pin: --fix writes the scaffold's tag", proc.stdout + cfg.read_text())
+    cfg.write_text('{"extends": ["config:recommended", "%s"]}' % SRV)
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(sc), "--fix"],
+                          capture_output=True, text=True)
+    report(proc.returncode == 0 and SRV + "#v2026.12.09.10" in cfg.read_text(),
+           "tag pin: --fix adds a tag to a preset named without one", proc.stdout + cfg.read_text())
+    before = cfg.read_text()
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(sc), "--fix"],
+                          capture_output=True, text=True)
+    report(cfg.read_text() == before and proc.returncode == 0, "tag pin: --fix leaves a correct file alone", proc.stdout)
+    # --fix writes through no symbolic link
+    real = pathlib.Path(tmp) / "real.json5"; real.write_text(json.dumps({"extends": [SRV + "#v2026.12.01"]}))
+    link = pathlib.Path(tmp) / "link.json5"; link.symlink_to(real)
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(link), "--scaffold-dir", str(sc), "--fix"],
+                          capture_output=True, text=True)
+    report("v2026.12.01" in real.read_text() and proc.returncode == 1,
+           "tag pin: --fix does not write through a symbolic link", proc.stdout + real.read_text())
+    # --fix touches only the tag on scaffold presets
+    other = {"extends": ["github>other/repo//preset#v1", SRV + "#v2026.12.01"], "labels": ["x"]}
+    cfg.write_text(json.dumps(other))
+    subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(sc), "--fix"], capture_output=True, text=True)
+    got = json.loads(cfg.read_text())
+    report(got["extends"][0] == "github>other/repo//preset#v1" and got["labels"] == ["x"] and got["extends"][1].endswith("#v2026.12.09.10"),
+           "tag pin: --fix leaves every other extends entry and setting alone", cfg.read_text())
+    # a scaffold with no release tag: the tag shape is still required, and the missing tag is said, not guessed
+    bare = pathlib.Path(tmp) / "bare"; subprocess.run(["git", "init", "-q", "-b", "main", str(bare)], check=True)
+    cfg.write_text(json.dumps({"extends": [SRV + "#v2026.12.01"]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(bare)], capture_output=True, text=True)
+    report(proc.returncode == 0 and "no release tag could be read" in proc.stderr,
+           "tag pin: with no readable scaffold tag the comparison is skipped with a warning", proc.stderr + proc.stdout)
+
+# A preset that extends another scaffold preset without a tag is refused.
+with tempfile.TemporaryDirectory() as tmp:
+    old_dir = crc.PRESET_DIR
+    crc.PRESET_DIR = pathlib.Path(tmp)
+    try:
+        (pathlib.Path(tmp) / "outer.json5").write_text(json.dumps(
+            {"extends": ["github>uppertoe/vps-base-template//renovate/inner.json5"]}))
+        (pathlib.Path(tmp) / "inner.json5").write_text("{}")
+        problems = []
+        crc.with_presets({"extends": ["github>uppertoe/vps-base-template//renovate/outer.json5#" + TAG]}, (), problems)
+        report(len(problems) == 1 and "without a release tag" in problems[0],
+               "tag pin: a preset that extends another scaffold preset without a tag is a problem", str(problems))
+        (pathlib.Path(tmp) / "outer.json5").write_text(json.dumps(
+            {"extends": ["github>uppertoe/vps-base-template//renovate/inner.json5#" + TAG]}))
+        problems = []
+        crc.with_presets({"extends": ["github>uppertoe/vps-base-template//renovate/outer.json5#" + TAG]}, (), problems)
+        report(not problems, "tag pin: a pinned nested preset is not a problem", str(problems))
+    finally:
+        crc.PRESET_DIR = old_dir
+
+# The shipped presets: none extends another scaffold preset, and server.json5 holds
+# the same image-wait settings image-waits.json5 does.
+for f in sorted((ROOT / "renovate").glob("*.json5")):
+    problems = []
+    crc.with_presets({"extends": ["github>uppertoe/vps-base-template//renovate/%s#%s" % (f.name, TAG)]}, (), problems)
+    report(not problems, f"shipped preset {f.name}: no unpinned nested scaffold preset", str(problems))
+waits = json.loads(crc.strip_json5((ROOT / "renovate/image-waits.json5").read_text()))
+srv = json.loads(crc.strip_json5((ROOT / "renovate/server.json5").read_text()))
+report("extends" not in srv, "server preset: it extends nothing, so nothing in it is read from a moving branch", str(srv.get("extends")))
+report(srv["minimumReleaseAgeBehaviour"] == waits["minimumReleaseAgeBehaviour"] and waits["packageRules"][0] in srv["packageRules"],
+       "server preset: it holds the same image-wait settings as image-waits.json5")
 
 if fails:
     print(f"{fails} failure(s)")

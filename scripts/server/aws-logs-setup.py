@@ -39,28 +39,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-
-RESET = "\033[0m"
-BOLD = "\033[1m"
-GREEN = "\033[32m"
-YELLOW = "\033[33m"
-
-
-def ok(message: str) -> None:
-    print(f"  {GREEN}✓{RESET} {message}")
-
-
-def skip(message: str) -> None:
-    print(f"  {YELLOW}-{RESET} {message}")
-
-
-def warn(message: str) -> None:
-    print(f"  {YELLOW}!{RESET} {message}")
-
-
-def section(title: str) -> None:
-    print(f"\n{BOLD}{title}{RESET}")
-    print("-" * len(title))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from aws_setup_common import BOLD, GREEN, RESET, create_iam_user as _create_iam_user, ok, section, server_root, skip, warn  # noqa: E402
 
 
 def logs_policy(bucket: str) -> dict:
@@ -170,41 +150,6 @@ def create_bucket(s3, bucket: str, region: str, retention_days: int, mode: str) 
     ok(f"Lifecycle: expire archives {expire_days} days after upload (lock + 30)")
 
 
-def create_iam_user(iam, username: str, policy_name: str, policy_doc: dict):
-    section("IAM user (write-only)")
-    created = False
-
-    try:
-        iam.create_user(UserName=username)
-        ok(f"Created IAM user: {username}")
-        created = True
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] == "EntityAlreadyExists":
-            skip(f"IAM user already exists: {username}")
-        else:
-            raise
-
-    iam.put_user_policy(
-        UserName=username,
-        PolicyName=policy_name,
-        PolicyDocument=json.dumps(policy_doc),
-    )
-    ok(f"Applied inline policy: {policy_name} (s3:PutObject on logs/ only)")
-
-    if not created:
-        keys = iam.list_access_keys(UserName=username)["AccessKeyMetadata"]
-        if keys:
-            warn(
-                f"User already has {len(keys)} access key(s); skipping key creation. "
-                "Delete old keys in AWS first if you want a replacement."
-            )
-            return None
-
-    access_key = iam.create_access_key(UserName=username)["AccessKey"]
-    ok(f"Created access key: {access_key['AccessKeyId']}")
-    return access_key["AccessKeyId"], access_key["SecretAccessKey"]
-
-
 def update_hosts_file(path: Path, updates: dict) -> None:
     """Replace/uncomment matching key= lines in an INI inventory, else insert the
     keys under [servers:vars] (they are group vars). Modelled on
@@ -243,11 +188,6 @@ def update_hosts_file(path: Path, updates: dict) -> None:
         result = out
 
     path.write_text("\n".join(result) + "\n")
-
-
-def server_root() -> Path:
-    env = os.environ.get("SERVER_ROOT")
-    return Path(env) if env else Path(__file__).resolve().parents[3]
 
 
 def sops_ready(root: Path) -> bool:
@@ -352,6 +292,10 @@ def write_tracked(root: Path, inventory: Path, bucket: str, region: str, creds) 
     ok("Wrote the key into secrets/host/vars.env.sops (encrypted; the secret is not shown)")
     ok(f"Set log_export_s3_uri and log_export_aws_region in {inventory.relative_to(root)}")
     print("  Commit ansible/inventory.yml and secrets/host/vars.env.sops.")
+
+
+def create_iam_user(iam, username: str, policy_name: str, policy_doc: dict):
+    return _create_iam_user(iam, username, policy_name, policy_doc, title='IAM user (write-only)', policy_note=' (s3:PutObject on logs/ only)')
 
 
 def print_next_steps(tracked: bool = False) -> None:

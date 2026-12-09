@@ -416,11 +416,9 @@ def trust_globs(rev: str) -> list[str]:
     return globs
 
 
-def trust_files_touched(changed: list[str], *revs: str) -> list[str]:
-    """The changed paths that match a TRUST_FILES glob at any of REVS. The
-    match is bash's [[ $p == $glob ]], where * also crosses a slash."""
-    globs = sorted({g for r in revs for g in trust_globs(r)})
-    return [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in globs)]
+def is_trust_file(path: str, globs: list[str]) -> bool:
+    """Whether PATH matches a TRUST_FILES glob (bash's [[ $p == $glob ]]: a * also crosses a slash)."""
+    return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
 
 def cmd_pr_check(base: str, head: str = "HEAD") -> int:
@@ -460,17 +458,17 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     print(f"upgrading-notes: new entries: {', '.join(sorted(added))}")
     # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
     # whatever a note says, so a note that promises an unattended apply is wrong.
-    hit = set(trust_files_touched(changed, mb, head))
-    # Named from the diff itself, with the globs used only to choose.
-    trusted = [p for p in changed if p in hit]
+    globs = sorted(set(trust_globs(mb)) | set(trust_globs(head)))
+    trusted = [p for p in changed if is_trust_file(p, globs)]
     if trusted:
         by_heading = {e["heading"]: e for e in notes.entries}
         for h in sorted(added):
             if by_heading.get(h, {}).get("auto_apply"):
                 print(f"upgrading-notes: the note '{h}' says 'Auto-apply: yes', but this change touches "
-                      f"files that always ask a person before a server applies it: {', '.join(trusted[:6])}"
-                      f"{' ...' if len(trusted) > 6 else ''}. Say 'Auto-apply: no' and give the "
-                      "'sudo vps-host-apply --notes-done' step.", file=sys.stderr)
+                      "files that always ask a person before a server applies it. Say 'Auto-apply: no' "
+                      "and give the 'sudo vps-host-apply --notes-done' step. The files are:", file=sys.stderr)
+                for p in trusted[:20]:
+                    print(f"  {p}", file=sys.stderr)
                 rc = 1
     return rc
 

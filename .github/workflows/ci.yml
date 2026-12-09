@@ -136,6 +136,16 @@ jobs:
           python3 scripts/tests/test_check_design_docs.py
           python3 scripts/check-design-docs.py
 
+      # Every path and pull request the feature register cites must exist, so
+      # the register cannot go stale without the check saying so.
+      - name: Feature register evidence exists
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_feature_register.py
+          python3 scripts/check-feature-register.py
+
       # A change may not add a retired name (the terms in
       # scripts/retired-terms.json) in any file. The check reads
       # only the lines the pull request adds, so history stays as it is. A line

@@ -4,7 +4,7 @@ Description: >-
   Lock in GOVERNANCE mode, so an exported log archive cannot be changed or
   deleted for 366 days, and an IAM user that can only write new archives.
   No access key is created here; scripts/rotate.sh creates and rotates the
-  key into SOPS (docs/18).
+  key into SOPS (docs/external-services.md).
 
 # Kept in step with scripts/server/aws-logs-setup.py until the owner has
 # imported the existing buckets; the unit test compares the two.

@@ -3,7 +3,7 @@ Description: >-
   Backbar backup destination for one server: a versioned, encrypted, private
   S3 bucket for the restic repositories, and an IAM user whose inline policy
   gives restic exactly the rights it needs. No access key is created here;
-  scripts/rotate.sh creates and rotates the key into SOPS (docs/18).
+  scripts/rotate.sh creates and rotates the key into SOPS (docs/external-services.md).
 
 # Kept in step with scripts/server/aws-backup-setup.py (Object Lock round two)
 # until the owner has imported the existing buckets; the unit test in

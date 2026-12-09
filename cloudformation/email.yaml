@@ -5,7 +5,7 @@ Description: >-
   TLS and suppresses bounced and complaining addresses, and an IAM user that
   can only send as an address at that domain. No access key or SMTP password
   is created here; scripts/rotate.sh creates and rotates the key into SOPS
-  (docs/18).
+  (docs/external-services.md).
 
 Parameters:
   Domain:

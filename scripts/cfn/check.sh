@@ -3,7 +3,7 @@
 # security rules and their own test cases, and the unit test of the IAM
 # policies. Makes no AWS call and needs no credentials. CI's CloudFormation
 # job runs it; locally it needs the pinned cfn-lint and PyYAML on the path
-# (pip install -r scripts/cfn/requirements.txt) and cfn-guard (docs/18).
+# (pip install -r scripts/cfn/requirements.txt) and cfn-guard (docs/external-services.md).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

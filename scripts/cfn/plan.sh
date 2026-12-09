@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create a CloudFormation change set for one of the Backbar templates and print
 # what it would do. It never executes the change set: the operator reads the
-# plan, then runs the execute command it prints. See docs/18.
+# plan, then runs the execute command it prints. See docs/external-services.md.
 #
 #   bash scaffold/scripts/cfn/plan.sh TEMPLATE --stack NAME [--param Key=Value ...]
 #        [--import RESOURCES.json] [--profile PROFILE] [--region REGION]

@@ -7,7 +7,7 @@ An IMPORT change set may contain only the resources being imported, so this
 keeps the resources that RESOURCES.json names (the same file passed to
 --resources-to-import) and drops every other resource and the Outputs. The
 dropped resources, such as the TLS-only bucket policy, and the outputs are
-added by the ordinary update that follows the import (docs/18, "Adopting the
+added by the ordinary update that follows the import (docs/external-services.md, "Adopting the
 existing buckets and users").
 
 It refuses a resource list that names a resource the template does not hold,

@@ -452,7 +452,7 @@ python3 scripts/aws-logs-setup.py --profile my-aws-admin --bucket myserver-logs 
 ```
 
 CloudFormation templates for the same resources are in `cloudformation/`
-(docs/18). Until `scripts/rotate.sh` creates the AWS keys, a new server
+(docs/external-services.md). Until `scripts/rotate.sh` creates the AWS keys, a new server
 still uses these scripts and is adopted into stacks afterwards.
 
 Neither script prints a secret. The backup key is written straight into the

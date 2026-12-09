@@ -953,7 +953,7 @@ jobs:
 
 
   # The CloudFormation templates for the external AWS services, checked
-  # offline: no AWS call and no credentials (docs/18).
+  # offline: no AWS call and no credentials (docs/external-services.md).
   cloudformation:
     name: CloudFormation (cfn-lint, cfn-guard, policy test)
     runs-on: ubuntu-latest

@@ -169,11 +169,18 @@ def no_markers():
 
 
 def app_markers(root, app):
-    """The markers in apps/<app>/*.caddy that this check compares with. A
-    malformed scaffold-data or scaffold-egress marker is listed in "errors"."""
+    """The markers in apps/<app>/*.caddy and apps/<app>/docker-compose.yml that
+    this check compares with. The compose file is read as render-egress.py
+    reads it, so that an app with no site, which has no snippet, can carry its
+    scaffold-egress and scaffold-data markers there. A malformed scaffold-data
+    or scaffold-egress marker is listed in "errors"."""
     mk = no_markers()
     errors = mk["errors"]
-    for snippet in sorted((root / "apps" / app).glob("*.caddy")):
+    files = sorted((root / "apps" / app).glob("*.caddy"))
+    compose = root / "apps" / app / "docker-compose.yml"
+    if compose.is_file():
+        files.append(compose)
+    for snippet in files:
         for n, line in enumerate(snippet.read_text(errors="replace").splitlines(), 1):
             if TENANT_RE.match(line):
                 mk["tenant"] = True

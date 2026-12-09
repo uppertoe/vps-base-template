@@ -18,6 +18,19 @@ Where a decision genuinely depends on the operator's circumstances, Backbar expl
 
 Human sovereignty means retaining control, not being burdened with every decision.
 
+### The preference order for recurring problems
+
+When a problem recurs, Backbar prefers the earliest rung of the following order that can solve the problem. A change that uses a later rung states why the earlier rungs do not apply. The order is guidance, and the rung a fix uses is recorded in the defect record and in the prediction section of the pull request.
+
+| Rung | Preference | What the rung means |
+|---|---|---|
+| 1 | Remove the decision | Backbar settles the matter once, so that no agent or operator has to decide it. |
+| 2 | Make the API inherently correct | The interface offers only the correct way to do the thing. |
+| 3 | Make wrong behaviour impossible | The wrong behaviour is refused by construction, whatever the caller does. |
+| 4 | Detect it early | A lint, test or check reports the mistake before the change is merged or deployed. |
+| 5 | A retrievable recipe | A short recipe, found when it is needed, shows the right way. |
+| 6 | A mandatory instruction | An instruction every agent must carry in its context, used last of all because it costs context on every task and the evidence shows it often does not change behaviour. |
+
 ## Principles
 
 The principles are strong presumptions, and a change that departs from a principle states the evidence that justifies the departure.

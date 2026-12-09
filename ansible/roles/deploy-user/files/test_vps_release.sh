@@ -185,6 +185,16 @@ sleep 0.5; t0=$(date +%s); vps-release current >/dev/null; t1=$(date +%s); wait
 (( t1 - t0 >= 2 )) || fail "a second run did not wait for the lock"
 ok "runs are serialised by the lock"
 
+# A caller that must not queue (the deploy poll) gives up on a held lock after
+# VPS_RELEASE_LOCK_WAIT seconds with status 75, which is never a verdict.
+( exec 8>/run/vps-release.lock; flock 8; sleep 5 ) &
+sleep 0.5; t0=$(date +%s); rc=0
+VPS_RELEASE_LOCK_WAIT=1 vps-release check-commit "$(printf 'a%.0s' {1..40})" >/dev/null 2>&1 || rc=$?; t1=$(date +%s)
+wait
+[[ "$rc" -eq 75 ]] || fail "a held lock gave status $rc, not 75"
+(( t1 - t0 <= 3 )) || fail "the short lock wait took $((t1 - t0)) seconds"
+ok "a short lock wait gives up with status 75"
+
 t="$(mktemp -d)"; ln -s /etc/shadow "$t/x"
 check_links "$t" 2>/dev/null && fail "check_links accepted a link out of the release"
 rm "$t/x"; mkdir -p "$t/a" "$t/c"; ln -s a "$t/b"; ln -s ../a "$t/c/d"
@@ -338,6 +348,27 @@ do_trust "$Q" >/dev/null
 [[ "$(cat "$VERIFIED")" == "$Q" ]] || fail "trust did not record the baseline"
 accepts "$R2"
 ok "trust records a baseline by hand"
+
+# A branch that has gone backwards (a force push or a reset to an older commit)
+# is refused by check-commit and by prepare, unless a person has run trust.
+echo "$Q" >"$VERIFIED"
+if ( do_check_commit "$E" ) 2>/tmp/verify.err; then fail "check-commit took a commit older than the baseline"; fi
+grep -q "vps-release trust $E" /tmp/verify.err || fail "the rewind refusal does not say how to accept it: $(cat /tmp/verify.err)"
+# shellcheck disable=SC2317,SC2329  # do_prepare calls this override
+if ( do_fetch() { echo "$E"; }; do_prepare ) 2>/tmp/verify.err; then fail "prepare took a commit older than the baseline"; fi
+grep -q 'gone backwards' /tmp/verify.err || fail "prepare did not refuse the rewind: $(cat /tmp/verify.err)"
+( do_check_commit "$Q" ) 2>/tmp/verify.err || fail "check-commit refused the commit that is the baseline: $(cat /tmp/verify.err)"
+( do_check_commit "$R2" ) 2>/tmp/verify.err || fail "check-commit refused a commit above the baseline: $(cat /tmp/verify.err)"
+accepts "$E"   # the daily check of a live release older than the baseline is not a rewind
+rm -f "$VERIFIED"; echo "$Q" >"$LAST_DEPLOYED"
+if ( do_check_commit "$E" ) 2>/dev/null; then fail "a rewind below last-deployed was accepted"; fi
+rm -f "$LAST_DEPLOYED"; echo "$Q" >"$VERIFIED"
+echo "$E refused 0 1" >"$STATE/poll-state"; echo "$E refused 0 1" >/run/vps-deploy-poll.state
+do_trust "$E" >/dev/null
+[[ ! -e "$STATE/poll-state" && ! -e /run/vps-deploy-poll.state ]] || fail "trust did not clear the deploy poll's record of a refused commit"
+( do_check_commit "$E" ) 2>/tmp/verify.err || fail "trust did not allow the rewind: $(cat /tmp/verify.err)"
+rm -f "$VERIFIED" "$LAST_DEPLOYED"
+ok "a rewound branch is refused until a person runs trust"
 # shellcheck disable=SC2034  # read by the sourced vps-release functions
 VERIFY_SIGNATURE=0
 # shellcheck disable=SC2034

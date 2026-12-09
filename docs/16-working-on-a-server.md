@@ -58,7 +58,7 @@ hand. The poll starts nothing while a deploy is already running. It judges each
 commit once: a commit that fails the signature check sends one alert and is not
 checked again, a commit whose deploy fails is not started again (the failed
 unit has already alerted), and a new commit on the branch is judged afresh. The
-daily timer still runs as before. Under the release
+daily timer still runs as before. The poll waits only ten seconds for the release lock, and a check that times out or finds the lock busy is asked again at the next poll, with no alert; only the signature check's own refusal counts. If neither the state file nor its copy in `/run` can be written, the poll stops before it starts or alerts anything. After six polls in a row without an answer from the server repository (about thirty minutes) it sends one alert for that outage. Under the release
 tree the deploy renders the secrets into the new release, switches the
 `/opt/deploy` link to that release, and only then runs `docker compose up`. A
 container inspected before compose has recreated it still shows the old

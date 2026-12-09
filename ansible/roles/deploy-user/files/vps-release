@@ -159,6 +159,31 @@ verify_baseline() {
   return 0
 }
 
+# refuse_rewind TIP refuses a TIP that is strictly older than the commit this
+# server last verified or deployed: a branch that has gone backwards (a force
+# push, or a reset) would otherwise be taken as a deploy of old code, and its
+# history is already inside the baseline, so the signature check would find
+# nothing to refuse. A person who means it runs `vps-release trust TIP`, which
+# makes TIP the baseline. Applied where a new commit is taken (prepare and
+# check-commit), not to the daily check of the release that is live, which can
+# legitimately be older than a commit that was prepared and rolled back from.
+refuse_rewind() {
+  local tip="$1" file rec
+  [[ "$VERIFY_SIGNATURE" == 1 ]] || return 0
+  for file in "$VERIFIED" "$LAST_DEPLOYED"; do
+    [[ -f "$file" ]] || continue
+    rec="$(head -n1 "$file")"
+    [[ "$rec" =~ $SHA_RE ]] || continue
+    if [[ "$rec" != "$tip" ]] && rgit --git-dir="$MIRROR" cat-file -e "$rec^{commit}" 2>/dev/null \
+       && rgit --git-dir="$MIRROR" merge-base --is-ancestor "$tip" "$rec" 2>/dev/null; then
+      echo "vps-release: $tip is older than ${rec:0:12}, which this server has already verified, so the branch has gone backwards — refusing to deploy it. If that was on purpose, a person runs: sudo vps-release trust $tip." >&2
+      return 1
+    fi
+    return 0
+  done
+  return 0
+}
+
 record_verified() {
   (umask 077; printf '%s\n' "$1" >"$VERIFIED.tmp") && mv -f "$VERIFIED.tmp" "$VERIFIED"
 }
@@ -301,6 +326,7 @@ do_prepare() {
   local commit scaffold url dest tmp
   commit="$(do_fetch)"
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: fetch returned '$commit'" >&2; exit 1; }
+  refuse_rewind "$commit" || exit 1
   verify "$commit" record
   dest="$RELEASES/$commit"
   if is_release "$dest"; then
@@ -557,6 +583,9 @@ do_trust() {
   rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
     echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
   record_verified "$commit"
+  # A person has now judged the history, so the deploy poll's memory of a
+  # commit it refused (and its copy in /run) is cleared and it looks again.
+  rm -f -- "$STATE/poll-state" /run/vps-deploy-poll.state
   echo "vps-release: $commit is now the verified baseline; later deploys check the commits after it."
 }
 
@@ -577,6 +606,7 @@ do_check_commit() {
   [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: check-commit needs a full commit id" >&2; exit 2; }
   rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
     echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
+  refuse_rewind "$commit" || exit 1
   verify "$commit"
 }
 
@@ -586,7 +616,11 @@ do_check_commit() {
 # One run at a time: a manual deploy and auto-deploy must never export into,
 # switch or prune the same tree together.
 exec 8>/run/vps-release.lock
-flock -w 1800 8 || { echo "vps-release: another release run holds the lock" >&2; exit 1; }
+# VPS_RELEASE_LOCK_WAIT shortens the wait for a caller that must not queue (the
+# deploy poll). A run that gives up exits 75, which is never a verdict on a commit.
+LOCK_WAIT="${VPS_RELEASE_LOCK_WAIT:-1800}"
+[[ "$LOCK_WAIT" =~ ^[0-9]+$ ]] || LOCK_WAIT=1800
+flock -w "$LOCK_WAIT" 8 || { echo "vps-release: another release run holds the lock" >&2; exit 75; }
 
 case "${1:-}" in
   fetch) do_fetch ;;

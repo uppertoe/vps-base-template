@@ -24,7 +24,17 @@
 # remains as it was, so nothing here is the only way a deploy starts.
 #
 # It never fails its own unit: a network fault, a busy lock or a slow fetch
-# ends the run quietly and the next poll tries again.
+# ends the run quietly and the next poll tries again. Only the signature gate's
+# own refusal (exit status 1 from check-commit) marks a commit as refused; a
+# timeout, a busy release lock or any other status means the check did not
+# finish, and the next poll asks again without an alert. The poll waits only
+# ten seconds for the release lock, so it never queues behind a deploy.
+#
+# The record of what it has done lives in the state file, with a copy in /run
+# for a disk that is full. If neither can be written the poll stops before it
+# starts or alerts anything, so a full disk cannot turn into a deploy or an
+# alert every five minutes. After six polls in a row in which the upstream did
+# not answer (about thirty minutes) it sends one alert for that outage.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -35,6 +45,10 @@ LOCK="${VPS_DEPLOY_POLL_LOCK:-/run/vps-deploy-poll.lock}"
 CONF="${VPS_DEPLOY_POLL_CONF:-/etc/vps-scaffold/release.env}"
 DRILL_MARKER="${VPS_DRILL_MARKER:-/etc/vps-scaffold/drill-box}"
 RETRY_AFTER="${VPS_DEPLOY_POLL_RETRY_AFTER:-900}"
+RUN_STATE="${VPS_DEPLOY_POLL_RUN_STATE:-/run/vps-deploy-poll.state}"
+FAILS="${VPS_DEPLOY_POLL_FAILS:-/run/vps-deploy-poll.fails}"
+FAIL_ALERT_AFTER="${VPS_DEPLOY_POLL_FAIL_ALERT_AFTER:-6}"
+export VPS_RELEASE_LOCK_WAIT="${VPS_RELEASE_LOCK_WAIT:-10}"
 SHA_RE='^[0-9a-f]{40}$'
 
 log() { echo "vps-deploy-poll: $*"; }
@@ -52,7 +66,30 @@ if [[ "$(systemctl show -p ActiveState --value auto-deploy.service 2>/dev/null)"
   exit 0
 fi
 
-remote="$(timeout 60 "$RELEASE" remote-head 2>/dev/null)" || { log "upstream did not answer; trying again at the next poll"; exit 0; }
+ERRF="$(mktemp)"; trap 'rm -f "$ERRF"' EXIT
+remote="$(timeout 60 "$RELEASE" remote-head 2>"$ERRF")"; rc=$?
+if (( rc != 0 )); then
+  log "upstream did not answer (status $rc); trying again at the next poll"
+  # A busy release lock (75) is a deploy at work, not an outage.
+  if (( rc != 75 )); then
+    n=0; alerted=0
+    if [[ -f "$FAILS" && ! -L "$FAILS" ]]; then read -r n alerted <"$FAILS" || true; fi
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0; [[ "$alerted" == 1 ]] || alerted=0
+    n=$((n + 1))
+    if (( n >= FAIL_ALERT_AFTER && alerted == 0 )); then
+      reason="$(head -n 1 "$ERRF" | cut -c1-300)"
+      "$NOTIFY" "The server cannot reach its repository" \
+"The server has asked the server repository for new commits ${n} times in a row without an answer${reason:+: ${reason}}
+
+Pushes that skip the deploy ping are not being picked up while this lasts. The daily deploy still runs. The server sends this alert once for each outage and checks again every five minutes." \
+        high warning || true
+      alerted=1
+    fi
+    { printf '%s %s\n' "$n" "$alerted" >"$FAILS"; } 2>/dev/null || true
+  fi
+  exit 0
+fi
+rm -f "$FAILS"
 [[ "$remote" =~ $SHA_RE ]] || exit 0
 live="$("$RELEASE" current 2>/dev/null || true)"
 [[ "$remote" == "$live" ]] && exit 0
@@ -61,15 +98,29 @@ live="$("$RELEASE" current 2>/dev/null || true)"
 
 # What this poll has already done about this commit: sha, outcome, attempts, time.
 p_sha=""; p_state=""; p_n=0; p_at=0
-if [[ -f "$STATE" && ! -L "$STATE" ]]; then
-  IFS=$'\t' read -r p_sha p_state p_n p_at <"$STATE" || true
-fi
+for f in "$STATE" "$RUN_STATE"; do
+  [[ -f "$f" && ! -L "$f" ]] || continue
+  IFS=$'\t' read -r f_sha f_state f_n f_at <"$f" || continue
+  [[ "$f_at" =~ ^[0-9]+$ ]] || continue
+  # Of the two copies, the one written last is the record.
+  if (( f_at >= p_at )); then p_sha=$f_sha; p_state=$f_state; p_n=$f_n; p_at=$f_at; fi
+done
 [[ "$p_n" =~ ^[0-9]+$ ]] || p_n=0
 [[ "$p_at" =~ ^[0-9]+$ ]] || p_at=0
 now="$(date +%s)"
+# Succeeds when the record is held in at least one of the two places.
 record() {  # record SHA STATE ATTEMPTS
-  (umask 077; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$now" >"$STATE.tmp") && mv -f "$STATE.tmp" "$STATE"
+  local kept=1 f
+  for f in "$STATE" "$RUN_STATE"; do
+    if { (umask 077; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$now" >"$f.tmp") && mv -f "$f.tmp" "$f"; } 2>/dev/null; then
+      kept=0
+    else
+      rm -f "$f.tmp" 2>/dev/null
+    fi
+  done
+  return "$kept"
 }
+forget() { rm -f "$STATE" "$RUN_STATE" 2>/dev/null; }
 if [[ "$p_sha" == "$remote" ]]; then
   case "$p_state" in
     refused | failed) exit 0 ;;
@@ -90,8 +141,17 @@ if [[ "$tip" != "$remote" ]]; then
 fi
 [[ "$remote" == "$live" ]] && exit 0
 
-if ! reason="$(timeout 300 "$RELEASE" check-commit "$remote" 2>&1 >/dev/null)"; then
-  record "$remote" refused 0
+reason="$(timeout 300 "$RELEASE" check-commit "$remote" 2>&1 >/dev/null)"; rc=$?
+if (( rc != 0 && rc != 1 )); then
+  # A timeout (124), a busy release lock (75) or a fault is not the gate's verdict.
+  log "the check of ${remote:0:7} did not finish (status $rc); trying again at the next poll"
+  exit 0
+fi
+if (( rc == 1 )); then
+  if ! record "$remote" refused 0; then
+    log "the record of ${remote:0:7} could not be written anywhere; stopping before an alert that could repeat"
+    exit 0
+  fi
   reason="$(head -n 1 <<<"$reason" | cut -c1-300)"
   log "commit ${remote:0:7} refused: $reason"
   "$NOTIFY" "Commit ${remote:0:7} was not deployed" \
@@ -103,22 +163,25 @@ The release that is running is ${live:0:7}. The server will not check this commi
 fi
 
 p_n=$((p_n + 1))
-record "$remote" started "$p_n"
+if ! record "$remote" started "$p_n"; then
+  log "the record of ${remote:0:7} could not be written anywhere; not starting auto-deploy"
+  exit 0
+fi
 log "the branch is at ${remote:0:7} and ${live:0:7} is live; starting auto-deploy"
 rc=0
 systemctl start auto-deploy.service || rc=$?
 now="$(date +%s)"
 if (( rc != 0 )); then
   # The unit's own failure notice has told the owner; do not start it again for this commit.
-  record "$remote" failed "$p_n"
+  record "$remote" failed "$p_n" || log "the failure of ${remote:0:7} could not be recorded"
   log "auto-deploy did not succeed for ${remote:0:7}; it will not be started again for that commit"
   exit 0
 fi
 if [[ "$("$RELEASE" current 2>/dev/null || true)" == "$remote" ]]; then
-  rm -f "$STATE"
+  forget
   log "${remote:0:7} is live"
 else
-  record "$remote" unmoved "$p_n"
+  record "$remote" unmoved "$p_n" || log "the outcome for ${remote:0:7} could not be recorded"
   log "auto-deploy finished but ${remote:0:7} is not live"
 fi
 exit 0

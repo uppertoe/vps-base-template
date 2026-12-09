@@ -150,6 +150,23 @@ jobs:
             python3 scripts/check-retired-terms.py --base "$BASE_SHA"
           fi
 
+      # A change may not name the private estate: its servers, organisations,
+      # domains or apps. The list is private, so it lives in the ESTATE_TERMS
+      # secret and in no repository; without it (a fork's pull request) the
+      # check says it did not run. Only added lines and paths are read, no
+      # term is ever printed, and a line that must name one carries estate-ok.
+      # Interlock and Circuit copy the script unchanged.
+      - name: No private estate names in added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ESTATE_TERMS: ${{ secrets.ESTATE_TERMS }}
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/test_check_estate_terms.py
+          if [ -n "$BASE_SHA" ]; then
+            python3 scripts/check-estate-terms.py --base "$BASE_SHA"
+          fi
+
       # The host apply's pieces: every timer a role installs is in
       # ansible/host-expectations.tsv (or exempt), the tracked-inventory check
       # refuses what an on-box play must not read, and the site-play lock and

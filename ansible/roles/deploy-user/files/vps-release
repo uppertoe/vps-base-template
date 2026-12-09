@@ -3,6 +3,8 @@
 # Managed by Ansible (deploy-user role). Runs as root only.
 #
 #   vps-release fetch          fetch the server repo into the root mirror; print the tip
+#   vps-release remote-head    print the commit the branch points at upstream, without fetching
+#   vps-release check-commit COMMIT  run the signature gate on a fetched COMMIT; change nothing
 #   vps-release prepare        fetch, verify, export and render the tip; print its path
 #   vps-release switch DIR     point /opt/deploy at a prepared release
 #   vps-release recheck DIR    re-verify a kept release's commit (before a rollback)
@@ -558,6 +560,26 @@ do_trust() {
   echo "vps-release: $commit is now the verified baseline; later deploys check the commits after it."
 }
 
+# The commit the branch points at upstream. Nothing is fetched or written:
+# this is one ls-remote, for a poll that asks only whether the branch moved.
+do_remote_head() {
+  local out sha
+  out="$(rgit ls-remote "$REPO_URL" "refs/heads/$BRANCH")" || return 1
+  sha="$(awk -v ref="refs/heads/$BRANCH" '$2 == ref { print $1; exit }' <<<"$out")"
+  [[ "$sha" =~ $SHA_RE ]] || { echo "vps-release: upstream has no branch $BRANCH" >&2; return 1; }
+  echo "$sha"
+}
+
+# The signature gate on a commit already in the mirror, with the same rules
+# prepare applies and no effect on the baseline. Exits 1 when it refuses.
+do_check_commit() {
+  local commit="$1"
+  [[ "$commit" =~ $SHA_RE ]] || { echo "vps-release: check-commit needs a full commit id" >&2; exit 2; }
+  rgit --git-dir="$MIRROR" cat-file -e "$commit^{commit}" 2>/dev/null || {
+    echo "vps-release: $commit is not in the mirror (run vps-release fetch first)" >&2; exit 1; }
+  verify "$commit"
+}
+
 # Sourced (by the tests): define the functions only.
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
@@ -568,6 +590,8 @@ flock -w 1800 8 || { echo "vps-release: another release run holds the lock" >&2;
 
 case "${1:-}" in
   fetch) do_fetch ;;
+  remote-head) do_remote_head ;;
+  check-commit) do_check_commit "${2:?commit}" ;;
   prepare) do_prepare ;;
   switch) do_switch "${2:?release directory}" ;;
   recheck) do_recheck "${2:?release directory}" ;;
@@ -581,5 +605,5 @@ case "${1:-}" in
   held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
 esac

@@ -28,6 +28,7 @@ log-export.timer                 var:log_export_enabled:true&!var:log_export_acc
 vps-deadman.timer                !var:notify_deadman_accept_none&!var:notify_heartbeat_cloudwatch:false&!file:/etc/vps-scaffold/drill-box 1h
 vps-heartbeat.timer              var:notify_heartbeat_cloudwatch:false&!file:/etc/vps-scaffold/drill-box 1h
 auto-deploy.timer                var:deploy_auto_update:false                           26h
+vps-deploy-poll.timer            release-tree&var:deploy_auto_update:false             2h
 scaffold-drift.timer             var:scaffold_drift_check:true                          8d
 vps-host-apply.timer             release-tree&var:host_auto_apply:true                  26h
 vps-conformance.timer            always                                                 8d

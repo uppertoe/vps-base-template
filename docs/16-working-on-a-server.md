@@ -49,7 +49,16 @@ sops --input-type dotenv --output-type dotenv secrets/apps/<app>/.env.sops
 
 ## Knowing a deploy has finished
 
-A push to `main` reaches the box within a minute or two. Under the release
+A push to `main` reaches the box within a minute or two. A push marked
+`[skip ci]` does not send the deploy ping, so `vps-deploy-poll`, a timer that
+runs every five minutes with a short random delay, asks the server repository
+whether the branch has moved, and starts `auto-deploy.service` when it has; such
+a push is live within about ten minutes, and nobody needs to start the unit by
+hand. The poll starts nothing while a deploy is already running. It judges each
+commit once: a commit that fails the signature check sends one alert and is not
+checked again, a commit whose deploy fails is not started again (the failed
+unit has already alerted), and a new commit on the branch is judged afresh. The
+daily timer still runs as before. Under the release
 tree the deploy renders the secrets into the new release, switches the
 `/opt/deploy` link to that release, and only then runs `docker compose up`. A
 container inspected before compose has recreated it still shows the old

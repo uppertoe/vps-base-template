@@ -588,6 +588,11 @@ jobs:
       # The pre-deploy check runner, against a stub docker: python3 only.
       - name: Run the pre-deploy check runner tests
         run: python3 ansible/roles/deploy-user/files/test_vps_deploy_precheck.py
+      # The deploy poll (starts auto-deploy when the branch has moved), with
+      # stub vps-release, systemctl and vps-notify: one start and one alert
+      # for each commit, whatever the number of polls.
+      - name: Run the deploy poll tests
+        run: bash ansible/roles/deploy-user/files/test_vps_deploy_poll.sh
       - name: Run the release tree checks
         if: steps.scope.outputs.run == 'true'
         run: |

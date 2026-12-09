@@ -35,6 +35,12 @@ tip="$(vps-release fetch)"
 ok "fetch returns the tip"
 [[ "$(git --git-dir=/var/lib/vps-deploy/repo.git rev-parse HEAD)" == "$tip" ]] || fail "the mirror's HEAD is not the fetched tip"
 ok "the mirror's HEAD names the fetched branch"
+# remote-head asks upstream with one ls-remote and writes nothing.
+[[ "$(vps-release remote-head)" == "$tip" ]] || fail "remote-head did not print the upstream tip"
+sed -i 's#^BRANCH=.*#BRANCH=no-such-branch-xyz#' /etc/vps-scaffold/release.env
+if out="$(vps-release remote-head 2>/dev/null)"; then fail "remote-head answered for a branch that does not exist ($out)"; fi
+sed -i 's#^BRANCH=.*#BRANCH=main#' /etc/vps-scaffold/release.env
+ok "remote-head prints the upstream tip, and fails for a missing branch"
 
 # A failed fetch fails, rather than falling back to the cached tip.
 cp /etc/vps-scaffold/release.env /tmp/release.env
@@ -277,6 +283,15 @@ ok "a signed chain is accepted and recorded"
 accepts "$D"
 [[ "$(cat "$VERIFIED")" == "$E" ]] || fail "re-checking an older commit moved the baseline"
 ok "re-checking an older verified commit is accepted"
+
+# check-commit is the same gate, asked of one commit, and it moves no baseline.
+[[ "$(cat "$VERIFIED")" == "$E" ]] || fail "the baseline is not where the checks expect it"
+( do_check_commit "$E" ) 2>/tmp/verify.err || fail "check-commit refused a signed chain: $(cat /tmp/verify.err)"
+if ( do_check_commit "$B" ) 2>/tmp/verify.err; then fail "check-commit accepted an unsigned commit"; fi
+if ( do_check_commit "$(printf 'e%.0s' {1..40})" ) 2>/tmp/verify.err; then fail "check-commit accepted a commit the mirror does not hold"; fi
+if ( do_check_commit not-a-sha ) 2>/dev/null; then fail "check-commit accepted something that is not a commit id"; fi
+[[ "$(cat "$VERIFIED")" == "$E" ]] || fail "check-commit moved the baseline"
+ok "check-commit runs the signature gate on one commit and leaves the baseline alone"
 
 # A branch rewritten beneath the baseline is judged from where it parted.
 git -C "$W" reset -q --hard "$A"

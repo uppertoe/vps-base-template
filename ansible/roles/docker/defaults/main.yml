@@ -34,11 +34,28 @@ deploy_restricted_mode: true
 #   common case the estate's swap never reaches the file. When the allowance
 #   is exhausted the kernel OOM-kills inside vps.slice and compose restarts
 #   the container, instead of the host paging itself into a wedge.
-docker_slice_memory_max: 1600M
-docker_slice_swap_max: 1024M
-docker_noswap_memory_max: 1100M
-docker_batch_memory_max: 700M
-docker_data_memory_max: 900M
+#
+# Those figures are for a 2 GB host. On a smaller host they would sit above the
+# memory the machine has, so no container would reach its own ceiling before the
+# host thrashed (the 512 MB benchmark, 2026-12-09: at 300 requests a second the
+# kernel killed fail2ban, unattended-upgrades and apps that held under 16 MiB
+# each). Below docker_memory_scale_below_mb every ceiling is therefore scaled by
+# MemTotal over docker_memory_scale_reference_mb, with a floor of
+# docker_memory_floor_mb. At or above that line the scale is exactly 1, so a
+# 2 GB host and anything larger render the figures above unchanged
+# (scripts/tests/test_docker_slice_sizing.py holds it to that). Setting any of
+# the five variables to a fixed value such as 1200M still overrides this.
+docker_memory_scale_reference_mb: 1967
+docker_memory_scale_below_mb: 1800
+docker_memory_floor_mb: 32
+docker_memory_scale: >-
+  {{ 1.0 if (ansible_facts['memtotal_mb'] | int) >= (docker_memory_scale_below_mb | int)
+  else ((ansible_facts['memtotal_mb'] | int) / (docker_memory_scale_reference_mb | int)) }}
+docker_slice_memory_max: "{{ [1600 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_slice_swap_max: "{{ [1024 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_noswap_memory_max: "{{ [1100 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_batch_memory_max: "{{ [700 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
+docker_data_memory_max: "{{ [900 * (docker_memory_scale | float), docker_memory_floor_mb | int] | max | round | int }}M"
 
 # CPU priority. One vCPU is shared by everything, and a weight only matters
 # while two cgroups want it at once; it reserves nothing. Caddy and the auth

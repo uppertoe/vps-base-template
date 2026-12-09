@@ -415,6 +415,20 @@
   community.general.timezone:
     name: "{{ server_timezone }}"
 
+# Under memory pressure the kernel kills by oom_score, and a host service that
+# is only a few MiB is still a candidate once the apps are paged out. The
+# 512 MB benchmark (2026-12-09) saw it kill fail2ban and unattended-upgrades
+# while Caddy and the apps were all still running. -900 sits below Caddy's
+# -800, so the kernel and earlyoom reach every app container first. sshd is left
+# out: OpenSSH already sets its listener to -1000, and a drop-in would make
+# every SSH session inherit -900. deploy-trigger.service carries the same
+# setting in its own template (deploy-user role).
+- name: Keep the OOM killer away from the host's own services
+  ansible.builtin.include_tasks: oom-protect.yml
+  loop: "{{ host_oom_protected_units }}"
+  loop_control:
+    loop_var: oom_unit
+
 - name: Enable and start fail2ban
   ansible.builtin.include_role:
     name: systemd-unit

@@ -1023,6 +1023,21 @@ v2 enforces the smallest limit found along the path.
 | `vps-batch.slice` | `700M` (`docker_batch_memory_max`) | allowed | jobs nobody is waiting on: allocation runs, site builds, narration |
 | `vps-data.slice` | `900M` (`docker_data_memory_max`) | allowed | Postgres, Redis, and the apps a deployment keeps out of the no-swap tier |
 
+The caps in the table are those of a 2 GB host. Below 1800 MiB of memory the
+docker role scales every ceiling by the host's memory over 1967 MiB (floor 32
+MiB), so a 512 MB host gets about a quarter of each, and the kernel stops a
+container at its tier's ceiling before the host itself runs short. At 1800 MiB
+or more the figures are exactly those above. Setting a variable to a fixed value
+(for example `docker_noswap_memory_max: 1200M`) overrides the scaling for that
+one ceiling.
+
+fail2ban, unattended-upgrades and `deploy-trigger.service` run with
+`OOMScoreAdjust=-900` (`host_oom_protect_score`), below Caddy's and the
+gateway's -800, so when memory runs out the kernel chooses an app container
+first. sshd is left at OpenSSH's own setting, and the units that run deploy hooks
+are left alone because their children would inherit the value. Caddy also gets a Go memory limit (`GOMEMLIMIT`, 40% of its `mem_limit`)
+on a host with under 1024 MiB of memory; see `run-caddy.sh`.
+
 **Every long-running container must name one of the three tiers in
 `cgroup_parent`.** A container that names none lands in `system.slice` beside
 dockerd and sshd, beneath no collective cap, and its `mem_limit` is then the

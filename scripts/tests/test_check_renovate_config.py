@@ -346,9 +346,12 @@ with tempfile.TemporaryDirectory() as tmp:
                                "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *a],
                               capture_output=True, text=True, check=True).stdout
     subprocess.run(["git", "init", "-q", "-b", "main", str(sc)], check=True)
-    (sc / "a").write_text("a"); git("add", "a"); git("commit", "-q", "-m", "a")
+    (sc / "renovate").mkdir()
+    (sc / "renovate/server.json5").write_text('{"ignorePaths": ["at-tag-a/**"]}')
+    (sc / "a").write_text("a"); git("add", "a", "renovate"); git("commit", "-q", "-m", "a")
     git("tag", "v2026.12.01"); git("tag", "v2026.12.09.9"); git("tag", "v2026.12.09.10"); git("tag", "not-a-release")
-    (sc / "b").write_text("b"); git("add", "b"); git("commit", "-q", "-m", "b")
+    (sc / "renovate/server.json5").write_text('{"ignorePaths": ["at-head/**"]}')
+    (sc / "b").write_text("b"); git("add", "b", "renovate"); git("commit", "-q", "-m", "b")
     git("checkout", "-q", "-b", "other"); (sc / "c").write_text("c"); git("add", "c"); git("commit", "-q", "-m", "c")
     git("tag", "v2026.12.20"); git("checkout", "-q", "main")
     report(crc.scaffold_release_tag(str(sc)) == "v2026.12.09.10",
@@ -386,6 +389,30 @@ with tempfile.TemporaryDirectory() as tmp:
     got = json.loads(cfg.read_text())
     report(got["extends"][0] == "github>other/repo//preset#v1" and got["labels"] == ["x"] and got["extends"][1].endswith("#v2026.12.09.10"),
            "tag pin: --fix leaves every other extends entry and setting alone", cfg.read_text())
+    # Renovate reads the preset at the pinned tag, so the check must too (not at the checkout's HEAD)
+    cfg.write_text(json.dumps({"extends": [SRV + "#v2026.12.09.10"]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(sc),
+                           "--managed-workflow", "at-tag-a/x.yml"], capture_output=True, text=True)
+    report(proc.returncode == 0 and not proc.stdout,
+           "tag pin: the preset is judged as the pinned tag holds it, not as the checkout's HEAD does",
+           proc.stdout + proc.stderr)
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(sc),
+                           "--managed-workflow", "at-head/x.yml"], capture_output=True, text=True)
+    report(proc.returncode == 1 and "ignorePaths does not list" in proc.stdout,
+           "tag pin: what only HEAD holds is not credited to the pinned tag", proc.stdout)
+    cfg.write_text(json.dumps({"extends": [SRV + "#v2026.12.09.10"]}))
+    # a tag the checkout does not hold is a problem, not a silent pass
+    cfg.write_text(json.dumps({"extends": [SRV + "#v2026.12.30"]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--scaffold-dir", str(sc)], capture_output=True, text=True)
+    report(proc.returncode == 1 and "does not hold at v2026.12.30" in proc.stdout,
+           "tag pin: a preset at a tag the checkout lacks is a problem", proc.stdout)
+    # a failed fetch of the tags is said, not passed over silently
+    import contextlib, io
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        got = crc.scaffold_release_tag(str(sc), url="file:///nonexistent/repository")
+    report(got == "v2026.12.09.10" and "tags could not be fetched" in err.getvalue(),
+           "tag pin: a failed tag fetch warns and falls back to the tags held", err.getvalue())
     # a scaffold with no release tag: the tag shape is still required, and the missing tag is said, not guessed
     bare = pathlib.Path(tmp) / "bare"; subprocess.run(["git", "init", "-q", "-b", "main", str(bare)], check=True)
     cfg.write_text(json.dumps({"extends": [SRV + "#v2026.12.01"]}))

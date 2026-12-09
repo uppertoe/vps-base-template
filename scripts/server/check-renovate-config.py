@@ -48,7 +48,13 @@ preset is held to them as before. Three more things are held:
 7. With --scaffold-dir, the tag must be the newest release tag the scaffold
    checkout contains (found from the tags the checkout holds, after one
    attempt to fetch them from the repository .gitmodules names). With --fix
-   as well, the tag on each scaffold preset is written to that tag.
+   as well, the tag on each scaffold preset is written to that tag. A warning
+   on stderr says so when the fetch fails or no tag can be found.
+
+8. With --scaffold-dir, each preset is read at the tag the config names
+   (git show TAG:renovate/NAME in the checkout, and the same for any preset it
+   extends), because Renovate reads it there. A tag the checkout does not
+   hold is a problem.
 
 The config is JSON5 as Renovate writes it: comments and trailing commas are
 removed before parsing. Exits 1 with one line per problem.
@@ -107,11 +113,29 @@ def strip_json5(text):
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
 
-def with_presets(config, seen=(), problems=None):
+def read_preset(name, tag, scaffold):
+    """The text of a scaffold preset, or None when it is not held.
+
+    With a scaffold checkout and a release tag, the text is the file as the tag
+    holds it (git show TAG:renovate/NAME), because Renovate reads the preset at
+    that tag, not at the checkout's HEAD. Otherwise it is this scaffold's own
+    renovate/ file.
+    """
+    if scaffold and tag and release_tag_key(tag):
+        try:
+            done = subprocess.run(["git", "-C", scaffold, "show", f"{tag}:renovate/{name}"],
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout if done.returncode == 0 else None
+    file = PRESET_DIR / name
+    return file.read_text(encoding="utf-8") if file.is_file() else None
+
+
+def with_presets(config, seen=(), problems=None, scaffold=None):
     """The config with the scaffold's presets applied, as Renovate assembles it.
 
-    Each preset named in `extends` is read from this scaffold's renovate/
-    directory and merged beneath the config that names it: a later value
+    Each preset named in `extends` is read (see read_preset) and merged beneath the config that names it: a later value
     replaces an earlier one, and the lists in JOINED are joined with the
     preset's entries first; any other list is replaced, as Renovate does.
     Presets that are not this scaffold's
@@ -122,12 +146,13 @@ def with_presets(config, seen=(), problems=None):
         m = PRESET_REF.match(ref) if isinstance(ref, str) else None
         if not m or m.group(1) in seen:
             continue
-        file = PRESET_DIR / m.group(1)
-        if not file.is_file():
+        text = read_preset(m.group(1), m.group(2), scaffold)
+        if text is None:
             if problems is not None:
+                at = f" at {m.group(2)}" if scaffold and m.group(2) and release_tag_key(m.group(2)) else ""
                 problems.append(
                     f"extends names the scaffold preset {m.group(1)}, which this scaffold does not "
-                    "hold, so the config would be judged without the rules the server expects from it. "
+                    f"hold{at}, so the config would be judged without the rules the server expects from it. "
                     "Move the scaffold to a release that has the preset, or correct the name.")
             continue
         if seen and not m.group(2) and problems is not None:
@@ -135,7 +160,7 @@ def with_presets(config, seen=(), problems=None):
                 f"the preset {seen[-1]} extends {m.group(1)} without a release tag, so it would be "
                 "read from the moving main branch beside its pinned parent; write the content into "
                 "the parent instead.")
-        preset = with_presets(json.loads(strip_json5(file.read_text(encoding="utf-8"))), seen + (m.group(1),), problems)
+        preset = with_presets(json.loads(strip_json5(text)), seen + (m.group(1),), problems, scaffold)
         merged = merge_config(merged, preset)
     return merge_config(merged, config)
 
@@ -172,10 +197,16 @@ def scaffold_release_tag(scaffold, url=None):
     if url:
         try:
             shallow = git("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
-            git("fetch", "--quiet", "--tags", "--no-recurse-submodules", "--filter=blob:none",
-                *(["--unshallow"] if shallow else []), url)
+            done = git("fetch", "--quiet", "--tags", "--no-recurse-submodules", "--filter=blob:none",
+                       *(["--unshallow"] if shallow else []), url)
+            failed = done.returncode != 0
         except (OSError, subprocess.SubprocessError):
-            pass
+            failed = True
+        if failed:
+            print("check-renovate-config: warning: the release tags could not be fetched from "
+                  f"{url}, so the scaffold's newest tag is judged from the tags this checkout already "
+                  "holds, which may be out of date. Run `git -C scaffold fetch --tags` when the "
+                  "network is available.", file=sys.stderr)
     try:
         out = git("tag", "--merged", "HEAD", "--list", "v[0-9]*").stdout.split()
     except (OSError, subprocess.SubprocessError):
@@ -329,7 +360,7 @@ def main(argv):
     try:
         raw_config = json.loads(strip_json5(open(path, encoding="utf-8").read()))
         preset_problems = []
-        config = with_presets(raw_config, (), preset_problems)
+        config = with_presets(raw_config, (), preset_problems, scaffold_dir if scaffold_tag else None)
     except (OSError, ValueError) as exc:
         print(f"check-renovate-config: {path} could not be read as JSON5 ({exc}); "
               "correct the syntax, then run this check again.")
@@ -340,7 +371,8 @@ def main(argv):
     if scaffold_dir and not scaffold_tag and any(
             isinstance(r, str) and PRESET_REF.match(r) for r in as_list(raw_config.get("extends"))):
         print("check-renovate-config: warning: no release tag could be read from the scaffold "
-              "checkout, so the tag on the Renovate preset was not compared. Run `git -C scaffold "
+              "checkout, so the tag on the Renovate preset was checked for its format only, and the "
+              "preset was read from this scaffold's working tree, not at its tag. Run `git -C scaffold "
               "fetch --tags`, then this check again.", file=sys.stderr)
     top_behaviour = config.get("minimumReleaseAgeBehaviour")
     for n, rule in enumerate(config.get("packageRules") or [], 1):

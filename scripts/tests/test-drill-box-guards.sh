@@ -92,6 +92,11 @@ decide = [t for t in tasks if fact in (t.get("ansible.builtin.set_fact") or {})]
 assert decide and "drill" in str(decide[0]["ansible.builtin.set_fact"][fact]), "no decision"
 for t in tasks:
     sd = t.get("ansible.builtin.systemd")
+    if (t.get("ansible.builtin.include_role") or {}).get("name") == "systemd-unit":
+        # A call to the shared unit task reads as the systemd task it makes.
+        v = t.get("vars") or {}
+        sd = {"name": v.get("systemd_unit_name"), "enabled": v.get("systemd_unit_enabled"),
+              "state": v.get("systemd_unit_state")}
     if sd and sd.get("name") == unit and sd.get("state") not in ("restarted",) and (sd.get("enabled") is True or "started" in str(sd.get("state"))):
         assert fact in str(t.get("when")) + str(sd), t["name"]
         seen = True

@@ -683,6 +683,10 @@ example) to ntfy. It reads `NTFY_URL` and `NTFY_TOKEN` from
 `/etc/vps-scaffold/gateway-alerts.env`, which the notify role writes on the
 server from the server's own settings: the address is
 `https://ntfy.<DOMAIN>/alerts` and the token belongs to `gateway-bot`, an ntfy user that may only write to the `alerts` topic (the notify role makes it, and it is not the admin token). The file
-is root-only and stays out of the repository and the logs. Each gateway's
-compose file lists it under `env_file` with `required: false`; no per-server
-setting is needed (docs/12, the notify role's defaults).
+is root-only and stays out of the repository and the logs. No compose file
+names that path, because the stack gate refuses an `env_file` outside the app's
+own folder. At each deploy, `vps-secrets-render` appends the two settings to the
+end of each gateway's rendered `apps/<gateway>/.env`, which the gateway's compose
+file already reads, as root and with mode 0600 like the rest of the rendered
+secrets. When the gateway's own `.env.sops` sets either setting, neither is added.
+No per-server setting is needed (docs/12, the notify role's defaults).

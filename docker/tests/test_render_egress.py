@@ -3,8 +3,11 @@
 
     python3 docker/tests/test_render_egress.py
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
+import pwd
 import shutil
 import subprocess
 import sys
@@ -13,6 +16,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDER = os.path.join(HERE, "..", "render-egress.py")
+SECRETS_RENDER = os.path.join(HERE, "..", "..", "ansible", "roles", "deploy-user", "files", "vps-secrets-render")
 
 COMPOSE = """services:
   {app}:
@@ -570,6 +574,52 @@ class CaddyExtension(unittest.TestCase):
                                                                    if "sites_backend" in key else ""))
                 self.assertEqual(rc, 1, key)
                 self.assertIn("to caddy", err)
+
+
+@unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")
+class GatewayAlertsReachTheGateway(unittest.TestCase):
+    """The gateway's alert settings arrive through the app's own .env, which
+    passes the stack gate; the host path the first delivery used is refused."""
+
+    GATEWAY = "services:\n  auth:\n    image: x\n    env_file:\n{lines}"
+    OWN = "      - path: ./.env\n        required: false\n"
+    HOST = "      - path: /etc/vps-scaffold/gateway-alerts.env\n        required: false\n"
+
+    def gate(self, lines, rendered=False):
+        r = Repo()
+        r.app("auth", snippet="# scaffold-gateway-domains: example.org\n", compose=self.GATEWAY.format(lines=lines))
+        with open(os.path.join(r.dir, "docker-compose.yml"), "w") as f:
+            f.write("include:\n  - apps/auth/docker-compose.yml\n")
+        if rendered:
+            # What vps-secrets-render --gateway-alerts leaves in the release.
+            alerts = os.path.join(r.dir, "gateway-alerts.env")
+            with open(alerts, "w") as f:
+                f.write("NTFY_URL=https://ntfy.example.org/alerts\nNTFY_TOKEN=tk_abcdefghijklmnopqrstuvwxyz012\n")
+            os.chmod(alerts, 0o600)
+            loader = importlib.machinery.SourceFileLoader("vps_secrets_render", SECRETS_RENDER)
+            spec = importlib.util.spec_from_loader("vps_secrets_render", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            self.assertEqual(mod.main(["--repo", r.dir, "--owner", pwd.getpwuid(os.getuid()).pw_name,
+                                       "--state-dir", os.path.join(r.dir, "state"), "--gateway-alerts", alerts]), 0)
+            self.assertIn("NTFY_TOKEN=tk_", open(os.path.join(r.dir, "apps", "auth", ".env")).read())
+        c = subprocess.run(["docker", "compose", "-p", "deploy", "config", "--format", "json"], cwd=r.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        p = subprocess.run([sys.executable, "-I", RENDER, "--verify", r.dir, "29.0"], input=c.stdout,
+                           capture_output=True, text=True)
+        return p.returncode, p.stderr
+
+    def test_the_rendered_env_passes(self):
+        rc, err = self.gate(self.OWN, rendered=True)
+        self.assertEqual(rc, 0, err)
+
+    def test_the_host_path_is_still_refused(self):
+        for name, lines in [("alone", self.HOST), ("beside the app's own .env", self.OWN + self.HOST)]:
+            with self.subTest(name):
+                rc, err = self.gate(lines)
+                self.assertEqual(rc, 1, err)
+                self.assertIn("env_file /etc/vps-scaffold/gateway-alerts.env lies outside apps/auth/", err)
 
 
 @unittest.skipUnless(HAVE_COMPOSE, "needs docker compose")

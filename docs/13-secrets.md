@@ -188,6 +188,30 @@ The result is a small JSON document whose one `data` value is the encrypted
 file; `sops secrets/$f.sops` on the laptop opens it for editing as usual. The
 CI check accepts exactly that document, with age as its only key source.
 
+## Gateway alert settings
+
+The notify role writes `/etc/vps-scaffold/gateway-alerts.env` (root, mode 0600)
+with `NTFY_URL` and a write-only `NTFY_TOKEN` (docs/07, "Operator alerts from
+the gateway"). The stack gate refuses an `env_file` outside an app's own
+folder, so no compose file names that path. `vps-secrets-render
+--gateway-alerts`, which `vps-release` and `vps-deploy` pass, appends the two
+settings to the end of each gateway's rendered `apps/<gateway>/.env`, or
+creates that file when the gateway has no secrets file. The two settings are a pair: when the
+gateway's own `.env.sops` sets either one, neither is added. The step also runs
+when the release has no `secrets/` directory. The file is read only when it
+is a plain file owned by root with no group or other access and holds nothing
+but those two settings; otherwise a warning that quotes no value is printed and
+the gateways get none. The rendered `.env` is root-owned and 0600 in the
+release, like the other rendered secrets.
+
+In checkout mode the rendered `.env` is owned by the deploy account (0600), like
+every other file this step renders there, so the token is as readable as the
+other secrets of that layout; the release tree, where it is root-owned, is the
+default. When the alerts file later goes or becomes invalid, a `.env` the step
+created for a gateway with no secrets file (one holding only the appended pair)
+is removed at the next deploy, and a `.env` rendered from `.env.sops` is
+rewritten without the pair. A `.env` written by hand is never removed.
+
 ## Registry logins
 
 A server pulls its private images (most of ours are on `ghcr.io`) with a

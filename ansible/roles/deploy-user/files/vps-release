@@ -351,7 +351,14 @@ do_prepare() {
     # Docker configuration before vps-deploy pulls (docs/13, "Registry logins").
     # An explicit failure path, not only the ERR trap: a caller that tests
     # this function's result (as the test does) suppresses errexit and ERR.
-    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins >&2 || {
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
+      rm -rf -- "$tmp"
+      echo "vps-release: the secrets render failed; the release is not prepared." >&2
+      exit 1
+    }
+  elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
+    # No secrets/ at all: the gateways still get their alert settings.
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
       rm -rf -- "$tmp"
       echo "vps-release: the secrets render failed; the release is not prepared." >&2
       exit 1

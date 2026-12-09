@@ -99,9 +99,11 @@
   notify: Re-apply panic guard settings
 
 # The sign-in gateways (auth, auth-markbot) send their own operator alerts to
-# ntfy and need NTFY_URL (https) and an optional NTFY_TOKEN. The gateway's
-# compose file reads this file with `env_file: required: false`, so a server
-# with no ntfy sends nothing and the gateway still starts. The URL is the
+# ntfy and need NTFY_URL (https) and an optional NTFY_TOKEN. No compose file
+# reads this file, because the stack gate refuses an env_file outside the app's
+# folder: each deploy's vps-secrets-render (--gateway-alerts) appends the two
+# settings to every gateway's rendered apps/<gateway>/.env. A server with no
+# ntfy sends nothing and the gateway still starts. The URL is the
 # public https address of this server's ntfy app, built from DOMAIN in the
 # deployed release's .env; the token belongs to gateway-bot, an ntfy user that may only write to the
 # alerts topic (vps-gateway-alerts). The file

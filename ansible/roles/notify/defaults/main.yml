@@ -133,8 +133,10 @@ notify_selftest_enabled: true
 # Operator alerts from the sign-in gateways. The notify role writes
 # /etc/vps-scaffold/gateway-alerts.env (root-only, 0600) with NTFY_URL (the
 # public https address of this server's ntfy app, from DOMAIN in the deployed
-# release) and NTFY_TOKEN (a write-only gateway-bot token the role makes), and each gateway's compose file
-# reads it with env_file (required: false). Set notify_gateway_ntfy_url only
+# release) and NTFY_TOKEN (a write-only gateway-bot token the role makes). No
+# compose file names that path (the stack gate refuses one outside apps/<app>/):
+# each deploy's vps-secrets-render appends the two settings to every gateway's
+# rendered apps/<gateway>/.env. Set notify_gateway_ntfy_url only
 # when ntfy is served somewhere other than https://ntfy.<domain>/alerts.
 notify_gateway_alerts_enabled: true
 notify_gateway_ntfy_url: ""

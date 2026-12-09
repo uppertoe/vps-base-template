@@ -73,12 +73,10 @@ token for the user (a token can mint more through ntfy's account API, and those
 outlive it). When ntfy cannot be read, the file is left as it is and the run
 fails. ntfy has no setting to keep write-only users off the account API;
 `ntfy.caddy` could refuse `/v1/account*` to non-admin tokens, which this change
-does not build. A gateway's compose file reads it with
-`env_file` and `required: false`:
-
-    env_file:
-      - path: /etc/vps-scaffold/gateway-alerts.env
-        required: false
+does not build. No compose file names that path (the stack gate refuses an
+`env_file` outside the app's own folder): each deploy appends the two settings
+to every gateway's rendered `apps/<gateway>/.env`, which the compose file
+already reads (see the note of 2026-12-09 on this).
 
 Nothing is set by hand per server. `notify_gateway_ntfy_url` overrides the
 address when ntfy is served elsewhere, and `notify_gateway_alerts_enabled: false`

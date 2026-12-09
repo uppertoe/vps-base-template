@@ -29,7 +29,9 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null
 apt-get install -y -qq git python3-jinja2 curl openssh-client openssh-server util-linux >/dev/null
 command -v docker >/dev/null || fail "Docker is not installed (use --need docker)"
-docker compose version >/dev/null || fail "Docker Compose is not installed"
+docker compose version >/dev/null 2>&1 || apt-get install -y -qq docker-compose-v2 >/dev/null 2>&1 \
+  || apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || true
+docker compose version >/dev/null 2>&1 || fail "Docker Compose is not installed"
 
 # --- The real pieces ---------------------------------------------------------
 files=$HERE/ansible/roles/deploy-user/files

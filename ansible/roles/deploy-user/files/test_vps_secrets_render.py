@@ -940,6 +940,105 @@ class LoginVerdictTests(unittest.TestCase):
         self.assertEqual(render.login_verdict("ghcr.io", "bot", "t", get), "unknown")
 
 
+class GatewayAlertsTests(Base):
+    """--gateway-alerts: the notify role's settings reach each gateway through
+    its own rendered .env, so no compose file names a host path."""
+
+    URL = "https://ntfy.example.org/alerts"
+    TOKEN = "tk_abcdefghijklmnopqrstuvwxyz012"
+
+    def alerts(self, text=None, mode=0o600):
+        path = os.path.join(self.tmp, "gateway-alerts.env")
+        with open(path, "w") as f:
+            f.write(text if text is not None else f"# Managed by Ansible\nNTFY_URL={self.URL}\nNTFY_TOKEN={self.TOKEN}\n")
+        os.chmod(path, mode)
+        return path
+
+    def gateway(self, name="auth", marked=True):
+        os.makedirs(os.path.join(self.repo, "apps", name), exist_ok=True)
+        if marked:
+            with open(os.path.join(self.repo, "apps", name, f"{name}.caddy"), "w") as f:
+                f.write("# scaffold-gateway-domains: example.org\n")
+
+    def test_the_settings_follow_the_gateways_own_secrets(self):
+        self.gateway("auth")
+        self.secret("apps/auth/.env.sops", "SECRET=abc\n")
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+        text = self.read("apps/auth/.env")
+        self.assertTrue(text.startswith("SECRET=abc\n"))
+        self.assertIn(f"NTFY_URL={self.URL}\n", text)
+        self.assertIn(f"NTFY_TOKEN={self.TOKEN}\n", text)
+        st = os.stat(os.path.join(self.repo, "apps/auth/.env"))
+        self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
+
+    def test_a_gateway_with_no_secrets_file_gets_a_env_of_its_own(self):
+        self.gateway("auth")
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+        self.assertIn(f"NTFY_TOKEN={self.TOKEN}", self.read("apps/auth/.env"))
+
+    def test_a_second_gateway_is_found_by_its_snippet_and_an_ordinary_app_is_left_alone(self):
+        self.gateway("auth")
+        self.gateway("auth-markbot")
+        self.gateway("auth-notes", marked=False)
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+        self.assertTrue(self.exists("apps/auth-markbot/.env"))
+        self.assertFalse(self.exists("apps/auth-notes/.env"))
+        self.assertFalse(self.exists("apps/planka/.env"))
+
+    def test_a_setting_the_gateway_sets_itself_wins(self):
+        self.gateway("auth")
+        self.secret("apps/auth/.env.sops", "NTFY_URL=https://other.example.org/x\n")
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+        text = self.read("apps/auth/.env")
+        self.assertEqual(text.count("NTFY_URL="), 1)
+        self.assertIn("other.example.org", text)
+        self.assertIn(f"NTFY_TOKEN={self.TOKEN}", text)
+
+    def test_a_second_run_leaves_the_file_untouched(self):
+        self.gateway("auth")
+        self.secret("apps/auth/.env.sops", "A=1\n")
+        flag = ("--gateway-alerts", self.alerts())
+        self.run_render(*flag)
+        path = os.path.join(self.repo, "apps/auth/.env")
+        before = os.stat(path)
+        self.assertEqual(self.run_render(*flag), 0)
+        after = os.stat(path)
+        self.assertEqual((before.st_ino, before.st_ctime_ns), (after.st_ino, after.st_ctime_ns))
+
+    def test_no_file_changes_nothing(self):
+        self.gateway("auth")
+        self.secret("apps/auth/.env.sops", "A=1\n")
+        self.assertEqual(self.run_render("--gateway-alerts", os.path.join(self.tmp, "absent.env")), 0)
+        self.assertEqual(self.read("apps/auth/.env"), "A=1\n")
+
+    def test_an_unfit_file_is_ignored_and_no_value_is_printed(self):
+        import contextlib, io
+        self.gateway("auth")
+        for name, text, mode in [
+            ("readable by others", None, 0o644),
+            ("a stray setting", f"NTFY_URL={self.URL}\nCOMPOSE_FILE=/x\n", 0o600),
+            ("an http address", "NTFY_URL=http://ntfy.example.org/alerts\n", 0o600),
+            ("a newline in the token", "NTFY_TOKEN=tk_abcdefghijkl mno\n", 0o600),
+        ]:
+            with self.subTest(name):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = self.run_render("--gateway-alerts", self.alerts(text, mode))
+                self.assertEqual(rc, 0)
+                self.assertFalse(self.exists("apps/auth/.env"))
+                self.assertIn("ignored", err.getvalue())
+                self.assertNotIn(self.TOKEN, err.getvalue())
+
+    def test_the_run_prints_no_value(self):
+        import contextlib, io
+        self.gateway("auth")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.run_render("--gateway-alerts", self.alerts())
+        self.assertIn("apps/auth/.env written", out.getvalue())
+        self.assertNotIn(self.TOKEN, out.getvalue())
+
+
 class RealSopsTests(Base):
     def test_round_trip_with_real_encryption(self):
         os.unlink(self.key)  # replace the stand-in key with a real one

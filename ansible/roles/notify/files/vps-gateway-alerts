@@ -4,8 +4,10 @@
     GATEWAY_ALERTS_URL=https://ntfy.example.org/alerts vps-gateway-alerts
 
 Run as root by the notify role on every site play. It writes
-/etc/vps-scaffold/gateway-alerts.env (root, 0600), which each gateway's compose
-file reads with env_file (required: false), holding NTFY_URL and NTFY_TOKEN.
+/etc/vps-scaffold/gateway-alerts.env (root, 0600), holding NTFY_URL and
+NTFY_TOKEN. No compose file reads that path: at each deploy vps-secrets-render
+(--gateway-alerts) appends the two settings to each gateway's rendered
+apps/<gateway>/.env, which the gateway's compose file already reads.
 
 The token belongs to a user of its own, gateway-bot, which may only write to
 the alerts topic (ntfy access gateway-bot alerts wo). It cannot read or

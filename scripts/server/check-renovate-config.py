@@ -2,6 +2,7 @@
 """check-renovate-config.py -- hold a Renovate config to two lessons.
 
   python3 check-renovate-config.py CONFIG [--managed-workflow PATH ...]
+                                   [--bumped-workflow PATH ...]
                                    [--scaffold-dir DIR [--fix]]
 
 1. No packageRule that matches digest updates may set minimumReleaseAge,
@@ -15,6 +16,14 @@
    The scaffold's workflow copies change only through a scaffold bump and
    check-server-files.sh --fix; a Renovate bump inside one fails the drift
    check instead (the codeql-action bumps of November 2026).
+
+   A workflow that names the scaffold commit in its `uses:` line (the ref
+   files in server-files/MANIFEST) is the opposite case, and --bumped-workflow
+   names it: Renovate must be able to edit it, and a custom manager must
+   cover it, so that the scaffold bump moves the commit in its own pull
+   request. A workflow in ignorePaths, or with no manager, would hold the
+   old commit after the bump and fail the drift check for ever, because the
+   hosted Renovate app cannot run check-server-files.sh --fix.
 
 3. GitHub Actions updates are staged (2026-12-07): an action runs with the
    workflow's token and secrets, so a release may automerge only after 14
@@ -265,6 +274,28 @@ def write_pins(path, scaffold_tag):
     return True
 
 
+def path_ignored(workflow, pattern):
+    """True if an ignorePaths entry covers the workflow, as Renovate reads it."""
+    return (workflow == pattern or fnmatch.fnmatch(workflow, pattern)
+            or workflow.startswith(pattern.rstrip("/") + "/"))
+
+
+def manager_covers(manager, workflow):
+    """True if a custom manager reads the workflow and looks the scaffold commit up as a git ref."""
+    if not isinstance(manager, dict) or manager.get("datasourceTemplate") != "git-refs":
+        return False
+    for pat in as_list(manager.get("managerFilePatterns")) + as_list(manager.get("fileMatch")):
+        if not isinstance(pat, str):
+            continue
+        try:
+            if (re.search(pat[1:-1], workflow) if len(pat) > 1 and pat[0] == pat[-1] == "/"
+                    else fnmatch.fnmatch(workflow, pat)):
+                return True
+        except re.error:
+            continue
+    return False
+
+
 def as_list(value):
     if value is None:
         return []
@@ -334,11 +365,14 @@ def main(argv):
         print(__doc__.strip())
         return 0 if argv else 2
     path, rest = argv[0], argv[1:]
-    managed = []
+    managed, bumped = [], []
     scaffold_dir, fix = None, False
     while rest:
         if rest[0] == "--managed-workflow" and len(rest) > 1:
             managed.append(rest[1])
+            rest = rest[2:]
+        elif rest[0] == "--bumped-workflow" and len(rest) > 1:
+            bumped.append(rest[1])
             rest = rest[2:]
         elif rest[0] == "--scaffold-dir" and len(rest) > 1:
             scaffold_dir = rest[1]
@@ -393,13 +427,27 @@ def main(argv):
 
     ignored = [p for p in as_list(config.get("ignorePaths")) if isinstance(p, str)]
     for wf in managed:
-        if not any(wf == p or fnmatch.fnmatch(wf, p) or wf.startswith(p.rstrip("/") + "/")
-                   for p in ignored):
+        if not any(path_ignored(wf, p) for p in ignored):
             problems.append(
                 f"{path}: ignorePaths does not list \"{wf}\". That workflow is the "
                 "scaffold's managed copy, and a Renovate bump inside it fails the "
                 "shared-files drift check; add \"" + wf + "\" to ignorePaths "
                 "(the scaffold keeps its action digests current).")
+
+    for wf in bumped:
+        if any(path_ignored(wf, p) for p in ignored):
+            problems.append(
+                f"{path}: ignorePaths covers \"{wf}\". That workflow names the scaffold commit, "
+                "and Renovate moves the commit in the same pull request as the scaffold bump, "
+                "which it cannot do in an ignored file; remove it from ignorePaths (and any glob "
+                "that covers it). Take ignorePaths from the shared preset, or list only the other "
+                "managed workflows.")
+        elif not any(manager_covers(m, wf) for m in as_list(config.get("customManagers"))):
+            problems.append(
+                f"{path}: nothing moves the scaffold commit in \"{wf}\" with the scaffold bump, "
+                "so the drift check would fail the bump for ever. Extend the shared preset "
+                "(renovate/server.json5), which holds the custom manager that does it, or copy "
+                "that manager into this config.")
 
     for w in actions_warnings(path, config) + merge_path_warnings(path, config):
         print(f"check-renovate-config: warning: {w}", file=sys.stderr)

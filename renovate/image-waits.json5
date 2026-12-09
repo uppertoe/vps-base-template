@@ -18,6 +18,7 @@
     {
       "description": "Third-party image digests wait 3 days; a server's first-party rule sets 0 days after this",
       "matchManagers": ["docker-compose", "dockerfile", "custom.regex"],
+      "matchDatasources": ["docker"],
       "matchUpdateTypes": ["digest", "pin", "pinDigest"],
       "minimumReleaseAge": "3 days",
     },

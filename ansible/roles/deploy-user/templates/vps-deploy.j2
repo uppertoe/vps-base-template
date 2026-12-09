@@ -32,7 +32,11 @@ cd /opt/deploy
 #   --rollback      release tree only: switch back to the previous release
 #   --allow-rewind  accept a HEAD that is not a descendant of the last deployed
 #                   commit (see the rewind guard below)
-action=deploy allow_rewind=0
+#   --watch=COMMIT  the post-deploy watch (vps-deploy-watch): one check of the
+#                   live release, which must still be COMMIT, rolled back like
+#                   a failed probe when it fails (release tree only)
+# shellcheck disable=SC2034  # watch_commit is read in the release-tree layout only
+action=deploy allow_rewind=0 watch_commit=""
 for arg in "$@"; do
   case "$arg" in
     --rollback) action=rollback ;;
@@ -40,12 +44,13 @@ for arg in "$@"; do
     # finished while this run waited is not undone.
     --auto) action=auto ;;
     --allow-rewind) allow_rewind=1 ;;
-    *) echo "usage: vps-deploy [--auto] [--rollback] [--allow-rewind]" >&2; exit 2 ;;
+    --watch=*) action=watch; watch_commit="${arg#--watch=}" ;;
+    *) echo "usage: vps-deploy [--auto] [--rollback] [--allow-rewind] [--watch=COMMIT]" >&2; exit 2 ;;
   esac
 done
 {% if not deploy_release_tree | default(false) | bool %}
-if [[ "$action" == rollback ]]; then
-  echo "vps-deploy: --rollback needs the release tree (docs/15-release-tree.md)." >&2
+if [[ "$action" == rollback || "$action" == watch ]]; then
+  echo "vps-deploy: --rollback and --watch need the release tree (docs/15-release-tree.md)." >&2
   exit 2
 fi
 {% endif %}
@@ -54,7 +59,7 @@ fi
 # ledger, once: the re-run under the heavy-operation lock below is the same
 # deploy. auto-deploy (--auto, or VPS_DEPLOY_BY=auto-deploy in checkout mode)
 # is not a person.
-if [[ "$action" != auto && "${VPS_DEPLOY_BY:-}" != auto-deploy && -z "${VPS_INTERVENTION_RECORDED:-}" \
+if [[ "$action" != auto && "$action" != watch && "${VPS_DEPLOY_BY:-}" != auto-deploy && -z "${VPS_INTERVENTION_RECORDED:-}" \
       && -x /usr/local/sbin/vps-intervention ]]; then
   /usr/local/sbin/vps-intervention record "$([[ "$action" == rollback ]] && echo rollback-by-hand || echo deploy-by-hand)" \
     "vps-deploy $*" >/dev/null 2>&1 || true
@@ -126,7 +131,9 @@ done
 # A broken engine must never block the deploy that fixes it: an engine that
 # does not run, or a root-owned /etc/vps-scaffold/deploy-engine-off (set by
 # an administrator), sends this deploy down the shell path below instead.
-if [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
+if [[ "$action" == watch ]]; then
+  : # the post-deploy watch is the shell wrapper's, whichever engine deployed
+elif [[ -e /etc/vps-scaffold/deploy-engine-off ]]; then
   echo "vps-deploy: /etc/vps-scaffold/deploy-engine-off exists, so this deploy runs through the shell wrapper rather than vps-deployd."
 elif ! /usr/local/sbin/vps-deployd version >/dev/null 2>&1; then
   echo "vps-deploy: vps-deployd does not run, so this deploy runs through the shell wrapper." >&2
@@ -181,6 +188,10 @@ rewind_guard() {  # rewind_guard NEW_HEAD
 record_deployed() {  # record_deployed HEAD
   install -d -m 0700 -o root -g root /var/lib/vps-deploy
   (umask 077; printf '%s\n' "$1" > "$last_deployed_file.tmp") && mv -f "$last_deployed_file.tmp" "$last_deployed_file"
+{% if deploy_release_tree | default(false) | bool %}
+  # The release has now come up here, so it is one a rollback may return to.
+  /usr/local/sbin/vps-release ran "$1" || true
+{% endif %}
   # The shell has brought up the whole live release, which is all the engine's
   # bring-up marker asks for (docs/deploy-engine.md), so the marker is removed. Otherwise a
   # shell deploy, with the engine switched off or broken, would leave it and
@@ -324,6 +335,41 @@ not_held() {
 }
 
 {% if deploy_release_tree | default(false) | bool %}
+# migration_scan OLD_DIR NEW_DIR prints "INCOMPATIBLE|UNDECLARED" (service
+# names, space separated) for the services whose image differs between two
+# releases, by what each declares in vps-scaffold.deploy.migration (docs/04):
+# "incompatible" in the first, none or compatible in neither, and anything
+# else (including no declaration) in the second. It prints "?" when either
+# release's configuration cannot be read. Used by the automatic rollback
+# (rollback_risk) and by the refusal to apply an incompatible change by itself.
+migration_scan() {
+  python3 -I - "$1" "$2" <<'PY'
+import json, subprocess, sys
+def services(d):
+    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=d,
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout or "{}").get("services") or {}
+    except ValueError:
+        return None
+old, new = services(sys.argv[1]), services(sys.argv[2])
+if old is None or new is None:
+    print("?")
+    sys.exit(0)
+incompatible, undeclared = [], []
+for n, s in sorted(new.items()):
+    if n not in old or (old[n] or {}).get("image") == (s or {}).get("image"):
+        continue
+    m = ((s or {}).get("labels") or {}).get("vps-scaffold.deploy.migration", "")
+    if m == "incompatible":
+        incompatible.append(n)
+    elif m not in ("none", "compatible"):
+        undeclared.append(n)
+print(" ".join(incompatible) + "|" + " ".join(undeclared))
+PY
+}
 # Release tree (docs/15-release-tree.md). Root fetches the server repo into its
 # own mirror, verifies the tip, exports it into /opt/deploy-releases/<commit>
 # as root-owned files and renders the secrets there; only then is /opt/deploy
@@ -350,7 +396,17 @@ if [[ -L /opt/deploy ]]; then
 else
   old_scaffold="$(runuser -u {{ deploy_user }} -- git -C /opt/deploy/scaffold rev-parse HEAD 2>/dev/null || echo none)"
 fi
-if [[ "$action" == rollback ]]; then
+if [[ "$action" == watch ]]; then
+  # The watch acts only on the release it was started for. Under the lock a
+  # newer deploy has either finished (the live commit differs) or not started,
+  # so a watch never rolls back a release it was not watching.
+  if [[ ! "$watch_commit" =~ ^[0-9a-f]{40}$ || "$old_head" != "$watch_commit" \
+        || "$(cat /var/lib/vps-deploy/last-deployed 2>/dev/null || true)" != "$watch_commit" ]]; then
+    echo "vps-deploy: the watch for ${watch_commit:0:7} has nothing to do: the live release is ${old_head:0:7}."
+    exit 3
+  fi
+  release="$(readlink -f /opt/deploy)"
+elif [[ "$action" == rollback ]]; then
   release="$(/usr/local/sbin/vps-release previous)"
   if [[ -z "$release" ]]; then
     echo "vps-deploy: there is no earlier release to roll back to." >&2
@@ -367,9 +423,30 @@ if [[ ! "$release" =~ ^/opt/deploy-releases/[0-9a-f]{40}$ || ! -f "$release/.rel
 fi
 new_head="$(release_field "$release" commit)"
 new_scaffold="$(release_field "$release" scaffold)"
+# The watch looks at the live release and changes none of what follows until
+# it decides to roll back (watch_check, below).
+if [[ "$action" != watch ]]; then
 if [[ "$action" == auto && "$new_head" == "$(/usr/local/sbin/vps-release held)" ]]; then
   echo "vps-deploy: ${new_head:0:7} is held after a rollback; not deploying it."
   exit 3
+fi
+# An unattended deploy does not apply a change that cannot be undone. A
+# service that declares vps-scaffold.deploy.migration: incompatible (docs/04)
+# may migrate its data when its image changes, and the previous image might
+# not read the result, so --auto holds the commit, sends one alert and stops.
+# A person applies it with sudo vps-deploy, which this refusal does not touch.
+if [[ "$action" == auto && "$old_head" != none && -L /opt/deploy ]]; then
+  incompat_scan="$(migration_scan "$(readlink -f /opt/deploy)" "$release" 2>/dev/null || echo '?')"
+  if [[ "$incompat_scan" != "?" && -n "${incompat_scan%%|*}" ]]; then
+    /usr/local/sbin/vps-release hold "$new_head" || true
+    echo "vps-deploy: ${new_head:0:7} changes the image of ${incompat_scan%%|*}, which declares an incompatible migration; not applying it unattended." >&2
+    /usr/local/bin/vps-notify "Deploy needs you: ${incompat_scan%%|*} declares an incompatible migration" \
+"vps-deploy has not applied ${new_head:0:7}, because it changes the image of ${incompat_scan%%|*}, and that service declares vps-scaffold.deploy.migration: incompatible. The new version may change its data in a way the current version cannot read, so going back could damage it. Nothing has changed on the server, and automatic deploys skip ${new_head:0:7}.
+
+Once the backup is current and you are ready, apply it with: sudo vps-deploy" \
+      high warning || true
+    exit 3
+  fi
 fi
 if [[ "$action" != rollback && "$new_head" == "$old_head" ]]; then
   echo "vps-deploy: ${new_head:0:7} is already deployed; recreating its containers."
@@ -402,6 +479,7 @@ if [[ "$action" == rollback ]]; then
   [[ "$old_head" =~ ^[0-9a-f]{40}$ ]] && /usr/local/sbin/vps-release hold "$old_head"
 else
   /usr/local/sbin/vps-release unhold
+fi
 fi
 cd /opt/deploy
 {% else %}
@@ -824,10 +902,13 @@ for svc_name, svc in sorted((cfg.get("services") or {}).items()):
 # which containers are not Up before returning non-zero — `docker ps` without
 # -a hides a container stuck in Created, which is how the 2026-09-05 outage
 # went unnoticed for its first hour.
+compose_attempted=0  # read by the release-tree layout, to tell a failed wait from a failed start
 compose_up() {
+  # shellcheck disable=SC2034
+  compose_attempted=1
   if ! docker compose up -d --remove-orphans --wait "$@"; then
-    echo "vps-deploy: compose up --wait failed; retrying once in 30 s…" >&2
-    sleep 30
+    echo "vps-deploy: compose up --wait failed; retrying once in ${VPS_DEPLOY_COMPOSE_RETRY_WAIT:-30} s…" >&2
+    sleep "${VPS_DEPLOY_COMPOSE_RETRY_WAIT:-30}"
     if ! docker compose up -d --remove-orphans --wait "$@"; then
       echo "vps-deploy: compose up --wait failed again. Containers not Up:" >&2
       # A one-shot init container that has exited cleanly is not a failure.
@@ -931,37 +1012,14 @@ bring_up() {
 if [[ -x /usr/local/sbin/vps-container-logs ]]; then
   /usr/local/sbin/vps-container-logs save || echo "vps-deploy: could not save the containers' log lines before the deploy" >&2
 fi
-bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold" || exit 1
-
-record_deployed "$new_head"
-
-# Acceptance probes. compose --wait says the containers are healthy; it does
-# not say that each site answers through Caddy as its access rules declare.
-# vps-deploy-probes asks the local Caddy for the root of every site in the
-# rendered access table (.generated/caddy/route-access.tsv): a gated site
-# must send 302 to the gateway, with and without a forged identity header, a
-# public site must answer below 500, and nothing may answer 5xx or not at
-# all. A failure is reported and notified, and the wrapper exits non-zero at
-# the end so auto-deploy records it. What happens to the deploy depends on
-# the layout (docs/05 "Acceptance probes", docs/15 "Automatic rollback").
-probe_rc=0
 {% if deploy_release_tree | default(false) | bool %}
-# Under the release tree the previous release is still on disk, so a deploy
-# that failed its probes can be undone here, the way --rollback would, when
-# it is safe and wanted: this run must not itself be a rollback or a redeploy
-# of the commit already live, automatic rollback must be on for this server
-# (PROBE_ROLLBACK in release.env, from deploy_probe_rollback), the deploy must
-# have changed no app hook, every service whose image changed must declare
-# that the previous version can read its data (vps-scaffold.deploy.migration:
-# none or compatible), and there must be an earlier release. Otherwise the
-# deploy stays live, and the alert says why; when the data is the reason, the
-# commit is also held.
-#
-# The test is what changed, not whether a hook ran: hooks run on every deploy
-# and are idempotent, whereas a new image may migrate its data as it starts,
-# with no hook involved. The server repo's declaration says whether the
-# previous image can still read the result; without it, going back could
-# damage data, which is worse than a failing release that holds and alerts.
+# --- Automatic rollback (docs/15 "Automatic rollback") ---------------------
+# One rule, three triggers: the acceptance probes failed, the health wait
+# failed, or the post-deploy watch found a fault. A deploy is undone when this
+# server allows it (PROBE_ROLLBACK), there is an earlier release that has run
+# here and still verifies, no app deploy hook changed, and every service whose
+# image changed declares that the previous version can read its data.
+# Otherwise the deploy stays live and an alert says why.
 # rollback_risk PREVIOUS_DIR PREVIOUS_HEAD NEW_HEAD prints why the move back
 # may not be safe, or nothing. Images that cannot be listed count as changed.
 rollback_risk() {
@@ -977,33 +1035,7 @@ rollback_risk() {
   # (vps-scaffold.deploy.migration, docs/04): "none" and "compatible" are
   # safe to go back from; "incompatible", or no declaration at all, is not,
   # because starting an old image against a migrated schema can damage data.
-  risky="$(python3 -I - "$1" /opt/deploy <<'PY'
-import json, subprocess, sys
-def services(d):
-    r = subprocess.run(["docker", "compose", "config", "--format", "json"], cwd=d,
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        return None
-    try:
-        return json.loads(r.stdout or "{}").get("services") or {}
-    except ValueError:
-        return None
-old, new = services(sys.argv[1]), services(sys.argv[2])
-if old is None or new is None:
-    print("?")
-    sys.exit(0)
-incompatible, undeclared = [], []
-for n, s in sorted(new.items()):
-    if n not in old or (old[n] or {}).get("image") == (s or {}).get("image"):
-        continue
-    m = ((s or {}).get("labels") or {}).get("vps-scaffold.deploy.migration", "")
-    if m == "incompatible":
-        incompatible.append(n)
-    elif m not in ("none", "compatible"):
-        undeclared.append(n)
-print(" ".join(incompatible) + "|" + " ".join(undeclared))
-PY
-)" || risky="?"
+  risky="$(migration_scan "$1" /opt/deploy)" || risky="?"
   if [[ "$risky" == "?" ]]; then
     echo "the two releases' configurations could not be compared, so it is not known whether the previous release can read the data"
   elif [[ "${risky%%|*}" != "" ]]; then
@@ -1012,58 +1044,214 @@ PY
     echo "it changed the image of ${risky#*|}, which does not declare whether its data stays readable by the previous version. To let a failed deploy roll back by itself, declare vps-scaffold.deploy.migration: none (or compatible) on the service in the server repo (scaffold/docs/04-server-repo.md)"
   fi
 }
-probe_rollback="$(sed -n 's/^PROBE_ROLLBACK=//p' /etc/vps-scaffold/release.env 2>/dev/null | tail -n1)"
-previous_release="" rollback_head="" rollback_scaffold="" rolled_back=0 held_live=0
-# A failed lookup counts as no earlier release: the deploy is live by now,
-# and the conservative answer is to leave it so and alert.
-if [[ "$action" != rollback ]]; then
-  previous_release="$(/usr/local/sbin/vps-release previous || true)"
-fi
-if [[ -n "$previous_release" ]]; then
-  rollback_head="$(release_field "$previous_release" commit)"
-  rollback_scaffold="$(release_field "$previous_release" scaffold)"
-fi
-probe_outcome=""
-if [[ "$action" == rollback ]]; then
-  probe_outcome="The release is live and has not been rolled back again, because this deploy was itself a rollback."
-elif [[ "${probe_rollback:-1}" != 1 ]]; then
-  probe_outcome="The deploy is live and has not been rolled back, because automatic rollback is switched off on this server (deploy_probe_rollback: false). An administrator can roll back by hand with sudo vps-deploy --rollback, or fix forward."
-elif [[ "$new_head" == "$old_head" ]]; then
-  probe_outcome="The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
-elif [[ -z "$previous_release" ]]; then
-  probe_outcome="The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
-else
-  rollback_risk_reason="$(rollback_risk "$previous_release" "$rollback_head" "$new_head")"
-  if [[ -n "$rollback_risk_reason" ]]; then
-    # The commit is held, so automatic deploys do not apply it again; a new
-    # commit, or sudo vps-release unhold, lifts the hold.
-    held_live=1
-    probe_outcome="The deploy is live and has not been rolled back, because $rollback_risk_reason. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+# decide_rollback sets probe_outcome (empty when the deploy may be rolled
+# back, else the reason it may not), held_live, previous_release,
+# rollback_head, rollback_scaffold and the previous release's own holds.
+decide_rollback() {
+  probe_rollback="$(sed -n 's/^PROBE_ROLLBACK=//p' /etc/vps-scaffold/release.env 2>/dev/null | tail -n1)"
+  previous_release="" rollback_head="" rollback_scaffold="" held_live=0
+  # A failed lookup counts as no earlier release: the deploy is live by now,
+  # and the conservative answer is to leave it so and alert.
+  if [[ "$action" != rollback ]]; then
+    previous_release="$(/usr/local/sbin/vps-release previous || true)"
   fi
-fi
-# A kept release is verified again before it is used: a signer may have been
-# removed since it was deployed.
-if [[ -z "$probe_outcome" ]] && ! /usr/local/sbin/vps-release recheck "$previous_release"; then
-  probe_outcome="The deploy is live and has not been rolled back, because the previous release ${rollback_head:0:7} no longer verifies against the root-owned trust stores."
-fi
-# A rollback may restore different images from the ones this deploy checked
-# (an image change whose migration is none or compatible goes back), so the
-# release it would restore is checked too, with this release's check, before
-# anything is decided. Its holds are added to this deploy's for the rollback's
-# bring_up. If that check cannot run, the deploy is not rolled back: it stays
-# live, and the commit is held, as when the configurations cannot be compared.
-rollback_held_services=() rollback_held_apps=()
-if [[ -z "$probe_outcome" && -f /opt/deploy/scaffold/scripts/server/check-app-declarations.py ]]; then
-  rollback_check_rc=0
-  declaration_holds /opt/deploy/scaffold/scripts/server/check-app-declarations.py "$previous_release" || rollback_check_rc=$?
-  if [[ "$rollback_check_rc" -eq 1 ]]; then
-    rollback_held_services=("${found_services[@]}")
-    rollback_held_apps=("${found_apps[@]}")
-  elif [[ "$rollback_check_rc" -ne 0 ]]; then
-    held_live=1
-    probe_outcome="The deploy is live and has not been rolled back, because the images of the previous release ${rollback_head:0:7} could not be compared with what this server allows. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+  if [[ -n "$previous_release" ]]; then
+    rollback_head="$(release_field "$previous_release" commit)"
+    rollback_scaffold="$(release_field "$previous_release" scaffold)"
   fi
+  probe_outcome=""
+  if [[ "$action" == rollback ]]; then
+    probe_outcome="The release is live and has not been rolled back again, because this deploy was itself a rollback."
+  elif [[ "${probe_rollback:-1}" != 1 ]]; then
+    probe_outcome="The deploy is live and has not been rolled back, because automatic rollback is switched off on this server (deploy_probe_rollback: false). An administrator can roll back by hand with sudo vps-deploy --rollback, or fix forward."
+  elif [[ "$action" != watch && "$new_head" == "$old_head" ]]; then
+    probe_outcome="The deploy is live and has not been rolled back, because this run redeployed the commit that was already live, so the cause is not a change it made."
+  elif [[ -z "$previous_release" ]]; then
+    probe_outcome="The deploy is live and has not been rolled back, because there is no earlier release to roll back to."
+  else
+    rollback_risk_reason="$(rollback_risk "$previous_release" "$rollback_head" "$new_head")"
+    if [[ -n "$rollback_risk_reason" ]]; then
+      # The commit is held, so automatic deploys do not apply it again; a new
+      # commit, or sudo vps-release unhold, lifts the hold.
+      held_live=1
+      probe_outcome="The deploy is live and has not been rolled back, because $rollback_risk_reason. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+    fi
+  fi
+  # A kept release is verified again before it is used: a signer may have been
+  # removed since it was deployed.
+  if [[ -z "$probe_outcome" ]] && ! /usr/local/sbin/vps-release recheck "$previous_release"; then
+    probe_outcome="The deploy is live and has not been rolled back, because the previous release ${rollback_head:0:7} no longer verifies against the root-owned trust stores."
+  fi
+  # A rollback may restore different images from the ones this deploy checked
+  # (an image change whose migration is none or compatible goes back), so the
+  # release it would restore is checked too, with this release's check, before
+  # anything is decided. Its holds are added to this deploy's for the rollback's
+  # bring_up. If that check cannot run, the deploy is not rolled back: it stays
+  # live, and the commit is held, as when the configurations cannot be compared.
+  rollback_held_services=() rollback_held_apps=()
+  if [[ -z "$probe_outcome" && -f /opt/deploy/scaffold/scripts/server/check-app-declarations.py ]]; then
+    rollback_check_rc=0
+    declaration_holds /opt/deploy/scaffold/scripts/server/check-app-declarations.py "$previous_release" || rollback_check_rc=$?
+    if [[ "$rollback_check_rc" -eq 1 ]]; then
+      rollback_held_services=("${found_services[@]}")
+      rollback_held_apps=("${found_apps[@]}")
+    elif [[ "$rollback_check_rc" -ne 0 ]]; then
+      held_live=1
+      probe_outcome="The deploy is live and has not been rolled back, because the images of the previous release ${rollback_head:0:7} could not be compared with what this server allows. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. Check the app before choosing between sudo vps-deploy --rollback and a fix forward."
+    fi
+  fi
+}
+# perform_rollback TITLE LEAD switches /opt/deploy back to the previous
+# release, holds the failed commit, brings the previous release up and sends
+# the one alert. It exits 1, after an alert, when the switch or the bring-up
+# fails; otherwise it returns with rolled_back=1.
+perform_rollback() {
+  echo "vps-deploy: $1; the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release ${rollback_head:0:7}." >&2
+  # The same steps as --rollback: the link is switched, the commit rolled
+  # back from is held so auto-deploy does not bring it straight back, and
+  # the previous release is brought up from its own directory. Its images
+  # are still on the host, because the prune has not run yet. No rewind
+  # guard here: the guard accepts a rollback, and this one goes to the
+  # release the guard's own record named before this run.
+  # The probes were told to stay quiet, so every way out of here must alert.
+  if ! /usr/local/sbin/vps-release switch "$previous_release"; then
+    /usr/local/bin/vps-notify "$1 and the rollback did not start" \
+"$2
+
+vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_head:0:7} is still live. An administrator can try sudo vps-deploy --rollback, or fix forward." \
+      high warning || true
+    echo "vps-deploy: the switch back to ${rollback_head:0:7} failed; ${new_head:0:7} is still live." >&2
+    exit 1
+  fi
+  hold_note=""
+  /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
+  cd /opt/deploy
+  # The holds from this deploy's declaration check stay, and the restored
+  # release's own holds (checked above) are added: an image held back going
+  # forward may still be pinned in the release restored, and an image the
+  # rollback brings back may itself ask for more than the server allows.
+  if [[ -n "${rollback_held_services[*]:-}" ]]; then
+    echo "vps-deploy: the previous release ${rollback_head:0:7} also holds back: ${rollback_held_apps[*]}" >&2
+    held_services+=("${rollback_held_services[@]}")
+    held_apps+=("${rollback_held_apps[@]}")
+  fi
+  if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
+    record_deployed "$rollback_head"
+    rolled_back=1
+    # The live scaffold is the previous release's again, so no host play
+    # is due on account of this deploy.
+    new_scaffold="$rollback_scaffold"
+    rollback_probe_rc=0
+    VPS_DEPLOY_PROBES_NOTIFY="" /usr/local/sbin/vps-deploy-probes /opt/deploy || rollback_probe_rc=$?
+    if [[ "$rollback_probe_rc" -eq 0 ]]; then
+      rollback_result="The previous release ${rollback_head:0:7} is live again and its probes passed."
+    else
+      rollback_result="The previous release ${rollback_head:0:7} is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer."
+    fi
+    /usr/local/bin/vps-notify "$1: rolled back to ${rollback_head:0:7}" \
+"$2
+
+${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7} and brought it up again. $rollback_result
+
+Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. To deploy ${new_head:0:7} again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.$hold_note" \
+      high warning || true
+  else
+    /usr/local/bin/vps-notify "$1 and the rollback did not come up" \
+"$2
+
+${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7}, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again." \
+      high warning || true
+    echo "vps-deploy: the rollback to ${rollback_head:0:7} did not come up." >&2
+    exit 1
+  fi
+}
+# rollback_or_alert TITLE LEAD: decide, then roll back or send the one alert
+# that says why not. Returns 0 when it rolled back, 1 when it did not.
+rollback_or_alert() {
+  decide_rollback
+  if [[ -n "$probe_outcome" ]]; then
+    if [[ "$held_live" == 1 ]]; then
+      /usr/local/sbin/vps-release hold "$new_head" || echo "vps-deploy: the hold on ${new_head:0:7} could not be recorded." >&2
+    fi
+    /usr/local/bin/vps-notify "$1 and was not rolled back" "$2
+
+$probe_outcome" high warning || true
+    return 1
+  fi
+  perform_rollback "$1" "$2"
+}
+# watch_check is one pass of the post-deploy watch: the acceptance probes
+# again, and a look for containers that are restarting or unhealthy. A fault
+# is handled as a failed deploy is. Exit 0 healthy, 7 rolled back, 1 a fault
+# that was not rolled back, or a rollback that failed.
+watch_check() {
+  local pf failed bad lead rc=0
+  pf="$(mktemp /run/vps-deploy.watch.XXXXXX)"
+  VPS_DEPLOY_PROBES_NOTIFY="" VPS_DEPLOY_PROBES_FAILED_FILE="$pf" /usr/local/sbin/vps-deploy-probes /opt/deploy || rc=$?
+  failed="$(cat "$pf" 2>/dev/null || true)"; rm -f "$pf"
+  bad="$(docker ps -a --filter label=com.docker.compose.project=deploy --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -E 'Restarting|\(unhealthy\)' || true)"
+  if [[ "$rc" -eq 0 && -z "$bad" ]]; then
+    echo "vps-deploy: the watch found ${new_head:0:7} healthy."
+    exit 0
+  fi
+  lead="After the deploy was reported healthy and its probes passed, a later check found a fault."
+  if [[ "$rc" -ne 0 ]]; then
+    [[ -n "$failed" ]] || failed="(the probes did not run to the end; the deploy log has the detail)"
+    lead+="
+These sites did not answer as their access rules declare:
+$failed"
+  fi
+  if [[ -n "$bad" ]]; then
+    lead+="
+These containers are restarting or unhealthy:
+$bad"
+  fi
+  echo "vps-deploy: the watch found a fault in ${new_head:0:7}." >&2
+  rollback_or_alert "Deploy failed after going live" "$lead" || exit 1
+  exit 7
+}
+# start_watch hands the watch to a transient unit that outlives this run
+# (vps-deploy-watch checks at 2, 5 and 10 minutes). A newer deploy replaces it.
+start_watch() {
+  [[ -x /usr/local/sbin/vps-deploy-watch ]] && command -v systemd-run >/dev/null 2>&1 || return 0
+  systemctl stop vps-deploy-watch.service >/dev/null 2>&1 || true
+  systemd-run --quiet --collect --unit=vps-deploy-watch --description="Post-deploy watch of ${new_head:0:7}" \
+    /usr/local/sbin/vps-deploy-watch "$new_head" >/dev/null 2>&1 \
+    || echo "vps-deploy: the post-deploy watch could not be started." >&2
+}
+rolled_back=0
+{% endif %}
+{% if deploy_release_tree | default(false) | bool %}
+if [[ "$action" == watch ]]; then watch_check; fi
+if ! bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold"; then
+  # Nothing was started when the compose configuration could not be read, and
+  # there is then nothing to undo. Otherwise the health wait failed: the same
+  # rule as for a failed probe applies (docs/15).
+  [[ "$compose_attempted" == 1 ]] || exit 1
+  wait_bad="$(docker ps -a --format '{% raw %}{{.Names}}: {{.Status}}{% endraw %}' 2>/dev/null | grep -vE ': (Up |Exited \(0\))' || true)"
+  rollback_or_alert "Deploy did not become healthy" "compose up did not report the containers healthy. These are not running:
+${wait_bad:-(none listed; the deploy log has the detail)}" || exit 1
+  exit 7
 fi
+{% else %}
+bring_up "$old_head" "$new_head" "$old_scaffold" "$new_scaffold" || exit 1
+{% endif %}
+
+record_deployed "$new_head"
+# Acceptance probes. compose --wait says the containers are healthy; it does
+# not say that each site answers through Caddy as its access rules declare.
+# vps-deploy-probes asks the local Caddy for the root of every site in the
+# rendered access table (.generated/caddy/route-access.tsv): a gated site
+# must send 302 to the gateway, with and without a forged identity header, a
+# public site must answer below 500, and nothing may answer 5xx or not at
+# all. A failure is reported and notified, and the wrapper exits non-zero at
+# the end so auto-deploy records it. What happens to the deploy depends on
+# the layout (docs/05 "Acceptance probes", docs/15 "Automatic rollback").
+probe_rc=0
+{% if deploy_release_tree | default(false) | bool %}
+# Under the release tree the previous release is still on disk, so a deploy
+# that failed its probes is undone by the rule above (decide_rollback).
+decide_rollback
 if [[ -n "$probe_outcome" ]]; then
   VPS_DEPLOY_PROBES_OUTCOME="$probe_outcome" /usr/local/sbin/vps-deploy-probes /opt/deploy || probe_rc=$?
   if [[ "$probe_rc" -ne 0 && "$held_live" == 1 ]]; then
@@ -1079,67 +1267,8 @@ else
   if [[ "$probe_rc" -ne 0 ]]; then
     failed_hosts="$(cat "$probe_failed_file" 2>/dev/null || true)"
     [[ -n "$failed_hosts" ]] || failed_hosts="(the probes did not run to the end; the deploy log has the detail)"
-    echo "vps-deploy: the probes failed, and the deploy changed no hook and no data the previous release cannot read; rolling back to the previous release ${rollback_head:0:7}." >&2
-    # The same steps as --rollback: the link is switched, the commit rolled
-    # back from is held so auto-deploy does not bring it straight back, and
-    # the previous release is brought up from its own directory. Its images
-    # are still on the host, because the prune has not run yet. No rewind
-    # guard here: the guard accepts a rollback, and this one goes to the
-    # release the guard's own record named before this run.
-    # The probes were told to stay quiet, so every way out of here must alert.
-    if ! /usr/local/sbin/vps-release switch "$previous_release"; then
-      /usr/local/bin/vps-notify "Deploy probes failed and the rollback did not start" \
-"After compose up reported the containers healthy, these sites did not answer as their access rules declare:
-$failed_hosts
-
-vps-deploy could not switch /opt/deploy back to ${rollback_head:0:7}, so ${new_head:0:7} is still live. An administrator can try sudo vps-deploy --rollback, or fix forward." \
-        high warning || true
-      echo "vps-deploy: the switch back to ${rollback_head:0:7} failed; ${new_head:0:7} is still live." >&2
-      exit 1
-    fi
-    hold_note=""
-    /usr/local/sbin/vps-release hold "$new_head" || hold_note=" The hold could not be recorded, so auto-deploy may try ${new_head:0:7} again."
-    cd /opt/deploy
-    # The holds from this deploy's declaration check stay, and the restored
-    # release's own holds (checked above) are added: an image held back going
-    # forward may still be pinned in the release restored, and an image the
-    # rollback brings back may itself ask for more than the server allows.
-    if [[ -n "${rollback_held_services[*]:-}" ]]; then
-      echo "vps-deploy: the previous release ${rollback_head:0:7} also holds back: ${rollback_held_apps[*]}" >&2
-      held_services+=("${rollback_held_services[@]}")
-      held_apps+=("${rollback_held_apps[@]}")
-    fi
-    if bring_up "$new_head" "$rollback_head" "$new_scaffold" "$rollback_scaffold"; then
-      record_deployed "$rollback_head"
-      rolled_back=1
-      # The live scaffold is the previous release's again, so no host play
-      # is due on account of this deploy.
-      new_scaffold="$rollback_scaffold"
-      rollback_probe_rc=0
-      VPS_DEPLOY_PROBES_NOTIFY="" /usr/local/sbin/vps-deploy-probes /opt/deploy || rollback_probe_rc=$?
-      if [[ "$rollback_probe_rc" -eq 0 ]]; then
-        rollback_result="The previous release ${rollback_head:0:7} is live again and its probes passed."
-      else
-        rollback_result="The previous release ${rollback_head:0:7} is live again, but its probes failed as well, so the cause is probably outside the two commits (Caddy, DNS or the host); the deploy log has each answer."
-      fi
-      /usr/local/bin/vps-notify "Deploy probes failed: rolled back to ${rollback_head:0:7}" \
-"After compose up reported the containers healthy, these sites did not answer as their access rules declare:
-$failed_hosts
-
-${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7} and brought it up again. $rollback_result
-
-Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch. To deploy ${new_head:0:7} again without a new commit, once the cause is fixed outside the repo, run sudo vps-release unhold.$hold_note" \
-        high warning || true
-    else
-      /usr/local/bin/vps-notify "Deploy probes failed and the rollback did not come up" \
-"After compose up reported the containers healthy, these sites did not answer as their access rules declare:
-$failed_hosts
-
-${new_head:0:7} changed no app deploy hook, and every service whose image changed declares that the previous version can read its data, so vps-deploy switched /opt/deploy back to ${rollback_head:0:7}, but compose up did not bring that release up (the deploy log names the containers that are not running). Check the stack with sudo docker ps -a. Automatic deploys skip ${new_head:0:7} until a new commit reaches the branch; sudo vps-release unhold lets them deploy it again." \
-        high warning || true
-      echo "vps-deploy: the rollback to ${rollback_head:0:7} did not come up." >&2
-      exit 1
-    fi
+    perform_rollback "Deploy probes failed" "After compose up reported the containers healthy, these sites did not answer as their access rules declare:
+$failed_hosts"
   fi
 fi
 {% else %}
@@ -1211,11 +1340,18 @@ fi
 if [[ "$probe_rc" -ne 0 ]]; then
   if [[ "${rolled_back:-0}" == 1 ]]; then
     echo "vps-deploy: the post-deploy probes failed and the previous release is live again (see above)." >&2
+    # 7: rolled back and announced, so auto-deploy does not alert a second time.
+    exit 7
   else
     echo "vps-deploy: the deploy is live, but the post-deploy probes failed (see above)." >&2
   fi
   exit "$probe_rc"
 fi
+{% if deploy_release_tree | default(false) | bool %}
+# The deploy is live and its probes passed. A fault that shows later is
+# caught by the watch (vps-deploy-watch), which rolls back by the same rule.
+if [[ "$action" != rollback && "$new_head" != "$old_head" ]]; then start_watch; fi
+{% endif %}
 # Services a pre-deploy check held back: the rest of the deploy is live, and
 # vps-deploy-precheck has sent the one alert. Exit 4 tells auto-deploy that
 # the alert has gone, so the unit does not fail into a second one.

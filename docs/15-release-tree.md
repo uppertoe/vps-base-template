@@ -187,6 +187,50 @@ alert is titled `Deploy probes failed and the rollback did not come up`,
 names the release that `/opt/deploy` now points at, and asks for
 `sudo docker ps -a`; the failed commit is held as above.
 
+### The health wait, the watch and the limits (owner decision, 2026-12-10)
+
+The rule above applies to three failures, not one, and each sends one alert
+and holds the failed commit.
+
+- **The health wait.** When `compose up --wait` fails twice (the second try
+  follows after 30 seconds), `vps-deploy` applies the rule at once. The alert
+  is titled `Deploy did not become healthy: rolled back to <commit>` and lists
+  the containers that are not running. When the rule forbids a rollback, the
+  title is `Deploy did not become healthy and was not rolled back` and the
+  reason follows. The exit status is 7 after a rollback that came up, which
+  `auto-deploy` reads as already announced.
+- **The post-deploy watch.** A deploy that passes its probes starts
+  `vps-deploy-watch` as the transient unit `vps-deploy-watch.service`. At 2, 5
+  and 10 minutes it runs `vps-deploy --watch=<commit>`, which takes the deploy
+  lock and does nothing unless `<commit>` is still the live release and the
+  last one brought up, so a newer deploy is never rolled back by the watch of
+  an older one. A check runs the acceptance probes again and looks for
+  containers that are restarting or unhealthy. A fault is handled by the rule
+  above, with the title `Deploy failed after going live: rolled back to
+  <commit>`, and the watch then stops. A newer deploy stops the previous
+  watch and starts its own. The watch belongs to the shell wrapper: a deploy
+  made by `deploy_engine: deployd` has its own layered checks and starts no
+  watch.
+- **Only releases that have run.** `vps-release ran <commit>`, called when a
+  release has come up, records it in `/var/lib/vps-deploy/ran`. `previous`
+  returns the latest earlier release in that record, so neither a rollback nor
+  `--rollback` returns to a release that was switched to and never became
+  healthy. A server that predates the record has every release in its
+  history entered the first time it is written.
+- **Changes that cannot be reversed.** Switching images cannot undo a
+  migration an app has already run, a volume the new release changed, or a
+  Postgres major version. The service's declaration decides: `none` and
+  `compatible` allow a rollback, and `incompatible` or no declaration does
+  not (the deploy stays live and the alert says why). A service that declares
+  `incompatible` goes further: `vps-deploy --auto` does not apply a commit that
+  changes its image. It holds the commit, sends `Deploy needs you: <service>
+  declares an incompatible migration` and stops with nothing changed. A person
+  applies the commit with `sudo vps-deploy`, which clears the hold. A Postgres
+  service, or any other whose upgrade cannot be reversed, is declared
+  `incompatible` for this reason.
+- **Images.** A rollback does not pull. `vps-disk-reclaim` keeps every image
+  that a kept release names, and the deploy's own prune runs after the probes.
+
 A server with `deploy_engine: deployd` runs the same steps through
 `vps-deployd`, which records each one in a journal and adds the plan,
 blue/green relays and layered verification

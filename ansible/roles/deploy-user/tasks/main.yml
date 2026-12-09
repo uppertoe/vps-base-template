@@ -1138,6 +1138,18 @@
     group: root
     mode: "0750"
 
+# The post-deploy watch (docs/15): vps-deploy starts it as a transient unit
+# after a deploy that passed its probes, and it asks vps-deploy to check the
+# live release again at 2, 5 and 10 minutes.
+- name: Install the post-deploy watch
+  ansible.builtin.copy:
+    src: vps-deploy-watch
+    dest: /usr/local/sbin/vps-deploy-watch
+    owner: root
+    group: root
+    mode: "0750"
+  when: deploy_release_tree | default(false) | bool
+
 # vps-deploy runs an app's own pre-deploy check, which the app asks for with
 # the vps-scaffold.deploy.precheck label in the server repo, before it
 # replaces the app's containers (docs/04, "A pre-deploy check").

@@ -13,6 +13,9 @@
 #                              act; see "The signature gate" below)
 #   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
 #   vps-release previous       print the release deployed before the current one
+#                              that has come up on this server (see "ran")
+#   vps-release ran COMMIT     record that COMMIT's release came up here; only
+#                              such releases are returned by "previous"
 #   vps-release current        print the commit /opt/deploy points at
 #   vps-release prune          keep the newest $KEEP releases
 #   vps-release hold COMMIT    auto-deploy skips COMMIT (set by a rollback)
@@ -73,6 +76,7 @@ MIRROR="$STATE/repo.git"
 SCAFFOLD_MIRROR="$STATE/scaffold.git"
 HISTORY="$STATE/history"
 HOLD="$STATE/hold"
+RAN="$STATE/ran"
 VERIFIED="$STATE/verified"
 LAST_DEPLOYED="$STATE/last-deployed"
 # A drill box (the site play writes this marker) may take a scaffold commit
@@ -513,13 +517,29 @@ do_current() {
 # Prints nothing, and succeeds, when there is none: a while loop's status is
 # that of its last body command, so without the final return the first
 # release's `previous` would fail under errexit instead of answering "none".
+# A release that was switched to but never came up (its health wait failed) is
+# not one to go back to: only commits recorded by `ran` count. A server that
+# predates the record has none, so the first `ran` seeds it with every release
+# in the history, which is what `previous` accepted until then.
 do_previous() {
   local cur d; cur="$(current_dir)"
   [[ -f "$HISTORY" ]] || return 0
   while read -r _ d; do
-    [[ "$d" != "$cur" ]] && is_release "$d" && { echo "$d"; return 0; }
+    [[ "$d" != "$cur" ]] && is_release "$d" && ran_ok "$d" && { echo "$d"; return 0; }
   done < <(tac "$HISTORY")
   return 0
+}
+ran_ok() {  # the record is absent only on a server that has never recorded one
+  [[ -f "$RAN" ]] || return 0
+  grep -qxF -- "$(basename "$1")" "$RAN"
+}
+do_ran() {
+  local c="$1" d
+  if [[ ! -f "$RAN" && -f "$HISTORY" ]]; then
+    (umask 077; while read -r _ d; do basename "$d"; done <"$HISTORY" >"$RAN")
+  fi
+  (umask 077; printf '%s\n' "$c" >>"$RAN")
+  if [[ "$(wc -l <"$RAN")" -gt 50 ]]; then tail -n 50 "$RAN" >"$RAN.tmp" && mv -f "$RAN.tmp" "$RAN"; fi
 }
 # Keep the current release and the most recently switched-to others, $KEEP in all.
 # Releases named in mount tables on stdin (/proc/<pid>/mountinfo). The kernel
@@ -637,11 +657,13 @@ case "${1:-}" in
   verify) do_verify "${2:-}" ;;
   current) do_current ;;
   previous) do_previous ;;
+  ran) [[ "${2:-}" =~ $SHA_RE ]] || { echo "vps-release: ran needs a commit" >&2; exit 2; }
+       do_ran "$2" ;;
   prune) do_prune ;;
   hold) [[ "${2:-}" =~ $SHA_RE ]] || { echo "vps-release: hold needs a commit" >&2; exit 2; }
         printf '%s\n' "$2" >"$HOLD" ;;
   held) if [[ -f "$HOLD" ]]; then cat "$HOLD"; fi ;;
   unhold) rm -f -- "$HOLD" ;;
   scaffold-behind) do_scaffold_behind ;;
-  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
+  *) echo "usage: vps-release fetch|remote-head|check-commit COMMIT|prepare|switch DIR|recheck DIR|trust COMMIT|verify [DIR]|current|previous|ran COMMIT|prune|hold COMMIT|held|unhold|scaffold-behind" >&2; exit 2 ;;
 esac

@@ -71,11 +71,12 @@ A pre-deploy check held at least one app back, as the earlier alert says." && rc
   # not fail into a second one; the changes are announced below.
   [[ $rc -eq 6 ]] && held_note="
 A check after the deploy failed, and the deploy is live, as the earlier alert says." && rc=0
-  # 7 (the deploy engine): a check after the deploy failed, and the previous
-  # release is live again and passed its probes. vps-deployd has sent that
-  # alert. A rollback that failed exits 1 or 5 and fails the unit as before.
-  [[ $rc -eq 7 ]] && held_note="
-A check after the deploy failed, and the previous release is live again, as the earlier alert says." && rc=0
+  # 7: a check after the deploy failed (the health wait, the probes or the
+  # post-deploy watch), and the previous release is live again. The deploy
+  # has sent its one alert. A rollback that failed exits 1 or 5 and fails the unit as before.
+  # The commit is held and the previous release is live, so there is nothing
+  # to announce as applied.
+  [[ $rc -eq 7 ]] && exit 0
   [[ $rc -eq 0 ]] || exit "$rc"
   # Nothing new reached the branch: this run finished an interrupted deploy.
   [[ "$local_head" == "$remote_head" ]] && exit 0

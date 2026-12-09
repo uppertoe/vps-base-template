@@ -682,7 +682,7 @@ vps-deploy holds an image back in these cases:
   reads the inventory's YAML form, `provision_demo_server: true`; the
   host-line form, `provision_demo_server=true`, is not read, and the server
   then counts as not marked.
-- A service of the app sets `GATEWAY_SENDS_TENANT=true` in its settings
+- A service of the app sets `GATEWAY_SENDS_TEAM=true` in its settings
   without `GATEWAY_ASSERTION=enforce`. The kit refuses to start such an app
   as well; this hold comes earlier and names the setting to change. The
   check reads the settings as compose resolves them, including the rendered
@@ -691,11 +691,11 @@ vps-deploy holds an image back in these cases:
   mounted file is not seen here, and the kit's own refusal at start-up then
   stands. This hold covers every service of the app, its database included,
   where an image's hold covers only the services that run that image.
-- An app whose snippet carries `# scaffold-tenant -- <why>` has no service
-  that sets `GATEWAY_SENDS_TENANT=true`. The marker opts the app in to
-  workspaces, so the gateway signs the workspace into the identity note and
-  `render-app-roles.sh` writes `@tenant<TAB><app>` to the app-roles manifest.
-  An app that does not expect that claim would serve every workspace alike.
+- An app whose snippet carries `# scaffold-team -- <why>` has no service
+  that sets `GATEWAY_SENDS_TEAM=true`. The marker opts the app in to
+  teams, so the gateway signs the team into the identity note and
+  `render-app-roles.sh` writes `@team<TAB><app>` to the app-roles manifest.
+  An app that does not expect that claim would serve every team alike.
   One service of the app is enough, since a worker or a database never reads
   the identity note, and the hold covers every service of the app, as the
   hold above does. The check reads the same resolved settings, so it also

@@ -227,6 +227,11 @@ render_case() {
   local root="$work/$name"
   mkdir -p "$root/apps/app"
   cat > "$root/apps/app/app.caddy"
+  # CONTRACT=N gives the case a catalogue declaring guard contract N.
+  if [[ -n "${CONTRACT:-}" ]]; then
+    mkdir -p "$root/apps/auth"
+    printf '# guard-contract: %s\n' "$CONTRACT" > "$root/apps/auth/auth.caddy"
+  fi
   bash "$renderer" "$root" "$root-out" >/dev/null 2> "$root.err" || rc=$?
   if [[ "$expect" == pass ]]; then
     if [[ $rc -eq 0 ]]; then pass "lint: $name renders"; else fail "lint: $name should render; stderr:"; cat "$root.err" >&2; fi
@@ -1168,10 +1173,10 @@ if diff -u <(sort "$work/roles-card-role.golden") <(grep -v '^#' "$work/roles-ca
 else
   fail "manifest: the card-role manifest differs (diff above)"
 fi
-# A tenant marker opts the app in to workspaces, and the manifest says so.
-render_case roles-tenant pass <<'XEOF'
+# A team marker opts the app in to teams, and the manifest says so.
+CONTRACT=3 render_case roles-team pass <<'XEOF'
 # scaffold-roles: admin "Administrator"
-# scaffold-tenant -- signs the workspace in the identity note
+# scaffold-team -- signs the team in the identity note
 app.{$DOMAIN} {
 	handle /admin/* {
 		import role "app" "admin" app:8080
@@ -1181,50 +1186,69 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-cat > "$work/roles-tenant.golden" <<'XEOF'
+cat > "$work/roles-team.golden" <<'XEOF'
+@contract	3
 app	admin	Administrator	app.{$DOMAIN}
 app	user	User	app.{$DOMAIN}
 @label	app	App
 @source	app	apps/app/app.caddy
 @path	app	/admin/*	admin
 @path	app	*	user
-@tenant	app
+@team	app
 XEOF
-if diff -u <(sort "$work/roles-tenant.golden") <(grep -v '^#' "$work/roles-tenant-out/app-roles.tsv" | sed '/^$/d' | sort) >&2; then
-  pass "manifest: a tenant marker is written as @tenant"
+if diff -u <(sort "$work/roles-team.golden") <(grep -v '^#' "$work/roles-team-out/app-roles.tsv" | sed '/^$/d' | sort) >&2; then
+  pass "manifest: a team marker is written as @team"
 else
-  fail "manifest: the tenant manifest differs (diff above)"
+  fail "manifest: the team manifest differs (diff above)"
 fi
 # The same marker inside the site block counts; an app without it has no line.
-render_case roles-tenant-in-site pass <<'XEOF'
+CONTRACT=3 render_case roles-team-in-site pass <<'XEOF'
 app.{$DOMAIN} {
-	# scaffold-tenant -- signs the workspace in the identity note
+	# scaffold-team -- signs the team in the identity note
 	handle {
 		import role "app" "user" app:8080
 	}
 }
 XEOF
-if grep -qxF -- $'@tenant\tapp' "$work/roles-tenant-in-site-out/app-roles.tsv"; then
-  pass "manifest: a tenant marker inside the site block is written"
+if grep -qxF -- $'@team\tapp' "$work/roles-team-in-site-out/app-roles.tsv"; then
+  pass "manifest: a team marker inside the site block is written"
 else
-  fail "manifest: a tenant marker inside the site block gave no @tenant line"
+  fail "manifest: a team marker inside the site block gave no @team line"
 fi
-render_case roles-no-tenant pass <<'XEOF'
+render_case roles-no-team pass <<'XEOF'
 app.{$DOMAIN} {
 	handle {
 		import role "app" "user" app:8080
 	}
 }
 XEOF
-if grep -q '^@tenant' "$work/roles-no-tenant-out/app-roles.tsv"; then
-  fail "manifest: an app without the tenant marker has a @tenant line"
+if grep -q '^@team' "$work/roles-no-team-out/app-roles.tsv"; then
+  fail "manifest: an app without the team marker has a @team line"
 else
-  pass "manifest: an app without the tenant marker has no @tenant line"
+  pass "manifest: an app without the team marker has no @team line"
 fi
-render_case roles-tenant-card-role fail 'a tenanted app cannot have card roles' <<'XEOF'
+# A gateway from before the rename skips @team, so a team app needs a
+# catalogue at guard contract 3 or later.
+render_case roles-team-no-contract fail 'declares no guard contract' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+CONTRACT=2 render_case roles-team-contract-2 fail 'declares guard contract 2' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+render_case roles-team-card-role fail 'a team app cannot have card roles' <<'XEOF'
 # scaffold-roles: emergency "Emergency card"
 # scaffold-card-roles: emergency
-# scaffold-tenant -- signs the workspace in the identity note
+# scaffold-team -- signs the team in the identity note
 app.{$DOMAIN} {
 	handle /handover {
 		import role "app" "emergency" app:8080
@@ -1234,8 +1258,8 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-render_case roles-tenant-card-page fail 'a tenanted app cannot have card pages' <<'XEOF'
-# scaffold-tenant -- signs the workspace in the identity note
+render_case roles-team-card-page fail 'a team app cannot have card pages' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
 # scaffold-card-pages: /status "Status"
 app.{$DOMAIN} {
 	handle {
@@ -1243,25 +1267,34 @@ app.{$DOMAIN} {
 	}
 }
 XEOF
-render_case roles-tenant-twice fail 'the tenant marker is declared twice' <<'XEOF'
-# scaffold-tenant -- signs the workspace in the identity note
-# scaffold-tenant -- again
+render_case roles-team-twice fail 'the team marker is declared twice' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
+# scaffold-team -- again
 app.{$DOMAIN} {
 	handle {
 		import role "app" "user" app:8080
 	}
 }
 XEOF
-render_case roles-tenant-malformed fail 'the marker must read: # scaffold-tenant' <<'XEOF'
-# scaffold-tenant: yes
+render_case roles-tenant-renamed fail 'the scaffold-tenant marker has been renamed' <<'XEOF'  # retired-term-ok
+# scaffold-tenant -- signs the team in the identity note (retired-term-ok)
 app.{$DOMAIN} {
 	handle {
 		import role "app" "user" app:8080
 	}
 }
 XEOF
-render_case roles-tenant-no-guard fail 'carries an app-roles marker but has no import role guard' <<'XEOF'
-# scaffold-tenant -- signs the workspace in the identity note
+
+render_case roles-team-malformed fail 'the marker must read: # scaffold-team' <<'XEOF'
+# scaffold-team: yes
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+render_case roles-team-no-guard fail 'carries an app-roles marker but has no import role guard' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
 app.{$DOMAIN} {
 	forward_auth authelia:9091 {
 		uri /api/verify

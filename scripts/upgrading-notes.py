@@ -416,7 +416,7 @@ def trust_globs(rev: str) -> list[str]:
     return globs
 
 
-def is_trust_file(path: str, globs: list[str]) -> bool:
+def on_boundary_list(path: str, globs: list[str]) -> bool:
     """Whether PATH matches a TRUST_FILES glob (bash's [[ $p == $glob ]]: a * also crosses a slash)."""
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
@@ -459,15 +459,15 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
     # whatever a note says, so a note that promises an unattended apply is wrong.
     globs = sorted(set(trust_globs(mb)) | set(trust_globs(head)))
-    trusted = [p for p in changed if is_trust_file(p, globs)]
-    if trusted:
+    boundary_paths = [p for p in changed if on_boundary_list(p, globs)]
+    if boundary_paths:
         by_heading = {e["heading"]: e for e in notes.entries}
         for h in sorted(added):
             if by_heading.get(h, {}).get("auto_apply"):
                 print(f"upgrading-notes: the note '{h}' says 'Auto-apply: yes', but this change touches "
                       "files that always ask a person before a server applies it. Say 'Auto-apply: no' "
                       "and give the 'sudo vps-host-apply --notes-done' step. The files are:", file=sys.stderr)
-                for p in trusted[:20]:
+                for p in boundary_paths[:20]:
                     print(f"  {p}", file=sys.stderr)
                 rc = 1
     return rc

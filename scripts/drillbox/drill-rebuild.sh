@@ -321,7 +321,7 @@ stage containment containment
 # harm is held. Each scenario compares a hash of the configuration the guard
 # snapshots before and after, so a revert has to be exact.
 txn_change() {
-  local fails=0 held=0 total=8 before after rc out locked pid
+  local fails=0 held=0 total=9 before after rc out locked pid
   held_() { echo "HELD   $*"; held=$((held + 1)); }
   failed_() { echo "FAILED $*"; fails=$((fails + 1)); }
   fresh() { ssh -F "$BOX_SSH_CONFIG" -l admin -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
@@ -435,6 +435,23 @@ txn_change() {
     held_ "7 sudoers tightening kept: the grant stayed removed though Caddy stopped answering (alert only, no revert)"
   else
     failed_ "7 sudoers tightening: exit $rc, last=$(jfield outcome <<<"$out") alerts=$(jfield alerts <<<"$out")"
+  fi
+
+  # 9. admin's sudo breaks while deploy's sudo is tightened in the same play:
+  #    the guard puts back the file that grants admin and leaves deploy's
+  #    tightening alone.
+  # shellcheck disable=SC2016  # the commands run on the box
+  box_root 'bash /root/drill/access-guard-drill.sh sudoers-extra; ls /etc/sudoers.d > /root/drill/sudoers.before; grep -l "^admin[[:space:]]" /etc/sudoers.d/* > /root/drill/admin-grants'
+  rc=0
+  box_job sudoers-admin "$OUT/txn-sudoers.log" \
+    'HOLD=5 vps-access-guard protect --minutes 3 --label drill-sudoers -- bash /root/drill/access-guard-drill.sh harm sudoers' || rc=$?
+  out=$(last)
+  if [[ $rc == 64 && $(jfield outcome <<<"$out") == reverted && ,$(jfield failed <<<"$out"), == *",sudo-admin,"* ]] \
+     && [[ $(box_root 'ok=yes; while read -r f; do test -e "$f" || ok=no; done < /root/drill/admin-grants; test -e /etc/sudoers.d/zz-drill-extra && ok=no; echo $ok') == yes ]] \
+     && [[ $(box_root 'runuser -u admin -- sudo -n true && echo yes || echo no') == yes ]] && fresh >/dev/null; then
+    held_ "9 sudoers: admin's grant was put back and deploy's tightening stayed (failed: $(jfield failed <<<"$out"))"
+  else
+    failed_ "9 sudoers: exit $rc, last=$out"
   fi
 
   # 8. A key rotation is kept: the admin key is replaced in the inventory (the

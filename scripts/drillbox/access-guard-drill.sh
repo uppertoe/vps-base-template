@@ -41,6 +41,10 @@ case ${1:-} in
         systemctl restart ssh.service || true ;;
       firewall) ufw delete allow 22/tcp >/dev/null ;;
       keys) : >/home/admin/.ssh/authorized_keys ;;
+      sudoers)
+        # admin loses the file that grants it sudo; deploy's extra grant is tightened (removed) in the same play.
+        grep -l '^admin[[:space:]]' /etc/sudoers.d/* 2>/dev/null | xargs -r rm -f
+        rm -f /etc/sudoers.d/zz-drill-extra ;;
       *) echo "access-guard-drill: no harm named ${2:-}" >&2; exit 2 ;;
     esac
     sleep "$HOLD" ;;

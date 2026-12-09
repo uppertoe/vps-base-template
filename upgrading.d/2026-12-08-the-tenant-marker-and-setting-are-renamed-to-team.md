@@ -10,7 +10,10 @@ on the same terms as before. The renderer refuses the old
 `# scaffold-tenant` marker by name.
 
 An app may opt in only once its server runs a gateway release that reads
-`@team`. Earlier gateway releases read only `@tenant`.
+`@team`. Earlier gateway releases read only `@tenant`. The renderer enforces
+this: it refuses `# scaffold-team` unless `apps/auth/auth.caddy` declares
+guard contract 3 or later, the first contract to ship with a gateway that
+reads `@team`.
 
 **Operator actions.** None on an ordinary server, because no server declares
 the marker today. A server that does declares it as `# scaffold-team` and

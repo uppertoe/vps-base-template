@@ -227,6 +227,11 @@ render_case() {
   local root="$work/$name"
   mkdir -p "$root/apps/app"
   cat > "$root/apps/app/app.caddy"
+  # CONTRACT=N gives the case a catalogue declaring guard contract N.
+  if [[ -n "${CONTRACT:-}" ]]; then
+    mkdir -p "$root/apps/auth"
+    printf '# guard-contract: %s\n' "$CONTRACT" > "$root/apps/auth/auth.caddy"
+  fi
   bash "$renderer" "$root" "$root-out" >/dev/null 2> "$root.err" || rc=$?
   if [[ "$expect" == pass ]]; then
     if [[ $rc -eq 0 ]]; then pass "lint: $name renders"; else fail "lint: $name should render; stderr:"; cat "$root.err" >&2; fi
@@ -1169,7 +1174,7 @@ else
   fail "manifest: the card-role manifest differs (diff above)"
 fi
 # A team marker opts the app in to teams, and the manifest says so.
-render_case roles-team pass <<'XEOF'
+CONTRACT=3 render_case roles-team pass <<'XEOF'
 # scaffold-roles: admin "Administrator"
 # scaffold-team -- signs the team in the identity note
 app.{$DOMAIN} {
@@ -1182,6 +1187,7 @@ app.{$DOMAIN} {
 }
 XEOF
 cat > "$work/roles-team.golden" <<'XEOF'
+@contract	3
 app	admin	Administrator	app.{$DOMAIN}
 app	user	User	app.{$DOMAIN}
 @label	app	App
@@ -1196,7 +1202,7 @@ else
   fail "manifest: the team manifest differs (diff above)"
 fi
 # The same marker inside the site block counts; an app without it has no line.
-render_case roles-team-in-site pass <<'XEOF'
+CONTRACT=3 render_case roles-team-in-site pass <<'XEOF'
 app.{$DOMAIN} {
 	# scaffold-team -- signs the team in the identity note
 	handle {
@@ -1221,6 +1227,24 @@ if grep -q '^@team' "$work/roles-no-team-out/app-roles.tsv"; then
 else
   pass "manifest: an app without the team marker has no @team line"
 fi
+# A gateway from before the rename skips @team, so a team app needs a
+# catalogue at guard contract 3 or later.
+render_case roles-team-no-contract fail 'declares no guard contract' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
+CONTRACT=2 render_case roles-team-contract-2 fail 'declares guard contract 2' <<'XEOF'
+# scaffold-team -- signs the team in the identity note
+app.{$DOMAIN} {
+	handle {
+		import role "app" "user" app:8080
+	}
+}
+XEOF
 render_case roles-team-card-role fail 'a team app cannot have card roles' <<'XEOF'
 # scaffold-roles: emergency "Emergency card"
 # scaffold-card-roles: emergency

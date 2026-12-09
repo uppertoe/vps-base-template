@@ -160,7 +160,7 @@ body="$(mktemp)"
 trap 'rm -f "$body" "$out_file.tmp"' EXIT
 
 if [[ ${#snippets[@]} -gt 0 ]]; then
-  awk -v root="$repo_root/" '
+  awk -v root="$repo_root/" -v contract="$contract" '
     function err(file, n, msg) {
       printf "ERROR: %s:%d: %s\n", file, n, msg > "/dev/stderr"
       bad = 1
@@ -511,6 +511,13 @@ if [[ ${#snippets[@]} -gt 0 ]]; then
       # none of, so the gateway would skip these lines; refuse them here.
       if (team_line && ncardroles) {
         err(FILENAME, card_role[card_role_order[1]], "the app \"" app "\" declares scaffold-team, and a team app cannot have card roles, because a break-glass card holds a role outside any team; remove the scaffold-card-roles marker, or remove the scaffold-team marker")
+      }
+      # A gateway from before the rename reads only @tenant and skips @team,
+      # so the app would lose its team-only rule without a word. Guard
+      # contract 3 is the first that ships with a gateway that reads @team,
+      # so the catalogue in apps/auth/auth.caddy must declare 3 or later.
+      if (team_line && (contract == "" || contract + 0 < 3)) {
+        err(FILENAME, team_line, "the app \"" app "\" declares scaffold-team, which needs a gateway that reads @team: copy deploy/auth.caddy from a gateway release with guard contract 3 or later into apps/auth/auth.caddy, and pin that release; apps/auth/auth.caddy declares " (contract == "" ? "no guard contract" : "guard contract " contract))
       }
       if (team_line && ncards) {
         err(FILENAME, card_line[1], "the app \"" app "\" declares scaffold-team, and a team app cannot have card pages, because a break-glass card holds a role outside any team; remove the scaffold-card-pages marker, or remove the scaffold-team marker")

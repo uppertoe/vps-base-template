@@ -655,6 +655,9 @@ if [[ -d secrets ]]; then
     esac
   done < <(find ./secrets -type f -print0)
   /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic --docker-config /root/.docker/config.json --drop-refused-logins --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
+elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
+  # No secrets/ at all: the gateways still get their alert settings.
+  /usr/local/sbin/vps-secrets-render --repo /opt/deploy --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
 fi
 
 docker compose pull --policy always

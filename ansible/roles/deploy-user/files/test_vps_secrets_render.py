@@ -985,14 +985,42 @@ class GatewayAlertsTests(Base):
         self.assertFalse(self.exists("apps/auth-notes/.env"))
         self.assertFalse(self.exists("apps/planka/.env"))
 
-    def test_a_setting_the_gateway_sets_itself_wins(self):
+    def test_a_gateway_that_sets_either_setting_gets_neither(self):
+        for own in ("NTFY_URL=https://other.example.org/x\n", "NTFY_TOKEN=tk_ownownownownown\n"):
+            with self.subTest(own):
+                self.secret("apps/auth/.env.sops", own)
+                self.gateway("auth")
+                self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
+                self.assertEqual(self.read("apps/auth/.env"), own)
+
+    def test_the_gateway_env_the_step_created_goes_when_the_alerts_file_does(self):
         self.gateway("auth")
-        self.secret("apps/auth/.env.sops", "NTFY_URL=https://other.example.org/x\n")
+        flag = "--gateway-alerts"
+        self.run_render(flag, self.alerts())
+        self.assertTrue(self.exists("apps/auth/.env"))
+        self.assertEqual(self.run_render(flag, os.path.join(self.tmp, "absent.env")), 0)
+        self.assertFalse(self.exists("apps/auth/.env"))
+
+    def test_the_pair_leaves_a_rendered_env_when_the_alerts_file_is_invalid(self):
+        self.gateway("auth")
+        self.secret("apps/auth/.env.sops", "A=1\n")
+        self.run_render("--gateway-alerts", self.alerts())
+        self.assertIn("NTFY_TOKEN", self.read("apps/auth/.env"))
+        self.assertEqual(self.run_render("--gateway-alerts", self.alerts("junk\n")), 0)
+        self.assertEqual(self.read("apps/auth/.env"), "A=1\n")
+
+    def test_a_hand_written_gateway_env_is_never_removed(self):
+        self.gateway("auth")
+        with open(os.path.join(self.repo, "apps/auth/.env"), "w") as f:
+            f.write("MINE=1\n")
+        self.assertEqual(self.run_render("--gateway-alerts", os.path.join(self.tmp, "absent.env")), 0)
+        self.assertEqual(self.read("apps/auth/.env"), "MINE=1\n")
+
+    def test_it_runs_with_no_secrets_directory(self):
+        self.gateway("auth")
+        self.assertFalse(self.exists("secrets"))
         self.assertEqual(self.run_render("--gateway-alerts", self.alerts()), 0)
-        text = self.read("apps/auth/.env")
-        self.assertEqual(text.count("NTFY_URL="), 1)
-        self.assertIn("other.example.org", text)
-        self.assertIn(f"NTFY_TOKEN={self.TOKEN}", text)
+        self.assertIn("NTFY_URL=", self.read("apps/auth/.env"))
 
     def test_a_second_run_leaves_the_file_untouched(self):
         self.gateway("auth")

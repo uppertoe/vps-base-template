@@ -356,6 +356,13 @@ do_prepare() {
       echo "vps-release: the secrets render failed; the release is not prepared." >&2
       exit 1
     }
+  elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
+    # No secrets/ at all: the gateways still get their alert settings.
+    /usr/local/sbin/vps-secrets-render --repo "$tmp" --owner root --gateway-alerts /etc/vps-scaffold/gateway-alerts.env >&2 || {
+      rm -rf -- "$tmp"
+      echo "vps-release: the secrets render failed; the release is not prepared." >&2
+      exit 1
+    }
   fi
   # Every file's mode and hash, rendered secrets included, so a change to
   # the deployed tree outside a release is found by `vps-release verify`

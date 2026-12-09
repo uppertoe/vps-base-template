@@ -161,7 +161,9 @@ late=$(ship late "drill: release that fails after going live")
 systemctl is-active --quiet vps-deploy-watch.service || fail "the post-deploy watch was not started"
 ok "the late-failing release passed its health wait and probes, and the watch is running"
 say "waiting for the watch (checks at 2, 5 and 10 minutes after the deploy)"
-for _ in $(seq 1 100); do [[ $(live) != "$late" ]] && break; sleep 5; done
+# The switch comes first and the notice last, so wait for the notice.
+for _ in $(seq 1 100); do [[ $(notices) -ge 1 ]] && break; sleep 5; done
+sleep 3
 [[ $(live) == "$fix" ]] || fail "the watch did not roll back to the fix (live $(live))"
 [[ $(held) == "$late" ]] || fail "the watch did not hold the late-failing commit"
 [[ $(notices) == 1 ]] || fail "expected one notice from the watch, found $(notices)"

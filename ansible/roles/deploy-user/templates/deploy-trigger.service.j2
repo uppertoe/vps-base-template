@@ -30,6 +30,9 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 MemoryMax=64M
+# Host machinery the kernel's OOM killer should pass over before it reaches an
+# app container (see host_oom_protect_score in group_vars/all.yml).
+OOMScoreAdjust={{ host_oom_protect_score | default(-900) }}
 
 [Install]
 WantedBy=multi-user.target

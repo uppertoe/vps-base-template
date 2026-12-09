@@ -126,3 +126,10 @@ common_packages:
 # the site play connects from (which the common role adds by itself): an
 # office or a monitoring host, as a list of addresses or networks.
 common_fail2ban_ignoreip: []
+
+# Safety-net defaults; group_vars/all.yml is the canonical place (see there).
+host_oom_protect_score: -900
+host_oom_protected_units:
+  - ssh
+  - fail2ban
+  - unattended-upgrades

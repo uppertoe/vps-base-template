@@ -7,6 +7,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Host machinery the kernel's OOM killer should pass over before it reaches an
+# app container (see host_oom_protect_score in group_vars/all.yml).
+OOMScoreAdjust={{ host_oom_protect_score | default(-900) }}
 Type=oneshot
 ExecStart=/usr/local/sbin/vps-deploy-poll
 Environment=PYTHONDONTWRITEBYTECODE=1

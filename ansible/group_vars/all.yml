@@ -75,6 +75,17 @@ host_earlyoom_min_free_swap_percent: 10
 # Seconds between earlyoom memory reports in the journal (0 disables them).
 host_earlyoom_report_interval: 3600
 
+# OOMScoreAdjust for the host's own services, so that when memory runs out the
+# kernel and earlyoom pick an app container first. Caddy and the gateway sit at
+# -800 (docker/caddy.base.yml), so this is below them. The deploy units take
+# the same value in their templates (deploy-user role). The 512 MB benchmark
+# saw the kernel kill fail2ban and unattended-upgrades while apps were running.
+host_oom_protect_score: -900
+host_oom_protected_units:
+  - ssh
+  - fail2ban
+  - unattended-upgrades
+
 # -----------------------------------------------------------------------------
 # SSH hardening (passed to devsec.hardening.ssh_hardening)
 # See: https://github.com/dev-sec/ansible-collection-hardening

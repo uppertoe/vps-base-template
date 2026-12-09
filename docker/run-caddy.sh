@@ -103,4 +103,27 @@ if [ -f /etc/caddy/apps.caddy ]; then
   cat /etc/caddy/apps.caddy >> "$generated_config"
 fi
 
+# Go's garbage collector only works to stay under a memory ceiling if it is
+# told one. On a small host Caddy's heap otherwise grows with the request rate
+# (45 to 160 MiB in the 512 MB benchmark, 2026-12-09) until the host, not Caddy,
+# runs out. The ceiling is derived from the container's own limit (the cgroup's
+# memory.max, which is compose's mem_limit), as CADDY_GOMEMLIMIT_PERCENT of it,
+# and is applied only on a host with less than CADDY_GOMEMLIMIT_BELOW_MB of
+# memory, so a 2 GB host keeps the behaviour it has always had. A GOMEMLIMIT
+# the operator has set already is left alone. It is a soft limit: Go collects
+# harder as it nears it and never refuses a request.
+if [ -z "${GOMEMLIMIT:-}" ] && [ "${CADDY_GOMEMLIMIT_PERCENT:-0}" -gt 0 ] 2>/dev/null; then
+  limit_bytes=$(cat "${CADDY_CGROUP_MEMORY_MAX:-/sys/fs/cgroup/memory.max}" 2>/dev/null || true)
+  host_kb=$(awk '/^MemTotal:/ { print $2 }' "${CADDY_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
+  case "$limit_bytes$host_kb" in
+    *[!0-9]*|"") ;;
+    *)
+      if [ "$((host_kb / 1024))" -lt "${CADDY_GOMEMLIMIT_BELOW_MB:-1024}" ]; then
+        GOMEMLIMIT="$((limit_bytes * CADDY_GOMEMLIMIT_PERCENT / 100))"
+        export GOMEMLIMIT
+      fi
+      ;;
+  esac
+fi
+
 exec caddy run --config "$generated_config" --adapter caddyfile

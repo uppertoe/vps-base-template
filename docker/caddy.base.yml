@@ -126,6 +126,11 @@ services:
       # Let's Encrypt contact (optional but recommended; enables expiry notices).
       # Without it Caddy registers a bogus contact that LE rejects. From .env.
       - ACME_EMAIL=${ACME_EMAIL:-}
+      # Soft heap ceiling for Go, as a percentage of mem_limit, applied by
+      # run-caddy.sh only on a host with under CADDY_GOMEMLIMIT_BELOW_MB of
+      # memory (1024 by default), so a 2 GB host is not affected. 0 turns it off.
+      - CADDY_GOMEMLIMIT_PERCENT=${CADDY_GOMEMLIMIT_PERCENT:-40}
+      - CADDY_GOMEMLIMIT_BELOW_MB=${CADDY_GOMEMLIMIT_BELOW_MB:-1024}
     command: ["/bin/sh", "/usr/local/bin/run-caddy.sh"]
     healthcheck:
       # The admin API has no TCP listener, only the unix socket run-caddy.sh

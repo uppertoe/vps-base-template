@@ -50,6 +50,7 @@ Most of what the origin asks for is already in the platform. The table says, for
 | The placement record | "Where a new piece belongs" in [How it fits together](../how-it-fits-together.md) | Nothing. A BEP's component ownership section answers its three questions in order. |
 | Decision records | [`design-docs/decisions/`](../decisions/_index.md) | Nothing in the format. An accepted BEP produces one record, which states the decision and links the BEP. |
 | Proposal folders | Interlock's `design-docs/proposals/`, and Circuit's, which exists only on the `file-per-team-design` branch | Existing pages are not renumbered or moved. They are component design notes, and a note becomes a BEP only when it meets the rule under "One home and numbering". |
+| The feature register | `design-docs/register.md`, being written on the branch `docs/feature-register` | Nothing in its format. It becomes the index of every feature's state, as the section "The register" sets out. |
 | Build journals | The build journal repository and each build's `BUILD-REPORT.md` | Nothing. A journal is cited as evidence, and a BEP never copies it. |
 | The four defect-classification fields | Approved in [closed-loop experiments](../decisions/closed-loop-experiments.md), for the review form | Nothing. A BEP that responds to a defect carries the same four fields. |
 | The prediction section | The pull-request template, never required | Nothing. A BEP's experiment section uses a prediction record when the BEP changes the agent harness. |
@@ -83,7 +84,26 @@ The front matter of a BEP holds these fields.
 
 The same field names are used by decision records, so the existing check's habit of resolving names to files can be extended to BEPs later, and nothing in this proposal builds that check.
 
-## The kinds of request
+## The register
+
+The [feature register](../register.md) is the index of every feature's state, which is built, in progress, accepted, proposed, an idea, or declined. This proposal does not duplicate it, and a BEP is the detailed record behind one entry in it. The register page is being written on the branch `docs/feature-register`, and this section assumes the page it describes.
+
+Every BEP has an entry in the register, which is made when the BEP is captured and which links the BEP. The register's state follows the BEP's stage and is changed in the same pull request that changes the stage.
+
+| BEP stage or disposition | The register entry's state |
+|---|---|
+| Captured | Idea |
+| Shaping, Experimental or Proposed | Proposed |
+| Accepted | Accepted |
+| Implementing | In progress |
+| Verified | Built |
+| Rejected | Declined, with the reason and a link to the decision record |
+| Deferred | Idea, with the reason it was deferred |
+| Superseded | The entry points to the BEP that replaced it |
+
+Before any new proposal is opened, the agent searches the register and the decision records, and the BEP's origin section says what each search found. A feature that the register shows as built, in progress or accepted is not proposed again, and the agent tells the person who asked where it stands. A feature shown as declined is proposed again only with evidence that the reason has changed. This rule exists because an agent proposed features that were already built twice on 9 December 2026.
+
+
 
 An agent decides what kind of request it has received before it does anything, and records the kind next to the request.
 
@@ -125,7 +145,7 @@ The origin sets out seven stages and what an agent may do at each. This table ke
 
 | Stage | Agents may | Agents may not | Who moves it on |
 |---|---|---|---|
-| Captured | Read existing documentation and implementations, and search the decision records and BEPs. | Change anything. | The agent that captured it, once the origin is recorded and the search is done. |
+| Captured | Read existing documentation and implementations, and search the register, the decision records and the BEPs. | Change anything. | The agent that captured it, once the origin is recorded, the search is done and the register entry exists. |
 | Shaping | Research alternatives, inspect code, and design an experiment. | Build anything that runs. | The shaping agent, when the BEP has all ten sections. |
 | Experimental | Build an isolated prototype within the spend cap, on a drill box or locally, and record the outcome. | Merge, deploy, touch an instance, or spend beyond the cap without the owner's agreement and an estimate. | The shaping agent, when the experiment has finished or has stopped for cost. |
 | Proposed | Submit the recommendation, with the decision brief, for the decision its tier needs. | Start implementing. | A first-tier change needs no decision. An independent agent reviews a second-tier change and applies the `reviewed` label. The owner decides a third-tier change. |
@@ -289,7 +309,7 @@ A third-tier BEP's pull request is labelled `hold`, and its body is the decision
 A proposal process can become the largest source of context debt in the platform, so these rules apply to the process itself.
 
 1. Each underlying objective has one canonical BEP. A second proposal for the same objective is merged into the first.
-2. Before a BEP is captured, the agent searches the decision records, the BEPs, the build journals and the component proposal folders, and the BEP lists what the search covered.
+2. Before a BEP is captured, the agent searches the feature register first, and then the decision records, the BEPs, the build journals and the component proposal folders, and the BEP lists what the search covered.
 3. Overlapping BEPs are merged and are never pursued as competing implementations.
 4. Each investigation has a bound that is stated when it starts, either a spend, which defaults to the cap, or a number of days.
 5. Each accepted BEP names the assumptions it rests on. When one of them stops being true, the BEP returns to Proposed and says why.
@@ -320,7 +340,8 @@ Its limits are that the cost figures are estimates, and that the critic is the s
 1. Whether Machine is the one home for BEPs, with component folders kept for notes about a single component.
 2. Whether the stage and authority table above is the rule that agents follow.
 3. Whether the default of one shaper and one critic is acceptable, and the panel is reserved for second-tier and higher changes.
-4. Whether to add "Observatory" to `scripts/retired-terms.json`, which does not list it today although the glossary retires it. The addition is one line of data, and this proposal does not make it.
+4. Whether the register is the index of feature state, with an entry for every BEP that changes in the same pull request as its stage.
+5. Whether to add "Observatory" to `scripts/retired-terms.json`, which does not list it today although the glossary retires it. The addition is one line of data, and this proposal does not make it.
 
 ## Disposition
 

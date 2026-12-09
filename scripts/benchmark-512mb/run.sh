@@ -24,6 +24,9 @@
 # BENCH_RATES (default "10 25 50 100 150 200 300 400 600 800") sets the steps,
 # BENCH_STEP the seconds each lasts (60), BENCH_MEM the kernel limit (512M).
 # The spend is capped by drillbox's own ledger; the run needs about US$0.15.
+# The commands sent to the boxes are single-quoted on purpose: their variables
+# are to expand there, not here.
+# shellcheck disable=SC2016
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)

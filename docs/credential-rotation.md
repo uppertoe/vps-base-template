@@ -164,9 +164,9 @@ runs the previous release's deploy hooks before its containers return, as
 `--rollback` always has, so the Postgres hook puts the old password back with
 the old settings.
 
-## Worked example: markbot, the canary
+## Worked example: a canary server
 
-markbot deploys from the release tree in the default access mode. Its
+The canary server deploys from the release tree in the default access mode. Its
 catalogue for the first runs:
 
 ```yaml

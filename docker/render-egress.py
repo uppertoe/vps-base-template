@@ -96,14 +96,7 @@ class Refused(Exception):
 
 def server_setting(root, key):
     """The value of a top-level key in .scaffold-server.yml, or None."""
-    path = os.path.join(root, ".scaffold-server.yml")
-    if not os.path.isfile(path):
-        return None
-    for line in open(path, encoding="utf-8", errors="replace"):
-        m = re.match(r"^" + re.escape(key) + r":\s*(.*?)\s*(#.*)?$", line.rstrip("\n"))
-        if m:
-            return m.group(1).strip("'\"")
-    return None
+    return load_stacklib().server_setting(root, key)
 
 
 def docker_pools(root):
@@ -495,10 +488,7 @@ def render(root, out_dir, apps):
     os.makedirs(out_dir, exist_ok=True)
 
     def write(name, text):
-        p = os.path.join(out_dir, name)
-        with open(p + ".tmp", "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(p + ".tmp", p)
+        load_stacklib().write_atomic(out_dir, name, text)
 
     write("egress.yml", out)
     conf_dir = os.path.join(out_dir, "egress")
@@ -521,11 +511,7 @@ def render(root, out_dir, apps):
 
 def enabled_apps(root):
     """The apps the root docker-compose.yml includes, as the renderer reads them."""
-    path = os.path.join(root, "docker-compose.yml")
-    if not os.path.isfile(path):
-        return []
-    rx = re.compile(r"^\s*-\s+apps/([^/]+)/docker-compose\.yml\s*$")
-    return [m.group(1) for m in map(rx.match, open(path, encoding="utf-8", errors="replace")) if m]
+    return load_stacklib().enabled_apps(root)
 
 
 def load_stacklib():

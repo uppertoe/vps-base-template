@@ -51,6 +51,9 @@ the scaffold it last applied with one in either layout.
         given in PR_AUTHOR, is one of the Renovate identities in
         RENOVATE_AUTHORS (space-separated; default "renovate[bot]") is exempt
         from that requirement: Renovate changes only digest and version pins.
+        A new note that says "Auto-apply: yes" fails when the diff touches a
+        file in TRUST_FILES (vps-host-apply), because such a change always
+        asks a person first.
 
     upgrading-notes.py plan --git-dir DIR --applied A --deployed D
                             --scaffold RELEASE_SCAFFOLD
@@ -79,6 +82,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -103,6 +107,7 @@ NOT_HOST_LAYER = [
     re.compile(r"^ansible/roles/[^/]+/files/test_[^/]+$"),
 ]
 NEEDS_PERSON = "ansible/host-apply-needs-person.tsv"
+HOST_APPLY = "ansible/roles/host-apply/files/vps-host-apply"
 
 
 def is_host_layer(path: str) -> bool:
@@ -393,6 +398,31 @@ def cmd_new(old_rev: str, new_rev: str) -> int:
     return 0
 
 
+def trust_globs(rev: str) -> list[str]:
+    """The TRUST_FILES globs in vps-host-apply at REV (a bash array: one word
+    a line, quotes allowed, comments skipped). Empty when the file is absent."""
+    try:
+        text = git("show", f"{rev}:{HOST_APPLY}")
+    except subprocess.CalledProcessError:
+        return []
+    m = re.search(r"^TRUST_FILES=\(\n(.*?)^\)", text, re.S | re.M)
+    if not m:
+        return []
+    globs: list[str] = []
+    for line in m.group(1).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            globs.extend(shlex.split(line))
+    return globs
+
+
+def trust_files_touched(changed: list[str], *revs: str) -> list[str]:
+    """The changed paths that match a TRUST_FILES glob at any of REVS. The
+    match is bash's [[ $p == $glob ]], where * also crosses a slash."""
+    globs = sorted({g for r in revs for g in trust_globs(r)})
+    return [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in globs)]
+
+
 def cmd_pr_check(base: str, head: str = "HEAD") -> int:
     rc = 0
     notes = load_rev(head)
@@ -428,6 +458,18 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
             print(f"  {p}", file=sys.stderr)
         return 1
     print(f"upgrading-notes: new entries: {', '.join(sorted(added))}")
+    # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
+    # whatever a note says, so a note that promises an unattended apply is wrong.
+    trusted = trust_files_touched(changed, mb, head)
+    if trusted:
+        by_heading = {e["heading"]: e for e in notes.entries}
+        for h in sorted(added):
+            if by_heading.get(h, {}).get("auto_apply"):
+                print(f"upgrading-notes: the note '{h}' says 'Auto-apply: yes', but this change touches "
+                      f"files that always ask a person before a server applies it: {', '.join(trusted[:6])}"
+                      f"{' ...' if len(trusted) > 6 else ''}. Say 'Auto-apply: no' and give the "
+                      "'sudo vps-host-apply --notes-done' step.", file=sys.stderr)
+                rc = 1
     return rc
 
 

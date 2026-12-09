@@ -325,6 +325,54 @@ class PrCheck(Repo):
         self.assertEqual(self.check().returncode, 1)
 
 
+class PrCheckTrustFiles(Repo):
+    """A note that promises an unattended apply is wrong when the change touches a TRUST_FILE."""
+
+    HOST_APPLY = ("#!/bin/bash\nTRUST_FILES=(\n  ansible/roles/deploy-user/files/vps-release\n"
+                  "  # a comment\n  'ansible/roles/docker/defaults/*'\n  ansible/group_vars/all.yml\n)\n")
+
+    def setUp(self):
+        super().setUp()
+        self.migrate()
+        self.notes(**{"2026-12-04-one": ONE})
+        self.write("ansible/roles/host-apply/files/vps-host-apply", self.HOST_APPLY)
+        self.write("ansible/roles/docker/defaults/main.yml", "a: 1\n")
+        self.write("ansible/roles/x/tasks/main.yml", "---\n")
+        self.commit("base")
+        self.git("checkout", "-qb", "topic")
+
+    def check(self):
+        return self.run_script("pr-check", "main", env=dict(os.environ, PR_AUTHOR="someone"))
+
+    def test_yes_with_a_trust_file_fails_and_names_it(self):
+        self.write("ansible/roles/docker/defaults/main.yml", "a: 2\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("change")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ansible/roles/docker/defaults/main.yml", r.stderr)
+        self.assertIn("--notes-done", r.stderr)
+
+    def test_no_with_a_trust_file_passes(self):
+        self.write("ansible/group_vars/all.yml", "b: 1\n")
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        self.commit("change")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_yes_without_a_trust_file_passes(self):
+        self.write("ansible/roles/x/tasks/main.yml", "---\n# changed\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("change")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
+        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n)\n")
+        self.write("ansible/roles/docker/defaults/main.yml", "a: 3\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("change")
+        self.assertEqual(self.check().returncode, 1)
+
+
 class PrCheckAcrossTheMove(Repo):
     def setUp(self):
         super().setUp()

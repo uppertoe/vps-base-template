@@ -102,7 +102,7 @@ services:
     command:
       - sh
       - -c
-      - 'httpd -p 8080; case "\$\$MODE" in bad) sleep 2; exit 1;; late) sleep 60; exit 1;; *) while true; do sleep 3600; done;; esac'
+      - 'echo ok >/index.html; httpd -p 8080; case "\$\$MODE" in bad) sleep 2; exit 1;; late) sleep 60; exit 1;; *) while true; do sleep 3600; done;; esac'
     ports: ["127.0.0.1:18080:8080"]
     restart: unless-stopped
     healthcheck:

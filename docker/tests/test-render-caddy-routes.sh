@@ -2415,6 +2415,31 @@ else
   fail "static assets: the fingerprint pattern '$hashed_re' misjudges the paths above"
 fi
 
+# --- an app with no site -------------------------------------------------------
+# An app with no snippet serves nothing, so Caddy does not join its proxy
+# network. The app keeps a proxy network of its own, which no other service
+# joins, and an app with a snippet is unchanged.
+mkdir -p "$work/nosite/apps/web" "$work/nosite/apps/batch"
+printf 'include:\n  - apps/web/docker-compose.yml\n  - apps/batch/docker-compose.yml\n' > "$work/nosite/docker-compose.yml"
+for a in web batch; do
+  printf 'services:\n  %s:\n    image: example/%s\n' "$a" "$a" > "$work/nosite/apps/$a/docker-compose.yml"
+done
+# shellcheck disable=SC2016 # {$DOMAIN} is Caddy's placeholder, written literally
+printf '# scaffold-lint: public -- a test fixture\nweb.{$DOMAIN} {\n\treverse_proxy web:8080 {\n\t\timport strip_public\n\t}\n}\n' > "$work/nosite/apps/web/web.caddy"
+if bash "$renderer" "$work/nosite" "$work/nosite-out" >/dev/null 2>"$work/nosite.err"; then
+  nets="$work/nosite-out/networks.yml"
+  caddy_block="$(awk '/^  caddy:/{f=1;next} /^  [a-z]/{f=0} f' "$nets")"
+  batch_block="$(awk '/^  batch:/{f=1;next} /^  [a-z]/{f=0} f' "$nets")"
+  if grep -q -- '- web_proxy' <<<"$caddy_block" && ! grep -q 'batch_proxy' <<<"$caddy_block" \
+     && grep -q -- '- batch_proxy' <<<"$batch_block" && grep -q '^  batch_proxy: {}$' "$nets"; then
+    pass "no site: Caddy joins web_proxy and not batch_proxy, and batch keeps a network of its own"
+  else
+    fail "no site: networks.yml is not as expected:"; cat "$nets" >&2
+  fi
+else
+  fail "no site: the renderer refused an app with no snippet:"; cat "$work/nosite.err" >&2
+fi
+
 echo
 if [[ $failures -gt 0 ]]; then
   echo "$failures check(s) failed" >&2

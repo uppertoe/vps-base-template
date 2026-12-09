@@ -19,6 +19,7 @@ CHECK = REPO / "scripts" / "server" / "check-app-declarations.py"
 DIGEST = "sha256:" + "a" * 64
 NOTES = f"ghcr.io/example-org/notes:main@{DIGEST}"
 BOARD = f"ghcr.io/example-org/board:main@sha256:{'b' * 64}"
+BATCH = f"ghcr.io/example-org/batch:main@sha256:{'d' * 64}"
 PG = f"postgres:17@sha256:{'c' * 64}"
 
 # What the kit's declaration.Build wrote for the app template with
@@ -127,6 +128,32 @@ class Tests(unittest.TestCase):
         self.srv.write("apps/notes/notes.caddy", "# scaffold-data: health -- wishful\n" + NOTES_CADDY)
         self.srv.labels[NOTES] = declaration(data_class="health")
         self.assertHeld(self.srv.run(), "notes", "notes notes-worker", "provision_data_class")
+
+    def siteless(self, markers):
+        """An app with no site: no snippet, its markers in its compose file."""
+        self.srv.write("apps/batch/docker-compose.yml", markers + f"services:\n  batch:\n    image: {BATCH}\n")
+        self.srv.labels[BATCH] = declaration(name="batch", outbound=["api.example.org"], public=[], roles=[])
+
+    def test_an_app_with_no_site_carries_its_markers_in_its_compose_file(self):
+        self.siteless("# scaffold-egress: api.example.org -- looks up drug names\n")
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertEqual(r.holds, [])
+
+    def test_an_app_with_no_site_and_no_egress_marker_is_warned_about(self):
+        self.siteless("")
+        r = self.srv.run()
+        self.assertIn("apps/batch has no scaffold-egress marker listing: api.example.org", r.out)
+
+    def test_an_app_with_no_site_gets_its_data_ceiling_from_its_compose_file(self):
+        self.siteless("# scaffold-egress: api.example.org -- looks up drug names\n# scaffold-data: none -- no people's information\n")
+        self.assertHeld(self.srv.run(), "batch", "batch", "limits apps/batch to no personal information")
+
+    def test_a_malformed_marker_in_a_compose_file_is_reported(self):
+        self.siteless("# scaffold-data: everything -- wishful\n")
+        r = self.srv.run()
+        self.assertEqual(r.returncode, 1, r.out)
+        self.assertIn("apps/batch/docker-compose.yml:1", r.out)
 
     def test_unknown_server_class_warns(self):
         (self.srv.root / "ansible" / "inventory.yml").unlink()

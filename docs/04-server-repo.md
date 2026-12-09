@@ -206,7 +206,7 @@ git add .generated
 The renderer regenerates `.generated/caddy/apps.caddy` (every app's routes —
 Caddy mounts this file instead of the deploy repo, keeping `.env` and backup
 secrets off the reverse proxy), `.generated/caddy/networks.yml` (the per-app
-proxy networks), `.generated/caddy/route-access.tsv` (who can reach each
+proxy networks; Caddy joins only those of apps with a `.caddy` snippet, so an app with no site keeps its network to itself), `.generated/caddy/route-access.tsv` (who can reach each
 site, described below), `.generated/caddy/app-roles.tsv` (the roles and
 paths of every app guarded by role, which the auth service reads as
 `APP_ROLES_FILE`; docs/07 "Protecting an app") and
@@ -738,6 +738,8 @@ Grant an app its outside hosts in its snippet, or in a comment in its
 `docker-compose.yml` if it has no site:
 
     # scaffold-egress: api.example.org email-smtp.ap-southeast-2.amazonaws.com:587 -- <why>
+
+The declaration check reads these markers, and `# scaffold-data:`, from the same two places, so an app with no site is compared with what its image declares as any other app is.
 
 The hosts are separated by spaces. A host is reached over HTTPS on 443
 unless it carries `:587` or `:465`, which names the app's mail relay on that

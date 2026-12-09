@@ -10,8 +10,9 @@
 #                    the reverse proxy's filesystem.
 #   networks.yml  -- compose overlay wiring one private proxy network per enabled
 #                    app (from the include list in docker-compose.yml): Caddy
-#                    joins every <app>_proxy network, each app joins only its
-#                    own. Apps never share a proxy network, so a compromised app
+#                    joins the <app>_proxy network of every app that has a
+#                    snippet (an app with no site has none, so Caddy does not
+#                    join its network), each app joins only its own. Apps never share a proxy network, so a compromised app
 #                    cannot reach another app's backend or forge Remote-* headers.
 #                    An app whose snippet carries "# scaffold-signed-identity
 #                    -- <why>" is also given its gateway's signing-keys.pub,
@@ -937,11 +938,22 @@ is_members_app() {
     printf 'services: {}\n'
   else
     printf 'services:\n'
-    printf '  caddy:\n'
-    printf '    networks:\n'
+    # Caddy joins the proxy network of an app that has a snippet, which is an
+    # app with a site. An app with no snippet serves nothing, so Caddy has
+    # nothing to reach there, and it keeps its own network to itself.
+    sited=()
     for app in "${enabled_apps[@]}"; do
-      printf '      - %s_proxy\n' "$app"
+      if compgen -G "$repo_root/apps/$app/*.caddy" > /dev/null; then
+        sited+=("$app")
+      fi
     done
+    if [[ ${#sited[@]} -gt 0 ]]; then
+      printf '  caddy:\n'
+      printf '    networks:\n'
+      for app in "${sited[@]}"; do
+        printf '      - %s_proxy\n' "$app"
+      done
+    fi
     for app in "${enabled_apps[@]}"; do
       printf '  %s:\n' "$app"
       printf '    networks:\n'

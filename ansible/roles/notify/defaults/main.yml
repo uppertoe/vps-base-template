@@ -191,6 +191,7 @@ notify_job_result_units:
   - vps-sqlite-watch.service
   - vps-image-age.service
   - vps-ownership-watch.service
+  - vps-rotation-due.service
   - vps-earlyoom-watch.service
   - vps-cis-scan.service
   - vps-container-watch.service

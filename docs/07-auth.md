@@ -448,10 +448,10 @@ placeholder, such as `{$DOMAIN}`, always belongs to `apps/auth`, because the
 renderer reads the snippet and not the server's `.env`. The sites of a second
 gateway are therefore written out in full. This matters most where `DOMAIN` is
 itself one of a second gateway's domains, as on a server whose `.env` sets
-`DOMAIN=mark-bot.org` beside an `auth-markbot` gateway for mark-bot.org: a
+`DOMAIN=second.example.org` beside an `auth-second` gateway for second.example.org: a
 guarded `x.{$DOMAIN}` site there would ask `apps/auth`, the other domain's
 gateway, which knows none of its people and refuses them all. Write such a
-site as `x.mark-bot.org`, and check `.generated/caddy/auth-markbot/app-roles.tsv`
+site as `x.second.example.org`, and check `.generated/caddy/auth-second/app-roles.tsv`
 to see that the gateway lists it.
 
 Each gateway receives the manifest, member readers and access table of its

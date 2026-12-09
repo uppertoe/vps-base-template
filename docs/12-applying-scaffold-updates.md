@@ -22,6 +22,34 @@ renderer are live, and what a role installs waits for the host lane.
 
 ## What the scaffold bump runs
 
+A scaffold bump is a Renovate pull request that moves the `scaffold`
+submodule. Three things in the server repository name the scaffold's commit or
+release, and the pull request moves all three itself, so that its CI passes
+without anyone running `check-server-files.sh --fix`:
+
+- the `uses: …/server-ci.yml@<commit>` line in `.github/workflows/ci.yml`;
+- the same line in `.github/workflows/secret-scan.yml`;
+- the release tag on the shared preset in `renovate.json5`
+  (`…/renovate/server.json5#vYYYY.MM.DD`).
+
+The shared preset holds two custom managers that do this, and a rule that gives
+the three the group name `scaffold`, so that Renovate makes one branch,
+`renovate/scaffold`, and one pull request for them. A GitHub workflow's `uses:`
+cannot be an expression, so the commit has to be written in the file; the
+manager writes it. The commit stays pinned, as the supply chain requires. The
+hosted Renovate app cannot run a post-upgrade command, which is why a bump that
+relied on one never went green there. `check-server-files.sh` still insists
+that the commit equal the submodule's, and it fails a server whose Renovate
+config ignores a caller or lacks the manager (see "The shared Renovate preset").
+The decision is recorded in
+`design-docs/decisions/2026-12-09-the-scaffold-bump-carries-its-own-pins.md`.
+
+The command below is what remains for the fleet runner: the other files a
+scaffold release may change (the `scripts/` shims, for instance) are written by
+it. A server on the hosted app does without it until a release changes one of
+those files, and then runs `bash scripts/check-server-files.sh --fix` by hand,
+which the failing check says.
+
 The post-upgrade task runs inside the fleet's Renovate runner, with the
 servers pass's token, so it must run only the scaffold's own code at the
 commit being moved to. The task used to be `bash scripts/check-server-files.sh
@@ -657,7 +685,9 @@ runs after a scaffold bump, GitHub Actions updates staged (a digest update is
 read by a person, a release waits 14 days), the gateway held for a reviewed
 pin in a pull request of its own, `automergeType` set to `pr-comment`,
 `recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
-manages, and the 3-day wait for third-party image digests (the same settings
+manages (not the two callers that carry the scaffold commit, which Renovate
+moves with the submodule), the two custom managers that move the scaffold commit
+and the preset tag with a scaffold bump, and the 3-day wait for third-party image digests (the same settings
 as `renovate/image-waits.json5`, written into the preset so that it extends
 nothing).
 

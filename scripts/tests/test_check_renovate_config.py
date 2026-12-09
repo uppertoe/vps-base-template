@@ -267,27 +267,48 @@ report(e.get("automerge") is True and e.get("groupName") == "first-party image d
 # The checks hold the assembled config, and the preset is enough for ignorePaths.
 manifest = [l.split() for l in (ROOT / "server-files/MANIFEST").read_text().splitlines()
             if l.strip() and not l.startswith("#")]
-live = [p for k, p in manifest if p.startswith(".github/workflows/") and k in ("exact", "ref", "optional")
-        and any(l.lstrip(" -").startswith("uses:") for l in (ROOT / "server-files" / p).read_text().splitlines())]
+def has_actions(p):
+    return any(l.lstrip(" -").startswith("uses:") for l in (ROOT / "server-files" / p).read_text().splitlines())
+# A ref workflow names the scaffold commit and Renovate moves it with the bump,
+# so it is not ignored (the 2026-12-09 decision); the others are.
+bumped = [p for k, p in manifest if p.startswith(".github/workflows/") and k == "ref"]
+live = [p for k, p in manifest if p.startswith(".github/workflows/") and k in ("exact", "optional") and has_actions(p)]
 retired = [p for k, p in manifest if p.startswith(".github/workflows/") and k == "retired"]
-report(bool(live), "server preset: the MANIFEST names managed workflows with action references", str(live))
+report(bool(bumped), "server preset: the MANIFEST names ref workflows that carry the scaffold commit", str(bumped))
 ignored = preset["ignorePaths"]
+report(not any(p in ignored for p in bumped),
+       "server preset: ignorePaths leaves the scaffold callers alone, so Renovate can move their commit",
+       str([p for p in bumped if p in ignored]))
 report(all(p in ignored for p in live + retired),
        "server preset: ignorePaths holds every workflow the MANIFEST names with an action reference, and every retired one",
        str([p for p in live + retired if p not in ignored]))
 proc = subprocess.run(
     [sys.executable, "-I", str(CHECKER), str(ROOT / "renovate/server.json5")]
-    + [a for p in live for a in ("--managed-workflow", p)], capture_output=True, text=True)
+    + [a for p in live for a in ("--managed-workflow", p)],
+    capture_output=True, text=True)
 report(proc.returncode == 0 and not proc.stderr.strip(), "server preset: the checker passes it with every managed workflow, and no warning",
        proc.stderr + proc.stdout)
 with tempfile.TemporaryDirectory() as tmp:
     cfg = pathlib.Path(tmp) / "renovate.json5"
     cfg.write_text(json.dumps(LOCAL))
-    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)]
-                          + [a for p in live for a in ("--managed-workflow", p)], capture_output=True, text=True)
+    both = ([a for p in live for a in ("--managed-workflow", p)]
+            + [a for p in bumped for a in ("--bumped-workflow", p)])
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg)] + both, capture_output=True, text=True)
     report(proc.returncode == 0 and not proc.stderr.strip(),
            "server preset: a server that only extends it passes the checker, ignorePaths taken from the preset",
            proc.stderr + proc.stdout)
+    # The regression of 2026-12-09: a server that does not extend the preset has no manager
+    # for the scaffold commit, so every scaffold bump would fail the drift check.
+    cfg.write_text(json.dumps({"extends": ["config:recommended"], "ignorePaths": []}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
+                          capture_output=True, text=True)
+    report(proc.returncode == 1 and "nothing moves the scaffold commit" in proc.stdout,
+           "server config: no manager for the scaffold commit in a caller is refused", proc.stdout)
+    cfg.write_text(json.dumps({**LOCAL, "ignorePaths": [bumped[0]]}))
+    proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--bumped-workflow", bumped[0]],
+                          capture_output=True, text=True)
+    report(proc.returncode == 1 and "ignorePaths covers" in proc.stdout,
+           "server config: a scaffold caller in ignorePaths is refused", proc.stdout)
     cfg.write_text(json.dumps({"extends": ["config:recommended"]}))
     proc = subprocess.run([sys.executable, "-I", str(CHECKER), str(cfg), "--managed-workflow", live[0]],
                           capture_output=True, text=True)

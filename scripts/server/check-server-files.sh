@@ -36,6 +36,7 @@ scaffold_commit="$(git -C "$ROOT_DIR/scaffold" rev-parse HEAD 2>/dev/null || tru
 [[ -n "$scaffold_commit" ]] || { echo "check-server-files: cannot read the scaffold submodule commit" >&2; exit 2; }
 
 drift=0
+hand=0
 note() { echo "check-server-files: $*"; }
 
 # A path in the server repo, or a directory above it, that is a symbolic link
@@ -78,24 +79,24 @@ while read -r kind path; do
   # cannot delete it, so the check fails while it remains and --fix removes it.
   if [[ "$kind" == retired ]]; then
     if [[ -e "$dst" ]]; then
-      note "retired: $path (the scaffold no longer ships it)"; drift=1
+      note "retired: $path (the scaffold no longer ships it)"; drift=$((drift + 1))
       (( fix )) && { rm -f "$dst"; note "  removed"; }
     fi
     continue
   fi
-  [[ -f "$src" ]] || { note "manifest names $path but the canonical copy is missing"; drift=1; continue; }
+  [[ -f "$src" ]] || { note "manifest names $path but the canonical copy is missing"; drift=$((drift + 1)); hand=1; continue; }
   if through_link "$path"; then
-    note "refused: $path is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=1
+    note "refused: $path is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=$((drift + 1)); hand=1
     continue
   fi
   case "$kind" in
     exact|optional)
       if [[ ! -f "$dst" ]]; then
         [[ "$kind" == optional ]] && continue
-        note "missing: $path"; drift=1
+        note "missing: $path"; drift=$((drift + 1))
         (( fix )) && { mkdir -p "$(dirname "$dst")"; cp "$src" "$dst"; note "  written"; }
       elif ! cmp -s "$src" "$dst"; then
-        note "differs: $path"; drift=1
+        note "differs: $path"; drift=$((drift + 1))
         (( fix )) && { cp "$src" "$dst"; note "  written"; }
       fi
       ;;
@@ -110,13 +111,13 @@ while read -r kind path; do
         else
           note "differs: $path"
         fi
-        drift=1
+        drift=$((drift + 1))
         (( fix )) && { mkdir -p "$(dirname "$dst")"; printf '%s\n' "$want" > "$dst"; note "  written"; }
       fi
       ;;
     block)
       if [[ ! -f "$dst" ]]; then
-        note "missing: $path"; drift=1
+        note "missing: $path"; drift=$((drift + 1))
         (( fix )) && { cp "$src" "$dst"; note "  written"; }
       elif ! python3 -I - "$src" "$dst" <<'PY'
 import sys
@@ -124,7 +125,7 @@ canon, dst = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 sys.exit(0 if canon.strip("\n") in dst else 1)
 PY
       then
-        note "differs: $path (the canonical block is not present verbatim)"; drift=1
+        note "differs: $path (the canonical block is not present verbatim)"; drift=$((drift + 1))
         (( fix )) && { { cat "$src"; echo; echo "# --- lines below are this server's own ---"; cat "$dst"; } > "$dst.new" && mv "$dst.new" "$dst"; note "  canonical block prepended; review the merged file"; }
       fi
       # The block being present is not the same as the block holding: a later
@@ -135,18 +136,18 @@ PY
         for canary in .env apps/x/.env apps/x/db/.env backup/config.env backup/services/x.env \
                       recovery-bundle-x.tar.gz.enc .recovery-bundle-last docker-compose.override.yml ansible/hosts; do
           if ! git -C "$ROOT_DIR" -c core.excludesFile=/dev/null check-ignore -q --no-index -- "$canary"; then
-            note "differs: $path ($canary is not ignored; a line below the canonical block un-ignores it, and --fix cannot remove that line)"; drift=1
+            note "differs: $path ($canary is not ignored; a line below the canonical block un-ignores it, and --fix cannot remove that line)"; drift=$((drift + 1)); hand=1
           fi
         done
       fi
       ;;
     seed)
       if [[ ! -f "$dst" ]]; then
-        note "missing: $path (seed)"; drift=1
+        note "missing: $path (seed)"; drift=$((drift + 1))
         (( fix )) && { cp "$src" "$dst"; note "  seeded; edit it for this server"; }
       fi
       ;;
-    *) note "unknown kind '$kind' in MANIFEST"; drift=1 ;;
+    *) note "unknown kind '$kind' in MANIFEST"; drift=$((drift + 1)) ;;
   esac
 done < "$MANIFEST"
 
@@ -160,7 +161,7 @@ for doc in CLAUDE.md AGENTS.md; do
   [[ -f "$ROOT_DIR/$doc" ]] || continue
   while IFS='|' read -r phrase why; do
     if grep -qF -- "$phrase" "$ROOT_DIR/$doc"; then
-      note "stale: $doc says \"$phrase\", which $why. Rewrite that part for SOPS and the release tree (the server-instance-template's AGENTS.md is the reference)."; drift=1
+      note "stale: $doc says \"$phrase\", which $why. Rewrite that part for SOPS and the release tree (the server-instance-template's AGENTS.md is the reference)."; drift=$((drift + 1)); hand=1
     fi
   done <<'RETIRED'
 set to mode 600 on the server by|describes .env files kept in plaintext on the server; secrets are SOPS files under secrets/ (docs/13)
@@ -176,7 +177,7 @@ done
 for f in "$ROOT_DIR"/scripts/*.sh "$ROOT_DIR"/scripts/*.py; do
   [[ -f "$f" && ! -L "$f" ]] || continue
   grep -q 'canonical copy lives in the scaffold' "$f" || continue
-  if [[ ! -x "$f" ]]; then note "not executable: ${f#"$ROOT_DIR"/}"; drift=1; (( fix )) && chmod +x "$f"; fi
+  if [[ ! -x "$f" ]]; then note "not executable: ${f#"$ROOT_DIR"/}"; drift=$((drift + 1)); (( fix )) && chmod +x "$f"; fi
 done
 
 # A workflow the manifest does not name is this server's own. It is listed,
@@ -190,7 +191,7 @@ for wf in "$ROOT_DIR"/.github/workflows/*.yml "$ROOT_DIR"/.github/workflows/*.ya
   rel="${wf#"$ROOT_DIR"/}"
   grep -qxF -- "$rel" <<<"$manifest_paths" && continue
   if grep -qE '^[^#]*\bpull_request_target\b' "$wf"; then
-    note "refused: $rel is not in the scaffold's manifest and runs on pull_request_target"; drift=1
+    note "refused: $rel is not in the scaffold's manifest and runs on pull_request_target"; drift=$((drift + 1)); hand=1
     continue
   fi
   writes="$(grep -oE '^[[:space:]]*[a-z-]+:[[:space:]]*write(-all)?' "$wf" | sed -E 's/^[[:space:]]+//' | sort -u | paste -sd, - || true)"
@@ -245,7 +246,7 @@ PY
   )"; then
     while IFS= read -r line; do note "invalid: .scaffold-server.yml: $line"; done <<<"$cfg_errors"
     note "  (--fix does not edit this file; correct it by hand)"
-    drift=1
+    drift=$((drift + 1)); hand=1
   fi
 fi
 
@@ -259,13 +260,19 @@ for c in renovate.json5 renovate.json .github/renovate.json5 .github/renovate.js
   [[ -f "$ROOT_DIR/$c" ]] && { renovate_cfg="$c"; break; }
 done
 if [[ -n "$renovate_cfg" ]]; then
+  # A workflow Renovate must leave alone is listed in ignorePaths. A ref
+  # workflow is the opposite: it names the scaffold commit, and the Renovate
+  # scaffold bump moves that commit in its own pull request (the preset's
+  # custom manager), so it must not be ignored and a manager must cover it.
+  # The hosted Renovate app cannot run --fix after the bump, so nothing else
+  # could bring the commit into step.
   managed_args=()
   while read -r kind path; do
     [[ "$kind" == exact || "$kind" == ref || "$kind" == optional ]] || continue
     [[ "$path" == .github/workflows/* ]] || continue
     [[ "$kind" == optional && ! -f "$ROOT_DIR/$path" ]] && continue
     grep -qE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*[^[:space:].]' "$CANON/$path" || continue
-    managed_args+=(--managed-workflow "$path")
+    if [[ "$kind" == ref ]]; then managed_args+=(--bumped-workflow "$path"); else managed_args+=(--managed-workflow "$path"); fi
   done < "$MANIFEST"
   # The release tag on the scaffold presets the config extends must be the
   # scaffold's own; --fix writes it, and nothing else in the config, unless
@@ -273,7 +280,7 @@ if [[ -n "$renovate_cfg" ]]; then
   renovate_args=(--scaffold-dir scaffold)
   if (( fix )); then
     if through_link "$renovate_cfg"; then
-      note "refused: $renovate_cfg is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=1
+      note "refused: $renovate_cfg is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=$((drift + 1)); hand=1
     else
       renovate_args+=(--fix)
     fi
@@ -281,7 +288,7 @@ if [[ -n "$renovate_cfg" ]]; then
   if ! renovate_out="$(cd "$ROOT_DIR" && python3 -I scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"} "${renovate_args[@]}")"; then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
     note "  (--fix writes only the release tag on the scaffold presets; correct anything else in the Renovate config by hand)"
-    drift=1
+    drift=$((drift + 1)); hand=1
   elif [[ -n "$renovate_out" ]]; then
     while IFS= read -r line; do note "${line#check-renovate-config: }"; done <<<"$renovate_out"
   fi
@@ -303,7 +310,7 @@ fi
 # themselves are compared in the server CI, which can read the registry.
 if ! python3 "$ROOT_DIR/scaffold/scripts/server/check-app-declarations.py" --root "$ROOT_DIR" --markers-only; then
   note "invalid: a scaffold-data or scaffold-egress marker (above); --fix does not edit snippets, so correct it by hand"
-  drift=1
+  drift=$((drift + 1)); hand=1
 fi
 
 # An app's named volume that no backup service covers, and that
@@ -325,11 +332,12 @@ while IFS= read -r line; do
   [[ -n "$line" ]] || continue
   case "$line" in
     "check-ownership: error: "*) note "handover: ${line#check-ownership: error: }" ;;
+    "check-ownership: "[0-9]*" apps, "*) note "handover check: ${line#check-ownership: }" ;;
     *) note "warning: ${line#check-ownership: }" ;;
   esac
 done <<<"$own_out"
 if [[ $own_status -eq 1 ]]; then
-  drift=1
+  drift=$((drift + 1)); hand=1
 elif [[ $own_status -ne 0 ]]; then
   note "warning: the handover files could not be checked here (see the line above)"
 fi
@@ -360,9 +368,9 @@ if [[ -f "$nets" ]]; then
     [[ -n "$src" ]] || continue
     gw="${src#apps/}"; gw="${gw%%/*}"
     if [[ -L "$ROOT_DIR/$src" || ! -f "$ROOT_DIR/$src" ]]; then
-      note "missing: $src. apps/$app verifies the signed identity of the gateway apps/$gw, and its deploy would fail without the gateway's public key set. Commit the gateway's public key line in $src (docs/07-auth.md, \"Signed identity\"), or remove the scaffold-signed-identity marker from apps/$app's snippet and render again."; drift=1; key_drift=1
+      note "missing: $src. apps/$app verifies the signed identity of the gateway apps/$gw, and its deploy would fail without the gateway's public key set. Commit the gateway's public key line in $src (docs/07-auth.md, \"Signed identity\"), or remove the scaffold-signed-identity marker from apps/$app's snippet and render again."; drift=$((drift + 1)); hand=1; key_drift=1
     elif ! grep -Eq '^[[:space:]]*[^#[:space:]]' "$ROOT_DIR/$src"; then
-      note "empty: $src lists no key, so apps/$app could not verify any assertion from the gateway apps/$gw. Add the gateway's public key line (docs/07-auth.md, \"Signed identity\")."; drift=1; key_drift=1
+      note "empty: $src lists no key, so apps/$app could not verify any assertion from the gateway apps/$gw. Add the gateway's public key line (docs/07-auth.md, \"Signed identity\")."; drift=$((drift + 1)); hand=1; key_drift=1
     fi
   done < <(awk '
     /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { svc = $1; sub(/:$/, "", svc) }
@@ -372,10 +380,24 @@ if [[ -f "$nets" ]]; then
   if (( key_drift )); then note "  (--fix does not write a gateway's key set; commit it by hand)"; fi
 fi
 
+# The verdict comes last, after every warning and summary above, so that a
+# failure is not read as another warning.
 if (( drift )); then
-  if (( fix )); then note "fixed; review 'git diff' and commit."; exit 0; fi
-  echo "check-server-files: this repo's shared files differ from the scaffold's canonical set." >&2
-  echo "Run: bash scripts/check-server-files.sh --fix   (then review and commit)" >&2
+  if (( fix )); then
+    note "fixed; review 'git diff' and commit."
+    if (( hand )); then note "Some of the lines above ask for a change by hand, which --fix does not make."; fi
+    exit 0
+  fi
+  {
+    echo
+    echo "check-server-files: FAILED. $drift problem(s) above show that this repository's shared files or settings differ from the scaffold's."
+    if (( hand )); then
+      echo "Run: bash scripts/check-server-files.sh --fix   (it writes the files that can be written; then review 'git diff' and commit)"
+      echo "Lines above that say 'by hand', 'refused', 'stale' or 'invalid' are not written by --fix and need a change by a person."
+    else
+      echo "Run: bash scripts/check-server-files.sh --fix   (then review 'git diff' and commit)"
+    fi
+  } >&2
   exit 1
 fi
 echo "check-server-files: OK (scaffold ${scaffold_commit:0:7})"

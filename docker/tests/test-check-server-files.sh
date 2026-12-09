@@ -17,6 +17,7 @@ srv="$TMP/server"
 mkdir -p "$srv/scaffold/scripts"
 cp -R "$REPO/server-files" "$srv/scaffold/server-files"
 cp -R "$REPO/scripts/server" "$srv/scaffold/scripts/server"
+cp -R "$REPO/renovate" "$srv/scaffold/renovate"
 git -C "$srv/scaffold" init -q
 git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
 git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m scaffold
@@ -35,12 +36,22 @@ if ! grep -q egress_enforced "$srv/.scaffold-server.yml"; then ok "an existing s
 else bad "an existing settings file is left as it is"; fi
 cp "$srv/seed.bak" "$srv/.scaffold-server.yml"; rm -f "$srv/seed.bak"
 
+# The workflows Renovate must leave alone (exact copies that run actions) and
+# the ones that name the scaffold commit, which Renovate moves with the bump.
 managed_with_actions() {
-  awk '$1 ~ /^(exact|ref)$/ && $2 ~ /^\.github\/workflows\// {print $2}' "$REPO/server-files/MANIFEST" |
+  awk '$1 == "exact" && $2 ~ /^\.github\/workflows\// {print $2}' "$REPO/server-files/MANIFEST" |
     while read -r p; do if grep -qE '^[[:space:]]*-?[[:space:]]*uses:' "$REPO/server-files/$p"; then echo "$p"; fi; done
 }
+ref_workflows() { awk '$1 == "ref" {print $2}' "$REPO/server-files/MANIFEST"; }
+preset_line='"extends": ["github>uppertoe/vps-base-template//renovate/server.json5#v2026.12.09.7"],'
 
-# A complete ignorePaths list passes.
+# A server that extends the shared preset passes: the preset holds the
+# ignorePaths and the manager that moves the scaffold commit.
+printf '{\n  %s\n}\n' "$preset_line" > "$srv/renovate.json5"
+if out="$(run 2>&1)"; then ok "a server that extends the shared preset passes"; else bad "a server that extends the shared preset passes"; echo "$out"; fi
+
+# A config that ignores the managed workflows but has no manager for the
+# scaffold commit fails, naming the workflow and the preset.
 {
   echo '{'
   echo '  // comment with a URL: https://docs.renovatebot.com/'
@@ -50,37 +61,48 @@ managed_with_actions() {
   echo '  "packageRules": [ { "matchUpdateTypes": ["major"], "minimumReleaseAge": "7 days" }, ],'
   echo '}'
 } > "$srv/renovate.json5"
-if out="$(run 2>&1)"; then ok "a complete ignorePaths list passes"; else bad "a complete ignorePaths list passes"; echo "$out"; fi
+first_ref="$(ref_workflows | sed -n 1p)"
+if out="$(run 2>&1)"; then bad "a config with no manager for the scaffold commit fails"
+elif grep -qF "nothing moves the scaffold commit in \"$first_ref\"" <<<"$out"; then ok "a config with no manager for the scaffold commit fails, naming the workflow"
+else bad "the failure names the workflow with no manager"; echo "$out"; fi
 
-# A missing managed workflow is named, with the fix.
-first="$(managed_with_actions | sed -n 1p)"
-grep -vF "\"$first\"" "$srv/renovate.json5" > "$srv/r.tmp" && mv "$srv/r.tmp" "$srv/renovate.json5"
-if out="$(run 2>&1)"; then bad "a managed workflow missing from ignorePaths fails"
-elif grep -qF "ignorePaths does not list \"$first\"" <<<"$out"; then ok "a managed workflow missing from ignorePaths fails, naming it"
-else bad "the failure names the missing workflow"; echo "$out"; fi
+# Listing a ref workflow in ignorePaths, by name or by glob, would hold the old
+# commit after every bump, so it fails.
+for ignore in "\"$first_ref\"" '".github/workflows/**"'; do
+  printf '{ %s "ignorePaths": [%s] }\n' "$preset_line" "$ignore" > "$srv/renovate.json5"
+  if out="$(run 2>&1)"; then bad "ignorePaths $ignore over a scaffold caller fails"
+  elif grep -qF "ignorePaths covers \"$first_ref\"" <<<"$out"; then ok "ignorePaths $ignore over a scaffold caller fails, naming it"
+  else bad "ignorePaths $ignore failure names the workflow"; echo "$out"; fi
+done
 
-# A glob covering the workflows passes.
-printf '{ "ignorePaths": [".github/workflows/**"] }\n' > "$srv/renovate.json5"
-expect_pass "a glob over .github/workflows passes" run
+# The digest-age lesson is judged by the checker alone, on a config of its own
+# that does not extend the preset (the preset itself sets timestamp-optional).
+# mkcfg EXTRA_JSON writes it, with the extra top-level settings added.
+chk() { python3 -I "$REPO/scripts/server/check-renovate-config.py" "$srv/renovate.json5"; }
+mkcfg() {
+  python3 -I - "$REPO" "$1" "$(managed_with_actions | paste -sd, -)" > "$srv/renovate.json5" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("crc", sys.argv[1] + "/scripts/server/check-renovate-config.py")
+crc = importlib.util.module_from_spec(spec); spec.loader.exec_module(crc)
+preset = json.loads(crc.strip_json5(open(sys.argv[1] + "/renovate/server.json5").read()))
+cfg = {"customManagers": [m for m in preset["customManagers"] if m["datasourceTemplate"] == "git-refs"],
+       "ignorePaths": [p for p in sys.argv[3].split(",") if p]}
+cfg.update(json.loads(sys.argv[2]))
+print(json.dumps(cfg, indent=1))
+PY
+}
 
 # minimumReleaseAge on a digest rule fails, unless timestamp-optional.
-cat > "$srv/renovate.json5" <<'EOF'
-{
-  "ignorePaths": [".github/workflows/**"],
-  "packageRules": [
-    { "description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAge": "3 days", },
-  ],
-}
-EOF
-if out="$(run 2>&1)"; then bad "minimumReleaseAge on a digest rule fails"
+mkcfg '{"packageRules": [{"description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAge": "3 days"}]}'
+if out="$(chk 2>&1)"; then bad "minimumReleaseAge on a digest rule fails"
 elif grep -q "minimumReleaseAge \"3 days\"" <<<"$out"; then ok "minimumReleaseAge on a digest rule fails"
 else bad "the failure names the rule"; echo "$out"; fi
-sed -i.bak 's/^{$/{ "minimumReleaseAgeBehaviour": "timestamp-optional",/' "$srv/renovate.json5"
-expect_pass "timestamp-optional allows an age on digest rules" run
+mkcfg '{"minimumReleaseAgeBehaviour": "timestamp-optional", "packageRules": [{"description": "digests", "matchUpdateTypes": ["digest", "pinDigest"], "minimumReleaseAge": "3 days"}]}'
+expect_pass "timestamp-optional allows an age on digest rules" chk
 
 # "0 days" on a digest rule is not an age requirement.
-printf '{ "ignorePaths": [".github/workflows/**"], "packageRules": [ { "matchUpdateTypes": ["digest"], "minimumReleaseAge": "0 days" } ] }\n' > "$srv/renovate.json5"
-expect_pass "\"0 days\" on a digest rule passes" run
+mkcfg '{"packageRules": [{"matchUpdateTypes": ["digest"], "minimumReleaseAge": "0 days"}]}'
+expect_pass "\"0 days\" on a digest rule passes" chk
 
 # A config that does not parse fails with a message, not a traceback.
 printf '{ "ignorePaths": [ \n' > "$srv/renovate.json5"
@@ -246,6 +268,95 @@ run --fix >/dev/null 2>&1 || true
 for w in container-security digest-freshness maintenance-day; do
   if [[ ! -e "$srv/.github/workflows/$w.yml" ]]; then ok "--fix removes the retired $w.yml"; else bad "--fix removes the retired $w.yml"; fi
 done
+
+# The outcome is judged, not the config's shape: a server rule that matches every
+# custom.regex digest update, with no datasource filter, takes the scaffold commit
+# into another group, so the bump becomes two pull requests that each fail. That
+# config must fail; the same rule with the docker filter passes.
+for filt in '' ', "matchDatasources": ["docker"]'; do
+  printf '{ %s "packageRules": [ { "matchManagers": ["custom.regex"], "matchUpdateTypes": ["digest", "pin", "pinDigest"], "groupName": "docker image digests", "automerge": true%s } ] }\n' "$preset_line" "$filt" > "$srv/renovate.json5"
+  out="$(run 2>&1 || true)"
+  if [[ -z "$filt" ]]; then
+    if grep -qF "must share one group" <<<"$out"; then ok "a datasource-less custom.regex grouping rule that splits the scaffold bump fails"
+    else bad "a datasource-less custom.regex grouping rule that splits the scaffold bump fails"; echo "$out"; fi
+  elif grep -qF "must share one group" <<<"$out"; then bad "the same rule with the docker filter passes"; echo "$out"
+  else ok "the same rule with the docker filter keeps the scaffold group"; fi
+done
+# A config that does not extend the preset is refused for the callers, whatever else it holds.
+mkcfg '{}'
+if out="$(run 2>&1)"; then bad "a config that does not extend the preset is refused"
+elif grep -qF "does not extend the shared preset" <<<"$out"; then ok "a config that does not extend the preset is refused"
+else bad "a config that does not extend the preset is refused"; echo "$out"; fi
+
+# The scaffold bump of 2026-12-09, the regression this case holds. Renovate
+# moves the submodule, and it cannot run check-server-files.sh --fix afterwards
+# (the hosted app does not allow-list a command). The shared preset's custom
+# manager therefore moves the scaffold commit in each caller, in the same pull
+# request, and the check then passes with no --fix. The moving is done here the
+# way Renovate does it: the preset's pattern finds the 40-character commit and
+# only that text is replaced.
+printf '{\n  %s\n}\n' "$preset_line" > "$srv/renovate.json5"
+run --fix >/dev/null 2>&1 || true
+expect_pass "a fixed server with the preset passes before the bump" run
+printf 'a change in the next scaffold release\n' > "$srv/scaffold/server-files/NEWS"
+git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid add -A
+git -C "$srv/scaffold" -c user.name=t -c user.email=t@example.invalid commit -q -m "next scaffold commit"
+newcommit="$(git -C "$srv/scaffold" rev-parse HEAD)"
+if out="$(run 2>&1)"; then bad "after the submodule moves, the old commit in a caller is drift"
+elif grep -qF "differs: .github/workflows/ci.yml (its scaffold ref is not the submodule commit" <<<"$out"; then ok "after the submodule moves, the old commit in a caller is drift"
+else bad "after the submodule moves, the old commit in a caller is drift"; echo "$out"; fi
+python3 -I - "$REPO" "$srv" "$newcommit" <<'PY'
+import importlib.util, json, re, sys
+repo, srv, new = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("crc", repo + "/scripts/server/check-renovate-config.py")
+crc = importlib.util.module_from_spec(spec); spec.loader.exec_module(crc)
+preset = json.loads(crc.strip_json5(open(repo + "/renovate/server.json5").read()))
+mgr = next(m for m in preset["customManagers"] if m["datasourceTemplate"] == "git-refs")
+manifest = [l.split() for l in open(repo + "/server-files/MANIFEST") if l.split()[:1] == ["ref"]]
+assert manifest, "no ref workflow in the MANIFEST"
+for _, path in manifest:
+    assert crc.manager_covers(mgr, path), path
+    text = open(f"{srv}/{path}").read()
+    pat = re.compile(mgr["matchStrings"][0].replace("(?<", "(?P<"))
+    assert pat.search(text), f"the manager's pattern finds no commit in {path}"
+    text = pat.sub(lambda m: m.group(0)[:m.start("currentDigest") - m.start(0)] + new, text)
+    open(f"{srv}/{path}", "w").write(text)
+PY
+if out="$(run 2>&1)"; then ok "the preset manager's edit alone brings the callers to the new submodule commit, with no --fix"
+else bad "the preset manager's edit alone brings the callers to the new submodule commit, with no --fix"; echo "$out"; fi
+
+# The preset tag in a server's Renovate config is found by the second manager.
+if python3 -I - "$REPO" <<'PY'
+import importlib.util, json, re, sys
+spec = importlib.util.spec_from_file_location("crc", sys.argv[1] + "/scripts/server/check-renovate-config.py")
+crc = importlib.util.module_from_spec(spec); spec.loader.exec_module(crc)
+preset = json.loads(crc.strip_json5(open(sys.argv[1] + "/renovate/server.json5").read()))
+mgr = next(m for m in preset["customManagers"] if m["datasourceTemplate"] == "github-tags")
+line = '"extends": ["config:recommended", "github>uppertoe/vps-base-template//renovate/server.json5#v2026.12.09.7"],'
+m = re.search(mgr["matchStrings"][0].replace("(?<", "(?P<"), line)
+assert m and m.group("depName") == "uppertoe/vps-base-template" and m.group("currentValue") == "v2026.12.09.7"
+assert any(re.search(p[1:-1], f) for p in mgr["managerFilePatterns"] for f in ("renovate.json5", ".github/renovate.json"))
+ver = re.compile(mgr["versioningTemplate"][len("regex:"):].replace("(?<", "(?P<"))
+assert ver.match("v2026.12.09.7") and ver.match("v2026.12.09")
+PY
+then ok "the preset's second manager finds the release tag on the extends line"
+else bad "the preset's second manager finds the release tag on the extends line"; fi
+
+# The verdict is the last thing printed, plain, and names the one command that
+# repairs it; the handover summary line ("N apps, 0 accounts, ...") is printed
+# before it and does not read as a warning.
+printf 'stale\n' > "$srv/scripts/check-image-pins.sh"
+out="$(run 2>&1 || true)"
+last="$(printf '%s\n' "$out" | sed '/^$/d' | tail -1)"
+verdict_line="$(printf '%s\n' "$out" | grep -n 'check-server-files: FAILED' | cut -d: -f1 | tail -1)"
+summary_line="$(printf '%s\n' "$out" | grep -n 'apps, .* accounts, .* errors, .* findings' | cut -d: -f1 | tail -1)"
+if [[ "$last" == "Run: bash scripts/check-server-files.sh --fix"* ]] && [[ -n "$verdict_line" && -n "$summary_line" ]] && (( verdict_line > summary_line )); then
+  ok "the failure verdict comes after the handover summary, last, with the one repair command"
+else bad "the failure verdict comes after the handover summary, last, with the one repair command"; echo "$out"; fi
+if grep -q "warning: .*apps, .* accounts" <<<"$out"; then bad "the handover summary is not labelled a warning"; echo "$out"
+else ok "the handover summary is not labelled a warning"; fi
+run --fix >/dev/null 2>&1 || true
+expect_pass "--fix repairs the shim the verdict named" run
 
 # The scaffold's own Renovate config holds to the digest rule.
 expect_pass "the scaffold's renovate.json5 passes" python3 "$REPO/scripts/server/check-renovate-config.py" "$REPO/renovate.json5"

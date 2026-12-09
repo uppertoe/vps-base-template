@@ -109,6 +109,17 @@ grep -qx 'ghcr.io/x/old:v0' "$TMP/removed" && grep -qx 'sha256:dangling' "$TMP/r
 grep -q 'freed' "$TMP/out" && ok "each step logs what it freed" || bad "no freed lines: $(cat "$TMP/out")"
 [ ! -s "$TMP/sent" ] && ok "below 85% after clean-up sends no alert" || bad "alerted below 85%: $(sent)"
 
+# A silly cap (0, or a few KiB) is never vacuumed to; a gigabyte cap is.
+for cap in 0 0M 1K 8M; do
+  echo "SystemMaxUse=$cap" > "$TMP/jd/99.conf"; run
+  calls | grep -q 'journalctl --vacuum-size' && bad "vacuumed to a cap of $cap" || ok "a journal cap of $cap is not vacuumed to"
+done
+echo "SystemMaxUse=2G # a comment" > "$TMP/jd/99.conf"; run
+calls | grep -q 'journalctl --vacuum-size' && bad "a cap with a trailing comment was used" || ok "a cap with a trailing comment is not guessed at"
+echo 'SystemMaxUse=1G' > "$TMP/jd/99.conf"; run
+calls | grep -q 'journalctl --vacuum-size=1G' && ok "a 1G cap is vacuumed to" || bad "1G cap not used: $(calls)"
+echo 'SystemMaxUse=200M' > "$TMP/jd/99.conf"
+
 # 3. NEVER: no call may remove a volume, run a system or volume prune, or touch /opt/deploy.
 if calls | grep -qE 'volume (rm|prune)|system prune|docker .* -v|image prune|opt/deploy( |$)'; then bad "an unsafe call was made: $(calls)"; else ok "no volume, system prune or /opt/deploy call is ever made"; fi
 

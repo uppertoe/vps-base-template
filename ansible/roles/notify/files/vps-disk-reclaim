@@ -176,11 +176,23 @@ journal_cap() {
   echo "$v"
 }
 
+cap_bytes() {  # 200M -> bytes; a bare number is bytes
+  local n="${1%[KMGT]}" u="${1##*[0-9]}"
+  case "$u" in
+    K) echo $((n * 1024)) ;; M) echo $((n * 1024 * 1024)) ;;
+    G) echo $((n * 1024 * 1024 * 1024)) ;; T) echo $((n * 1024 * 1024 * 1024 * 1024)) ;;
+    *) echo "$n" ;;
+  esac
+}
+
 step_journal() {
   command -v journalctl >/dev/null 2>&1 || return 0
   local cap before after
   cap="$(journal_cap)"
   if [[ -z "$cap" ]]; then log "journal: no size cap is configured; skipped"; return; fi
+  # A cap below 16 MiB (0 included) is not a sane limit: vacuuming to it would
+  # empty the journal, so it is left to journald.
+  if (( $(cap_bytes "$cap") < 16 * 1024 * 1024 )); then log "journal: the cap ${cap} is below 16 MiB; skipped"; return; fi
   before="$(used_of /var/log)"
   journalctl --vacuum-size="$cap" >/dev/null 2>&1 || true
   after="$(used_of /var/log)"
@@ -340,7 +352,9 @@ The clean-up freed $(human "$total") in all: ${summary:-nothing, because the cle
 
 The five largest consumers are:
 ${lines}
-The server never removes anything inside a Docker volume or an app's data, so the app that owns the largest of these needs to prune its own files. ${host_fs}
+The server never removes anything inside a Docker volume or an app's own data, so growth there is for that app to prune.
+
+File system: ${host_fs}
 
 This alert is sent at most once every six hours."
 

@@ -647,6 +647,73 @@ Image digests have a waiting period of their own, shared through the preset
 first-party image rule comes after the preset and sets
 `"minimumReleaseAge": "0 days"`, so its own images are not held.
 
+## The shared Renovate preset
+
+Every server repository used to carry its own copy of the same Renovate
+rules, and each change to them was made by hand in every repository. The
+preset `renovate/server.json5` now holds them: no Postgres major updates,
+image digests grouped and merged once CI is green, the verified command that
+runs after a scaffold bump, GitHub Actions updates staged (a digest update is
+read by a person, a release waits 14 days), the gateway held for a reviewed
+pin in a pull request of its own, `automergeType` set to `pr-comment`,
+`recreateWhen`, the `ignorePaths` for the workflow copies the MANIFEST
+manages, and the 3-day wait for third-party image digests from
+`renovate/image-waits.json5`.
+
+A server extends it:
+
+```json5
+"extends": ["config:recommended", "github>uppertoe/vps-base-template//renovate/server.json5"],
+```
+
+and keeps in its own `renovate.json5` only what belongs to that server: the
+first-party image rule, and anything it needs beyond the shared rules. A
+server's own `packageRules` (and `customManagers`) are added to the preset's,
+and a rule of the server's comes after the preset's rules, so it overrides
+them. Renovate replaces every other list rather than adding to it, so a server
+that sets its own `ignorePaths` or `labels` loses the preset's; it repeats the
+preset's entries (`check-renovate-config.py` fails a server whose `ignorePaths`
+omits a managed workflow).
+The first-party rule therefore names the gateway with a leading `!`
+(`"!ghcr.io/uppertoe/vps-scaffold-auth"` in `matchPackageNames`), because
+without it the first-party rule would take the gateway back into the
+first-party group and automerge it. `check-renovate-config.py` reads the
+presets from the scaffold's `renovate/` directory and judges the config as
+Renovate assembles it, so `check-server-files.sh` holds a server that uses the
+preset to the same lessons as one that does not.
+
+Renovate reads a preset from this repository's default branch each time it
+runs. A change to the preset therefore reaches every server at its next run,
+without a scaffold bump and without waiting for a ring; the change itself goes
+through this repository's pull request checks like any other.
+
+### Moving a server to the preset
+
+A server moves to the preset with its next scaffold bump, in one commit, by
+hand or by whoever makes the bump:
+
+1. In `renovate.json5`, change `extends` to the line above.
+2. Delete everything the preset now holds: `labels`, `automergeType`,
+   `recreateWhen`, `ignorePaths`, `minimumReleaseAgeBehaviour`, the `docker`
+   and `git-submodules` blocks, the `customManagers` entry for scanner
+   images, and every `packageRule` except the first-party rule. Rules of the
+   server's own that are not in the preset, such as a hold on one of its own
+   images, stay.
+3. In the first-party rule, make sure `matchPackageNames` ends with
+   `"!ghcr.io/uppertoe/vps-scaffold-auth"`, and that the rule sets
+   `"minimumReleaseAge": "0 days"`, `"groupName": "first-party image digests"`
+   and `"automerge": true`, so that the server's own images are not held by the
+   3-day wait. The names in the list are the server's `first_party_owners`.
+4. Run `bash scripts/check-server-files.sh` (it runs the checker against the
+   assembled config) and commit.
+
+A server that already follows the pointer to `main` needs the scaffold bump
+first, because the checker that understands the preset arrives with it. The
+servers differ today: the Postgres hold and the gateway hold are missing from
+some, and the 3-day wait for third-party digests is missing from RCH. Moving
+to the preset makes all five alike, so RCH starts waiting 3 days for
+third-party digests, and the others gain whichever shared rule they lacked.
+
 ## Following releases instead of main
 
 The scaffold tags a release, `vYYYY.MM.DD` (or `vYYYY.MM.DD.N` for a later

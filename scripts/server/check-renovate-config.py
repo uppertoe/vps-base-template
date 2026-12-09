@@ -29,13 +29,30 @@
    automerges anything is warned about, on stderr, unless its top-level
    automergeType is "pr-comment" and no packageRule sets another.
 
+A config may extend the scaffold's presets (renovate/server.json5 and
+renovate/image-waits.json5, named as github>uppertoe/vps-base-template//
+renovate/NAME.json5). The checks above judge the config with those presets
+applied, so a server that takes its ignorePaths and its Actions rules from the
+preset is held to them as before.
+
 The config is JSON5 as Renovate writes it: comments and trailing commas are
 removed before parsing. Exits 1 with one line per problem.
 """
 import fnmatch
 import json
+import pathlib
 import re
 import sys
+
+# The presets this scaffold ships (renovate/*.json5). A server's config names
+# one as github>uppertoe/vps-base-template//renovate/NAME.json5, and the checks
+# below judge the config as Renovate would assemble it, preset first.
+PRESET_DIR = pathlib.Path(__file__).resolve().parents[2] / "renovate"
+PRESET_REF = re.compile(r"^github>uppertoe/vps-base-template//renovate/([A-Za-z0-9_-]+\.json5)(?:#.*)?$")
+# Lists that Renovate joins rather than replaces when a preset and a config
+# both set them (its mergeChildConfig, checked against Renovate 45). Every
+# other list, ignorePaths included, is replaced by the config that sets it.
+JOINED = ("packageRules", "customManagers")
 
 
 def strip_json5(text):
@@ -70,6 +87,43 @@ def strip_json5(text):
         out.append(c)
         i += 1
     return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
+
+
+def with_presets(config, seen=()):
+    """The config with the scaffold's presets applied, as Renovate assembles it.
+
+    Each preset named in `extends` is read from this scaffold's renovate/
+    directory and merged beneath the config that names it: a later value
+    replaces an earlier one, and the lists in JOINED are joined with the
+    preset's entries first; any other list is replaced, as Renovate does.
+    Presets that are not this scaffold's
+    (config:recommended and the like) are left alone.
+    """
+    merged = {}
+    for ref in as_list(config.get("extends")):
+        m = PRESET_REF.match(ref) if isinstance(ref, str) else None
+        if not m or m.group(1) in seen:
+            continue
+        file = PRESET_DIR / m.group(1)
+        if not file.is_file():
+            continue
+        preset = with_presets(json.loads(strip_json5(file.read_text(encoding="utf-8"))), seen + (m.group(1),))
+        merged = merge_config(merged, preset)
+    return merge_config(merged, config)
+
+
+def merge_config(base, over):
+    out = dict(base)
+    for key, value in over.items():
+        if key == "extends":
+            continue
+        if key in JOINED:
+            out[key] = as_list(base.get(key)) + as_list(value)
+        elif isinstance(value, dict) and isinstance(base.get(key), dict):
+            out[key] = {**base[key], **value}
+        else:
+            out[key] = value
+    return out
 
 
 def as_list(value):
@@ -150,7 +204,7 @@ def main(argv):
             print(f"check-renovate-config: unknown argument {rest[0]}", file=sys.stderr)
             return 2
     try:
-        config = json.loads(strip_json5(open(path, encoding="utf-8").read()))
+        config = with_presets(json.loads(strip_json5(open(path, encoding="utf-8").read())))
     except (OSError, ValueError) as exc:
         print(f"check-renovate-config: {path} could not be read as JSON5 ({exc}); "
               "correct the syntax, then run this check again.")

@@ -101,7 +101,7 @@ Proposed. Nothing in it has been built, and no agent should apply it until the o
 
 ## Appendix: the origin as the owner wrote it
 
-The text below is the owner's message of 9 December 2026, unchanged except that the line that uses the word "Observatory", the glossary's retired name for Monitor, carries the check's marker. Its tables were pasted as tab-separated text, and they are kept in that form.
+The text below is the owner's message of 9 December 2026, unchanged except that the line that uses the word "Observatory", the glossary's retired name for Monitor, carries the check's marker. Its tables were pasted as tab-separated text, and they are kept in that form. <!-- retired-term-ok -->
 
 ```text
 additionally, we should think about a related pipeline for feature requests/proposals to the agents building backbar. perhaps they should have a standardised way of taking these in, scoping, documenting, discussing etc?

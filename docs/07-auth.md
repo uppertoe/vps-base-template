@@ -688,5 +688,5 @@ names that path, because the stack gate refuses an `env_file` outside the app's
 own folder. At each deploy, `vps-secrets-render` appends the two settings to the
 end of each gateway's rendered `apps/<gateway>/.env`, which the gateway's compose
 file already reads, as root and with mode 0600 like the rest of the rendered
-secrets. A setting the gateway's own `.env.sops` already sets is left as it is.
+secrets. When the gateway's own `.env.sops` sets either setting, neither is added.
 No per-server setting is needed (docs/12, the notify role's defaults).

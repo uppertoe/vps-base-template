@@ -9,8 +9,8 @@ repo that had added that line failed its deploy with `env_file
 /etc/vps-scaffold/gateway-alerts.env lies outside apps/auth/`. At each deploy
 `vps-secrets-render` now appends `NTFY_URL` and `NTFY_TOKEN` from that file to
 the end of every gateway's rendered `apps/<gateway>/.env` (root, mode 0600, not
-in the repository or in any log), and leaves a setting that the gateway's own
-secrets file already sets as it is.
+in the repository or in any log), and adds neither when the gateway's own
+secrets file sets either one.
 
 **Operator actions.** None. A server repo that added the `env_file` line to
 `apps/auth/docker-compose.yml` (or `apps/auth-<name>/`) deletes it, and the

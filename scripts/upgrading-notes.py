@@ -400,19 +400,28 @@ def cmd_new(old_rev: str, new_rev: str) -> int:
 
 def trust_globs(rev: str) -> list[str]:
     """The TRUST_FILES globs in vps-host-apply at REV (a bash array: one word
-    a line, quotes allowed, comments skipped). Empty when the file is absent."""
+    a line, quotes allowed, comments skipped). Empty when the file is absent at
+    REV; raises ValueError when the file is there but the array is not, or is
+    empty, because a list that silently reads as empty would let every change
+    through."""
     try:
         text = git("show", f"{rev}:{HOST_APPLY}")
     except subprocess.CalledProcessError:
-        return []
+        try:
+            git("cat-file", "-e", f"{rev}:{HOST_APPLY}")
+        except subprocess.CalledProcessError:
+            return []
+        raise ValueError(f"{HOST_APPLY} at {rev} could not be read")
     m = re.search(r"^TRUST_FILES=\(\n(.*?)^\)", text, re.S | re.M)
     if not m:
-        return []
+        raise ValueError(f"{HOST_APPLY} at {rev} has no TRUST_FILES=( ... ) block this check can read")
     globs: list[str] = []
     for line in m.group(1).splitlines():
         line = line.split("#", 1)[0].strip()
         if line:
             globs.extend(shlex.split(line))
+    if not globs:
+        raise ValueError(f"{HOST_APPLY} at {rev} has an empty TRUST_FILES list")
     return globs
 
 
@@ -436,7 +445,16 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
               "by its heading, so a merged heading must stay as it is.", file=sys.stderr)
         rc = 1
     changed = [p for p in git("diff", "--name-only", f"{mb}..{head}").splitlines() if p]
-    host = [p for p in changed if is_host_layer(p)]
+    try:
+        globs = sorted(set(trust_globs(mb)) | set(trust_globs(head)))
+    except ValueError as err:
+        print(f"upgrading-notes: {err}", file=sys.stderr)
+        return 1
+    # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
+    # whatever the notes say, wherever the file lives, so it needs a note of its own
+    # and the note cannot promise an unattended apply.
+    boundary_paths = [p for p in changed if on_boundary_list(p, globs)]
+    host = [p for p in changed if is_host_layer(p) or p in boundary_paths]
     if not host:
         print("upgrading-notes: no host-layer change; no entry required")
         return rc
@@ -456,20 +474,18 @@ def cmd_pr_check(base: str, head: str = "HEAD") -> int:
             print(f"  {p}", file=sys.stderr)
         return 1
     print(f"upgrading-notes: new entries: {', '.join(sorted(added))}")
-    # A change to a TRUST_FILE always asks a person (vps-host-apply, TRUST_FILES),
-    # whatever a note says, so a note that promises an unattended apply is wrong.
-    globs = sorted(set(trust_globs(mb)) | set(trust_globs(head)))
-    boundary_paths = [p for p in changed if on_boundary_list(p, globs)]
     if boundary_paths:
         by_heading = {e["heading"]: e for e in notes.entries}
-        for h in sorted(added):
-            if by_heading.get(h, {}).get("auto_apply"):
-                print(f"upgrading-notes: the note '{h}' says 'Auto-apply: yes', but this change touches "
-                      "files that always ask a person before a server applies it. Say 'Auto-apply: no' "
-                      "and give the 'sudo vps-host-apply --notes-done' step. The files are:", file=sys.stderr)
-                for p in boundary_paths[:20]:
-                    print(f"  {p}", file=sys.stderr)
-                rc = 1
+        wrong = [h for h in sorted(added) if by_heading.get(h, {}).get("auto_apply")]
+        if wrong or not any(not by_heading.get(h, {}).get("auto_apply") for h in added):
+            why = (f"the note '{wrong[0]}' says 'Auto-apply: yes'" if wrong
+                   else "no new note says 'Auto-apply: no'")
+            print(f"upgrading-notes: {why}, but this change touches files that always ask a person "
+                  "before a server applies it. Add a note that says 'Auto-apply: no' and gives the "
+                  "'sudo vps-host-apply --notes-done' step. The files are:", file=sys.stderr)
+            for p in boundary_paths[:20]:
+                print(f"  {p}", file=sys.stderr)
+            rc = 1
     return rc
 
 

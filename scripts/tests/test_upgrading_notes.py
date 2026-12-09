@@ -329,7 +329,7 @@ class PrCheckTrustFiles(Repo):
     """A note that promises an unattended apply is wrong when the change touches a TRUST_FILE."""
 
     HOST_APPLY = ("#!/bin/bash\nTRUST_FILES=(\n  ansible/roles/deploy-user/files/vps-release\n"
-                  "  # a comment\n  'ansible/roles/docker/defaults/*'\n  ansible/group_vars/all.yml\n)\n")
+                  "  # a comment\n  'ansible/roles/docker/defaults/*'\n  ansible/group_vars/all.yml\n  scripts/upgrading-notes.py\n)\n")
 
     def setUp(self):
         super().setUp()
@@ -366,11 +366,44 @@ class PrCheckTrustFiles(Repo):
         self.assertEqual(self.check().returncode, 0)
 
     def test_a_pull_request_cannot_shorten_the_list_for_itself(self):
-        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n)\n")
+        self.write("ansible/roles/host-apply/files/vps-host-apply", "#!/bin/bash\nTRUST_FILES=(\n  a/b\n)\n")
         self.write("ansible/roles/docker/defaults/main.yml", "a: 3\n")
         self.notes(**{"2026-12-05-two": TWO})
         self.commit("change")
         self.assertEqual(self.check().returncode, 1)
+
+    def test_a_trust_file_outside_ansible_needs_a_no_note(self):
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.commit("script")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("scripts/upgrading-notes.py", r.stderr)
+        self.notes(**{"2026-12-05-two": TWO_NO})
+        self.commit("note")
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_trust_file_change_with_only_a_yes_note_fails(self):
+        self.write("scripts/upgrading-notes.py", "# changed\n")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("script and yes")
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Auto-apply: yes", r.stderr)
+
+    def test_a_list_that_does_not_parse_fails_loudly(self):
+        for body in ("#!/bin/bash\nTRUST_FILES=a,b\n", "#!/bin/bash\nTRUST_FILES=(\n)\n"):
+            self.write("ansible/roles/host-apply/files/vps-host-apply", body)
+            self.write("docs/x.md", body)
+            self.commit("break the list")
+            r = self.check()
+            self.assertEqual(r.returncode, 1, body)
+            self.assertIn("TRUST_FILES", r.stderr)
+
+    def test_an_absent_list_is_not_an_error(self):
+        self.git("rm", "-q", "ansible/roles/host-apply/files/vps-host-apply")
+        self.notes(**{"2026-12-05-two": TWO})
+        self.commit("no list")
+        self.assertEqual(self.check().returncode, 0)
 
 
 class PrCheckAcrossTheMove(Repo):

@@ -19,14 +19,29 @@ The scope is what the site plays run: every role, ansible/tasks/ and the
 site-*.yml playbooks. The audit and image-verify playbooks are never run with
 --check.
 
-A second trap is a systemd task that enables or starts a unit the same role
-installs with copy or template. In --check the copy writes nothing, so on the
-first run after a role gains a unit the unit does not exist, and the systemd
-module fails with "Could not find the requested service" before the real run
-can install it (2026-12-08, monitor-collector on a new server). The task needs
-a guard that names ansible_check_mode; the scaffold's own is a failed_when
-that forgives that one message in a dry run, so a unit already installed still
-reports drift. A task that only disables or stops a unit is not linted.
+A second trap, now a rule of its own, is a systemd task that enables or starts
+a unit the same role installs with copy or template: in --check the copy
+writes nothing, so on the first run after a role gains a unit the unit does
+not exist, and the systemd module fails with "Could not find the requested
+service" before the real run can install it (2026-12-08, monitor-collector on
+a new server). Every role now enables and starts units through the one shared
+task, ansible/roles/systemd-unit/tasks/main.yml, which decides in a dry run
+from a fact (whether the unit's file is on the host) and never from the text of
+an error. Two rules keep it that way:
+
+  unit-outside-shared-task  a systemd, systemd_service or service task (or a
+      command that runs systemctl) that enables or starts a unit anywhere but
+      the shared task. Disabling, stopping and masking are not refused.
+  text-match-condition      a failed_when or changed_when that tests error or
+      message text: .msg, .stderr, .exception, a quoted string with in or not
+      in, search, match or regex.
+
+Either rule is waived for one task by naming the reason in that task's vars,
+lint_escape_systemd_unit or lint_escape_text_match. The marker is for the rare
+task that has no better form; a reason is required. The text-match rule also
+reads scripts/text-match-baseline.txt, the list of conditions that were already
+in the scaffold when the rule began. The list may only shrink: a condition that
+is not on it, or an entry whose condition has gone, fails the check.
 
 A third trap is a task that needs a directory, a file or an account that an
 earlier task of the same role creates. --check creates nothing, so on the
@@ -116,53 +131,9 @@ def load_tasks(root):
     return out
 
 
-UNIT = re.compile(r"[\w@.-]+\.(?:service|timer|path|socket)(?![\w.-])")
-
-
 def role_of(path):
     m = re.search(r"ansible/roles/([^/]+)/", path)
     return m.group(1) if m else None
-
-
-def installed_units(tasks):
-    """Units each role writes with copy or template, from dest, src and loop."""
-    units = {}
-    for path, task, _, _ in tasks:
-        role = role_of(path)
-        if role is None or not any(k.rsplit(".", 1)[-1] in ("copy", "template") for k in task):
-            continue
-        text = yaml.safe_dump({k: v for k, v in task.items() if k == "loop"})
-        for body in task.values():
-            if isinstance(body, dict):
-                text += yaml.safe_dump({k: v for k, v in body.items() if k in ("dest", "src")})
-        units.setdefault(role, set()).update(UNIT.findall(text))
-    return units
-
-
-def find_unit_traps(root, tasks):
-    units = installed_units(tasks)
-    traps = []
-    for path, task, _, ctx in tasks:
-        mod = next((k for k in task if k.rsplit(".", 1)[-1] in ("systemd", "systemd_service")), None)
-        role = role_of(path)
-        if mod is None or role is None or not isinstance(task[mod], dict):
-            continue
-        args = task[mod]
-        if args.get("enabled") in (False, "false", "no") and args.get("state") in (None, "stopped"):
-            continue
-        if args.get("enabled") is None and args.get("state") not in ("started", "restarted", "reloaded"):
-            continue
-        named = set(UNIT.findall(yaml.safe_dump({k: v for k, v in task.items() if k in (mod, "loop")})))
-        mine = sorted(named & units.get(role, set()))
-        text = yaml.safe_dump({k: v for k, v in task.items() if k != "name"})
-        if mine and "ansible_check_mode" not in text and not any("ansible_check_mode" in c for c in ctx):
-            traps.append(
-                f"{os.path.relpath(path, root)}: '{task.get('name', '?')}' enables or starts {', '.join(mine)}, "
-                "which this role installs, with no guard for --check. In a dry run the copy writes nothing, so "
-                "systemd cannot find the unit the first time. Register the result and add a failed_when that "
-                "names ansible_check_mode."
-            )
-    return traps
 
 
 def _args(task, names):
@@ -329,7 +300,7 @@ def find_traps(root):
     for path, task, cm, _ in tasks:
         if module_of(task) in SKIPPED_IN_CHECK and "register" in task and cm is not False:
             skipped[task["register"]] = (path, task.get("name", "?"))
-    traps = find_unit_traps(root, tasks) + find_creation_traps(root, tasks) + find_stat_traps(root, tasks)
+    traps = find_creation_traps(root, tasks) + find_stat_traps(root, tasks)
     for path, task, _, ctx in tasks:
         mod = module_of(task)
         if mod in CHECKS:
@@ -356,14 +327,187 @@ def find_traps(root):
     return traps
 
 
+# --- the two rules about systemd units and condition text ---------------------
+
+SHARED_TASK = "ansible/roles/systemd-unit/tasks/main.yml"
+SYSTEMD_MODULES = {"systemd", "systemd_service", "service"}
+START_STATES = {"started", "restarted"}
+ESCAPE_UNIT = "lint_escape_systemd_unit"
+ESCAPE_TEXT = "lint_escape_text_match"
+BASELINE = "scripts/text-match-baseline.txt"
+SYSTEMCTL_START = re.compile(r"\bsystemctl\b[^\n;|&]*\b(enable|start|restart|reload-or-restart|try-restart|try-reload-or-restart)\b")
+
+# What counts as matching on message text: a field that carries a message or
+# an error (.msg, .stderr, .exception), a quoted string tested with in or
+# not in, or a search, match or regex. Comparing a script's stdout with a
+# value it prints on purpose (stdout == "active") is not matched.
+TEXT_MATCH = re.compile(
+    r"""\.(msg|stderr|stderr_lines|module_stderr|module_stdout|exception)\b
+      |\[\s*['"](msg|stderr|stderr_lines|module_stderr|module_stdout|exception)['"]\s*\]
+      |['"][^'"]*['"]\s+(not\s+)?in\s
+      |\bis\s+(not\s+)?(search|match|regex)\b
+      |\|\s*regex_(search|findall)\b
+      |select\(\s*['"](search|match)['"]
+      |\.(startswith|endswith)\(""",
+    re.X,
+)
+
+
+def load_all_tasks(root):
+    """Every task in ansible/ and molecule/, with the vars of the blocks around it."""
+    found = []
+
+    def walk(tasks, path, inherited):
+        for task in tasks or []:
+            if not isinstance(task, dict):
+                continue
+            here = dict(inherited)
+            if isinstance(task.get("vars"), dict):
+                here.update(task["vars"])
+            if "block" in task:
+                for key in ("block", "rescue", "always"):
+                    walk(task.get(key), path, here)
+                continue
+            found.append((path, task, here))
+
+    files = sorted(
+        glob.glob(os.path.join(root, "ansible/**/*.yml"), recursive=True)
+        + glob.glob(os.path.join(root, "molecule/**/*.yml"), recursive=True)
+    )
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = yaml.load(fh, Loader=Loader)
+        except yaml.YAMLError:
+            continue
+        if not isinstance(data, list):
+            continue
+        if data and isinstance(data[0], dict) and "hosts" in data[0]:
+            for play in data:
+                for key in ("pre_tasks", "tasks", "post_tasks", "handlers"):
+                    walk(play.get(key), path, play.get("vars") if isinstance(play.get("vars"), dict) else {})
+        else:
+            walk(data, path, {})
+    return found
+
+
+def _escaped(inherited, marker):
+    return isinstance(inherited.get(marker), str) and bool(inherited[marker].strip())
+
+
+def _module_args(task, names):
+    """(module, args dict) for the first key that is one of names, reading a free-form string too."""
+    for key, body in task.items():
+        base = key.rsplit(".", 1)[-1]
+        if base not in names:
+            continue
+        if isinstance(body, str):
+            args = dict(part.split("=", 1) for part in body.split() if "=" in part)
+            return base, args
+        return base, body if isinstance(body, dict) else {}
+    return None, {}
+
+
+def _starts_or_enables(args):
+    enabled, state = args.get("enabled"), args.get("state")
+    if enabled is not None and str(enabled).strip().lower() not in ("false", "no", "0"):
+        return True
+    return isinstance(state, str) and any(w in state for w in START_STATES)
+
+
+def find_unit_outside_shared_task(root):
+    """The unit-outside-shared-task rule."""
+    out = []
+    for path, task, inherited in load_all_tasks(root):
+        rel = os.path.relpath(path, root)
+        if rel == SHARED_TASK or _escaped(inherited, ESCAPE_UNIT):
+            continue
+        mod, args = _module_args(task, SYSTEMD_MODULES)
+        hit = None
+        if mod is not None and _starts_or_enables(args):
+            hit = f"{mod} enables or starts {args.get('name', 'a unit')}"
+        else:
+            cmod, cargs = _module_args(task, {"command", "shell", "raw"})
+            if cmod is not None:
+                text = cargs.get("_raw_params") or cargs.get("cmd") or (
+                    task[next(k for k in task if k.rsplit(".", 1)[-1] == cmod)] if isinstance(
+                        task[next(k for k in task if k.rsplit(".", 1)[-1] == cmod)], str) else "")
+                if isinstance(text, str) and SYSTEMCTL_START.search(text):
+                    hit = f"{cmod} runs systemctl to enable or start a unit"
+        if hit:
+            out.append(
+                f"{rel}: unit-outside-shared-task: '{task.get('name', '?')}' {hit} instead of calling "
+                "the shared task. Use include_role: systemd-unit (a handler uses include_tasks on "
+                "ansible/roles/systemd-unit/tasks/main.yml), or name the reason in "
+                f"vars: {ESCAPE_UNIT}."
+            )
+    return out
+
+
+def _condition_text(value):
+    if isinstance(value, str):
+        return value
+    return yaml.safe_dump(value) if value is not None else ""
+
+
+def text_matches(root):
+    """Every (relative path, task name, keyword) whose failed_when or changed_when matches on text."""
+    found = []
+    for path, task, inherited in load_all_tasks(root):
+        if _escaped(inherited, ESCAPE_TEXT):
+            continue
+        for key in ("failed_when", "changed_when"):
+            if key in task and TEXT_MATCH.search(_condition_text(task[key])):
+                found.append((os.path.relpath(path, root), str(task.get("name", "?")), key))
+    return found
+
+
+def read_baseline(root):
+    path = os.path.join(root, BASELINE)
+    if not os.path.exists(path):
+        return set()
+    entries = set()
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if line.strip() and not line.startswith("#"):
+                entries.add(tuple(part.strip() for part in line.split(" :: ")))
+    return entries
+
+
+def find_text_matches(root):
+    """The text-match-condition rule, against the baseline of older conditions."""
+    baseline = read_baseline(root)
+    found = text_matches(root)
+    out = []
+    for rel, name, key in found:
+        if (rel, name, key) not in baseline:
+            out.append(
+                f"{rel}: text-match-condition: {key} in '{name}' matches on error or message text. "
+                "Decide from a fact (a stat, a return code, a registered value) instead, or name the "
+                f"reason in vars: {ESCAPE_TEXT}."
+            )
+    present = set(found)
+    for entry in sorted(baseline - present):
+        out.append(
+            f"{BASELINE}: stale entry {' :: '.join(entry)}: no condition matches it any more. "
+            "Delete the line, so that the list only shrinks."
+        )
+    return out
+
+
+def find_all(root):
+    return find_traps(root) + find_unit_outside_shared_task(root) + find_text_matches(root)
+
+
 def main():
     root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), ".."))
-    traps = find_traps(root)
+    traps = find_all(root)
     for t in traps:
         print(f"check-dry-run-traps: {t}")
     if traps:
         return 1
-    print("check-dry-run-traps: no check reads a result that --check skips, and nothing needs what an earlier task creates unguarded")
+    print("check-dry-run-traps: no check reads a result that --check skips, nothing needs what an earlier task creates unguarded, every unit is enabled through the shared task, and no condition matches on message text beyond the baseline")
     return 0
 
 

@@ -21,6 +21,9 @@
   become: true
   tasks:
     - name: Enable ssh.socket and activate sshd with one connection
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
       ansible.builtin.shell: |
         set -eu
         systemctl daemon-reload
@@ -49,6 +52,9 @@
   become: true
   tasks:
     - name: Mask ssh.socket and run ssh.service
+      vars:
+        lint_escape_systemd_unit: >-
+          Test setup that puts the box into the state under test, outside the play.
       ansible.builtin.shell: |
         set -eu
         systemctl disable --now ssh.socket

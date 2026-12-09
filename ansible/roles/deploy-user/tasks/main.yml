@@ -382,17 +382,13 @@
         label: "{{ item.name }}"
 
     - name: Enable the daily release verification
-      ansible.builtin.systemd:
-        name: vps-release-verify.timer
-        enabled: true
-        state: started
-        daemon_reload: true
-      register: unit_enable_8
-      # A dry run (--check) writes no unit file, so a unit this play installs for
-      # the first time cannot be found yet; the real run installs and enables it.
-      failed_when: >-
-        unit_enable_8.failed | default(false) and not (ansible_check_mode and
-        'Could not find the requested service' in (unit_enable_8.msg | default('')))
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-release-verify.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
 
     - name: Pin GitHub's SSH host key for root's fetch
       ansible.builtin.copy:
@@ -767,16 +763,12 @@
           WantedBy=multi-user.target
 
     - name: Enable the boot-time finish of an interrupted deploy
-      ansible.builtin.systemd:
-        name: vps-deploy-resume.service
-        enabled: true
-        daemon_reload: true
-      register: unit_enable_9
-      # A dry run (--check) writes no unit file, so a unit this play installs for
-      # the first time cannot be found yet; the real run installs and enables it.
-      failed_when: >-
-        unit_enable_9.failed | default(false) and not (ansible_check_mode and
-        'Could not find the requested service' in (unit_enable_9.msg | default('')))
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-deploy-resume.service
+        systemd_unit_enabled: true
+        systemd_unit_daemon_reload: true
 
     # The smoke layer of the engine's verification (docs/deploy-engine.md): a smoke session
     # from the gateway, refused by every guard, and two requests through
@@ -1419,53 +1411,43 @@
   notify: Reload systemd
 
 - name: Enable or disable the auto-deploy timer
-  ansible.builtin.systemd:
-    name: auto-deploy.timer
-    enabled: "{{ deploy_auto_update | bool }}"
-    state: "{{ 'started' if deploy_auto_update | bool else 'stopped' }}"
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: auto-deploy.timer
+    systemd_unit_enabled: "{{ deploy_auto_update | bool }}"
+    systemd_unit_state: "{{ 'started' if deploy_auto_update | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_10
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_10.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_10.msg | default('')))
 
 # The poll starts auto-deploy when the branch has moved, so a commit marked
 # [skip ci] is deployed without anyone starting the unit. It exists only where
 # automatic deploys are on and the server deploys from the release tree.
 - name: Enable or disable the deploy poll timer
-  ansible.builtin.systemd:
-    name: vps-deploy-poll.timer
-    enabled: "{{ (deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool) }}"
-    state: "{{ 'started' if ((deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool)) else 'stopped' }}"
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-deploy-poll.timer
+    systemd_unit_enabled: "{{ (deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool) }}"
+    systemd_unit_state: "{{ 'started' if ((deploy_auto_update | bool) and (deploy_release_tree | default(false) | bool)) else 'stopped' }}"
+    systemd_unit_daemon_reload: true
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_poll
-  failed_when: >-
-    unit_enable_poll.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_poll.msg | default('')))
 
 - name: Enable or disable the scaffold-drift timer
-  ansible.builtin.systemd:
-    name: scaffold-drift.timer
-    enabled: "{{ scaffold_drift_check | bool }}"
-    state: "{{ 'started' if scaffold_drift_check | bool else 'stopped' }}"
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: scaffold-drift.timer
+    systemd_unit_enabled: "{{ scaffold_drift_check | bool }}"
+    systemd_unit_state: "{{ 'started' if scaffold_drift_check | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_11
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_11.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_11.msg | default('')))
 
 # --- Push-to-deploy trigger (see defaults for the model) ------------------
 
@@ -1520,34 +1502,26 @@
   when: not deploy_trigger_run | bool
 
 - name: Enable or disable the deploy-trigger subscriber
-  ansible.builtin.systemd:
-    name: deploy-trigger.service
-    enabled: "{{ deploy_trigger_run | bool }}"
-    state: "{{ 'started' if deploy_trigger_run | bool else 'stopped' }}"
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: deploy-trigger.service
+    systemd_unit_enabled: "{{ deploy_trigger_run | bool }}"
+    systemd_unit_state: "{{ 'started' if deploy_trigger_run | bool else 'stopped' }}"
+    systemd_unit_daemon_reload: true
   when: ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_12
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_12.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_12.msg | default('')))
 
 - name: Restart deploy-trigger on config change
-  ansible.builtin.systemd:
-    name: deploy-trigger.service
-    state: restarted
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: deploy-trigger.service
+    systemd_unit_state: restarted
   when:
     - deploy_trigger_run | bool
     - deploy_trigger_conf is changed
     - ansible_facts['virtualization_type'] | default('') not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_13
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_13.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_13.msg | default('')))

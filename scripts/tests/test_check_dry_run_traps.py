@@ -102,70 +102,6 @@ class DryRunTraps(unittest.TestCase):
                 that: s.stat.exists
         """), [])
 
-    UNIT_ROLE = """
-        - name: Install the timer
-          ansible.builtin.copy:
-            src: x.timer
-            dest: /etc/systemd/system/x.timer
-        - name: Enable the timer
-          ansible.builtin.systemd:
-            name: x.timer
-            enabled: true
-            state: started
-    """
-
-    def test_enabling_a_unit_the_role_installs_is_a_trap(self):
-        found = run(self.UNIT_ROLE)
-        self.assertEqual(len(found), 1)
-        self.assertIn("x.timer", found[0])
-
-    def test_a_loop_of_templated_units_is_a_trap(self):
-        self.assertEqual(len(run("""
-            - name: Install
-              ansible.builtin.template:
-                src: "{{ item }}.j2"
-                dest: "/etc/systemd/system/{{ item }}"
-              loop: [y.service, y.timer]
-            - name: Enable
-              ansible.builtin.systemd:
-                name: "{{ item }}"
-                enabled: "{{ on | bool }}"
-              loop: [y.timer]
-        """)), 1)
-
-    def test_a_check_mode_guard_clears_an_enable(self):
-        self.assertEqual(run(self.UNIT_ROLE + """
-          register: e
-          failed_when: >-
-            e.failed | default(false) and not (ansible_check_mode and
-            'Could not find the requested service' in (e.msg | default('')))
-        """), [])
-
-    def test_disabling_or_a_unit_the_role_does_not_install_is_not_a_trap(self):
-        self.assertEqual(run("""
-            - name: Install
-              ansible.builtin.copy:
-                src: x.timer
-                dest: /etc/systemd/system/x.timer
-            - name: Disable
-              ansible.builtin.systemd:
-                name: x.timer
-                enabled: false
-                state: stopped
-            - name: A packaged unit
-              ansible.builtin.systemd:
-                name: ssh.service
-                enabled: true
-            - name: A drop-in is not the unit
-              ansible.builtin.copy:
-                src: d.conf
-                dest: /etc/systemd/system/p.service.d/d.conf
-            - name: Enable the packaged unit
-              ansible.builtin.systemd:
-                name: p.service
-                enabled: true
-        """), [])
-
     DIR_ROLE = """
         - name: Make the directory
           ansible.builtin.file:
@@ -387,7 +323,327 @@ class DryRunTraps(unittest.TestCase):
         self.assertIn("ansible_check_mode", str(install["when"]))
 
     def test_the_scaffold_has_no_traps(self):
-        self.assertEqual(traps.find_traps(os.path.abspath(os.path.join(HERE, "..", ".."))), [])
+        self.assertEqual(traps.find_all(os.path.abspath(os.path.join(HERE, "..", ".."))), [])
+
+
+def tree(files, baseline=None):
+    """A scaffold root holding the given relative paths, and the baseline file when given."""
+    root = tempfile.mkdtemp()
+    for rel, body in files.items():
+        full = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as fh:
+            fh.write(textwrap.dedent(body))
+    if baseline is not None:
+        os.makedirs(os.path.join(root, "scripts"), exist_ok=True)
+        with open(os.path.join(root, traps.BASELINE), "w", encoding="utf-8") as fh:
+            fh.write(baseline)
+    return root
+
+
+def units(tasks_yaml, path="ansible/roles/r/tasks/main.yml"):
+    return traps.find_unit_outside_shared_task(tree({path: tasks_yaml}))
+
+
+def text(tasks_yaml, baseline=None):
+    return traps.find_text_matches(tree({"ansible/roles/r/tasks/main.yml": tasks_yaml}, baseline))
+
+
+class UnitOutsideSharedTask(unittest.TestCase):
+    """Rule unit-outside-shared-task: a unit is enabled or started only by the shared task."""
+
+    def refused(self, body):
+        found = units(body)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("unit-outside-shared-task", found[0])
+
+    def test_enabling_with_the_systemd_module_is_refused(self):
+        self.refused("""
+            - name: Enable
+              ansible.builtin.systemd:
+                name: x.timer
+                enabled: true
+        """)
+
+    def test_starting_is_refused_in_each_spelling(self):
+        for state in ("started", "restarted"):
+            self.refused(f"""
+                - name: Start
+                  ansible.builtin.systemd:
+                    name: x.service
+                    state: {state}
+            """)
+
+    def test_the_other_service_modules_are_refused(self):
+        for mod in ("ansible.builtin.systemd_service", "ansible.builtin.service", "systemd", "ansible.legacy.systemd"):
+            self.refused(f"""
+                - name: Start
+                  {mod}:
+                    name: x
+                    state: started
+            """)
+
+    def test_a_templated_enabled_or_state_is_refused(self):
+        self.refused("""
+            - name: Maybe
+              ansible.builtin.systemd:
+                name: x.timer
+                enabled: "{{ on | bool }}"
+        """)
+        self.refused("""
+            - name: Maybe
+              ansible.builtin.systemd:
+                name: x.timer
+                state: "{{ 'started' if on else 'stopped' }}"
+        """)
+
+    def test_a_free_form_argument_string_is_refused(self):
+        self.refused("""
+            - name: Old style
+              ansible.builtin.service: name=x enabled=yes
+        """)
+
+    def test_a_looped_or_blocked_task_is_refused(self):
+        self.refused("""
+            - name: Block
+              when: true
+              block:
+                - name: Start each
+                  ansible.builtin.systemd:
+                    name: "{{ item }}"
+                    state: started
+                  loop: [a, b]
+        """)
+
+    def test_a_handler_is_refused(self):
+        found = units("""
+            - name: Restart x
+              ansible.builtin.systemd:
+                name: x
+                state: restarted
+        """, "ansible/roles/r/handlers/main.yml")
+        self.assertEqual(len(found), 1)
+
+    def test_a_play_level_task_is_refused(self):
+        found = units("""
+            - hosts: all
+              tasks:
+                - name: Start
+                  ansible.builtin.systemd:
+                    name: x
+                    state: started
+        """, "ansible/site-x.yml")
+        self.assertEqual(len(found), 1)
+
+    def test_a_molecule_file_is_refused(self):
+        found = units("""
+            - name: Prepare
+              hosts: all
+              tasks:
+                - name: Start
+                  ansible.builtin.systemd:
+                    name: x
+                    enabled: true
+        """, "molecule/default/prepare.yml")
+        self.assertEqual(len(found), 1)
+
+    def test_a_command_that_runs_systemctl_is_refused(self):
+        for line in ("systemctl enable --now x.timer", "systemctl start x", "systemctl restart x && true"):
+            self.refused(f"""
+                - name: Shell out
+                  ansible.builtin.shell: {line}
+            """)
+        self.refused("""
+            - name: Command
+              ansible.builtin.command:
+                cmd: systemctl enable x.service
+        """)
+
+    def test_disabling_stopping_masking_and_reloading_are_allowed(self):
+        self.assertEqual(units("""
+            - name: Off
+              ansible.builtin.systemd:
+                name: x.timer
+                enabled: false
+                state: stopped
+            - name: Mask
+              ansible.builtin.systemd:
+                name: y.service
+                masked: true
+            - name: Reload
+              ansible.builtin.systemd_service:
+                daemon_reload: true
+            - name: Read
+              ansible.builtin.command: systemctl is-active x
+        """), [])
+
+    def test_the_shared_task_call_is_allowed(self):
+        self.assertEqual(units("""
+            - name: Enable
+              ansible.builtin.include_role:
+                name: systemd-unit
+              vars:
+                systemd_unit_name: x.timer
+                systemd_unit_enabled: true
+                systemd_unit_state: started
+        """), [])
+
+    def test_the_shared_task_file_itself_is_allowed(self):
+        self.assertEqual(units("""
+            - name: Set the state
+              ansible.builtin.systemd:
+                name: "{{ systemd_unit_name }}"
+                enabled: true
+        """, traps.SHARED_TASK), [])
+
+    def test_a_reason_in_the_escape_marker_waives_one_task(self):
+        self.assertEqual(units("""
+            - name: Waived
+              vars:
+                lint_escape_systemd_unit: The unit is started by the installer, outside the play.
+              ansible.builtin.systemd:
+                name: x
+                state: started
+        """), [])
+
+    def test_an_empty_or_wrong_escape_marker_waives_nothing(self):
+        for marker in ("lint_escape_systemd_unit: ''", "lint_escape_systemd_unit: true",
+                       "lint_escape_text_match: A reason for the other rule."):
+            self.refused(f"""
+                - name: Not waived
+                  vars:
+                    {marker}
+                  ansible.builtin.systemd:
+                    name: x
+                    state: started
+            """)
+
+    def test_a_block_marker_waives_the_tasks_inside(self):
+        self.assertEqual(units("""
+            - name: Waived block
+              vars:
+                lint_escape_systemd_unit: A fixture that sets the box up.
+              block:
+                - name: Start
+                  ansible.builtin.systemd:
+                    name: x
+                    state: started
+        """), [])
+
+
+class TextMatchCondition(unittest.TestCase):
+    """Rule text-match-condition: failed_when and changed_when do not read message text."""
+
+    def refused(self, keyword, expression):
+        found = text(f"""
+            - name: Run
+              ansible.builtin.command: x
+              register: r
+              {keyword}: {expression}
+        """)
+        self.assertEqual(len(found), 1, (expression, found))
+        self.assertIn("text-match-condition", found[0])
+
+    def test_msg_and_stderr_are_refused_in_either_keyword(self):
+        for keyword in ("failed_when", "changed_when"):
+            for expr in ("r.msg | default('') | length > 0", "r.stderr != ''", "r['stderr'] | length > 0",
+                         "r.stderr_lines | length > 0", "r.exception is defined"):
+                self.refused(keyword, expr)
+
+    def test_a_quoted_string_tested_with_in_is_refused(self):
+        for expr in ("\"'Could not find' in r.msg\"", "\"'already' not in r.stdout\"",
+                     "\"'x' in (r.stdout | default(''))\"", "\"'x' in r.stdout or r.rc != 0\""):
+            self.refused("failed_when", expr)
+
+    def test_search_match_and_regex_are_refused(self):
+        for expr in ("r.stdout is search('ok')", "r.stdout is not match('ok')", "r.stdout | regex_search('ok')",
+                     "r.stdout | regex_findall('ok') | length == 0", "r.stdout_lines | select('search', 'ok') | list | length > 0",
+                     "r.stdout.startswith('ok')"):
+            self.refused("changed_when", expr)
+
+    def test_a_list_of_conditions_is_read_whole(self):
+        found = text("""
+            - name: Run
+              ansible.builtin.command: x
+              register: r
+              failed_when:
+                - r.rc != 0
+                - "'not a member' not in r.stderr"
+        """)
+        self.assertEqual(len(found), 1)
+
+    def test_conditions_on_facts_are_allowed(self):
+        self.assertEqual(text("""
+            - name: Run
+              ansible.builtin.command: x
+              register: r
+              failed_when: r.rc not in [0, 3]
+              changed_when: r.rc == 3 or r.stdout != ''
+            - name: Active
+              ansible.builtin.command: y
+              register: a
+              failed_when: a.stdout != 'active'
+            - name: Flags
+              ansible.builtin.command: z
+              changed_when: false
+              failed_when: false
+        """), [])
+
+    def test_a_reason_in_the_escape_marker_waives_one_task(self):
+        self.assertEqual(text("""
+            - name: Waived
+              ansible.builtin.command: x
+              register: r
+              vars:
+                lint_escape_text_match: The tool prints this sentence and sets no return code for it.
+              changed_when: "'removed' in r.stdout"
+        """), [])
+
+    def test_an_empty_escape_marker_waives_nothing(self):
+        found = text("""
+            - name: Not waived
+              ansible.builtin.command: x
+              register: r
+              vars:
+                lint_escape_text_match: ''
+              changed_when: "'removed' in r.stdout"
+        """)
+        self.assertEqual(len(found), 1)
+
+    def test_the_baseline_holds_an_older_condition_and_only_that_one(self):
+        body = """
+            - name: Old
+              ansible.builtin.command: x
+              register: r
+              failed_when: "'gone' in r.msg"
+            - name: New
+              ansible.builtin.command: y
+              register: q
+              failed_when: "'gone' in q.msg"
+        """
+        found = text(body, "ansible/roles/r/tasks/main.yml :: Old :: failed_when\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("'New'", found[0])
+
+    def test_a_baseline_line_for_a_condition_that_has_gone_fails(self):
+        found = text("""
+            - name: Fine
+              ansible.builtin.command: x
+        """, "# a comment\nansible/roles/r/tasks/main.yml :: Old :: failed_when\n")
+        self.assertEqual(len(found), 1)
+        self.assertIn("stale entry", found[0])
+
+    def test_the_old_forgiving_failed_when_is_refused(self):
+        found = text("""
+            - name: Enable
+              ansible.builtin.copy:
+                dest: /etc/x
+              register: e
+              failed_when: >-
+                e.failed | default(false) and not (ansible_check_mode and
+                'Could not find the requested service' in (e.msg | default('')))
+        """)
+        self.assertEqual(len(found), 1)
 
 
 if __name__ == "__main__":

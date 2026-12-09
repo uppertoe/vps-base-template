@@ -93,10 +93,12 @@
     # check pages on every play. Same debounced re-baseline a deploy uses;
     # a no-op where the baseline-hardening stack is absent.
     - name: Re-baseline AIDE after the play
-      ansible.builtin.systemd:
-        name: aide-rebaseline-after-deploy.timer
-        state: restarted
-      failed_when: false
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: aide-rebaseline-after-deploy.timer
+        systemd_unit_state: restarted
+        systemd_unit_tolerate_failure: true
       tags: [always]
 
     - name: Release the site-play lock

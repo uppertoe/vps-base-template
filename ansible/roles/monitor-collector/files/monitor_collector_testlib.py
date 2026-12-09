@@ -149,6 +149,13 @@ def flatten(path=None, inherited=(), seen=None):
                 if os.path.isfile(target):
                     out.extend(flatten(target, w, seen))
                 continue
+            if m == "include_role" and args_of(t).get("name") == "systemd-unit":
+                # A call to the shared unit task reads as the systemd task it makes.
+                call = {k[len("systemd_unit_"):]: v for k, v in (t.get("vars") or {}).items()
+                        if k.startswith("systemd_unit_")}
+                out.append({"task": t, "module": "systemd", "args": call, "when": w, "file": path,
+                            "shared": True})
+                continue
             out.append({"task": t, "module": m, "args": args_of(t), "when": w, "file": path})
 
     walk(load_yaml(path), list(inherited))

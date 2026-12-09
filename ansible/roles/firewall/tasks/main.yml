@@ -374,11 +374,13 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Enable and start Docker-aware firewall
-  ansible.builtin.systemd:
-    name: vps-scaffold-docker-firewall
-    enabled: true
-    state: started
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-scaffold-docker-firewall
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
   when:
     - docker_firewall_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']

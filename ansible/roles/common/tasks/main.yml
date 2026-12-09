@@ -383,22 +383,18 @@
   notify: Reload systemd
 
 - name: Enable and start pending-security-updates timer
-  ansible.builtin.systemd:
-    name: pending-security-updates.timer
-    enabled: true
-    state: started
-    daemon_reload: true
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: pending-security-updates.timer
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: true
   when:
     - common_patch_check_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
   tags:
     - molecule-notest
-  register: unit_enable_5
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_5.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_5.msg | default('')))
 
 - name: Disable pending-security-updates timer when turned off
   ansible.builtin.systemd:
@@ -417,16 +413,12 @@
     name: "{{ server_timezone }}"
 
 - name: Enable and start fail2ban
-  ansible.builtin.systemd:
-    name: fail2ban
-    enabled: true
-    state: started
-  register: common_fail2ban_unit
-  # A dry run (--check) installs and creates nothing, so what an earlier task
-  # provides for the first time is not there yet; the real run provides it.
-  failed_when: >-
-    common_fail2ban_unit.failed | default(false) and not (ansible_check_mode and
-    ('Could not find the requested service' in (common_fail2ban_unit.msg | default(''))))
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: fail2ban
+    systemd_unit_enabled: true
+    systemd_unit_state: started
 
 - name: Enable sysstat data collection
   ansible.builtin.lineinfile:
@@ -490,11 +482,13 @@
   when: host_monitoring_enabled | bool
 
 - name: Enable and start monitoring services on real hosts
-  ansible.builtin.systemd:
-    name: "{{ item }}"
-    enabled: true
-    state: started
-    daemon_reload: "{{ common_atop_umask is changed }}"
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: "{{ item }}"
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: "{{ common_atop_umask is changed }}"
   loop:
     - atop
     - sysstat
@@ -504,9 +498,11 @@
 
 # A running atop keeps the umask it started with.
 - name: Restart atop when its umask changes
-  ansible.builtin.systemd:
-    name: atop
-    state: restarted
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: atop
+    systemd_unit_state: restarted
   when:
     - host_monitoring_enabled | bool
     - common_atop_umask is changed
@@ -561,10 +557,12 @@
   when: host_earlyoom_enabled | bool
 
 - name: Enable and start earlyoom on real hosts
-  ansible.builtin.systemd:
-    name: earlyoom
-    enabled: true
-    state: started
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: earlyoom
+    systemd_unit_enabled: true
+    systemd_unit_state: started
   when:
     - host_earlyoom_enabled | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
@@ -750,16 +748,12 @@
       notify: Reload systemd
 
     - name: Enable encrypted swap activation at boot
-      ansible.builtin.systemd:
-        name: vps-cryptswap-swapon.service
-        enabled: true
-        daemon_reload: true
-      register: unit_enable_6
-      # A dry run (--check) writes no unit file, so a unit this play installs for
-      # the first time cannot be found yet; the real run installs and enables it.
-      failed_when: >-
-        unit_enable_6.failed | default(false) and not (ansible_check_mode and
-        'Could not find the requested service' in (unit_enable_6.msg | default('')))
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-cryptswap-swapon.service
+        systemd_unit_enabled: true
+        systemd_unit_daemon_reload: true
 
     # Live conversion: turn the plain swapfile off before dm-crypt claims it.
     # swapoff needs the swapped-out pages to fit back into RAM; if it fails,
@@ -784,10 +778,12 @@
         - common_plain_swapoff.rc != 0
 
     - name: Start the encrypted swap mapping
-      ansible.builtin.systemd:
-        name: "systemd-cryptsetup@{{ host_swap_crypt_name }}.service"
-        state: started
-        daemon_reload: true
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: "systemd-cryptsetup@{{ host_swap_crypt_name }}.service"
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
       when: >-
         common_plain_swapoff is skipped or common_plain_swapoff.rc == 0
 
@@ -796,16 +792,12 @@
     # the plain swapfile still holds {{ host_swapfile_path }}, and dm-crypt
     # must not claim it until the next boot.
     - name: Activate encrypted swap
-      ansible.builtin.systemd:
-        name: vps-cryptswap-swapon.service
-        state: started
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-cryptswap-swapon.service
+        systemd_unit_state: started
       when: common_plain_swapoff is skipped or common_plain_swapoff.rc == 0
-      register: unit_enable_7
-      # A dry run (--check) writes no unit file, so a unit this play installs for
-      # the first time cannot be found yet; the real run installs and enables it.
-      failed_when: >-
-        unit_enable_7.failed | default(false) and not (ansible_check_mode and
-        'Could not find the requested service' in (unit_enable_7.msg | default('')))
 
 # --- zram swap tier ---------------------------------------------------------
 # A compressed-RAM swap device at a higher priority than the swapfile. The
@@ -898,10 +890,12 @@
     # units; starting an already-active swap unit is a no-op, so a changed
     # size applies at the next boot rather than by swapping a live device off.
     - name: Activate the zram swap device
-      ansible.builtin.systemd_service:
-        name: dev-zram0.swap
-        state: started
-        daemon_reload: true
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: dev-zram0.swap
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
       when: common_zram_loadable | bool
 
 - name: Zram swap removal

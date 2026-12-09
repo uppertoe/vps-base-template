@@ -104,18 +104,14 @@
     # run handlers that earlier roles queued for units the later roles have
     # not installed yet (the Docker firewall's, for one).
     - name: Enable the weekly trim report
-      ansible.builtin.systemd:
-        name: vps-trim-report.timer
-        enabled: true
-        state: started
-        daemon_reload: true
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: vps-trim-report.timer
+        systemd_unit_enabled: true
+        systemd_unit_state: started
+        systemd_unit_daemon_reload: true
       when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
-      register: unit_enable_28
-      # A dry run (--check) writes no unit file, so a unit this play installs for
-      # the first time cannot be found yet; the real run installs and enables it.
-      failed_when: >-
-        unit_enable_28.failed | default(false) and not (ansible_check_mode and
-        'Could not find the requested service' in (unit_enable_28.msg | default('')))
 
     # A refused trim (exit 3: apt's plan would take a protected package)
     # removes nothing and does not stop the play; the report and the weekly

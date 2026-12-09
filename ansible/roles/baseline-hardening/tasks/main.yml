@@ -566,16 +566,20 @@
 - name: Apply audit and logging services on real hosts
   block:
     - name: Ensure rsyslog is enabled and started on real hosts
-      ansible.builtin.systemd:
-        name: rsyslog
-        enabled: true
-        state: started
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: rsyslog
+        systemd_unit_enabled: true
+        systemd_unit_state: started
 
     - name: Ensure AppArmor is enabled and started on real hosts
-      ansible.builtin.systemd:
-        name: apparmor
-        enabled: true
-        state: started
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: apparmor
+        systemd_unit_enabled: true
+        systemd_unit_state: started
 
     - name: Ensure AppArmor profiles are in enforce mode
       tags:
@@ -590,12 +594,14 @@
       when: baseline_manage_apparmor_profile_modes | bool
 
     - name: Ensure auditd is enabled and started on real hosts
+      ansible.builtin.include_role:
+        name: systemd-unit
+      vars:
+        systemd_unit_name: auditd
+        systemd_unit_enabled: true
+        systemd_unit_state: started
       tags:
         - cis:service_auditd_enabled
-      ansible.builtin.systemd:
-        name: auditd
-        enabled: true
-        state: started
       when: os_auditd_enabled | bool
 
     - name: Configure auditd retention policy
@@ -1229,13 +1235,15 @@
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
 
 - name: Enable periodic AIDE integrity check timer
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: dailyaidecheck.timer
+    systemd_unit_masked: false
+    systemd_unit_enabled: true
+    systemd_unit_state: started
   tags:
     - cis:aide_periodic_checking_systemd_timer
-  ansible.builtin.systemd_service:
-    name: dailyaidecheck.timer
-    masked: false
-    enabled: true
-    state: started
   when:
     - baseline_enable_aide | bool
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
@@ -1633,10 +1641,12 @@
   ansible.builtin.service_facts:
 
 - name: Enable and start systemd-timesyncd on real hosts
-  ansible.builtin.systemd:
-    name: systemd-timesyncd
-    enabled: true
-    state: started
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: systemd-timesyncd
+    systemd_unit_enabled: true
+    systemd_unit_state: started
   when:
     - ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
     - "'systemd-timesyncd.service' in ansible_facts.services"

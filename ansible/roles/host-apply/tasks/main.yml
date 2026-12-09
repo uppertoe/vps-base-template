@@ -229,16 +229,12 @@
   register: host_apply_guard_unit
 
 - name: Enable the access guard's boot unit
-  ansible.builtin.systemd:
-    name: vps-access-revert-boot.service
-    enabled: true
-    daemon_reload: "{{ host_apply_guard_unit is changed }}"
-  register: unit_enable_guard
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_guard.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_guard.msg | default('')))
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-access-revert-boot.service
+    systemd_unit_enabled: true
+    systemd_unit_daemon_reload: "{{ host_apply_guard_unit is changed }}"
 
 # --- vps-host-apply and vps-conformance ---------------------------------------
 - name: Install vps-host-apply and the conformance launcher
@@ -319,49 +315,37 @@
   register: host_apply_units
 
 - name: Enable the host-apply and conformance timers
-  ansible.builtin.systemd:
-    name: "{{ item }}"
-    enabled: true
-    state: started
-    daemon_reload: "{{ host_apply_units is changed }}"
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: "{{ item }}"
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: "{{ host_apply_units is changed }}"
   loop:
     - vps-host-apply.timer
     - vps-conformance.timer
-  register: unit_enable_15
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_15.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_15.msg | default('')))
 
 # The version manifest (docs/12): rewritten after every deploy and site play,
 # for Monitor's collector and the person reading the server. The site play's
 # own record of the scaffold it applied, in post_tasks, starts it again.
 - name: Enable the version manifest's path unit
-  ansible.builtin.systemd:
-    name: vps-version-manifest.path
-    enabled: true
-    state: started
-    daemon_reload: "{{ host_apply_units is changed }}"
-  register: unit_enable_16
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_16.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_16.msg | default('')))
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-version-manifest.path
+    systemd_unit_enabled: true
+    systemd_unit_state: started
+    systemd_unit_daemon_reload: "{{ host_apply_units is changed }}"
 
 # Every play writes the manifest once as well: a play that applies the
 # scaffold already recorded leaves the record unchanged, so the path unit does
 # not start, and the first play has no manifest yet.
 - name: Write the version manifest
-  ansible.builtin.systemd:
-    name: vps-version-manifest.service
-    state: started
-    no_block: true
-  changed_when: false
-  register: unit_enable_17
-  # A dry run (--check) writes no unit file, so a unit this play installs for
-  # the first time cannot be found yet; the real run installs and enables it.
-  failed_when: >-
-    unit_enable_17.failed | default(false) and not (ansible_check_mode and
-    'Could not find the requested service' in (unit_enable_17.msg | default('')))
+  ansible.builtin.include_role:
+    name: systemd-unit
+  vars:
+    systemd_unit_name: vps-version-manifest.service
+    systemd_unit_state: started
+    systemd_unit_no_block: true
+    systemd_unit_report_changed: false

@@ -80,6 +80,81 @@ sudo docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' deploy-<app>-
   | sed -n 's/^NTFY_TOKEN=//p' | awk '{ print length($0) }'
 ```
 
+## Pushing a change
+
+A server accepts a commit only if it is signed with a key listed in the
+server's own `deploy_allowed_signers` (`ansible/inventory.yml`, or the
+untracked `ansible/hosts` on an older server), and its deploy refuses a stack
+that fails the stack gate or whose `.generated` bundle is stale. The
+`server-push` helper makes both of those mistakes impossible to push, and
+the owner's command is the same on every server.
+
+An agent prepares the change and runs the check, which signs nothing:
+
+```bash
+python3 scripts/server-push check
+```
+
+It stages every change, then works on a temporary export of the staged tree,
+so no real `.env` file is read or altered. It confirms that `.generated` is
+current, runs `check-inventory`, `check-server-files`,
+`check-template-consistency` and `check-image-pins` where the pinned scaffold
+has them, resolves the stack with `docker compose config` using throwaway
+`.env` files and `DOMAIN=example.org`, refuses an empty result, and runs the
+deploy's stack gate on it. Only when everything passes does it record the
+staged tree's hash. A stale bundle is reported with the command that fixes
+it; the check never rewrites your files.
+
+The owner then writes the commit message to a file and signs and pushes:
+
+```bash
+python3 scripts/server-push sign MESSAGE_FILE
+```
+
+`sign` refuses unless the staged tree is exactly the checked tree, and unless
+the clone is on `main` and has every commit on `origin/main`. It matches the
+fingerprints of `~/.ssh/*.pub` against the signers declared in the pushed
+inventory, so the key it picks is the key the server accepts, and it stops
+with the declared fingerprints if none matches, or lists the files if two
+different keys do. A `.pub` file that is a symbolic link is not used. It then
+commits with `-S`, verifies every new commit against the declared signers,
+and pushes to `main` without forcing. A key with a passphrase is asked for by
+`ssh-keygen` on the terminal unless `ssh-agent` holds it.
+
+The helper runs the same through `scripts/server-push` and through
+`scaffold/scripts/server/server-push`; in the second form set `SERVER_ROOT` to
+the server repo, which the shim does for you.
+
+### The interface a wrapper may rely on
+
+`backbar push` and any other wrapper call these commands, and the checks stay
+in the scaffold so that they match the version each server pins.
+
+- `server-push [--json] check` and `server-push [--json] sign MESSAGE_FILE`.
+  Neither prompts. Human text goes to stderr. With `--json`, stdout carries
+  one JSON object with `command`, `ok`, `exit`, `kind` and `message`, plus
+  `checks` (name and result of each) for `check`, `tree` once a check passes,
+  and `key` (a fingerprint) and `commit` for `sign`.
+- The exit code names the kind of failure:
+
+| Code | Kind | Meaning |
+|---|---|---|
+| 0 | `ok` | The check passed, or the commit was signed and pushed |
+| 2 | `usage` | The arguments were not understood |
+| 10 | `not_ready` | `check` ran and one or more checks failed |
+| 11 | `not_checked` | No record of a check, or the tree or `main` has moved since it |
+| 12 | `repo_state` | Not the top of a repository, not on `main`, nothing to push, an unusable scaffold, or a path or link the checks cannot read safely |
+| 13 | `message` | The message file is missing, empty, over 64 KiB or not a plain file |
+| 14 | `no_signers` | No inventory, or it declares no signer |
+| 15 | `no_key` | No key in `~/.ssh` matches a declared signer |
+| 16 | `several_keys` | More than one different key matches |
+| 17 | `behind` | `origin/main` could not be fetched, or has commits this clone lacks |
+| 18 | `bad_signature` | The new commit did not verify; it was undone and nothing pushed |
+| 19 | `push_refused` | The push failed after a good signature; the signed commit is kept |
+| 20 | `commit_failed` | git could not make the signed commit |
+
+Adding a kind is a compatible change; changing a code is not.
+
 ## One-off commands
 
 In restricted mode, use the server's admin alias (for example

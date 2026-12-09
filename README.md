@@ -47,6 +47,7 @@ provides everything specific to that VPS.
 | `ansible/bootstrap.yml` | Run once as root — creates the deploy and admin users |
 | `ansible/site-first-run.yml` | Heavier first-run/compliance pass — includes safe upgrade + AIDE init |
 | `ansible/site-quick.yml` | Explicit fast day-to-day apply path |
+| `ansible/site-common.yml` | The play both of those run; run one of them, not this file |
 | `ansible/audit-*.yml` | `audit-all` (the evidence bundle), OpenSCAP, Lynis, docker-bench, `audit-compose` (CIS Docker §5), `audit-vuln` (Trivy) |
 | `scripts/` | Repo tooling, the compliance page renderer |
 | `docker/caddy.base.yml` | Base Caddy service — included by server repos |
@@ -129,6 +130,7 @@ vps-base-template/
 │   ├── bootstrap.yml
 │   ├── site-first-run.yml
 │   ├── site-quick.yml
+│   ├── site-common.yml
 │   ├── audit-all.yml
 │   ├── audit-lynis.yml
 │   ├── audit-openscap.yml

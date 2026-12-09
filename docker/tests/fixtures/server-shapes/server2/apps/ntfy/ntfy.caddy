@@ -1,6 +1,1 @@
-# scaffold-lint: public -- why
-ntfy.{$VAR_5} {
-	reverse_proxy ntfy:8080 {
-		import strip_public
-	}
-}
+../../../server1/apps/ntfy/ntfy.caddy

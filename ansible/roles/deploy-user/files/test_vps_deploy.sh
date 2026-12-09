@@ -356,6 +356,8 @@ declaration_apps() {  # declaration_apps DIR: the two apps and the server's sett
   printf 'services:\n  notes:\n    image: %s\n' "$NOTES_REF" >"$1/apps/notes/docker-compose.yml"
   printf '# scaffold-egress: api.example.org -- looks up drug names\nnotes.example.org {\n\trespond 200\n}\n' >"$1/apps/notes/notes.caddy"
   printf '#!/bin/bash\necho notes-hook-ran >>/tmp/hook.log\n' >"$1/apps/notes/deploy.sh" && chmod +x "$1/apps/notes/deploy.sh"
+  # The two apps are in the stack, so their hooks may run.
+  printf 'include:\n  - apps/x/docker-compose.yml\n  - apps/notes/docker-compose.yml\n  - apps/board/docker-compose.yml\n' >"$1/docker-compose.yml"
   printf 'services:\n  board:\n    image: %s\n' "$BOARD_REF" >"$1/apps/board/docker-compose.yml"
   printf 'board.example.org {\n\trespond 200\n}\n' >"$1/apps/board/board.caddy"
   printf 'all:\n  hosts:\n    prod:\n      provision_data_class: personal\n' >"$1/ansible/inventory.yml"

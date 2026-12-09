@@ -1,6 +1,6 @@
 # Security Policy
 
-This repository is a VPS hardening scaffold: its whole purpose is security,
+This repository is Machine, the component of Backbar that hardens each server and checks it: its whole purpose is security,
 so reports are taken seriously and acted on quickly.
 
 ## Supported versions

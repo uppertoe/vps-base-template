@@ -94,4 +94,31 @@ echo 5000 > "$TMP/size.app_data"
 env PATH="$TMP/bin:$PATH" VPS_NOTIFY_CONF=/dev/null VPS_NOTIFY_STATE_DIR="$TMP/state" bash "$HERE/vps-disk-watch"
 grep -q 'app_data' "$TMP/sent" && bad "volumes were measured twice within the hour" || ok "volumes are measured at most hourly"
 
+# The root file system is looked after by vps-disk-reclaim: with it installed,
+# 82% is not announced here (it alerts at 85% itself), but 91% still is.
+mkdir -p "$TMP/bin2"
+for pct in 82 91; do
+  cat > "$TMP/bin2/df" <<STUB
+#!/bin/sh
+case "\$*" in
+  *--output=target,pcent*) printf 'Mounted on Use%%\n/ ${pct}%%\n' ;;
+  *--output=target*) printf 'Mounted on\n/\n' ;;
+  *) printf 'Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 10G 9G 1G ${pct}%% /\n' ;;
+esac
+STUB
+  chmod +x "$TMP/bin2/df"
+  rm -f "$TMP/state"/disk*.level; : > "$TMP/sent"
+  env PATH="$TMP/bin2:$TMP/bin:$PATH" VPS_NOTIFY_CONF=/dev/null VPS_NOTIFY_STATE_DIR="$TMP/state" \
+    VPS_DISK_RECLAIM_BIN=/bin/sh bash "$HERE/vps-disk-watch"
+  if [ "$pct" = 82 ]; then
+    grep -q '^Disk 82%' "$TMP/sent" && bad "82% was announced although vps-disk-reclaim handles it" || ok "82% on / is left to vps-disk-reclaim"
+  else
+    grep -q '^Disk 91% full' "$TMP/sent" && ok "91% on / is still announced as critical" || bad "no critical alert at 91%: $(sent)"
+  fi
+done
+rm -f "$TMP/state"/disk*.level; : > "$TMP/sent"
+env PATH="$TMP/bin2:$TMP/bin:$PATH" VPS_NOTIFY_CONF=/dev/null VPS_NOTIFY_STATE_DIR="$TMP/state" \
+  VPS_DISK_RECLAIM_BIN="$TMP/absent" bash "$HERE/vps-disk-watch"
+grep -q '^Disk 91% full' "$TMP/sent" && ok "without vps-disk-reclaim the thresholds are as before" || bad "no alert without reclaim"
+
 [ "$fails" -eq 0 ] && echo "all vps-disk-watch tests passed" || { echo "$fails failed"; exit 1; }

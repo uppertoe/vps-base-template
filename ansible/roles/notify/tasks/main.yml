@@ -327,6 +327,7 @@
     mode: "0755"
   loop:
     - vps-disk-watch
+    - vps-disk-reclaim
     - vps-sqlite-watch
     - vps-image-age
     - vps-ownership-watch
@@ -365,6 +366,8 @@
   loop:
     - vps-disk-watch.service
     - vps-disk-watch.timer
+    - vps-disk-reclaim.service
+    - vps-disk-reclaim.timer
     - vps-sqlite-watch.service
     - vps-container-watch.service
     - vps-boot-check.service
@@ -437,6 +440,8 @@
   loop:
     - unit: vps-disk-watch.timer
       want: "{{ notify_disk_watch_enabled | bool }}"
+    - unit: vps-disk-reclaim.timer
+      want: "{{ notify_disk_reclaim_enabled | bool }}"
     - unit: vps-sqlite-watch.timer
       want: "{{ notify_sqlite_watch_enabled | bool }}"
     - unit: vps-image-age.timer

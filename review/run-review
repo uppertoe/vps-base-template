@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""run-review: the enforced independent review of one pull request.
+
+Usage:
+  run-review REPO PR                 review one pull request, post the check
+  run-review --poll REPO... [--once] review every open pull request, repeatedly
+
+REPO is owner/name. The check run is called `independent-review`, is posted by
+the reviewer's GitHub App on the exact head commit that was reviewed, and is
+the check that each repository's ruleset requires. A new push makes a new head
+commit, which has no check yet, so a push always invalidates the earlier result.
+
+What it does for one pull request:
+  1. reads the head and base commits, and the changed paths;
+  2. reads `.backbar/review-tiers` from the BASE commit (an author cannot edit
+     their own pull request out of review) and decides the tier;
+  3. first tier: posts success, "first tier: no review needed";
+  4. second tier: after three earlier fix-first rounds, posts a failure that
+     sends the pull request to the owner, with no model run; otherwise runs
+     `claude -p` headless in a throwaway checkout of the head commit, with a
+     read-only tool set, parses the verdict and posts it.
+
+Authentication to the model is ONLY CLAUDE_CODE_OAUTH_TOKEN (from
+`claude setup-token`, on the owner's subscription). The runner refuses to start
+when ANTHROPIC_API_KEY or any other billing route is in the environment, so a
+review can never bill the API by accident. Authentication to GitHub is the
+App's installation token, made from REVIEW_APP_ID and REVIEW_APP_PRIVATE_KEY (or
+REVIEW_APP_PRIVATE_KEY_FILE). The App key never reaches the model's process.
+
+Cost cap for one review: MAX_TURNS model turns and TIMEOUT_SECONDS of wall time,
+whichever comes first. A review that hits either cap posts a failure and never
+a success.
+
+Anything that goes wrong after the review starts (no verdict, a malformed
+verdict, a timeout, a nonzero exit) posts a failure. The runner never posts
+success for a second-tier change except on a verdict that parses and says merge.
+
+Only the standard library, git and openssl are used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import tiers  # noqa: E402
+
+CHECK_NAME = "independent-review"
+TIER_FILE = ".backbar/review-tiers"
+MAX_TURNS = 40
+TIMEOUT_SECONDS = 20 * 60
+MAX_ROUNDS = 3
+FILES_LIMIT = 3000  # the API will not list more than this many changed files
+ANNOTATION_LIMIT = 50
+TEXT_LIMIT = 60000
+
+T_MERGE = "Merge"
+T_FIX = "Fix first"
+T_INCOMPLETE = "Review did not complete"
+T_ESCALATED = "Escalated to the owner"
+T_FIRST = "First tier"
+
+BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+CLOUD_FLAGS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+ALLOWED_TOOLS = [
+    "Read", "Grep", "Glob",
+    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+    "Bash(git ls-files:*)", "Bash(git blame:*)", "Bash(git merge-base:*)",
+    "Bash(go test:*)", "Bash(go vet:*)", "Bash(go build:*)",
+    "Bash(python3:*)", "Bash(pytest:*)", "Bash(make test:*)",
+]
+DENIED_TOOLS = ["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task"]
+PASS_ENV = ("PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+            "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+
+
+class ReviewError(Exception):
+    """Something stopped the run before a result could be posted."""
+
+
+class Incomplete(Exception):
+    """The model run did not produce a usable verdict. The message says why."""
+
+
+def log(msg: str) -> None:
+    print(f"run-review: {msg}", file=sys.stderr, flush=True)
+
+
+# ---- the guard against billing the API ------------------------------------
+
+def guard_environment(env) -> str:
+    """Return the OAuth token, or raise ReviewError when the environment could bill the API."""
+    found = [n for n in BILLING_VARS if n in env]
+    found += [n for n in CLOUD_FLAGS if env.get(n, "") not in ("", "0", "false", "False")]
+    if found:
+        raise ReviewError(
+            "refusing to run: " + ", ".join(found) + " is set, and a review must never bill the API. "
+            "Unset it. Reviews authenticate only with CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`."
+        )
+    token = env.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+    if not token:
+        raise ReviewError("CLAUDE_CODE_OAUTH_TOKEN is not set (create one with `claude setup-token`)")
+    return token
+
+
+# ---- GitHub ---------------------------------------------------------------
+
+class GitHub:
+    def __init__(self, api_url: str, token: str | None = None):
+        self.api = api_url.rstrip("/")
+        self.token = token
+
+    def request(self, method: str, path: str, body=None, bearer: str | None = None, raw: bool = False):
+        url = path if path.startswith("http") else self.api + path
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Accept", "application/vnd.github.raw+json" if raw else "application/vnd.github+json")
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        req.add_header("User-Agent", "backbar-run-review")
+        tok = bearer or self.token
+        if tok:
+            req.add_header("Authorization", f"Bearer {tok}")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            raise ReviewError(f"{method} {path}: HTTP {exc.code} {detail}") from None
+        except urllib.error.URLError as exc:
+            raise ReviewError(f"{method} {path}: {exc.reason}") from None
+        if raw:
+            return payload.decode("utf-8", "replace")
+        return json.loads(payload) if payload else {}
+
+    def paged(self, path: str, key: str | None = None, limit_pages: int = 30):
+        out = []
+        sep = "&" if "?" in path else "?"
+        for page in range(1, limit_pages + 1):
+            chunk = self.request("GET", f"{path}{sep}per_page=100&page={page}")
+            items = chunk.get(key, []) if key else chunk
+            out.extend(items)
+            if len(items) < 100:
+                break
+        return out
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def app_jwt(app_id: str, pem: str, now: int | None = None) -> str:
+    now = int(time.time()) if now is None else now
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    claims = _b64url(json.dumps({"iat": now - 60, "exp": now + 540, "iss": str(app_id)}).encode())
+    signing_input = f"{header}.{claims}".encode()
+    fd, keyfile = tempfile.mkstemp(prefix="review-key-")
+    try:
+        os.chmod(keyfile, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(pem)
+        done = subprocess.run(["openssl", "dgst", "-sha256", "-sign", keyfile],
+                              input=signing_input, capture_output=True)
+    finally:
+        os.unlink(keyfile)
+    if done.returncode != 0:
+        raise ReviewError("openssl could not sign the App token: " + done.stderr.decode()[:200])
+    return f"{header}.{claims}.{_b64url(done.stdout)}"
+
+
+def installation_token(api_url: str, env, repo: str) -> str:
+    app_id = env.get("REVIEW_APP_ID", "")
+    pem = env.get("REVIEW_APP_PRIVATE_KEY", "")
+    if not pem and env.get("REVIEW_APP_PRIVATE_KEY_FILE"):
+        with open(env["REVIEW_APP_PRIVATE_KEY_FILE"], encoding="utf-8") as f:
+            pem = f.read()
+    if not app_id or not pem:
+        raise ReviewError("REVIEW_APP_ID and REVIEW_APP_PRIVATE_KEY (or _FILE) are required")
+    gh = GitHub(api_url)
+    jwt = app_jwt(app_id, pem)
+    inst = gh.request("GET", f"/repos/{repo}/installation", bearer=jwt)
+    body = {
+        "repositories": [repo.split("/", 1)[1]],
+        "permissions": {"checks": "write", "pull_requests": "read", "contents": "read", "metadata": "read"},
+    }
+    tok = gh.request("POST", f"/app/installations/{inst['id']}/access_tokens", body=body, bearer=jwt)
+    return tok["token"]
+
+
+# ---- tier decision --------------------------------------------------------
+
+def decide_tier(gh: GitHub, repo: str, pr: dict, files: list[dict]) -> tuple[str, list[str], str]:
+    """(tier, the paths that made it second tier, a note on how the tier file fared)."""
+    paths: list[str] = []
+    for f in files:
+        paths.append(f["filename"])
+        if f.get("previous_filename"):
+            paths.append(f["previous_filename"])
+    if len(files) >= FILES_LIMIT:
+        return "second", paths[:20], f"the change lists {FILES_LIMIT} or more files, which is treated as second tier"
+    base = pr["base"]["sha"]
+    try:
+        text = gh.request("GET", f"/repos/{repo}/contents/{urllib.parse.quote(TIER_FILE)}?ref={base}", raw=True)
+    except ReviewError as exc:
+        if "HTTP 404" in str(exc):
+            return "second", paths[:20], f"{TIER_FILE} does not exist on the base commit, so every change is second tier"
+        raise
+    patterns, problems = tiers.parse(text)
+    if problems:
+        return "second", paths[:20], f"{TIER_FILE} on the base commit is invalid ({problems[0]}), so every change is second tier"
+    tier, hit = tiers.classify([p for _, p in patterns], paths)
+    return tier, hit, ""
+
+
+# ---- earlier rounds -------------------------------------------------------
+
+def earlier_rounds(gh: GitHub, repo: str, pr_number: int, head_sha: str, app_id: str) -> tuple[int, str]:
+    """(how many earlier commits drew a fix-first verdict, the latest such output text)."""
+    commits = gh.paged(f"/repos/{repo}/pulls/{pr_number}/commits")[-100:]
+    count, latest = 0, ""
+    for c in commits:
+        sha = c["sha"]
+        if sha == head_sha:
+            continue
+        runs = gh.request("GET", f"/repos/{repo}/commits/{sha}/check-runs?check_name={CHECK_NAME}").get("check_runs", [])
+        for r in runs:
+            if str(r.get("app", {}).get("id", "")) == str(app_id) and r.get("status") == "completed" \
+                    and (r.get("output") or {}).get("title", "").startswith(T_FIX):
+                count += 1
+                latest = (r.get("output") or {}).get("text") or ""
+                break
+    return count, latest
+
+
+# ---- the worktree and the model -------------------------------------------
+
+def prepare_checkout(workdir: str, git_base: str, repo: str, token: str, base_sha: str, head_sha: str) -> str:
+    """A throwaway checkout of exactly head_sha. The base commit is fetched too. No remote is left behind."""
+    clone = os.path.join(workdir, "checkout")
+    os.mkdir(clone)
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+    def git(*args, auth=False):
+        cmd = ["git"]
+        if auth:
+            cmd += ["-c", f"http.extraheader=Authorization: Basic {basic}"]
+        cmd += list(args)
+        done = subprocess.run(cmd, cwd=clone, capture_output=True, text=True,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "HOME": workdir})
+        if done.returncode != 0:
+            raise ReviewError(f"git {args[0]} failed: {done.stderr.strip()[:300].replace(basic, '***')}")
+        return done.stdout.strip()
+
+    git("init", "-q")
+    git("remote", "add", "origin", f"{git_base.rstrip('/')}/{repo}.git")
+    git("fetch", "-q", "--no-tags", "origin", base_sha, head_sha, auth=True)
+    git("remote", "remove", "origin")
+    git("checkout", "-q", "--detach", head_sha)
+    if git("rev-parse", "HEAD") != head_sha:
+        raise ReviewError("the checkout is not at the head commit that was fetched")
+    return clone
+
+
+def read_prompt() -> tuple[str, str]:
+    with open(os.path.join(HERE, "prompt.md"), encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"review-prompt-version:\s*(\d+)", text)
+    return text, (m.group(1) if m else "unknown")
+
+
+def build_task(repo: str, pr_number: int, base_sha: str, head_sha: str, paths: list[str], prior: str) -> str:
+    lines = [
+        f"Review pull request #{pr_number} of {repo}.",
+        f"BASE commit: {base_sha}",
+        f"HEAD commit: {head_sha} (checked out in the current folder)",
+        "Read the change with: git diff " + f"{base_sha}...{head_sha}",
+        "",
+        "Paths the change touches:",
+        *[f"- {p}" for p in paths[:200]],
+    ]
+    if prior:
+        lines += ["", "Earlier fix-first findings. Re-run every proof below first, as the procedure says:", "", prior]
+    return "\n".join(lines) + "\n"
+
+
+def run_model(claude: str, clone: str, prompt: str, task: str, token: str, workdir: str,
+              max_turns: int, timeout: int, extra_tools: list[str]) -> str:
+    home = os.path.join(workdir, "home")
+    os.makedirs(home, exist_ok=True)
+    env = {k: os.environ[k] for k in PASS_ENV if k in os.environ}
+    env.update({"HOME": home, "CLAUDE_CODE_OAUTH_TOKEN": token, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"})
+    cmd = [
+        claude, "-p", "--output-format", "json",
+        "--max-turns", str(max_turns),
+        "--permission-mode", "dontAsk",
+        "--allowedTools", ",".join(ALLOWED_TOOLS + extra_tools),
+        "--disallowedTools", ",".join(DENIED_TOOLS),
+        "--setting-sources", "user",
+        "--no-session-persistence", "--disable-slash-commands",
+        "--append-system-prompt", prompt,
+    ]
+    proc = subprocess.Popen(cmd, cwd=clone, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = proc.communicate(task, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise Incomplete(f"the review ran past its {timeout} second limit and was stopped") from None
+    if proc.returncode != 0:
+        raise Incomplete(f"the model run exited with status {proc.returncode}: {(err or out).strip()[-300:]}")
+    return extract_text(out)
+
+
+def extract_text(stdout: str) -> str:
+    try:
+        obj = json.loads(stdout)
+    except ValueError:
+        return stdout
+    if isinstance(obj, list):
+        obj = next((x for x in reversed(obj) if isinstance(x, dict) and x.get("type") == "result"), {})
+    if not isinstance(obj, dict):
+        raise Incomplete("the model run printed output that is not a result")
+    if obj.get("is_error") or obj.get("subtype", "success") != "success":
+        raise Incomplete(f"the model run ended without finishing ({obj.get('subtype') or 'error'})")
+    result = obj.get("result")
+    if not isinstance(result, str):
+        raise Incomplete("the model run returned no text")
+    return result
+
+
+# ---- the verdict ----------------------------------------------------------
+
+VERDICT_BLOCK = re.compile(r"```review-verdict[ \t]*\r?\n(.*?)\r?\n```", re.S)
+
+
+def parse_verdict(text: str) -> dict:
+    """The verdict object, or raise Incomplete. Anything doubtful fails closed."""
+    blocks = VERDICT_BLOCK.findall(text or "")
+    if not blocks:
+        raise Incomplete("the reply has no review-verdict block")
+    if len(blocks) > 1:
+        raise Incomplete("the reply has more than one review-verdict block")
+    try:
+        v = json.loads(blocks[0])
+    except ValueError as exc:
+        raise Incomplete(f"the review-verdict block is not valid JSON ({exc})") from None
+    if not isinstance(v, dict):
+        raise Incomplete("the review-verdict block is not a JSON object")
+    if v.get("verdict") not in ("merge", "fix-first"):
+        raise Incomplete("the verdict is neither merge nor fix-first")
+    findings = v.get("findings")
+    if not isinstance(findings, list):
+        raise Incomplete("findings is not a list")
+    if v["verdict"] == "merge" and findings:
+        raise Incomplete("the verdict is merge but findings is not empty")
+    if v["verdict"] == "fix-first" and not findings:
+        raise Incomplete("the verdict is fix-first but there is no finding")
+    for i, f in enumerate(findings, start=1):
+        if not isinstance(f, dict):
+            raise Incomplete(f"finding {i} is not an object")
+        for key in ("file", "title", "command", "observed"):
+            if not isinstance(f.get(key), str) or not f[key].strip():
+                raise Incomplete(f"finding {i} has no {key}")
+        line = f.get("line")
+        if not isinstance(line, int) or isinstance(line, bool) or line < 1:
+            raise Incomplete(f"finding {i} has no line number")
+    if not isinstance(v.get("summary", ""), str):
+        raise Incomplete("summary is not text")
+    if not isinstance(v.get("notes", []), list):
+        raise Incomplete("notes is not a list")
+    return v
+
+
+def findings_markdown(v: dict, version: str) -> str:
+    out = [f"Review procedure version {version}.", "", v.get("summary", "").strip() or "(no summary)"]
+    for i, f in enumerate(v["findings"], start=1):
+        out += ["", f"### {i}. {f['title'].strip()}", f"`{f['file']}:{f['line']}`", "",
+                "Command run:", "```", f["command"].strip(), "```", "Observed:", "```", f["observed"].strip(), "```"]
+    notes = v.get("notes") or []
+    if notes:
+        out += ["", "Notes (not proven, and not blocking):"] + [f"- {n}" for n in notes if isinstance(n, str)]
+    text = "\n".join(out)
+    return text[:TEXT_LIMIT]
+
+
+# ---- posting the check ----------------------------------------------------
+
+def now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def post_check(gh: GitHub, repo: str, sha: str, conclusion: str, title: str, summary: str,
+               text: str = "", annotations: list[dict] | None = None, check_id: int | None = None) -> None:
+    output = {"title": title, "summary": summary[:TEXT_LIMIT], "text": text[:TEXT_LIMIT]}
+    if annotations:
+        output["annotations"] = annotations[:ANNOTATION_LIMIT]
+    body = {"status": "completed", "conclusion": conclusion, "completed_at": now_iso(), "output": output}
+    if check_id is None:
+        gh.request("POST", f"/repos/{repo}/check-runs", {"name": CHECK_NAME, "head_sha": sha, **body})
+    else:
+        gh.request("PATCH", f"/repos/{repo}/check-runs/{check_id}", body)
+
+
+def start_check(gh: GitHub, repo: str, sha: str) -> int:
+    made = gh.request("POST", f"/repos/{repo}/check-runs", {
+        "name": CHECK_NAME, "head_sha": sha, "status": "in_progress", "started_at": now_iso(),
+        "output": {"title": "Review in progress", "summary": "The independent review is running on this commit."},
+    })
+    return made["id"]
+
+
+def notify(env, message: str) -> None:
+    url = env.get("REVIEW_NTFY_URL")
+    if not url:
+        return
+    try:
+        req = urllib.request.Request(url, data=message.encode(), method="POST",
+                                     headers={"Title": "Independent review", "User-Agent": "backbar-run-review"})
+        urllib.request.urlopen(req, timeout=15).close()
+    except (urllib.error.URLError, OSError) as exc:
+        log(f"could not send the ntfy message: {exc}")
+
+
+# ---- one pull request -----------------------------------------------------
+
+def review_pr(repo: str, pr_number: int, opts, env=os.environ, gh: GitHub | None = None) -> str:
+    """Review one pull request. Returns what was posted: first, merge, fix-first, incomplete, escalated, skipped."""
+    token = guard_environment(env)
+    if gh is None:
+        gh = GitHub(opts.api_url, installation_token(opts.api_url, env, repo))
+    pr = gh.request("GET", f"/repos/{repo}/pulls/{pr_number}")
+    if pr.get("state") != "open":
+        log(f"{repo}#{pr_number} is not open; nothing to do")
+        return "skipped"
+    if pr.get("draft"):
+        log(f"{repo}#{pr_number} is a draft; nothing to do")
+        return "skipped"
+    head_sha = pr["head"]["sha"]  # the commit this whole run is pinned to
+    base_sha = pr["base"]["sha"]
+    files = gh.paged(f"/repos/{repo}/pulls/{pr_number}/files")
+    tier, hit, note = decide_tier(gh, repo, pr, files)
+    log(f"{repo}#{pr_number} head {head_sha[:12]}: {tier} tier")
+
+    if tier == "first":
+        post_check(gh, repo, head_sha, "success", T_FIRST, "first tier: no review needed")
+        return "first"
+
+    rounds, prior = earlier_rounds(gh, repo, pr_number, head_sha, env.get("REVIEW_APP_ID", ""))
+    if rounds >= MAX_ROUNDS:
+        msg = (f"This pull request has had {rounds} fix-first reviews. The reviewer stops here, and the owner "
+               "decides whether it merges.")
+        post_check(gh, repo, head_sha, "failure", T_ESCALATED, msg)
+        notify(env, f"{repo}#{pr_number} needs the owner: {rounds} fix-first rounds.")
+        return "escalated"
+
+    prompt, version = read_prompt()
+    paths = [f["filename"] for f in files]
+    check_id = start_check(gh, repo, head_sha)
+    why = ("Second tier: " + (", ".join(hit[:5]) or "no path listed") + (f" ({note})" if note else ""))
+    try:
+        with tempfile.TemporaryDirectory(prefix="review-") as workdir:
+            clone = prepare_checkout(workdir, opts.git_base, repo, gh.token, base_sha, head_sha)
+            reply = run_model(opts.claude, clone, prompt, build_task(repo, pr_number, base_sha, head_sha, paths, prior),
+                              token, workdir, opts.max_turns, opts.timeout,
+                              [t for t in env.get("REVIEW_EXTRA_TOOLS", "").split(",") if t])
+        verdict = parse_verdict(reply)
+    except (Incomplete, ReviewError) as exc:
+        post_check(gh, repo, head_sha, "failure", T_INCOMPLETE,
+                   f"{why}\n\nThe review produced no usable verdict, so the pull request stays blocked: {exc}",
+                   check_id=check_id)
+        return "incomplete"
+
+    text = findings_markdown(verdict, version)
+    if verdict["verdict"] == "merge":
+        post_check(gh, repo, head_sha, "success", T_MERGE, f"{why}\n\n{verdict.get('summary', '').strip()}",
+                   text, check_id=check_id)
+        return "merge"
+    notes = [{"path": f["file"], "start_line": f["line"], "end_line": f["line"], "annotation_level": "failure",
+              "title": f["title"][:255], "message": f["observed"][:60000]} for f in verdict["findings"]]
+    post_check(gh, repo, head_sha, "failure", T_FIX, f"{why}\n\n{len(verdict['findings'])} proven finding(s).",
+               text, notes, check_id=check_id)
+    return "fix-first"
+
+
+# ---- poll mode ------------------------------------------------------------
+
+def needs_review(gh: GitHub, repo: str, sha: str, app_id: str, timeout: int, attempts: dict) -> bool:
+    runs = gh.request("GET", f"/repos/{repo}/commits/{sha}/check-runs?check_name={CHECK_NAME}").get("check_runs", [])
+    ours = [r for r in runs if str(r.get("app", {}).get("id", "")) == str(app_id)]
+    for r in ours:
+        if r.get("status") == "in_progress":
+            started = r.get("started_at")
+            try:
+                age = time.time() - dt.datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+            except (TypeError, ValueError):
+                age = 1e9
+            if age < timeout + 300:
+                return False
+        elif r.get("status") == "completed":
+            title = (r.get("output") or {}).get("title", "")
+            if title != T_INCOMPLETE:
+                return False
+            if attempts.get(sha, 0) >= 2:
+                return False
+    return True
+
+
+def poll(repos: list[str], opts, env=os.environ) -> None:
+    guard_environment(env)
+    attempts: dict[str, int] = {}
+    while True:
+        for repo in repos:
+            try:
+                gh = GitHub(opts.api_url, installation_token(opts.api_url, env, repo))
+                for pr in gh.paged(f"/repos/{repo}/pulls?state=open"):
+                    if pr.get("draft"):
+                        continue
+                    sha = pr["head"]["sha"]
+                    if not needs_review(gh, repo, sha, env.get("REVIEW_APP_ID", ""), opts.timeout, attempts):
+                        continue
+                    attempts[sha] = attempts.get(sha, 0) + 1
+                    try:
+                        result = review_pr(repo, pr["number"], opts, env, gh)
+                        log(f"{repo}#{pr['number']}: {result}")
+                    except ReviewError as exc:
+                        log(f"{repo}#{pr['number']}: {exc}")
+            except ReviewError as exc:
+                log(f"{repo}: {exc}")
+        if opts.once:
+            return
+        time.sleep(opts.interval)
+
+
+# ---- entry point ----------------------------------------------------------
+
+def parse_args(argv, env=os.environ):
+    ap = argparse.ArgumentParser(prog="run-review", description="Enforced independent review of a pull request.")
+    ap.add_argument("targets", nargs="*", help="REPO PR, or with --poll one or more REPO")
+    ap.add_argument("--poll", action="store_true", help="review every open pull request of each REPO")
+    ap.add_argument("--once", action="store_true", help="with --poll, make one pass and exit")
+    ap.add_argument("--interval", type=int, default=120, help="with --poll, seconds between passes (default 120)")
+    ap.add_argument("--max-turns", type=int, default=MAX_TURNS, help=f"model turns per review (default {MAX_TURNS})")
+    ap.add_argument("--timeout", type=int, default=TIMEOUT_SECONDS,
+                    help=f"seconds per review (default {TIMEOUT_SECONDS})")
+    ap.add_argument("--claude", default=env.get("REVIEW_CLAUDE_BIN", "claude"), help="the claude command")
+    ap.add_argument("--api-url", default=env.get("REVIEW_GITHUB_API", "https://api.github.com"))
+    ap.add_argument("--git-base", default=env.get("REVIEW_GIT_BASE", "https://github.com"))
+    return ap.parse_args(argv)
+
+
+def main(argv=None, env=os.environ) -> int:
+    opts = parse_args(sys.argv[1:] if argv is None else argv, env)
+    try:
+        guard_environment(env)
+        if opts.poll:
+            if not opts.targets:
+                raise ReviewError("--poll needs at least one REPO")
+            poll(opts.targets, opts, env)
+            return 0
+        if len(opts.targets) != 2 or not opts.targets[1].isdigit() or "/" not in opts.targets[0]:
+            raise ReviewError("usage: run-review OWNER/REPO PR_NUMBER")
+        result = review_pr(opts.targets[0], int(opts.targets[1]), opts, env)
+        log(f"result: {result}")
+        return 0
+    except ReviewError as exc:
+        log(str(exc))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -159,8 +159,12 @@ ok "the held commit is not retried by the poll (exit 3)"
 # --- 3. A fix deploys and clears the hold ------------------------------------
 # Before it, the untouched side container is restarted once, so that its restart
 # count is above zero when the watch starts.
-docker kill deploy-side-1 >/dev/null; sleep 5
-[[ $(docker inspect -f '{{.RestartCount}}' deploy-side-1) -ge 1 ]] || fail "the side container was not restarted"
+docker kill deploy-side-1 >/dev/null
+for _ in $(seq 1 20); do
+  [[ $(docker inspect -f '{{.RestartCount}}' deploy-side-1) -ge 1 ]] && break; sleep 1
+done
+[[ $(docker inspect -f '{{.RestartCount}}' deploy-side-1) -ge 1 ]] \
+  || { docker inspect -f '{{.State.Status}} {{.RestartCount}} {{json .HostConfig.RestartPolicy}}' deploy-side-1; fail "the side container was not restarted"; }
 fix=$(ship good "drill: the fix")
 /usr/local/sbin/vps-deploy --auto >/tmp/d3.log 2>&1 || { cat /tmp/d3.log; fail "the fix did not deploy"; }
 [[ $(live) == "$fix" && -z $(held) ]] || fail "the fix is not live, or the hold remains"

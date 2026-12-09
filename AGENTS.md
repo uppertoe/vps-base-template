@@ -1,6 +1,9 @@
 # Working in vps-base-template
 
-This repository is the scaffold: the shared platform under every server.
+This repository is Machine, the component of Backbar that holds the host, the
+deploy and the checks, and the one that every server repository pins as its
+scaffold. [How it fits together](design-docs/how-it-fits-together.md) shows
+where Machine sits among Backbar's other components.
 Each server repo, created from
 [server-instance-template](https://github.com/uppertoe/server-instance-template),
 pins it as the git submodule `scaffold/`. A change made here reaches every

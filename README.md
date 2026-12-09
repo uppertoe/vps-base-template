@@ -4,8 +4,15 @@
 
 [![CI](https://github.com/uppertoe/vps-base-template/actions/workflows/ci.yml/badge.svg)](https://github.com/uppertoe/vps-base-template/actions/workflows/ci.yml)
 
-Infrastructure base for hardened VPS instances running Dockerised apps behind
-Caddy. Used as a git submodule in per-server repos.
+vps-base-template is Machine, the component of Backbar that holds the host, the
+deploy and the checks. Backbar is a platform that lets small organisations run small, secure and inexpensive apps built largely with AI help, and each server is a
+Backbar instance that pins Machine as its `scaffold/` submodule.
+[How it fits together](design-docs/how-it-fits-together.md) describes the whole
+platform and where each piece belongs.
+
+Machine is the infrastructure base for hardened VPS instances running
+Dockerised apps behind Caddy, and each server repository uses it as a git
+submodule.
 
 ## Two repos, one server
 

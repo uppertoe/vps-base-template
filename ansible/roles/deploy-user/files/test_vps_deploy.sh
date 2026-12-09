@@ -60,6 +60,15 @@ if [ "$1 $2" = "compose config" ]; then
   fi
   exit 0
 fi
+# docker ps prints /tmp/ps.txt (the containers' states, for the health wait's
+# list and the post-deploy watch). compose up fails while the live release is
+# the commit named in /tmp/up-fail, as a health wait that never passes does.
+# docker ps -aq lists one container id, and docker inspect prints
+# /tmp/inspect.txt (lines of "ID NAME RESTARTS", which the watch reads).
+if [ "$1 $2" = "ps -aq" ] || [ "$1 $2 $3" = "ps -aq --filter" ]; then echo abc123; exit 0; fi
+if [ "$1" = ps ]; then cat /tmp/ps.txt 2>/dev/null; exit 0; fi
+if [ "$1" = inspect ]; then cat /tmp/inspect.txt 2>/dev/null; exit 0; fi
+if [ "$1 $2" = "compose up" ] && [ -s /tmp/up-fail ] && [ "$(sed -n 's/^commit=//p' /opt/deploy/.release 2>/dev/null)" = "$(cat /tmp/up-fail)" ]; then exit 1; fi
 if [ "$1 $2" = "image inspect" ]; then
   for ref in "$@"; do :; done
   name="${ref%%@*}"; name="${name##*/}"; digest="${ref##*@sha256:}"
@@ -118,11 +127,16 @@ PY
 printf '#!/bin/sh\necho "notify: $1" >>/tmp/notify.log\necho "$2" >>/tmp/notify.log\nexit 0\n' >/usr/local/bin/vps-notify
 # systemctl: nothing is active, so the apt wait returns at once.
 printf '#!/bin/sh\necho inactive\n' >/usr/local/bin/systemctl
+# compose_up waits 30 s before its one retry; the tests wait none.
+export VPS_DEPLOY_COMPOSE_RETRY_WAIT=0
+# The post-deploy watch is started as a transient unit; the stub records it.
+printf '#!/bin/sh\necho "systemd-run $*" >>/tmp/docker.log\n' >/usr/local/bin/systemd-run
+install -m 0750 /t/files/vps-deploy-watch /usr/local/sbin/vps-deploy-watch
 # The real heavy-operation lock helper (host-apply role): every deploy below
 # runs under it, as on a server.
 [[ -f /h/vps-heavy-lock ]] || fail "mount the host-apply role's vps-heavy-lock at /h/vps-heavy-lock"
 install -m 0755 /h/vps-heavy-lock /usr/local/sbin/vps-heavy-lock
-chmod 0755 /usr/local/bin/docker /usr/local/sbin/vps-git-heal /usr/local/sbin/vps-secrets-render /usr/local/sbin/vps-deploy-probes /usr/local/bin/vps-notify /usr/local/bin/systemctl
+chmod 0755 /usr/local/bin/systemd-run /usr/local/bin/docker /usr/local/sbin/vps-git-heal /usr/local/sbin/vps-secrets-render /usr/local/sbin/vps-deploy-probes /usr/local/bin/vps-notify /usr/local/bin/systemctl
 
 # Render the wrapper: checkout mode, no signature gate (the gate is covered by
 # the Molecule suite and needs a trust store), branch main.
@@ -415,8 +429,13 @@ case "$1" in
       if [[ -f /tmp/uid-verifier ]]; then mkdir -p "$d/scaffold/docker" && cp /tmp/uid-verifier "$d/scaffold/docker/render-app-uids.py"; fi
     fi
     echo "$d" ;;
-  switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi; ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
-  previous) cur="$(readlink -f /opt/deploy)"; tac "$H" | while read -r _ d; do if [[ "$d" != "$cur" ]]; then echo "$d"; break; fi; done; true ;;
+  switch) if [[ -e /tmp/switch-fail && "$2" == "$(cat /tmp/switch-fail)" ]]; then exit 1; fi
+    last="$(cat $STATE/last-deployed 2>/dev/null || true)"; [[ -n "$last" ]] && echo "$last" >>"$STATE/ran"
+    ln -sfn "$2" /opt/.deploy-link && mv -T /opt/.deploy-link /opt/deploy; echo "now $2" >>"$H" ;;
+  # Like the real one: only a release that has come up here (recorded by ran)
+  # is one to go back to.
+  previous) cur="$(readlink -f /opt/deploy)"; tac "$H" | while read -r _ d; do if [[ "$d" != "$cur" ]] && { [[ ! -f $STATE/ran ]] || grep -qxF "$(basename "$d")" $STATE/ran; }; then echo "$d"; break; fi; done; true ;;
+  # (the real switch enters the commit in last-deployed, which has come up, as ran)
   hold) echo "$2" >"$STATE/hold" ;;
   held) cat "$STATE/hold" 2>/dev/null || true ;;
   unhold) rm -f "$STATE/hold" ;;
@@ -428,7 +447,7 @@ EOF
 chmod 0750 /usr/local/sbin/vps-deploy /usr/local/sbin/vps-release
 mkdir -p /etc/vps-scaffold
 printf 'REPO_URL=https://github.com/example/server\nBRANCH=main\nKEEP=3\nVERIFY_SIGNATURE=0\nPROBE_ROLLBACK=1\n' >/etc/vps-scaffold/release.env
-rm -rf /opt/deploy /var/lib/vps-deploy/last-deployed
+rm -rf /opt/deploy /var/lib/vps-deploy/last-deployed /var/lib/vps-deploy/ran
 live() { sed -n 's/^commit=//p' /opt/deploy/.release; }
 tip() { git -C /srv/work rev-parse HEAD; }
 commit() { ( cd /srv/work && git add -A && git commit -qm "$1" && git push -q origin main ); }
@@ -569,6 +588,176 @@ rm -f /tmp/switch-fail /tmp/probes-fail
 [[ "$(live)" == "$nosw" ]] || fail "/opt/deploy moved although the switch failed"
 grep -q '^notify: Deploy probes failed and the rollback did not start$' /tmp/notify.log || fail "a failed switch back was not announced: $(cat /tmp/notify.log)"
 ok "a switch back that fails is announced, with the deploy live"
+
+# 17a. The health wait fails (compose up never reports the containers healthy)
+#      on a deploy that changed no hook and no image: the same rule as a failed
+#      probe. The previous release is switched back to and brought up, the
+#      failed commit is held, the exit status is 7, and one alert says what
+#      was rolled back and why.
+rm -f /tmp/probes-fail /tmp/switch-fail
+echo gd >>/srv/work/docker-compose.yml && commit "w-good"
+run >/tmp/out.log 2>&1 || fail "the good deploy failed: $(cat /tmp/out.log)"
+gd="$(tip)"
+: >/tmp/notify.log
+echo wait >>/srv/work/docker-compose.yml && commit "w-wait"
+wbad="$(tip)"; echo "$wbad" >/tmp/up-fail; echo "app-1: Restarting (1) 3 seconds ago" >/tmp/ps.txt
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+rm -f /tmp/up-fail /tmp/ps.txt
+[[ "$rc" == 7 ]] || fail "a deploy rolled back after a failed health wait exited $rc, not 7: $(cat /tmp/out.log)"
+[[ "$(live)" == "$gd" ]] || fail "/opt/deploy is not the previous release after a failed health wait: $(cat /tmp/out.log)"
+[[ "$(/usr/local/sbin/vps-release held)" == "$wbad" ]] || fail "the commit whose health wait failed is not held"
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$gd" ]] || fail "last-deployed does not name the release that is live again"
+[[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
+grep -q "^notify: Deploy did not become healthy: rolled back to ${gd:0:7}$" /tmp/notify.log || fail "the alert title is wrong: $(cat /tmp/notify.log)"
+grep -q 'app-1: Restarting' /tmp/notify.log || fail "the alert does not list the containers that are not running: $(cat /tmp/notify.log)"
+grep -q 'run sudo vps-release unhold' /tmp/notify.log || fail "the alert does not say how to resume"
+grep -q '^systemd-run ' /tmp/docker.log && fail "a rolled-back deploy started the post-deploy watch"
+ok "the health wait fails with nothing irreversible changed: rolled back, held, exit 7 and one alert"
+
+# 17b. The health wait fails on a deploy that changed an image whose service
+#      declares nothing: no rollback (the data may not be readable by the
+#      previous version), the commit is held, and the one alert says why.
+: >/tmp/notify.log
+rm -f /srv/work/migration.txt; echo app:6 >/srv/work/images.txt && commit "w-undeclared"
+wund="$(tip)"; echo "$wund" >/tmp/up-fail
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+rm -f /tmp/up-fail
+[[ "$rc" == 8 ]] || fail "a health wait that failed and was not rolled back exited $rc, not 8 (already announced): $(cat /tmp/out.log)"
+[[ "$(live)" == "$wund" && "$(/usr/local/sbin/vps-release held)" == "$wund" ]] || fail "the undeclared image change was rolled back, or not held"
+[[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy did not become healthy and was not rolled back$' /tmp/notify.log || fail "the alert title is wrong: $(cat /tmp/notify.log)"
+grep -q 'does not declare whether its data stays readable' /tmp/notify.log || fail "the alert does not give the reason: $(cat /tmp/notify.log)"
+ok "the health wait fails after an undeclared image change: live, held, and the one alert says why"
+
+# 17c. Never roll back to a release the server has not run. The release above
+#      was switched to but never came up, so a deploy after it that fails its
+#      probes goes back to the release before it, not to it.
+: >/tmp/notify.log
+echo none >/srv/work/migration.txt; echo app:7 >/srv/work/images.txt && commit "w-after"
+wafter="$(tip)"; echo "$wafter" >/tmp/probes-fail
+rc=0; run >/tmp/out.log 2>&1 || rc=$?
+rm -f /tmp/probes-fail
+[[ "$rc" == 7 ]] || fail "the rollback past a release that never ran exited $rc: $(cat /tmp/out.log)"
+[[ "$(live)" == "$gd" ]] || fail "the rollback went to ${live:-?}, not past the release that never ran: $(cat /tmp/out.log)"
+grep -qxF "$wund" /var/lib/vps-deploy/ran && fail "a release whose health wait failed was recorded as having run"
+grep -qxF "$gd" /var/lib/vps-deploy/ran || fail "the release that came up was not recorded as having run"
+ok "a rollback skips a release that never came up and returns to the last one that did"
+
+# 17d. The post-deploy watch. A deploy that passes starts it; a check that
+#      finds the release healthy does nothing.
+: >/tmp/notify.log
+echo late >>/srv/work/docker-compose.yml && commit "w-late"
+late="$(tip)"
+run >/tmp/out.log 2>&1 || fail "the deploy before the watch failed: $(cat /tmp/out.log)"
+grep -q "^systemd-run --quiet --collect --unit=vps-deploy-watch .* /usr/local/sbin/vps-deploy-watch $late$" /tmp/docker.log || fail "a passing deploy did not start the watch: $(cat /tmp/docker.log)"
+/usr/local/sbin/vps-deploy --watch="$late" >/tmp/out.log 2>&1 || fail "a healthy watch check failed: $(cat /tmp/out.log)"
+[[ "$(live)" == "$late" && ! -s /tmp/notify.log ]] || fail "a healthy watch check changed something: $(cat /tmp/notify.log)"
+ok "a deploy that passes starts the post-deploy watch, and a healthy check does nothing"
+
+# 17e. A late failure: the release passed its probes, then a probe fails. The
+#      watch rolls back by the same rule, holds the commit, and sends one alert.
+echo "$late" >/tmp/probes-fail
+: >/tmp/docker.log
+VPS_DEPLOY_WATCH_STEPS="0 0 0" /usr/local/sbin/vps-deploy-watch "$late" >/tmp/out.log 2>&1 || fail "the watch failed: $(cat /tmp/out.log)"
+rm -f /tmp/probes-fail
+[[ "$(live)" == "$gd" ]] || fail "the watch did not roll back to the previous release: $(cat /tmp/out.log)"
+[[ "$(/usr/local/sbin/vps-release held)" == "$late" ]] || fail "the watch did not hold the commit"
+[[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$gd" ]] || fail "the watch's rollback was not recorded"
+[[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
+grep -q "^notify: Deploy failed after going live: rolled back to ${gd:0:7}$" /tmp/notify.log || fail "the watch's alert title is wrong: $(cat /tmp/notify.log)"
+grep -q '^app.example.org$' /tmp/notify.log || fail "the watch's alert does not name the failing host"
+[[ "$(grep -c '^probes /opt/deploy ' /tmp/docker.log)" == 2 ]] || fail "the watch did not stop after rolling back (probes: $(grep -c '^probes' /tmp/docker.log))"
+ok "the watch catches a probe that fails after the deploy: rolled back, held, one alert, and the watch stops"
+
+# 17f. A late failure that the probes do not see: a container that is
+#      restarting. The same rollback.
+: >/tmp/notify.log
+echo late2 >>/srv/work/docker-compose.yml && commit "w-late2"
+late2="$(tip)"
+run >/tmp/out.log 2>&1 || fail "the deploy before the second watch failed: $(cat /tmp/out.log)"
+echo "app-1: Restarting (1) 2 seconds ago" >/tmp/ps.txt
+VPS_DEPLOY_WATCH_STEPS="0" /usr/local/sbin/vps-deploy-watch "$late2" >/tmp/out.log 2>&1 || fail "the watch failed: $(cat /tmp/out.log)"
+rm -f /tmp/ps.txt
+[[ "$(live)" == "$gd" && "$(/usr/local/sbin/vps-release held)" == "$late2" ]] || fail "a restarting container did not roll the deploy back"
+grep -q 'These containers are restarting, unhealthy or have restarted since the deploy' /tmp/notify.log || fail "the alert does not name the restarting container: $(cat /tmp/notify.log)"
+ok "the watch catches a restarting container: rolled back and held"
+
+# 17f2. A container that crashes and is restarted spends most of its time Up,
+#       so the watch also counts restarts, but only those since the deploy: a
+#       container this deploy did not touch, restarted before it, does not count.
+: >/tmp/notify.log
+echo late3 >>/srv/work/docker-compose.yml && commit "w-late3"
+late3="$(tip)"
+echo "abc app-1 3" >/tmp/inspect.txt
+run >/tmp/out.log 2>&1 || fail "the deploy before the third watch failed: $(cat /tmp/out.log)"
+/usr/local/sbin/vps-deploy --watch="$late3" >/tmp/out.log 2>&1 || fail "the watch rolled back for a restart that came before the deploy: $(cat /tmp/out.log)"
+[[ "$(live)" == "$late3" && ! -s /tmp/notify.log ]] || fail "a container restarted before the deploy tripped the watch: $(cat /tmp/notify.log)"
+echo "abc app-1 5" >/tmp/inspect.txt
+VPS_DEPLOY_WATCH_STEPS="0" /usr/local/sbin/vps-deploy-watch "$late3" >/tmp/out.log 2>&1 || fail "the watch failed: $(cat /tmp/out.log)"
+rm -f /tmp/inspect.txt
+[[ "$(live)" == "$gd" && "$(/usr/local/sbin/vps-release held)" == "$late3" ]] || fail "a container that restarted after the deploy did not roll it back"
+grep -q 'app-1: restarted 2 time(s) since the deploy' /tmp/notify.log || fail "the alert does not name the new restarts: $(cat /tmp/notify.log)"
+ok "the watch counts restarts since the deploy only: an earlier restart is ignored, a later one rolls back"
+
+# 17f3. The watch gives up quietly when the lock stays busy, and stands down
+#       for a release that has been live far longer than the watch's ten minutes.
+: >/tmp/notify.log
+echo late4 >>/srv/work/docker-compose.yml && commit "w-late4"
+late4="$(tip)"; run >/tmp/out.log 2>&1 || fail "the deploy before the lock check failed: $(cat /tmp/out.log)"
+echo "$late4" >/tmp/probes-fail
+( flock /run/vps-heavy.lock sleep 6 ) & sleep 0.5
+rc=0; VPS_DEPLOY_WATCH_LOCK_WAIT=1 /usr/local/sbin/vps-deploy --watch="$late4" >/tmp/out.log 2>&1 || rc=$?
+wait
+[[ "$rc" == 75 && "$(live)" == "$late4" && ! -s /tmp/notify.log ]] || fail "a watch behind a busy lock did not give up quietly (rc=$rc): $(cat /tmp/notify.log)"
+touch -d '3 hours ago' /var/lib/vps-deploy/last-deployed
+rc=0; /usr/local/sbin/vps-deploy --watch="$late4" >/tmp/out.log 2>&1 || rc=$?
+rm -f /tmp/probes-fail
+[[ "$rc" == 3 ]] || fail "a stale watch exited $rc, not 3: $(cat /tmp/out.log)"
+[[ "$(live)" == "$late4" && ! -s /tmp/notify.log ]] || fail "a watch long after its time acted: $(cat /tmp/out.log)"
+grep -q 'stands down' /tmp/out.log || fail "the late watch did not say it stood down"
+touch /var/lib/vps-deploy/last-deployed
+ok "a watch behind a busy lock gives up quietly, and a watch far past its time stands down"
+
+# 17g. The race. A newer deploy lands while the watch for the older one is
+#      waiting. The older watch finds that its release is no longer the live
+#      one and does nothing, even though the live release now fails its probes.
+: >/tmp/notify.log
+echo r1 >>/srv/work/docker-compose.yml && commit "w-race1"
+r1="$(tip)"; run >/tmp/out.log 2>&1 || fail "the first race deploy failed: $(cat /tmp/out.log)"
+echo r2 >>/srv/work/docker-compose.yml && commit "w-race2"
+r2="$(tip)"; run >/tmp/out.log 2>&1 || fail "the second race deploy failed: $(cat /tmp/out.log)"
+echo "$r2" >/tmp/probes-fail
+VPS_DEPLOY_WATCH_STEPS="0 0 0" /usr/local/sbin/vps-deploy-watch "$r1" >/tmp/out.log 2>&1 || fail "the stale watch failed: $(cat /tmp/out.log)"
+rm -f /tmp/probes-fail
+[[ "$(live)" == "$r2" ]] || fail "a stale watch moved /opt/deploy: $(cat /tmp/out.log)"
+[[ -z "$(/usr/local/sbin/vps-release held)" && ! -s /tmp/notify.log ]] || fail "a stale watch held a commit or sent an alert: $(cat /tmp/notify.log)"
+grep -q 'has nothing to do' /tmp/out.log || fail "the stale watch did not say it stood down: $(cat /tmp/out.log)"
+ok "a watch never acts on a newer deploy than the one it was started for"
+
+# 17h. An unattended deploy does not apply a change declared incompatible.
+#      --auto holds the commit, sends one alert naming the service and the one
+#      command, and changes nothing; the same commit applied by a person
+#      deploys and clears the hold. A change that leaves the image alone, or a
+#      different declaration, is not refused.
+: >/tmp/notify.log
+echo incompatible >/srv/work/migration.txt; echo app:8 >/srv/work/images.txt && commit "w-incompatible"
+inc="$(tip)"
+rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" == 3 ]] || fail "--auto exited $rc on an incompatible change, not 3: $(cat /tmp/out.log)"
+[[ "$(live)" == "$r2" && "$(/usr/local/sbin/vps-release held)" == "$inc" ]] || fail "--auto applied an incompatible change, or did not hold it"
+[[ "$(grep -c '^notify: ' /tmp/notify.log)" == 1 ]] || fail "expected exactly one alert: $(cat /tmp/notify.log)"
+grep -q '^notify: Deploy needs you: app declares an incompatible migration$' /tmp/notify.log || fail "the needs-you alert is wrong: $(cat /tmp/notify.log)"
+grep -q 'sudo vps-deploy$' /tmp/notify.log || fail "the alert does not give the command: $(cat /tmp/notify.log)"
+run >/tmp/out.log 2>&1 || fail "a person could not apply the incompatible change: $(cat /tmp/out.log)"
+[[ "$(live)" == "$inc" && -z "$(/usr/local/sbin/vps-release held)" ]] || fail "applying by hand did not deploy it and clear the hold"
+echo same >>/srv/work/docker-compose.yml && commit "w-same-image"
+rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" == 0 && "$(live)" == "$(tip)" ]] || fail "--auto refused a change that left the incompatible service's image alone (rc=$rc): $(cat /tmp/out.log)"
+echo none >/srv/work/migration.txt; echo app:9 >/srv/work/images.txt && commit "w-none"
+rc=0; run --auto >/tmp/out.log 2>&1 || rc=$?
+[[ "$rc" == 0 && "$(live)" == "$(tip)" ]] || fail "--auto refused an image change that declares none (rc=$rc): $(cat /tmp/out.log)"
+: >/tmp/notify.log
+ok "--auto refuses an incompatible image change, a person can apply it, and other changes deploy as before"
 
 # 18. A deploy that moves the scaffold past the applied commit alerts only
 #     when vps-host-apply says a person is needed (its --plan); when the
@@ -1081,6 +1270,8 @@ autodeploy || fail "exit 6 (live, a check after the deploy failed and was alerte
 grep -q '^vps-deploy --auto$' /tmp/ad.log || fail "exit 6 was not the deploy's own"
 echo 7 >/tmp/ad-rc
 autodeploy || fail "exit 7 (rolled back cleanly, alerted) failed auto-deploy: $(cat /tmp/ad-out.log)"
+echo 8 >/tmp/ad-rc
+autodeploy || fail "exit 8 (failed, not rolled back, alerted) failed auto-deploy a second time: $(cat /tmp/ad-out.log)"
 echo 1 >/tmp/ad-rc
 if autodeploy; then fail "exit 1 (a failed rollback) did not fail auto-deploy"; fi
 echo 5 >/tmp/ad-rc

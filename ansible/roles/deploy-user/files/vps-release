@@ -13,6 +13,7 @@
 #                              act; see "The signature gate" below)
 #   vps-release verify [DIR]   check a release's files against its manifest (default: the live one)
 #   vps-release previous       print the release deployed before the current one
+#                              that has come up on this server (see do_ran)
 #   vps-release current        print the commit /opt/deploy points at
 #   vps-release prune          keep the newest $KEEP releases
 #   vps-release hold COMMIT    auto-deploy skips COMMIT (set by a rollback)
@@ -73,6 +74,7 @@ MIRROR="$STATE/repo.git"
 SCAFFOLD_MIRROR="$STATE/scaffold.git"
 HISTORY="$STATE/history"
 HOLD="$STATE/hold"
+RAN="$STATE/ran"
 VERIFIED="$STATE/verified"
 LAST_DEPLOYED="$STATE/last-deployed"
 # A drill box (the site play writes this marker) may take a scaffold commit
@@ -500,6 +502,9 @@ do_switch() {
   rm -f -- "$new"
   ln -s -- "$dest" "$new"
   mv -T -- "$new" "$LINK"
+  local last
+  last="$(cat "$LAST_DEPLOYED" 2>/dev/null || true)"
+  if [[ "$last" =~ $SHA_RE ]]; then do_ran "$last"; fi
   printf '%s %s\n' "$(date -u +%FT%TZ)" "$dest" >>"$HISTORY"
 }
 
@@ -513,13 +518,32 @@ do_current() {
 # Prints nothing, and succeeds, when there is none: a while loop's status is
 # that of its last body command, so without the final return the first
 # release's `previous` would fail under errexit instead of answering "none".
+# A release that was switched to but never came up (its health wait failed) is
+# not one to go back to. The record ($RAN) is written by `switch`: the commit
+# in last-deployed, which both deploy engines write only once a release has
+# come up, is entered just before the link moves away from it. A server that
+# predates the record has none, and the first entry seeds it with every release
+# already in the history (before the new one is added), which is what
+# `previous` accepted until then.
 do_previous() {
   local cur d; cur="$(current_dir)"
   [[ -f "$HISTORY" ]] || return 0
   while read -r _ d; do
-    [[ "$d" != "$cur" ]] && is_release "$d" && { echo "$d"; return 0; }
+    [[ "$d" != "$cur" ]] && is_release "$d" && ran_ok "$d" && { echo "$d"; return 0; }
   done < <(tac "$HISTORY")
   return 0
+}
+ran_ok() {  # the record is absent only on a server that has never recorded one
+  [[ -f "$RAN" ]] || return 0
+  grep -qxF -- "$(basename "$1")" "$RAN"
+}
+do_ran() {
+  local c="$1" d
+  if [[ ! -f "$RAN" && -f "$HISTORY" ]]; then
+    (umask 077; while read -r _ d; do basename "$d"; done <"$HISTORY" >"$RAN")
+  fi
+  grep -qxF -- "$c" "$RAN" 2>/dev/null || (umask 077; printf '%s\n' "$c" >>"$RAN")
+  if [[ "$(wc -l <"$RAN")" -gt 50 ]]; then tail -n 50 "$RAN" >"$RAN.tmp" && mv -f "$RAN.tmp" "$RAN"; fi
 }
 # Keep the current release and the most recently switched-to others, $KEEP in all.
 # Releases named in mount tables on stdin (/proc/<pid>/mountinfo). The kernel

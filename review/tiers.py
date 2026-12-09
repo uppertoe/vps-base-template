@@ -43,6 +43,7 @@ FLOOR = (
     ".backbar/review-tiers",
     ".github/workflows/**",
     ".github/CODEOWNERS",
+    "review/**",
 )
 MAX_PATTERNS = 200
 MAX_LENGTH = 200

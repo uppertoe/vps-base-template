@@ -5,10 +5,21 @@ interface) cannot merge until a reviewer that did not write it has run the
 change and posted a passing check. This page sets up that reviewer once. After
 it, nothing needs the owner except a pull request that fails three reviews.
 
-Four things happen, in this order. You create the App, install it, store two
-secrets, and then switch the required check on. The last step goes after the
-others, because a repository that requires a check nobody posts cannot merge
-anything.
+The reviewer runs as one small service on a box you control, and nowhere else.
+There is deliberately no GitHub Actions path. A workflow runs on a branch's own
+copy, so anyone who can push a branch could change the workflow and post their
+own passing check. The secrets therefore live only on the runner box, where no
+pull-request code runs.
+
+## What you do, in order
+
+1. Create the App (one click).
+2. Install the App on the repositories.
+3. Run `claude setup-token` and give the token and the App key to the runner box.
+4. Wait for the coordinator to switch the required check on (the last section).
+
+The coordinator builds and starts the service itself, as a Machine service on
+the demo instance. Nothing in this page deploys anything.
 
 ## 1. Create the App (one click)
 
@@ -20,73 +31,94 @@ python3 review/create-app
 
 Open the address it prints. Press the button, then press "Create GitHub App" on
 GitHub's own page. The script collects the App's ID and private key, writes the
-key to `backbar-reviewer.pem` (readable by you alone) and prints the App ID.
-Keep both for step 3. To create the App under an organisation instead of your
-own account, add `--org NAME`.
+key to `backbar-reviewer.pem` (readable by you alone) and prints the App ID. To
+create the App under an organisation instead of your own account, add
+`--org NAME`.
 
 The App asks for four permissions only: checks (write), pull requests (read),
-contents (read) and metadata (read). It cannot push, comment, approve or merge.
-It listens for no events.
+contents (read) and metadata (read). It cannot push, comment, approve or merge,
+and it listens for no events.
 
 ## 2. Install the App on the repositories
 
 On the App's page, choose "Install App", pick your account, choose "Only select
-repositories", and select each repository that should have review. The three
-that matter first are `vps-base-template`, `vps-scaffold-auth` and
-`vps-app-kit`.
+repositories", and select each repository that should have review. The first
+three are `vps-base-template`, `vps-scaffold-auth` and `vps-app-kit`. Private
+repositories need no other setup: the same service reviews them.
 
-## 3. Store the token and the key
+## 3. Give the runner box the token and the key
 
 Run `claude setup-token` once. It prints a long token that begins `sk-ant-oat`
 and belongs to your subscription. It is the only credential the model ever
-sees, and it is never an API key. If `ANTHROPIC_API_KEY` is set anywhere that
-the runner starts, the runner refuses to run, so nothing can bill the API by
-accident.
+sees, and it is never an API key. The runner refuses to start if
+`ANTHROPIC_API_KEY` is set anywhere in its environment, so nothing can bill the
+API by accident.
 
-For each public repository, store three secrets. The key is read from its file and the token
-from a prompt, so neither is written to your shell history:
-
-```
-for repo in uppertoe/vps-base-template uppertoe/vps-scaffold-auth uppertoe/vps-app-kit; do
-  gh secret set REVIEW_APP_ID --repo "$repo" --body "THE_APP_ID"
-  gh secret set REVIEW_APP_PRIVATE_KEY --repo "$repo" < backbar-reviewer.pem
-  gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$repo"    # paste the token when asked
-done
-```
-
-When the token expires (it lasts a year), run `claude setup-token` again and
-store the new value the same way.
-
-Each public repository also needs a small workflow that calls the reviewer. Add
-this file as `.github/workflows/review.yml`, with `machine_ref` set to a Machine
-commit you trust:
+On the runner box, as a user that can use `sudo`, run these three commands. The
+first two store the key and make the folder. The third asks for the token
+without echoing it, and writes the settings file that only the service user can
+read. Replace `THE_APP_ID` and `THE_MACHINE_COMMIT` with the App's ID and the
+Machine commit the coordinator names.
 
 ```
-name: Review
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-jobs:
-  review:
-    uses: uppertoe/vps-base-template/.github/workflows/independent-review.yml@main
-    with:
-      machine_ref: main
-    secrets: inherit
-    permissions: {}
+sudo install -d -m 0750 -o reviewer -g reviewer /etc/backbar-review
+sudo install -m 0600 -o reviewer -g reviewer backbar-reviewer.pem /etc/backbar-review/app.pem
+read -rsp "Token: " T; echo; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\nREVIEW_APP_ID=THE_APP_ID\nREVIEW_APP_PRIVATE_KEY_FILE=/etc/backbar-review/app.pem\nREVIEW_MACHINE_SHA=THE_MACHINE_COMMIT\n' "$T" | sudo install -m 0600 -o reviewer -g reviewer /dev/stdin /etc/backbar-review/env; unset T
 ```
 
-Machine itself needs no caller, because the workflow also runs on Machine's own
-pull requests.
+Then delete `backbar-reviewer.pem` from your own computer. The token lasts a
+year. When it expires, run `claude setup-token` again and repeat the third
+command.
 
-## 4. Require the check
+## How the reviewer is built
 
-Before this step, open a trivial pull request on one repository and wait until
-`independent-review` appears on it as passed. Then the coordinator runs the
-commands at the end of this page. They add one ruleset to each repository that
-requires `independent-review` and accepts it only from the App. You remain able
-to merge a blocked pull request, by choosing "Merge without waiting for
-requirements" as a repository administrator. That is how a pull request that
-has failed three reviews reaches you.
+Three parts, kept apart by privilege, so that no code under review shares a
+process, a container or a network with a credential.
+
+- The **poster** is `review/run-review`. It holds the App key. It fetches the
+  pull request, decides the tier from the base commit's tier file, and posts the
+  check `independent-review` on the exact head commit. It never runs the model and
+  never runs the pull request's code.
+- The **reviewer** is `claude -p` in a container that holds only the OAuth token.
+  Its tools are Read, Grep and Glob over a read-only copy of the head commit, plus
+  one tool, `run_proof`. The copy has no `CLAUDE.md`, `.claude`, `.mcp.json` or
+  symlink that points outside it, and the diff of those files is given to the
+  reviewer as data. The reviewer's MCP configuration is fixed by the poster and
+  `--strict-mcp-config` stops anything else being loaded.
+- **`run_proof`** runs the reviewer's command in a separate throwaway container
+  with no network, no credential, a fresh copy of the head commit, a 120 second
+  limit, a 1 GiB memory limit and no root filesystem writes. It returns the output
+  and the exit status. The reviewer asks through a shared folder, and the poster
+  runs the proof, so the reviewer never touches Docker.
+
+Build the two images once on the runner box (the proof image is where each
+repository's toolchains go, and it runs with no network, so a dependency that a
+repository does not vendor must be in the image):
+
+```
+docker build -f review/docker/reviewer.Dockerfile -t backbar-review-reviewer:1 review/docker
+docker build -f review/docker/proof.Dockerfile -t backbar-review-proof:1 review/docker
+```
+
+### The limits that remain
+
+- The reviewer container needs the Anthropic API, so it has network access. By
+  default that is Docker's bridge, which reaches the whole internet. To limit it
+  to the API, put it on a Docker network behind an egress proxy that allows only
+  `api.anthropic.com` (Machine's `docker/egress-proxy.yml` is the pattern) and name
+  that network with `--reviewer-network` or `REVIEW_REVIEWER_NETWORK`. Until that
+  is done, a reviewer that has been talked round could send what it can read, which
+  is the repository and its own token, to anywhere. The token never appears in a
+  reply the poster posts, because the poster discards any reply that contains it.
+- The poster uses Docker, so the service user can start containers, which is
+  powerful. The poster is Machine code from one pinned commit and runs none of the
+  pull request's code. The runner checks that it is running from a clean checkout
+  of the commit named in `REVIEW_MACHINE_SHA` and refuses to start otherwise.
+- `--max-turns`, `--permission-mode dontAsk`, `--strict-mcp-config`,
+  `--setting-sources` and the `run_proof` tool are used as `claude` documents them
+  and have not been run against the real model. If the first real run is rejected
+  for any of them, the check fails and the pull request stays blocked, which is the
+  safe result.
 
 ## What each repository lists
 
@@ -96,9 +128,9 @@ with "first tier: no review needed".
 
 ```
 # A comment starts a line. Blank lines are ignored.
-internal/session/**       everything under a folder
+internal/session/**
 deployd/**
-internal/server/signin*.go    * stays inside one folder, ** crosses folders
+internal/server/signin*.go
 ```
 
 A pattern is anchored at the repository root and has no spaces. `*` and `?`
@@ -112,76 +144,79 @@ python3 review/tiers.py .backbar/review-tiers --root .
 
 The reviewer reads the file from the pull request's base commit, so a change
 cannot remove its own path from the list. A change to the file, to
-`.github/workflows/` or to `.github/CODEOWNERS` is always second tier. If the
-file is missing or invalid on the base commit, every change is second tier.
+`.github/workflows/`, to `.github/CODEOWNERS` or to `review/` is always second
+tier. If the file is missing or invalid on the base commit, every change is
+second tier.
 
 ## What a review does
 
 The reviewer starts with no summary from the author, only the diff and the
-repository, and follows `review/prompt.md`. It proves each finding by running a
-test or a command, and it gives either "merge" or "fix first", with the file
-and line of each finding. On a later push it runs the earlier proofs again. If
-the reply has no verdict, an unreadable verdict, or runs out of time or turns,
-the check fails and the pull request stays blocked. After three fix-first
-reviews the runner posts "Escalated to the owner" and spends no more; setting
-`REVIEW_NTFY_URL` also sends you an ntfy message at that point.
+files, and follows `review/prompt.md`. It proves each finding by running a test
+or a command through `run_proof`, and it gives either "merge" or "fix first",
+with the file and line of each finding. On a later push it runs the earlier
+proofs again.
 
-Each review is capped at 40 model turns and 20 minutes, whichever comes first.
-Change them with `--max-turns` and `--timeout` (in seconds).
+- If the reply has no verdict, an unreadable verdict, anything that is not JSON,
+  or runs out of time or turns, the check fails and the pull request stays blocked.
+- A commit that already has a completed check from the App is never reviewed
+  again. A new push is a new commit with no check.
+- After three fix-first reviews on one pull request, the poster posts "Escalated
+  to the owner" and spends no more. The count comes from the App's own record of
+  the pull request, so a force-push or a reopen does not reset it. Setting
+  `REVIEW_NTFY_URL` also sends you an ntfy message at that point.
 
-The model works in a throwaway checkout of the exact head commit, with file
-reading, searching, git read commands and test runners, and never with edit,
-write or web tools. It runs the change's own tests, so the host that runs it
-should hold nothing else of value. Add test commands the reviewer may run with
-`REVIEW_EXTRA_TOOLS`, for example `REVIEW_EXTRA_TOOLS="Bash(make lint:*)"`.
+Each review is capped at 40 model turns and 20 minutes, whichever comes first,
+and at 30 proofs of 120 seconds each. Change them with `--max-turns`,
+`--timeout` and `--proof-timeout`.
 
-## Private repositories: poll mode
+## The service (a sketch for the coordinator)
 
-A private repository would spend private Actions minutes, so it uses a loop on
-the demo instance instead:
+Nothing here is deployed. The service polls each repository every two minutes
+and reviews any open, non-draft pull request whose head commit has no check. It
+runs from a checkout of Machine at the pinned commit:
 
 ```
-review/run-review --poll uppertoe/PRIVATE_REPO_ONE uppertoe/PRIVATE_REPO_TWO
+git -C /opt/machine checkout --detach THE_MACHINE_COMMIT
 ```
-
-It checks each open, non-draft pull request every two minutes and reviews any
-head commit that has no check yet. `--once` makes a single pass. This is a
-sketch for later and nothing here deploys it. As a systemd unit, running as an
-unprivileged user with the App key and token in a file only that user can read:
 
 ```
 [Unit]
 Description=Backbar independent reviewer (poll)
-After=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
 
 [Service]
 User=reviewer
-EnvironmentFile=/etc/backbar-review.env
-ExecStart=/opt/machine/review/run-review --poll uppertoe/PRIVATE_REPO_ONE
+EnvironmentFile=/etc/backbar-review/env
+Environment=REVIEW_STATE_FILE=/var/lib/backbar-review/state.json
+ExecStart=/opt/machine/review/run-review --poll uppertoe/vps-base-template uppertoe/vps-scaffold-auth uppertoe/vps-app-kit
 Restart=on-failure
 RestartSec=60
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-PrivateDevices=true
 ReadWritePaths=/var/lib/backbar-review
-Environment=TMPDIR=/var/lib/backbar-review
-MemoryMax=1500M
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-`/etc/backbar-review.env` holds `CLAUDE_CODE_OAUTH_TOKEN`, `REVIEW_APP_ID` and
-`REVIEW_APP_PRIVATE_KEY_FILE`, and never an `ANTHROPIC_` variable. The same
-loop as a Compose service needs the same three settings, a read-only root
-filesystem, a writable temporary folder, `cap_drop: [ALL]`, and an image that
-holds Python, git, openssl, Go and the `claude` command.
+The environment file holds `CLAUDE_CODE_OAUTH_TOKEN`, `REVIEW_APP_ID`,
+`REVIEW_APP_PRIVATE_KEY_FILE` and `REVIEW_MACHINE_SHA`, and never an
+`ANTHROPIC_` variable. The state file records every commit the poster has
+judged, and it must survive restarts. To move to a newer reviewer, review and
+merge the change to `review/`, check out the new commit and change
+`REVIEW_MACHINE_SHA`.
 
 ## For the coordinator: the ruleset commands
 
-Run these only after the owner has completed steps 1 to 3 and a trial pull
-request shows a passing `independent-review`. `APP_ID` is the numeric App ID. The
-bypass actor is the same one the repositories' existing rulesets use, the
-repository administrator role, who may bypass only through a pull request.
+Run these only after the owner has completed steps 1 to 3, the service is
+running, and a trial pull request shows a passing `independent-review`. `APP_ID`
+is the numeric App ID. The bypass actor is the same one the repositories'
+existing rulesets use, the repository administrator role, who may bypass only
+through a pull request. That is how a pull request that has failed three reviews
+reaches the owner.
 
 ```
 APP_ID=THE_APP_ID
@@ -219,5 +254,5 @@ gh api "repos/uppertoe/vps-base-template/rulesets" --jq '.[] | {id, name, enforc
 gh api -X DELETE "repos/uppertoe/vps-base-template/rulesets/RULESET_ID"
 ```
 
-The tests for all of this run without secrets or model usage:
-`python3 review/tests/test_review.py`.
+The tests for all of this run without secrets or model usage, and need only
+Docker and the `python:3.13-alpine` image: `python3 review/tests/test_review.py`.

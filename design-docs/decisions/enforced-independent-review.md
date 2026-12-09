@@ -20,7 +20,9 @@ On 9 December 2026 the owner approved enforcing the independent review that the 
 - Each repository's ruleset requires the check and restricts its source to the App, so that nothing else can post it.
 - After three fix-first rounds on one pull request, the runner stops reviewing and the pull request goes to the owner.
 
-The runner is `review/run-review` in Machine and the procedure is `review/prompt.md`. A public repository runs them from a reusable workflow, and a private repository runs them from a poll loop on the demo instance. The cost of a review is capped at 40 model turns and 20 minutes, and the owner can change both.
+The runner is `review/run-review` in Machine and the procedure is `review/prompt.md`. One poll loop on a box the owner controls reviews every repository, public or private, and nothing runs in GitHub Actions. The cost of a review is capped at 40 model turns and 20 minutes, with at most 30 proofs, and the owner can change each.
+
+The review is three parts separated by privilege. The poster holds the App key and posts the check, and it never runs the model or any pull request code. The reviewer is `claude -p` in a container that holds only the OAuth token, with read-only tools and one tool, `run_proof`. The proof tool runs the reviewer's command in a separate throwaway container with no network, no credential, a fresh copy of the head commit, and time and memory limits. A commit that already has a completed check is never reviewed again, and the poster counts rounds from the App's own record of the pull request, so a force-push or a reopen does not reset the count.
 
 ## Alternatives considered
 
@@ -28,7 +30,9 @@ The `reviewed` label alone was the existing rule, and it depends on an agent beh
 
 Reading the tier file from the pull request's own head was also considered and refused. An author could then remove a path from the list in the same change that touches it. The runner reads the file from the base commit, and it treats a change to the file, to the workflows and to the code owners file as second tier whatever the file says.
 
-The review runs the repository's tests, so it executes the change's code. The runner gives the model only the subscription token, scrubs it from the processes the model starts, keeps the App key out of the model's environment, and works in a throwaway checkout. A hostile author is contained by Machine and not by this review, which the procedure states plainly.
+A reusable workflow in Actions was the first design, and it was withdrawn on review for two faults. A workflow that runs on `pull_request` uses the branch's own copy, so anyone who can push a branch could edit the workflow, read the App key and the token, and post a passing check, and a caller could also change which reviewer it fetched. And a reviewer that ran the change's tests as the same user could read its parent's environment, and so both credentials. The repositories' own rulesets cannot repair either fault, because the credentials were in the wrong place. The secrets now live only on the runner box, and the code under review runs only where no credential is.
+
+A hostile author is contained by Machine and not by this review, which the procedure states plainly. The reviewer's container still has the network that it needs to reach the Anthropic API, and the runbook names the egress limit that closes that gap and says it is not yet applied.
 
 ## The reason
 

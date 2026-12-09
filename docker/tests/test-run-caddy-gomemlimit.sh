@@ -17,10 +17,10 @@ check() { # name want env...
   if [ "$got" = "[$want]" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $name: got $got, want [$want]"; fi
 }
 check "512 MB host, 40 percent of 256 MiB" 107374182 CADDY_GOMEMLIMIT_PERCENT=40 CADDY_GOMEMLIMIT_BELOW_MB=1024 CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/small"
-check "2 GB host is left alone" "" CADDY_GOMEMLIMIT_PERCENT=40 CADDY_GOMEMLIMIT_BELOW_MB=1024 CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/big"
+check "2 GB host is left alone with the defaults" "" CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/big"
 check "percent 0 is off" "" CADDY_GOMEMLIMIT_PERCENT=0 CADDY_GOMEMLIMIT_BELOW_MB=1024 CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/small"
-check "no limit set on the container" "" CADDY_GOMEMLIMIT_PERCENT=40 CADDY_CGROUP_MEMORY_MAX="$work/unlimited" CADDY_MEMINFO="$work/small"
-check "unset percent is off" "" CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/small"
+check "no limit set on the container" "" CADDY_CGROUP_MEMORY_MAX="$work/unlimited" CADDY_MEMINFO="$work/small"
+check "unset percent defaults to 40" 107374182 CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/small"
 check "operator value kept" 12345 GOMEMLIMIT=12345 CADDY_GOMEMLIMIT_PERCENT=40 CADDY_CGROUP_MEMORY_MAX="$work/max" CADDY_MEMINFO="$work/small"
 echo "run-caddy GOMEMLIMIT checks: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

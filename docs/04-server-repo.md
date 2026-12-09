@@ -1031,10 +1031,11 @@ or more the figures are exactly those above. Setting a variable to a fixed value
 (for example `docker_noswap_memory_max: 1200M`) overrides the scaling for that
 one ceiling.
 
-sshd, fail2ban, unattended-upgrades and the deploy units run with
+fail2ban, unattended-upgrades and `deploy-trigger.service` run with
 `OOMScoreAdjust=-900` (`host_oom_protect_score`), below Caddy's and the
 gateway's -800, so when memory runs out the kernel chooses an app container
-first. Caddy also gets a Go memory limit (`GOMEMLIMIT`, 40% of its `mem_limit`)
+first. sshd is left at OpenSSH's own setting, and the units that run deploy hooks
+are left alone because their children would inherit the value. Caddy also gets a Go memory limit (`GOMEMLIMIT`, 40% of its `mem_limit`)
 on a host with under 1024 MiB of memory; see `run-caddy.sh`.
 
 **Every long-running container must name one of the three tiers in

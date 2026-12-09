@@ -161,6 +161,119 @@ Even the full panel stays under the cap, but it uses most of it, which leaves to
 
 The owner reads one thing, which is the decision brief at the top of the BEP. It has a fixed shape, so that two briefs on different subjects can be read in the same way and in the same time.
 
+- The brief states the problem in one sentence.
+- The brief states the recommendation in one sentence that names the component that owns it.
+- The brief sets out the alternatives in a table, each with its consequence, including leaving things as they are.
+- The brief gives the evidence, and says whether each piece was measured, inferred or is unknown.
+- The brief names the decision required, and lists only the matters that need the owner's judgement.
+- The brief says what is not proposed, so that the owner can see the boundary.
+- The brief gives the cost, as a range, of shaping the proposal and of building it.
+
+A third-tier BEP's pull request carries it until the owner decides. |
+
+What is new is small. A BEP has a number and a stage. Its first screen is a decision brief of fixed shape. Its discussion has a stated default and a stated cost. The process carries the subtractive rules below.
+
+## One home and numbering
+
+BEPs live in `design-docs/proposals/` in Machine, because Machine already holds the decision records, the charter and the placement record that every BEP refers to, and because a proposal that touches two components belongs in neither of them. Each page is named `NNNN-short-name.md`, and the four-digit number is never reused. An author takes the next number after the highest one on `main` and in any open pull request. When two pull requests take the same number, the later one renumbers itself before merging.
+
+A proposal needs a BEP when it changes a shared interface, the security model, the deployment mechanism, what an application is able to do, or the engineering environment itself. These are the second-tier and third-tier changes in the charter. A typo, a reproducible defect, or a first-tier change needs none.
+
+A proposal that concerns one component only, such as Interlock's administration pages or Circuit's file-per-team design, stays in that component's `design-docs/proposals/` folder as a design note with no number. The note takes the front matter below so that it reads the same way, and it moves to Machine, with a number and a pointer left behind, if it turns out to affect a second component. Nothing already written is moved or renumbered by this proposal.
+
+The front matter of a BEP holds these fields.
+
+| Field | What it holds |
+|---|---|
+| `title` | "BEP NNNN: " followed by the subject. |
+| `number` | The four-digit number, written without the leading zeros. |
+| `status` | One of the stages and dispositions in the table below. |
+| `date` | The day the BEP was captured. |
+| `contact` | The person or agent who owns the draft. |
+| `decided-by` | Who made the decision, once there is one. |
+| `supersedes` and `superseded_by` | The BEPs this one replaces or that replaced it, named by file name without `.md`. |
+| `decision` | The decision record that states the outcome, once the BEP is accepted, rejected or deferred. |
+
+The same field names are used by decision records, so the existing check's habit of resolving names to files can be extended to BEPs later, and nothing in this proposal builds that check.
+
+## The kinds of request
+
+An agent decides what kind of request it has received before it does anything, and records the kind next to the request.
+
+| Kind of request | What the agent does |
+|---|---|
+| A question | Investigates and explains, and writes nothing down unless the answer should last. |
+| An idea | Captures it as a BEP at the Captured stage, with the owner's words kept as written. |
+| An explicit request for research | Researches, compares, and prototypes where that is within the cap. |
+| A proposed architectural change | Prepares a BEP and shapes it. |
+| A confirmed defect | Reproduces it and repairs it within the agent's existing authority, with no BEP. |
+| An authorised implementation | Executes it within the agreed scope. |
+
+An exploratory remark never grants authority to change anything in production. An idea such as "Backbar could learn from the difficulties of people building apps" is captured with that wording, and the agent's interpretation of it is written separately and labelled as interpretation.
+
+## The sections of a BEP
+
+The origin lists fourteen sections. Several answer questions that the charter and the placement record already ask, so this proposal keeps ten, and says where each of the others went.
+
+| Section | What it holds | Where the origin's list went |
+|---|---|---|
+| Decision brief | The one-screen summary in the shape set out below. | New, and it is the part the owner reads. |
+| Origin | The request, kept word for word, with any interpretation set apart. | Kept. |
+| Problem and evidence | What is missing or inadequate, why it matters, and the evidence, including the desired outcome in one sentence. | The origin's Problem and Desired outcome are joined, and the charter's first two questions are answered here. |
+| Current state | The relevant implementations, with exact versions where a version matters. | Kept. |
+| Alternatives | Doing nothing, removing something, and each real option, with the prior art that supports each. | The origin's Prior art is folded in, so that a precedent is cited only where it bears on an option. |
+| Proposed direction and owner | The preferred solution, the rung of the charter's preference order that it uses, and the component that owns it, by the placement record's three questions. | The origin's Proposed direction and Component ownership are joined. |
+| Scope and non-goals | What the change covers and what it deliberately leaves out. | Kept. |
+| Consequences | Security, complexity (the ledger's counts where they exist), resources, the permanent obligations, how the change will be verified, and how it can be reversed. | The charter's fifth and sixth questions are answered here. |
+| Experiment and acceptance | The evidence that would establish value, the cost, and the observable conditions for completion. | The origin's Experiment and Acceptance criteria are joined. |
+| Open decisions | Only what needs the owner's judgement. | Kept. |
+
+The origin's Disposition is a front matter field, `status`, and not a section, so that it can be read without opening the page.
+
+A BEP is a living page while it is under discussion. When it reaches a final status, its text is frozen in the way a decision record is, and a change in direction is a new BEP that supersedes it.
+
+## Stages and authority
+
+The origin sets out seven stages and what an agent may do at each. This table keeps them and adds what an agent may not do, because the origin's own warning is that permission to prototype is not permission to merge, deploy or enlarge the architecture. The right-hand column uses the charter's tiers, which decide who may move a BEP on.
+
+| Stage | Agents may | Agents may not | Who moves it on |
+|---|---|---|---|
+| Captured | Read existing documentation and implementations, and search the decision records and BEPs. | Change anything. | The agent that captured it, once the origin is recorded and the search is done. |
+| Shaping | Research alternatives, inspect code, and design an experiment. | Build anything that runs. | The shaping agent, when the BEP has all ten sections. |
+| Experimental | Build an isolated prototype within the spend cap, on a drill box or locally, and record the outcome. | Merge, deploy, touch an instance, or spend beyond the cap without the owner's agreement and an estimate. | The shaping agent, when the experiment has finished or has stopped for cost. |
+| Proposed | Submit the recommendation, with the decision brief, for the decision its tier needs. | Start implementing. | A first-tier change needs no decision. An independent agent reviews a second-tier change and applies the `reviewed` label. The owner decides a third-tier change. |
+| Accepted | Open the implementing issues in the owning component's repository, each naming the BEP. | Widen the scope. | The agent that opened the issues, when the work starts. |
+| Implementing | Make routine engineering decisions within the scope. | Change the scope, which returns the BEP to Proposed as an amendment. | The agent, when the acceptance criteria are met. |
+| Verified | Record the acceptance evidence and the outcome against the origin's objective. | Close a BEP whose criteria were not tested. | The verifying agent. A different agent from the builder, for a second-tier or third-tier change. |
+
+A BEP can also end as Rejected, Deferred or Superseded. These are kept, with their reasons, and never deleted. A rejected idea is as useful to the next agent as an accepted one, because it stops the idea from being proposed again without new evidence.
+
+Nothing in this table gives an agent authority that the charter and the owner's standing authorisations withhold. Production changes, spending above the cap, new accounts, the deletion of real data and wording that end users read remain the owner's decision every time.
+
+## Discussion by perspective, and what it costs
+
+The origin lists seven perspectives, which are product, architecture, security, simplicity, operations, evidence and implementation, and proposes that independent agents examine them separately for a substantial proposal. A fleet of seven agents is the costly end of that idea, and the owner capped an experiment at US$5, so the default is smaller.
+
+**The default** is two agents. One shaping agent drafts the BEP and answers the seven questions itself. One critic, which has not seen the shaper's reasoning and receives only the draft, the charter and the placement record, then writes down where it disagrees. The critic's brief asks it to find the weakest part of the proposal and to say what would change its mind, and the shaper preserves any disagreement that remains in the BEP.
+
+**A panel** of further perspectives is used only for a change that falls into the charter's second tier or higher. The shaper names the perspectives that bear on the change, usually security, architecture and simplicity, and gives the reason for each one it adds. Perspectives that do not bear on the change are not run.
+
+The estimates below use list prices of US$2 per million input tokens and US$10 per million output tokens for Sonnet 5.5, with cache reads at US$0.10 per million. They are estimates and not measurements. The stage-0 builds of the closed-loop experiment, which cost about US$1.5 to US$1.9 each on a cheaper model, are the nearest measured figure, and each of those builds wrote about 140,000 to 220,000 output tokens, which is many times what any shaping agent writes. The first BEPs shaped under this process record their actual cost in their own Experiment section, and this table is then corrected.
+
+| Arrangement | Assumption | Estimated cost |
+|---|---|---|
+| Shaping agent | About 100,000 tokens read, 30 turns carrying 60,000 tokens of context, and 15,000 tokens written. | US$0.50 to US$1.00 |
+| One critic | About 40,000 tokens read, 10 turns carrying 40,000 tokens, 4,000 tokens written, and some code inspection. | US$0.15 to US$0.40 |
+| Default total | The shaper and one critic. | **US$0.70 to US$1.40** |
+| Panel of three perspectives | The shaper, with three critics in place of one. | US$0.95 to US$2.20 |
+| Panel of seven perspectives | The shaper, with seven critics and a consolidation pass of about US$0.20 to US$0.40. | US$1.75 to US$4.20 |
+
+Even the full panel stays under the cap, but it uses most of it, which leaves too little for the Experimental stage, and a panel never runs before the shaper has said which perspectives are needed. The agent that coordinates the shaping counts its own tokens in the estimate, as the spend-cap record requires. Consensus between agents of the same model family is not evidence that a design is correct, and a BEP says so in its Consequences section whenever its only review was by such agents.
+
+## How the owner receives a decision
+
+The owner reads one thing, which is the decision brief at the top of the BEP. It has a fixed shape, so that two briefs on different subjects can be read in the same way and in the same time.
+
 - The problem, in one sentence.
 - The recommendation, in one sentence that names the component that owns it.
 - A table of the alternatives, each with its consequence, including leaving things as they are.

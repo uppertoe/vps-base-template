@@ -176,7 +176,9 @@ sudo /usr/local/sbin/vps-deploy
 4. Normalise permissions: the `.env` set to `600`, everything else containers
    mount to world-readable (checkout layout; a release is exported with git's
    modes).
-5. Run each tracked `apps/*/deploy.sh` hook as root.
+5. Run each tracked `apps/*/deploy.sh` hook as root, for the apps the root
+   `docker-compose.yml` includes only. The hook of an app whose include
+   line is removed or commented out is not run, and the log says so.
 6. Run the pre-deploy check of each app that asks for one with the
    `vps-scaffold.deploy.precheck` label and is about to be replaced
    (`vps-deploy-precheck`, docs/04 "A pre-deploy check"). When a check fails,
@@ -373,7 +375,11 @@ The scaffold already supports app-specific deploy hooks:
 
 - `apps/<service>/deploy.sh`
 
-That pattern can remain.
+That pattern can remain. A hook runs only while its app is in the root
+`docker-compose.yml` include list (an uncommented
+`- apps/<service>/docker-compose.yml` line, the same rule the route
+renderer uses). Taking an app out of the list therefore stops its hook too,
+so a removed or quarantined app cannot recreate its container that way.
 
 The change is only who invokes the hook:
 
@@ -571,7 +577,7 @@ Be explicit about what restricted mode does NOT change: **anyone who can merge
 to the server repo's default branch can execute code as root on the VPS.**
 
 The chain: a merged commit lands in `/opt/deploy` on the next deploy; the
-root-owned `vps-deploy` wrapper runs every executable `apps/*/deploy.sh` hook,
+root-owned `vps-deploy` wrapper runs the executable `apps/*/deploy.sh` hook of every included app,
 and hooks legitimately need Docker access (which is root-equivalent). With
 `deploy_auto_update: true` and Renovate automerge, this happens with **no human
 in the loop**.

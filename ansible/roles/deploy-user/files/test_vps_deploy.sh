@@ -155,8 +155,11 @@ chmod 0750 /usr/local/sbin/vps-deploy
 mkdir -p /srv/scaffold-src/docker && (cd /srv/scaffold-src && git init -q && echo base >docker/caddy.base.yml && git add . && git commit -qm scaffold)
 git init -q --bare /srv/origin.git
 mkdir -p /srv/work && cd /srv/work && git init -q && mkdir -p apps/x
-printf 'services: {}\n' >docker-compose.yml
+printf 'include:\n  - apps/x/docker-compose.yml\n  # - apps/gone/docker-compose.yml\n' >docker-compose.yml
 printf '#!/bin/bash\necho hook-ran >>/tmp/hook.log\n' >apps/x/deploy.sh && chmod +x apps/x/deploy.sh
+# An app the stack does not include (removed, or quarantined), whose folder and
+# executable hook are still in the repo: its hook must never run.
+mkdir -p apps/gone && printf '#!/bin/bash\necho gone-ran >>/tmp/hook.log\n' >apps/gone/deploy.sh && chmod +x apps/gone/deploy.sh
 git submodule add -q /srv/scaffold-src scaffold
 git add . && git commit -qm "first" && git remote add origin /srv/origin.git && git push -q origin main
 cd /
@@ -173,10 +176,12 @@ reset_checkout() { rm -f /var/lib/vps-deploy/last-deployed; fresh_checkout; }
 run >/tmp/out.log 2>&1 || fail "clean deploy refused: $(cat /tmp/out.log)"
 grep -q 'docker compose up -d --remove-orphans --wait' /tmp/docker.log || fail "compose up not called"
 grep -q hook-ran /tmp/hook.log || fail "hook did not run"
+if grep -q gone-ran /tmp/hook.log; then fail "the hook of an app the stack does not include ran"; fi
+grep -q "Not running apps/gone/deploy.sh: apps/gone is not in docker-compose.yml's include list." /tmp/out.log || fail "the skipped hook was not logged: $(cat /tmp/out.log)"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(git -C /opt/deploy rev-parse HEAD)" ]] || fail "last-deployed not recorded"
 # The probes run after compose up, against the stack directory.
 grep -A99 'docker compose up' /tmp/docker.log | grep -q '^probes /opt/deploy ' || fail "the acceptance probes did not run after compose up: $(cat /tmp/docker.log)"
-ok "a clean checkout deploys, is probed and is recorded"
+ok "a clean checkout deploys, is probed and is recorded; an app the stack does not include does not run its hook"
 
 # 2. core.worktree pointing at a clean copy must not hide an edited hook.
 cp -a /opt/deploy /srv/decoy && chown -R deploy:deploy /srv/decoy
@@ -351,6 +356,8 @@ declaration_apps() {  # declaration_apps DIR: the two apps and the server's sett
   printf 'services:\n  notes:\n    image: %s\n' "$NOTES_REF" >"$1/apps/notes/docker-compose.yml"
   printf '# scaffold-egress: api.example.org -- looks up drug names\nnotes.example.org {\n\trespond 200\n}\n' >"$1/apps/notes/notes.caddy"
   printf '#!/bin/bash\necho notes-hook-ran >>/tmp/hook.log\n' >"$1/apps/notes/deploy.sh" && chmod +x "$1/apps/notes/deploy.sh"
+  # The two apps are in the stack, so their hooks may run.
+  printf 'include:\n  - apps/x/docker-compose.yml\n  - apps/notes/docker-compose.yml\n  - apps/board/docker-compose.yml\n' >"$1/docker-compose.yml"
   printf 'services:\n  board:\n    image: %s\n' "$BOARD_REF" >"$1/apps/board/docker-compose.yml"
   printf 'board.example.org {\n\trespond 200\n}\n' >"$1/apps/board/board.caddy"
   printf 'all:\n  hosts:\n    prod:\n      provision_data_class: personal\n' >"$1/ansible/inventory.yml"

@@ -99,7 +99,10 @@ FAKE = textwrap.dedent("""\
     elif name == "systemd-run": sys.exit(1 if flag("no-systemd-run") else 0)
     elif name == "curl": print("000" if flag("caddy-down") else "200"); sys.exit(0)
     elif name == "ip": print("1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.5 uid 0"); sys.exit(0)
-    elif name == "visudo": sys.exit(0)
+    elif name == "visudo":
+        d = os.path.join(root, "etc/sudoers.d")
+        bad = any("BAD" in open(os.path.join(d, n)).read() for n in os.listdir(d))
+        sys.exit(1 if bad else 0)
     elif name == "vps-notify":
         open(os.path.join(root, "notes.log"), "a").write(a[0] + "\\n" + a[1] + "\\n--\\n"); sys.exit(0)
     sys.exit(0)
@@ -405,6 +408,67 @@ class GuardTest(unittest.TestCase):
         snap = os.path.join(self.b.root, "var/lib/vps-access-guard/snap/last-reverted/manifest.json")
         seen += open(snap).read()
         self.assertNotIn("SECRETHASH", seen)
+
+    def test_a_sudo_admin_failure_restores_admins_grant_and_keeps_deploys_tightening(self):
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        os.unlink(os.path.join(self.b.root, "etc/sudoers.d/admin"))
+        self.b.w("etc/sudoers.d/deploy", 'deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy "status"\n')
+        self.b.flag("nosudo-admin")
+        rc, out = self.b.guard("finish")
+        self.assertEqual(rc, 64, out)
+        self.assertEqual(self.b.r("etc/sudoers.d/admin"), "admin ALL=(ALL) NOPASSWD:ALL\n")
+        self.assertIn('"status"', self.b.r("etc/sudoers.d/deploy"))
+
+    def test_an_invalid_sudoers_puts_the_whole_tree_back(self):
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/sudoers.d/zz-new", "BAD LINE\n")
+        self.b.w("etc/sudoers.d/deploy", 'deploy ALL=(root) NOPASSWD:/usr/local/sbin/vps-deploy "status"\n')
+        os.unlink(os.path.join(self.b.root, "etc/sudoers.d/admin"))
+        self.b.flag("nosudo-admin")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        self.assertFalse(os.path.exists(os.path.join(self.b.root, "etc/sudoers.d/zz-new")))
+        self.assertNotIn('"status"', self.b.r("etc/sudoers.d/deploy"))
+
+    def test_a_symlinked_authorized_keys_is_not_followed(self):
+        outside = os.path.join(self.b.root, "outside-keys")
+        with open(outside, "w") as f:
+            f.write(KEY_A)
+        keys = os.path.join(self.b.root, "home/admin/.ssh/authorized_keys")
+        os.unlink(keys)
+        os.symlink(outside, keys)
+        self.assertEqual(self.b.guard("begin")[0], 0)
+        self.b.w("etc/ssh/sshd_config", "BROKEN\n")
+        self.assertEqual(self.b.guard("finish")[0], 64)
+        with open(outside) as f:
+            self.assertEqual(f.read(), KEY_A)
+        self.assertTrue(os.path.islink(keys))
+
+    def test_writes_go_through_the_directory_descriptor_not_the_path(self):
+        import importlib.machinery, importlib.util
+        os.environ["VPS_GUARD_ROOT"] = self.b.root
+        loader = importlib.machinery.SourceFileLoader("guardmod", GUARD)
+        spec = importlib.util.spec_from_loader("guardmod", loader)
+        m = importlib.util.module_from_spec(spec)
+        loader.exec_module(m)
+        e = m.account_entry("admin")
+        fd = m.open_ssh_dir(e)
+        self.assertIsNotNone(fd)
+        # The path is swapped for a link to a directory elsewhere after the descriptor was opened.
+        real = os.path.join(self.b.root, "home/admin/.ssh")
+        moved = real + ".moved"
+        elsewhere = os.path.join(self.b.root, "elsewhere")
+        os.makedirs(elsewhere)
+        os.rename(real, moved)
+        os.symlink(elsewhere, real)
+        try:
+            m.write_at(fd, "authorized_keys", b"NEW\n", 0o600, os.getuid(), os.getgid())
+        finally:
+            os.close(fd)
+        self.assertEqual(os.listdir(elsewhere), [], "the write followed the swapped path")
+        with open(os.path.join(moved, "authorized_keys")) as f:
+            self.assertEqual(f.read(), "NEW\n")
+        # And a descriptor is refused for the link that now stands in the path.
+        self.assertIsNone(m.open_ssh_dir(e))
 
     def test_a_symlinked_dot_ssh_is_never_followed(self):
         outside = os.path.join(self.b.root, "outside")

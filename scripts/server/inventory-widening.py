@@ -12,7 +12,8 @@ deploy_user_public_key (a key is being added), a new entry under
 deploy_access_exceptions, deploy_allowed_signers, deploy_stack_exceptions or
 audit_compose_exceptions, deploy_restricted_mode or
 deploy_verify_signature moved away from true (an absent key counts as true,
-the role default), or deploy_allow_direct_docker_for_admin moved to true.
+the role default), or deploy_allow_direct_docker_for_admin moved to true, or a command added to
+deploy_allowed_app_manage_commands (deploy's sudo on vps-app-manage).
 """
 import re
 import sys
@@ -23,7 +24,8 @@ except ImportError:
     yaml = None
 
 KEYS = ("deploy_admin_public_key", "deploy_user_public_key")
-LISTS = ("deploy_access_exceptions", "deploy_allowed_signers", "deploy_stack_exceptions", "audit_compose_exceptions")
+LISTS = ("deploy_access_exceptions", "deploy_allowed_signers", "deploy_stack_exceptions", "audit_compose_exceptions",
+         "deploy_allowed_app_manage_commands")
 SECURE_TRUE = ("deploy_restricted_mode", "deploy_verify_signature")
 LOOSE_FALSE = ("deploy_allow_direct_docker_for_admin",)
 
@@ -69,7 +71,11 @@ def main(old_path, new_path):
                 if isinstance(v, list):
                     out |= {repr(x) for x in v}
                 elif isinstance(v, dict):
-                    out |= {repr((a, b)) for a, b in v.items()}
+                    for a, b in v.items():
+                        if isinstance(b, (list, tuple)):
+                            out |= {repr((a, x)) for x in b}
+                        else:
+                            out.add(repr((a, b)))
             return out
         if items(new) - items(old):
             reasons.append(f"{k} gains an entry")

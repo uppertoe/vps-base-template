@@ -148,7 +148,8 @@ maintenance window. In order, it:
      `deploy_admin_public_key` or `deploy_user_public_key`, an entry added to
      `deploy_access_exceptions` or `deploy_allowed_signers`,
      `deploy_restricted_mode` or `deploy_verify_signature` turned off, or
-     `deploy_allow_direct_docker_for_admin` turned on
+     `deploy_allow_direct_docker_for_admin` turned on, or a command added
+     to `deploy_allowed_app_manage_commands`
      (`scripts/server/inventory-widening.py`, from the scaffold the last play
      applied). A reduction, such as removing a key, and any other inventory
      change still apply by themselves; `sudo vps-host-apply --notes-done`
@@ -257,7 +258,7 @@ minutes, with an alert.
 | Check | What it proves |
 |---|---|
 | `sshd-config`, `ssh-listening` | `sshd -t` accepts the configuration and something listens on the SSH port |
-| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link |
+| `ssh-admin`, `ssh-deploy` | a fresh SSH login to the box's own public address, as each account, with a root-only probe key (`/var/lib/vps-access-guard/probe_ed25519`). sshd reads the key from a root-owned file, `/etc/ssh/vps-guard-probe/<user>` (an `AuthorizedKeysFile` line the ssh-hardening role adds), that exists only while the check runs, with `restrict,command="/usr/bin/id -un"`, so it can run nothing else. The guard writes nothing into a home directory, and never follows a `.ssh` that is a symbolic link (it opens the directory without following links, checks the owner on the descriptor, and reads and writes through that descriptor) |
 | `keys-admin`, `keys-deploy` | each account still holds a real key, not counting the probe key (the probe would otherwise hide a wiped file) |
 | `sudo-admin`, `sudo-deploy` | `sudo -n true` works for admin, and the deploy account's sudo is the wrapper alone when `deploy_restricted_mode` was on before the run (unrestricted when it was off). The posture is the one recorded at the start, never the one the play has just written |
 | `firewall-ssh`, `firewall-web` | the firewall's first matching rule for the SSH port, 80 and 443 is an allow |
@@ -280,7 +281,9 @@ failure restores the SSH and PAM files, the two accounts' `passwd` and
 `shadow` lines, and the `authorized_keys` of the user whose check failed. A
 `firewall-ssh` failure first re-adds the SSH allow rule and restores ufw's
 files only if that is not enough. A `sudo-admin` failure restores the sudoers
-files and puts admin back in the groups it was in. Removals of other keys,
+files that grant admin (and only those, so a tightening of deploy's sudo made in
+the same play stays; the whole tree goes back only if sudoers is then invalid)
+and puts admin back in the groups it was in. Removals of other keys,
 other users' grants, other group members and other firewall rules are kept,
 and the `sudo`, `docker` and `adm` group lines are never restored whole. An
 apply that ends without proving access, but with access intact, is

@@ -52,6 +52,17 @@ class Widening(unittest.TestCase):
     def test_a_stack_exception_needs_a_person(self):
         self.assertEqual(judge(BASE, BASE + '      deploy_stack_exceptions:\n        "x@y": [non_root]\n')[0], 1)
 
+    def test_app_manage_commands_gained_need_a_person_and_dropped_do_not(self):
+        one = BASE + "      deploy_allowed_app_manage_commands:\n        planka: [restart]\n"
+        two = BASE + "      deploy_allowed_app_manage_commands:\n        planka: [restart, logs]\n"
+        empty = BASE + "      deploy_allowed_app_manage_commands: {}\n"
+        self.assertEqual(judge(empty, one)[0], 1)
+        self.assertEqual(judge(BASE, one)[0], 1)
+        self.assertEqual(judge(one, two)[0], 1)
+        self.assertIn("deploy_allowed_app_manage_commands", judge(one, two)[1])
+        self.assertEqual(judge(two, one)[0], 0)
+        self.assertEqual(judge(one, empty)[0], 0)
+
     def test_direct_docker_for_admin_on_needs_a_person(self):
         self.assertEqual(judge(BASE, BASE + "      deploy_allow_direct_docker_for_admin: true\n")[0], 1)
 

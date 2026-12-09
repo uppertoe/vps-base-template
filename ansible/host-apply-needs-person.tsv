@@ -2,20 +2,16 @@
 # upgrade notes say. vps-host-apply reads this file from the deployed release
 # and compares it with the scaffold files that changed between the applied and
 # the deployed commit (root's scaffold mirror); a match makes the apply wait
-# for a person, with the reason below in the alert. These are the changes that
-# can lock everyone out of the server, so a person should be at a terminal
-# with a second session open when they land.
+# for a person, with the reason below in the alert.
+#
+# The list is empty by the owner's decision of 2026-12-08: keys, host plays,
+# rotation, deploys and recovery in a Backbar installation need no person.
+# The changes that used to be listed here (SSH, PAM, sudoers, the deploy and
+# admin accounts, Docker, the firewall) are applied under the access guard
+# (vps-access-guard, docs/12 "The access guard"): it snapshots them, arms a
+# revert timer, proves access afterwards and restores the snapshot when it
+# cannot. Add a path here only for a change whose failure the guard cannot
+# see or undo, and say in the reason why.
 #
 # Columns, separated by a tab: a glob over repository paths (fnmatch, where
 # "*" also crosses "/"), then the reason.
-ansible/roles/ssh-hardening/*	SSH daemon settings: a mistake refuses every login
-ansible/group_vars/all.yml	the play-wide SSH, PAM and hardening settings
-ansible/roles/os-hardening/*	PAM, login and kernel settings: a mistake can refuse every login or stop the boot
-ansible/roles/baseline-hardening/tasks/*	PAM faillock and the audit and AIDE configuration: a PAM mistake refuses good passwords and sudo
-ansible/roles/baseline-hardening/defaults/*	PAM faillock and other hardening settings
-ansible/roles/deploy-user/tasks/*	the deploy and admin accounts, their keys and their sudoers
-ansible/roles/deploy-user/defaults/*	the deploy and admin accounts, their keys and their sudoers
-ansible/roles/deploy-user/templates/sudoers*	the deploy account's sudoers
-ansible/roles/docker/*	the Docker daemon: a mistake stops every container
-ansible/roles/firewall/*	the firewall: a mistake can close SSH
-ansible/roles/trim/files/manifests/*	the minimal image manifests the trim list is derived from: a new manifest changes which packages a trimmed server removes

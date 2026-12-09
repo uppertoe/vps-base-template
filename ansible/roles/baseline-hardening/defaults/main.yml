@@ -180,6 +180,9 @@ baseline_aide_exclude_paths:
   # The host apply's and the conformance check's state (docs/12).
   - /var/lib/vps-host-apply
   - /var/lib/vps-conformance
+  # The access guard's snapshots, lease and probe key (docs/12).
+  - /var/lib/vps-access-guard
+  - /etc/ssh/vps-guard-probe
   - /var/spool/vps-notify
   # snapd rewrites its state file in use and drops a maintenance file when it
   # restarts (seen after a production server's reboot, 2026-11-06). The snaps themselves, in

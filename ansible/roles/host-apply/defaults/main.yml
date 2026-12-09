@@ -19,6 +19,10 @@ host_auto_apply: true
 host_apply_schedule: "*-*-* 13:10:00"
 host_apply_random_delay: 10min
 host_apply_window_text: "the next maintenance window (13:10 UTC)"
+# The access guard (docs/12, "The access guard"): the real play runs under a
+# revert timer this many minutes long. The play renews it while it runs, so
+# the figure is how long a dead apply waits before the box restores itself.
+host_apply_guard_minutes: 15
 # Run the play with --check first, and apply only when that passes.
 host_apply_check_first: true
 # Limits for the transient unit that runs the play on a ~2 GB host. The

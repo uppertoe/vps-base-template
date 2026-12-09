@@ -111,7 +111,11 @@ class GatedChangesTests(unittest.TestCase):
         roles_dir = os.path.join(root, "ansible", "roles")
         gated_roles = {r for r in os.listdir(roles_dir)
                        if any(fnmatch.fnmatch(f"ansible/roles/{r}/tasks/main.yml", g) for g in globs)}
-        self.assertIn("ssh-hardening", gated_roles)
+        # The list is empty by the owner's decision of 2026-12-08 (the access
+        # guard replaces the gate), so there is nothing to map until a path is
+        # added again, and the check applies to whatever roles it names.
+        if not gated_roles:
+            self.skipTest("ansible/host-apply-needs-person.tsv names no role")
         found = 0
 
         def walk(node, role):

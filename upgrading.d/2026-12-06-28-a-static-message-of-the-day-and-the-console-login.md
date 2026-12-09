@@ -1,6 +1,6 @@
 ## 2026-12-06 — A static message of the day, and the console login no longer runs update-motd
 
-Auto-apply: no — run the site play with a second SSH session open, then check that a new SSH session opens, that `sudo -n true` works for admin, and that `sudo auditctl -s` still answers
+Auto-apply: yes
 
 CIS v2.0.0 forbids a message of the day that names the operating system
 (1.6.1, 1.6.4, 1.6.9). Ubuntu's dynamic motd does: the scripts in
@@ -23,3 +23,5 @@ and checks `su` with pamtester, and checks the motd.
 **Operator actions.** Run the site play with a second SSH session open. Then
 open a new SSH session, run `sudo -n true` as admin, and run the smoke test,
 whose live-state section now includes the motd check.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

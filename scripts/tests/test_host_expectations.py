@@ -89,6 +89,41 @@ class Table(unittest.TestCase):
                 os.unlink(f.name)
 
 
+class AccessGuardRow(unittest.TestCase):
+    """The access guard's record shows in the conformance report (docs/12)."""
+
+    def row(self, state=None, last=None, now=2_000_000_000):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for name, doc in (("state.json", state), ("last.json", last)):
+                if doc is not None:
+                    with open(os.path.join(d, name), "w") as f:
+                        json.dump(doc, f)
+            saved = conf.GUARD_DIR
+            conf.GUARD_DIR = d
+            try:
+                return conf.access_guard_row(now)
+            finally:
+                conf.GUARD_DIR = saved
+
+    def test_no_row_where_the_guard_has_never_run(self):
+        self.assertIsNone(self.row())
+
+    def test_a_proven_apply_is_ok(self):
+        self.assertEqual(self.row(last={"outcome": "ok", "at": 1_999_000_000})["status"], "ok")
+
+    def test_a_reverted_apply_fails_and_names_the_checks(self):
+        r = self.row(last={"outcome": "reverted", "at": 1_999_000_000, "failed": ["firewall-ssh", "ssh-admin"]})
+        self.assertEqual(r["status"], "fail")
+        self.assertIn("firewall-ssh, ssh-admin", r["detail"])
+
+    def test_a_snapshot_left_armed_past_its_deadline_fails(self):
+        r = self.row(state={"armed_at": 1_999_000_000, "deadline": 1_999_000_900}, now=2_000_000_000)
+        self.assertEqual(r["status"], "fail")
+        self.assertEqual(self.row(state={"armed_at": 1_999_999_000, "deadline": 1_999_999_900}, now=2_000_000_000), None)
+
+
 class Markers(unittest.TestCase):
     """A box carrying the drill-box or backup-timers-off file makes no
     scheduled backups, so the conformance report and the weekly digest name

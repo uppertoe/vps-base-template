@@ -1,6 +1,6 @@
 ## 2026-12-06 — Containers can no longer reach the host's SSH
 
-Auto-apply: no — run the site play with a second SSH session open, then check that a new SSH session opens and that the apps still answer
+Auto-apply: no — the access guard does not see ufw's before.rules or the Docker chains, so a broken rule there would not trigger a revert. Apply it from a laptop with a second SSH session open
 
 Any container could open the host's sshd through its bridge gateway address,
 because UFW's rule for port 22 accepts every source, the Docker bridges
@@ -15,3 +15,5 @@ without the rule, and `make cis-scan` tests it from two containers.
 open a new SSH session and check that each site still answers. If an app
 reaches a service on the host other than through Caddy's published ports,
 tell the owner before applying: that connection will now be refused.
+
+**Update, 2026-12-08.** The server applies most host changes itself under the access guard (docs/12, "The access guard"), but this one stays with a person until the guard can see the failure it could cause (docs/12 lists what the guard does not see).

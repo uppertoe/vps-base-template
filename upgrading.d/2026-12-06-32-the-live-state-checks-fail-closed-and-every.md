@@ -1,6 +1,6 @@
 ## 2026-12-06 — The live-state checks fail closed, and every server disables SSH forwarding
 
-Auto-apply: no — run the site play with a second SSH session open, then run the smoke test and check that its live-state section passes
+Auto-apply: yes
 
 An outside review and the second rebuild drill found places where the
 live-state checks could pass without having checked anything. They now fail
@@ -39,3 +39,5 @@ and the deploy key pulls from GitHub outbound.
 **Operator actions.** Run the site play with a second SSH session open, then
 run the smoke test and check its live-state section. A check that now fails
 names what it could not verify.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

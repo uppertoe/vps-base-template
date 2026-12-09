@@ -1,6 +1,6 @@
 ## 2026-12-06 — A drill box keeps its backup timers off and its containers offline
 
-Auto-apply: no — run the site play by hand and confirm the container egress rules afterwards (the firewall role changed)
+Auto-apply: yes
 
 The 2026-12-06 rebuild drill found that a rebuilt box, before cutover, would
 back up to and prune production's restic repository, and that nothing stopped
@@ -33,3 +33,5 @@ the list that needs a person). Afterwards, confirm that
 (`--dport 443`, `587` and so on) and that `/etc/vps-scaffold/drill-box` and
 `/etc/vps-scaffold/backup-timers-off` do not exist. Production servers set
 none of the new settings.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

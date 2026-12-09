@@ -38,6 +38,7 @@ import time
 STATE_DIR = "/var/lib/vps-conformance"
 APPLIED = "/var/lib/vps-site-applied"
 HOST_APPLY_ENV = "/etc/vps-scaffold/host-apply.env"
+GUARD_DIR = os.environ.get("VPS_CONFORMANCE_GUARD_DIR", "/var/lib/vps-access-guard")
 VENV = "/usr/local/lib/vps-ansible/current"
 NOTIFY = "/usr/local/bin/vps-notify"
 UNIT = re.compile(r"^[A-Za-z0-9_.@-]+\.timer$")
@@ -51,6 +52,31 @@ MARKERS = {
     "/etc/vps-scaffold/drill-box": "this box is set up as a drill box: it makes no scheduled backups and its containers have no outbound access",
     "/etc/vps-scaffold/backup-timers-off": "the backup timers are switched off",
 }
+
+
+def access_guard_row(now: float) -> dict | None:
+    """The access guard's last outcome (vps-access-guard, docs/12): a failure
+    while the last host apply was reverted, or while a snapshot has stayed
+    armed past its deadline. None on a box where the guard has never run."""
+    def load(name):
+        try:
+            with open(os.path.join(GUARD_DIR, name), encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    state, last = load("state.json"), load("last.json")
+    if state and now > float(state.get("deadline", 0)) + 600:
+        return {"timer": "access guard", "status": "fail",
+                "detail": f"a host apply armed the guard at {time.strftime('%FT%TZ', time.gmtime(state.get('armed_at', 0)))} and neither disarmed nor reverted it"}
+    if last and last.get("outcome") == "reverted":
+        failed = ", ".join(last.get("failed", [])) or last.get("reason", "unknown")
+        return {"timer": "access guard", "status": "fail",
+                "detail": f"the host apply at {time.strftime('%FT%TZ', time.gmtime(last.get('at', 0)))} was reverted to protect access ({failed}); a later successful apply clears this"}
+    if last:
+        return {"timer": "access guard", "status": "ok",
+                "detail": f"the last host apply proved access at {time.strftime('%FT%TZ', time.gmtime(last.get('at', 0)))}"}
+    return None
 
 
 def parse_age(text: str) -> int | None:
@@ -237,6 +263,9 @@ def check(scaffold: str, release: str | None) -> dict:
         ok = applied == deployed
         results.append({"timer": "host layer", "status": "ok" if ok else "fail",
                         "detail": f"applied {applied[:7] or 'nothing'}, deployed {deployed[:7]}"})
+    guard = access_guard_row(now)
+    if guard:
+        results.append(guard)
     failures = [r for r in results if r["status"] == "fail"]
     return {
         "checked": len(results),

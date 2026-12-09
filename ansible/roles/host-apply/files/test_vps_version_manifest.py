@@ -82,6 +82,7 @@ class Box:
                    VPS_MANIFEST_APPLIED_REPO=os.path.join(self.dir, "applied-repo"),
                    VPS_MANIFEST_HOST_APPLY=os.path.join(self.dir, "vps-host-apply"),
                    VPS_MANIFEST_DOCKER=self.docker,
+                   VPS_MANIFEST_GUARD_LAST=os.path.join(self.dir, "guard-last.json"),
                    VPS_MANIFEST_OUT=self.out)
         return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True, env=env)
 
@@ -94,6 +95,20 @@ class VersionManifest(unittest.TestCase):
     def setUp(self):
         self.b = Box()
         self.addCleanup(shutil.rmtree, self.b.dir)
+
+    def test_the_access_guards_last_outcome_is_reported(self):
+        b = self.b
+        b.put("release/.release", f"commit={A}\nscaffold={B}\n")
+        b.containers([])
+        self.assertEqual(b.run().returncode, 0)
+        self.assertIsNone(b.read()["machine"]["access_guard"])
+        b.put("guard-last.json", json.dumps({"outcome": "reverted", "at": 1780000000, "failed": ["firewall-ssh"], "reason": "failed-check"}))
+        self.assertEqual(b.run().returncode, 0)
+        g = b.read()["machine"]["access_guard"]
+        self.assertEqual((g["outcome"], g["failed"], g["reason"]), ("reverted", ["firewall-ssh"], "failed-check"))
+        b.put("guard-last.json", "not json")
+        self.assertEqual(b.run().returncode, 0)
+        self.assertIsNone(b.read()["machine"]["access_guard"])
 
     def test_a_full_server(self):
         b = self.b

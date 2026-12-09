@@ -408,8 +408,8 @@ that is renamed or given another image does not inherit the exception:
 
 The controls that can be excepted are `privileged`, `cap_drop_all`,
 `cap_add_minimal`, `non_root`, `confined`, `no_devices` and `network_none`.
-A change to the inventory makes `vps-host-apply` wait for a person, so adding
-an exception is always a person's act. Record the same exception in the
+A change to the inventory that adds an exception makes `vps-host-apply` wait
+for a person, so adding an exception is always a person's act. Record the same exception in the
 server's `audit_compose_exceptions`, so CI and the audit agree.
 
 ## Host firewall
@@ -690,8 +690,8 @@ Monday's digest carries a one-line summary, and the evidence bundle carries
 the full report. A server is trimmed only when its inventory sets
 `trim_apply: true`, and an inventory change always waits for a person rather
 than being applied overnight. A new manifest changes the list on every
-trimmed server, so the manifests are on `ansible/host-apply-needs-person.tsv`
-and a refresh waits for a person as well. `provision.sh` and `restore.sh`
+trimmed server; the apply carries it unattended like any other change, and
+the next weekly report shows what the new list would remove. `provision.sh` and `restore.sh`
 apply the trim to a new server directly. When reading a server's first report, look for a
 package that someone installed on purpose, a provider's agent you rely on,
 or storage the server uses in a way the checks above did not detect. Add any
@@ -770,11 +770,14 @@ window, announced via ntfy, and reversible via git.
 The host layer (the Ansible roles) has a third channel. Since December 2026
 each server applies a deployed scaffold's host changes itself, in the nightly
 window, through `vps-host-apply` (docs/12). It waits for a person instead
-whenever an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no`, and
-whenever a changed file is on `ansible/host-apply-needs-person.tsv`, which
-lists the SSH, PAM, sudoers, account, Docker daemon and firewall settings. A
-change that could lock everyone out therefore lands only when an operator runs
-the site play with a second session open.
+whenever an upgrade note (`upgrading.d/`) in the range says `Auto-apply: no`.
+A change that could lock everyone out of SSH or sudo (sshd, sudoers, the
+accounts, the firewall's SSH rule) lands unattended under the access guard,
+which restores what it needs if the box cannot prove that people can still
+get in; it never restores authority (docs/12, "The access guard"). A change
+the guard cannot see (PAM password logins, ufw's `before.rules`, the Docker
+chains), and one that adds access, waits for a person.
+`ansible/host-apply-needs-person.tsv` is empty.
 
 ## How to read a result
 

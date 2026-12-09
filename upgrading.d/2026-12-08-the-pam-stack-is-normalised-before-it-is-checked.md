@@ -1,6 +1,6 @@
 ## 2026-12-08 — The PAM stack is normalised before it is checked
 
-Auto-apply: yes
+Auto-apply: no — the access guard cannot see a PAM password or console login failing. Apply it from a laptop with a second SSH session open
 
 The baseline-hardening role now puts `/etc/pam.d/common-auth` right before it
 checks it. A second `pam_faillock.so authfail` line, left behind by the late-November
@@ -19,3 +19,5 @@ A result that would admit a wrong password, skip the failure count, admit a
 locked account or refuse a correct password stops the play.
 
 **Operator actions.** None.
+
+**Update, 2026-12-08.** The server applies most host changes itself under the access guard (docs/12, "The access guard"), but this one stays with a person until the guard can see the failure it could cause (docs/12 lists what the guard does not see).

@@ -1,6 +1,6 @@
 ## 2026-12-06 — No app-manage rule without verbs, and admin leaves the docker group
 
-Auto-apply: no — run `site-quick.yml` by hand with a second admin session open; afterwards admin runs Docker as `sudo docker`
+Auto-apply: yes
 
 Two root paths that no server uses are closed.
 
@@ -28,3 +28,5 @@ play.
 `ssh <admin-alias> 'sudo -n true && sudo docker ps'` still works. The smoke
 test now reports `admin`'s group membership and checks that
 `vps-app-manage` is installed only with an allowlist.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

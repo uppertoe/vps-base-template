@@ -1,6 +1,6 @@
 ## 2026-12-06 — The CIS rule map, and a tailoring file generated from it
 
-Auto-apply: no — run the site play; it changes nothing on the server, but the hardening roles' task files are on the needs-person list
+Auto-apply: yes
 
 `ansible/cis/rule-map.tsv` now records how the scaffold answers each of the
 510 rules in the CIS Level 2 Server profile: implemented by a role, met by
@@ -20,3 +20,5 @@ error) rather than as deselected. No rule changes from pass to fail.
 **Operator actions.** Run the site play when convenient. The tags change
 nothing that a play does, so it should report the same changes as any routine
 run.
+
+**Update, 2026-12-08.** The server now applies this itself, in the nightly window, under the access guard (docs/12, "The access guard"), which restores the old settings if SSH, sudo or the firewall stop working. The operator action above is no longer needed.

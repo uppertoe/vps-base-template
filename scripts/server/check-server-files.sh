@@ -267,10 +267,23 @@ if [[ -n "$renovate_cfg" ]]; then
     grep -qE '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*[^[:space:].]' "$CANON/$path" || continue
     managed_args+=(--managed-workflow "$path")
   done < "$MANIFEST"
-  if ! renovate_out="$(cd "$ROOT_DIR" && python3 -I scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"})"; then
+  # The release tag on the scaffold presets the config extends must be the
+  # scaffold's own; --fix writes it, and nothing else in the config, unless
+  # the file is, or sits under, a symbolic link.
+  renovate_args=(--scaffold-dir scaffold)
+  if (( fix )); then
+    if through_link "$renovate_cfg"; then
+      note "refused: $renovate_cfg is, or sits under, a symbolic link; replace the link with the file itself (--fix does not write through a link)"; drift=1
+    else
+      renovate_args+=(--fix)
+    fi
+  fi
+  if ! renovate_out="$(cd "$ROOT_DIR" && python3 -I scaffold/scripts/server/check-renovate-config.py "$renovate_cfg" ${managed_args[@]+"${managed_args[@]}"} "${renovate_args[@]}")"; then
     while IFS= read -r line; do note "differs: ${line#check-renovate-config: }"; done <<<"$renovate_out"
-    note "  (--fix does not edit the Renovate config; correct it by hand)"
+    note "  (--fix writes only the release tag on the scaffold presets; correct anything else in the Renovate config by hand)"
     drift=1
+  elif [[ -n "$renovate_out" ]]; then
+    while IFS= read -r line; do note "${line#check-renovate-config: }"; done <<<"$renovate_out"
   fi
 fi
 

@@ -219,7 +219,7 @@ def restricted() -> bool:
     return setting("HOST_APPLY_RESTRICTED", "false") == "true"
 
 
-def passwd_entry(user: str) -> list[str] | None:
+def account_entry(user: str) -> list[str] | None:
     try:
         with open(P("/etc/passwd"), encoding="utf-8") as f:
             for ln in f:
@@ -232,14 +232,14 @@ def passwd_entry(user: str) -> list[str] | None:
 
 
 def keys_file(user: str) -> str | None:
-    e = passwd_entry(user)
+    e = account_entry(user)
     return P(os.path.join(e[5], ".ssh", "authorized_keys")) if e else None
 
 
 def tree_paths(acc: dict[str, str]) -> list[str]:
     paths = list(TREES)
     for u in acc.values():
-        e = passwd_entry(u)
+        e = account_entry(u)
         if e and safe_ssh_dir(os.path.join(e[5], ".ssh"), int(e[2])):
             paths.append(os.path.join(e[5], ".ssh", "authorized_keys"))
     return paths
@@ -262,7 +262,7 @@ def read_nofollow(path: str) -> bytes | None:
     d = os.path.dirname(path)
     e = None
     for u in (accounts().values()):
-        pe = passwd_entry(u)
+        pe = account_entry(u)
         if pe and P(os.path.join(pe[5], ".ssh")) == d:
             e = pe
     if e is None or not safe_ssh_dir(d[len(ROOT):] if ROOT else d, int(e[2])):
@@ -552,7 +552,7 @@ def restore(snap_id: str, want: dict | None = None) -> list[str]:
     if want.get("docker"):
         tops.append("/etc/docker/daemon.json")
     for kind in want["keys"]:
-        e = passwd_entry(acc.get(kind, ""))
+        e = account_entry(acc.get(kind, ""))
         if e:
             tops.append(os.path.join(e[5], ".ssh", "authorized_keys"))
     changed: list[str] = []
@@ -560,9 +560,9 @@ def restore(snap_id: str, want: dict | None = None) -> list[str]:
         if top not in m["trees"]:
             continue
         for k in want["keys"]:
-            e = passwd_entry(acc.get(k, ""))
+            e = account_entry(acc.get(k, ""))
             if e and top == os.path.join(e[5], ".ssh", "authorized_keys") and not safe_ssh_dir(os.path.join(e[5], ".ssh"), int(e[2])):
-                log(f"not restoring {top}: its directory is a link or belongs to another user")
+                log(f"not restoring the {k} account's authorized_keys: its directory is a link or belongs to another user")
                 top = ""
         if top:
             changed += restore_tree(d, top, m["trees"][top])
@@ -799,7 +799,7 @@ def check_sudo(acc: dict[str, str], posture: bool | None = None) -> dict[str, tu
     res: dict[str, tuple[bool, str]] = {}
     rc, out = run(["runuser", "-u", acc["admin"], "--", "sudo", "-n", "true"], timeout=30)
     res["sudo-admin"] = (rc == 0, f"sudo -n works for {acc['admin']}" if rc == 0 else f"sudo -n fails for {acc['admin']}: {out.strip()[:150]}")
-    if passwd_entry(acc["deploy"]):
+    if account_entry(acc["deploy"]):
         rc, out = run(["runuser", "-u", acc["deploy"], "--", "sudo", "-n", "true"], timeout=30)
         rc2, lst = run(["sudo", "-n", "-l", "-U", acc["deploy"]], timeout=30)
         # The posture is the one in force before the change, so a play that
@@ -822,7 +822,7 @@ def run_checks(acc: dict[str, str], posture: bool | None = None) -> dict[str, tu
     rc, out = run(["ss", "-ltn", "sport", "=", f":{port}"])
     listening = rc == 0 and f":{port}" in out
     res["ssh-listening"] = (listening, f"something listens on port {port}" if listening else f"nothing listens on port {port}")
-    present = [(k, u) for k, u in acc.items() if passwd_entry(u)]
+    present = [(k, u) for k, u in acc.items() if account_entry(u)]
     for k, u in present:
         n = valid_keys(keys_file(u) or "")
         res[f"keys-{k}"] = (n > 0, f"{u} has {n} authorized key(s)" if n else f"{u} has no authorized key")
@@ -1017,7 +1017,7 @@ def boot_classes(st: dict) -> dict:
     if sshd_test()[0] != 0:
         want["ssh"] = True
     for kind, u in acc.items():
-        if passwd_entry(u) and valid_keys(keys_file(u) or "") == 0:
+        if account_entry(u) and valid_keys(keys_file(u) or "") == 0:
             want["keys"].add(kind)
     try:
         with open(os.path.join(SNAPS, st["id"], "manifest.json"), encoding="utf-8") as f:

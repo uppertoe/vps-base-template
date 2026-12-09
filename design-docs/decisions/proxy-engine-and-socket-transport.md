@@ -2,9 +2,12 @@
 title: "Keeping Caddy and the Docker bridge: nginx and Unix sockets considered and declined"
 summary: The decision of 8 December 2026 to keep Caddy as the proxy and the Docker bridge between Caddy and each app, with the measurements behind declining nginx with auth_request and Unix sockets from Caddy to Interlock, and the conditions under which the decision would be reopened.
 weight: 10
-status: decided
+date: 2026-12-08
+status: accepted
+supersedes: []
+superseded_by: ''
 decided-by: Eamonn Upperton, as the platform's owner
-lastmod: 2026-12-08
+lastmod: 2026-12-09
 ---
 
 On 8 December 2026 the owner decided that Machine keeps Caddy as its reverse
@@ -32,7 +35,11 @@ Every figure below comes from the waterfall unless it says otherwise.
   (`docker/check-caddy-pool.py`, which server CI runs) and records a short
   performance baseline at each release (`bench/waterfall/baseline.sh`).
 
-## nginx with auth_request
+## Alternatives considered
+
+Two faster alternatives were measured and declined.
+
+### nginx with auth_request
 
 **What was measured.** nginx 1.27 was run as a control with `auth_request`
 against the same stand-in gateway and the same small app, with TLS, the same
@@ -98,7 +105,7 @@ limit that anyone reaches.
 HAProxy should be measured, with the same method, before any move is
 considered.
 
-## Unix sockets from Caddy to Interlock
+### Unix sockets from Caddy to Interlock
 
 **What was measured.** With the stand-in gateway (it matched Interlock to
 within 0.5%, 1,315 against 1,321 requests a second, so the cost of the hop is
@@ -147,6 +154,16 @@ and what it costs is the network-isolation model.
 - the isolation can be kept by a check as strong as the one that governs the
   bridges today, so that a mistake in a mount fails CI instead of passing
   silently.
+
+## The reason
+
+Caddy provides the certificates, the readable configuration, the simple site
+description and the audit log that the platform relies on, and rebuilding any
+of them costs more and risks more than the speed is worth at the sizes
+Machine serves. The measured gain from Unix sockets was small and not clearly
+outside the noise, and it would have moved each app's isolation from the
+network, which the audit proves, to file permissions, which each server would
+have to get right.
 
 ## What was protected instead
 

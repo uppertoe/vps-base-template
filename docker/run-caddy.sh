@@ -103,7 +103,7 @@ GLOBAL
 # (45 to 160 MiB in the 512 MB benchmark, 2026-12-09) until the container's own
 # limit, not the host, ends it. The ceiling is derived from the container's own
 # limit (the cgroup's memory.max, which is compose's mem_limit, sized from the
-# host's memory by vps-deploy: VPS_CADDY_MEM_LIMIT), as CADDY_GOMEMLIMIT_PERCENT
+# host's memory by the deploy's Compose override), as CADDY_GOMEMLIMIT_PERCENT
 # of it, and is applied only on a host with less than CADDY_GOMEMLIMIT_BELOW_MB
 # of memory, so a 2 GB host keeps the behaviour it has always had. The share is
 # 75: the 1 GB benchmark of 2026-12-10 found 40 made the collector run flat out
@@ -131,10 +131,10 @@ fi
 # that past what the box can answer Caddy refuses the excess at once with a 503
 # (Caddy's passive health check, unhealthy_request_count: an upstream at the cap
 # is unavailable, and with no lb_try_duration that is an immediate 503) instead
-# of queueing it until a client times out. The 1 GB benchmark of 2026-12-10, at
-# twice the rate it fails at, held 90% of requests at a p95 of 360 ms and
-# refused the rest in 150 ms, where the uncapped Caddy answered nothing. Only
-# the gateway upstream is capped: it answers in milliseconds, so a cap on it
+# of queueing it until a client times out. At 600 offered iterations/s on the 1 GB host
+# with a 384 MiB limit and the gateway cap, 90.8% ended in HTTP 200 at p95
+# 405 ms and 9.2% in HTTP 503 at p95 196 ms. The gateway upstream answers
+# in milliseconds, so a cap on it
 # counts requests and never open streams, which an app's own upstream may hold
 # (a stream held open counts as in flight for as long as it is open). The cap is
 # CADDY_MAX_GATEWAY_REQUESTS if set (0 is off), and otherwise 48 for each CPU

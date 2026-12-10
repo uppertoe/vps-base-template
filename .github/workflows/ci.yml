@@ -190,6 +190,7 @@ jobs:
           python3 -c "import jinja2" 2>/dev/null || sudo apt-get install -y -qq python3-jinja2 >/dev/null
           python3 scripts/tests/test_docker_slice_sizing.py
           python3 scripts/tests/test_caddy_mem_limit.py
+          python3 scripts/tests/test_benchmark_recovery.py
           python3 scripts/tests/test_host_expectations.py
           python3 scripts/tests/test_no_log_secrets.py
           python3 scripts/tests/test_check_registry_access.py

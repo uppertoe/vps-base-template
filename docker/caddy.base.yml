@@ -92,11 +92,9 @@ services:
     # its likeliest process, which must not be Caddy (2026-11-04 review). The
     # gateway carries the same setting in its own compose file.
     oom_score_adj: -800
-    # vps-deploy sets VPS_CADDY_MEM_LIMIT from the host's memory (256m at 1800
-    # MiB and over, more below it: the 1 GB benchmark of 2026-12-10 killed a
-    # Caddy at a fixed 256 MiB with the host's memory to spare). Without it,
-    # as on a laptop or in CI, the limit is the 256m it has always been.
-    mem_limit: ${VPS_CADDY_MEM_LIMIT:-256m}
+    # Host deploys add their own resource override. A plain Compose invocation
+    # and a host awaiting its play always have this literal budget.
+    mem_limit: 256m
     pids_limit: 256
     # Docker's init (tini) as PID 1, so that children started inside the
     # container (a debugging session's wget, say) are reaped. Caddy as PID 1

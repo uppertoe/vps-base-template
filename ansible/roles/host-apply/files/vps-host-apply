@@ -189,6 +189,8 @@ first_hex() { local v; v="$(head -c 64 "$1" 2>/dev/null | tr -d '[:space:]' || t
 TRUST_FILES=(
   ansible/roles/deploy-user/files/vps-release
   ansible/roles/deploy-user/files/vps-deploy-stack-gate
+  ansible/roles/deploy-user/files/vps-compose-project
+  docker/caddy.host.yml
   ansible/roles/deploy-user/files/python3-nobytecode
   ansible/roles/deploy-user/files/auto-deploy
   ansible/roles/deploy-user/files/vps-release-bind-check

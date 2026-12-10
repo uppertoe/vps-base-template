@@ -13,6 +13,8 @@ set -euo pipefail
 # verify` finds the cache files as additions to its manifest.
 export PYTHONDONTWRITEBYTECODE=1
 export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
+compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
+project_compose() { "$compose_project" --checkout-overrides "$PWD" docker compose "$@"; }
 
 cd /opt/deploy
 
@@ -28,7 +30,7 @@ new_head="$(git rev-parse HEAD)"
 if [[ -d secrets ]]; then
   sudo -n /usr/local/sbin/vps-secrets-render --repo /opt/deploy --restic-dir /etc/restic
 fi
-docker compose pull --policy always
+project_compose pull --policy always
 
 # App declarations (docs/04 "What an app may declare"): the check vps-deploy
 # runs, from this checkout's scaffold. An image that asks for more than the
@@ -41,7 +43,7 @@ checker=./scaffold/scripts/server/check-app-declarations.py
 if [[ -f "$checker" ]]; then
   holds="$(mktemp)"
   check_rc=0
-  python3 -I -B "$checker" --root /opt/deploy --labels local --holds "$holds" || check_rc=$?
+  "$compose_project" --checkout-overrides "$PWD" python3 -I -B "$checker" --root /opt/deploy --labels local --holds "$holds" || check_rc=$?
   summary=""
   if [[ "$check_rc" -eq 1 ]]; then
     while IFS=$'\t' read -r app svcs why; do
@@ -122,18 +124,18 @@ done
 if [[ -n "${held_services[*]:-}" ]]; then
   # Only the other services, and none of their dependencies, so that compose
   # neither replaces nor starts a held service for another's sake.
-  if ! all_services="$(docker compose config --services)"; then
+  if ! all_services="$(project_compose config --services)"; then
     echo "deploy: the compose configuration could not be read; the stack has not been brought up." >&2
     exit 1
   fi
   mapfile -t include < <(printf '%s\n' "$all_services" | grep -vxF -f <(printf '%s\n' "${held_services[@]}") | grep . || true)
   if [[ -n "${include[*]:-}" ]]; then
-    docker compose up -d --remove-orphans --wait --force-recreate --no-deps "${include[@]}"
+    project_compose up -d --remove-orphans --wait --force-recreate --no-deps "${include[@]}"
   else
     echo "deploy: every service is held back; nothing to bring up."
   fi
 else
-  docker compose up -d --remove-orphans --wait --force-recreate
+  project_compose up -d --remove-orphans --wait --force-recreate
 fi
 
 # Acceptance probes (vps-deploy-probes, docs/05): every site in the rendered

@@ -594,6 +594,30 @@
     - deploy_linger_file.stat.exists
     - not (molecule_test | default(false) | bool)
 
+- name: Create the root-owned library directory for deploy helpers
+  ansible.builtin.file:
+    path: /usr/local/lib/vps-scaffold
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the deploy project's Compose launcher
+  ansible.builtin.copy:
+    src: vps-compose-project
+    dest: /usr/local/lib/vps-scaffold/vps-compose-project
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the host's Caddy resource override
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../docker/caddy.host.yml"
+    dest: /usr/local/lib/vps-scaffold/caddy.host.yml
+    owner: root
+    group: root
+    mode: "0644"
+
 # --- The deploy engine (docs/deploy-engine.md) ---
 # Installed before the wrapper, so a wrapper that hands over to the engine is
 # never in place without it. The binary must match the checksum committed in
@@ -838,14 +862,6 @@
 # deploy_stack_exceptions, in the shape of audit_compose_exceptions
 # (container name -> control keys), so a server's accepted exceptions sit in
 # one place that only a person-approved host play changes.
-- name: Create the root-owned library directory for the stack gate
-  ansible.builtin.file:
-    path: /usr/local/lib/vps-scaffold
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
 - name: Create the directory for root's python3 that writes no bytecode
   ansible.builtin.file:
     path: /usr/local/lib/vps-scaffold/bin

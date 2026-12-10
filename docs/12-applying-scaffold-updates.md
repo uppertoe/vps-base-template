@@ -646,27 +646,43 @@ is published. `main` takes changes only through pull requests, with no
 force-push or deletion. A ring push that is not a fast-forward is refused
 with "push declined due to repository rule violations".
 
-A server joins a ring with one line in its `.gitmodules`, under
-`[submodule "scaffold"]`:
+A server on a dedicated Renovate runner can follow a ring once its scaffold
+and the ring both contain the release that introduced the ring preset. The
+runner must already allow the [verified scaffold command](#what-the-scaffold-bump-runs).
+Keep a hosted runner on the default branch and the ordinary server preset.
 
+For a dedicated runner, set the branch under `[submodule "scaffold"]` in
+`.gitmodules` to `ring-3` or `ring-7`. Extend these two presets in this
+order in the server's Renovate config. Replace both example tags with the
+release tag on the server's scaffold commit.
+
+```json
+{
+  "extends": [
+    "config:recommended",
+    "github>uppertoe/vps-base-template//renovate/server.json5#vYYYY.MM.DD",
+    "github>uppertoe/vps-base-template//renovate/server-ring.json5#vYYYY.MM.DD"
+  ]
+}
 ```
-	branch = ring-7
-```
 
-Renovate's `git-submodules` manager then bumps the scaffold pointer to the
-head of that branch instead of `main`, through the same pull request,
-checks and automerge as before. A server with no `branch` line follows
-`main` and is the first ring. Renovate's `minimumReleaseAge` cannot do this
-job, because Renovate has no date for a submodule commit: with
-`timestamp-optional` the wait is ignored, and without it the bump waits for
-ever.
+The gitlink then selects the release. The ring preset disables the separate
+Machine caller and preset lookups, and the existing post-upgrade command
+writes the callers, every Machine preset tag and the shared files from the
+selected checkout. The server's CI checks the gitlink against the server's
+base revision, the published Git ring branch and its exact remote release
+tag. The target must descend from the base gitlink and be reachable from
+the ring. A later advance of the ring can therefore leave an open update
+eligible. A missing tag, unavailable upstream or backward move fails the
+check. Check both caller SHAs and the tag on every Machine preset in the first
+pull request. Existing image, action and gateway policies continue to come
+from the server preset and the server's own config.
 
-On a ring server, `scaffold-drift-check` still counts commits behind
-`main`, so its weekly notice includes commits the ring has not reached yet.
-Renovate proposes the ring's head whenever the pointer differs from it, so a
-pointer bumped by hand past the ring would be moved back. To take a fix
-sooner, a person removes the `branch` line, lets Renovate bump the server to
-`main`, and puts the line back once the ring has passed that commit.
+A server without an explicit branch follows `main` with the ordinary server
+preset. For an urgent update ahead of a ring, remove the branch and the
+ring preset together and review the update on `main`. Rejoin once the ring
+contains the server's scaffold release. The weekly `scaffold-drift-check`
+continues to count commits behind `main` for every server.
 
 Image digests have a waiting period of their own, shared through the preset
 `renovate/image-waits.json5`. A server adds

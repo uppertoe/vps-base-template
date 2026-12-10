@@ -324,7 +324,9 @@ jobs:
       # automerge none and make releases wait 14 days, and the server-config
       # check warns about a rule that automerges them sooner.
       - name: Renovate Actions policy tests
-        run: python3 scripts/tests/test_check_renovate_config.py
+        run: |
+          python3 scripts/tests/test_check_renovate_config.py
+          python3 scripts/tests/test_ring_renovate_config.py
 
       # The Renovate scaffold bump's post-upgrade command (docs/12) runs
       # only the scaffold's own code at a commit on its main: a fork's

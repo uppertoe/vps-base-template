@@ -189,6 +189,8 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y -qq python3-yaml >/dev/null
           python3 -c "import jinja2" 2>/dev/null || sudo apt-get install -y -qq python3-jinja2 >/dev/null
           python3 scripts/tests/test_docker_slice_sizing.py
+          python3 scripts/tests/test_caddy_mem_limit.py
+          python3 scripts/tests/test_benchmark_recovery.py
           python3 scripts/tests/test_host_expectations.py
           python3 scripts/tests/test_no_log_secrets.py
           python3 scripts/tests/test_check_registry_access.py
@@ -292,7 +294,7 @@ jobs:
       # server repo's own global block says.
       - name: Caddy admin socket tests
         run: bash docker/tests/test-run-caddy-admin.sh
-      - name: run-caddy.sh GOMEMLIMIT
+      - name: run-caddy.sh GOMEMLIMIT and the gateway cap
         run: sh docker/tests/test-run-caddy-gomemlimit.sh
 
       # An existing image through register-app (docs/adding-an-existing-image.md):

@@ -16,6 +16,9 @@ ok() { echo "ok: $*"; }
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq git python3 python3-jinja2 >/dev/null
 
+install -D -m 0755 /t/files/vps-compose-project /usr/local/lib/vps-scaffold/vps-compose-project
+sed -i 's@/proc/meminfo@/tmp/caddy-meminfo@; s@/usr/bin/docker@/usr/local/bin/docker@' /usr/local/lib/vps-scaffold/vps-compose-project
+printf 'MemTotal: 978944 kB\n' >/tmp/caddy-meminfo
 mkdir -p /usr/local/sbin /usr/local/bin /tmp/labels
 # docker: compose config prints compose.json from the stack, or fails when it
 # is not JSON; --services prints services.txt; image inspect prints
@@ -23,6 +26,16 @@ mkdir -p /usr/local/sbin /usr/local/bin /tmp/labels
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
 echo "docker $*" >>/tmp/docker.log
+if [ "$1 $2" = "compose --profile" ]; then echo caddy; exit 0; fi
+case "$1 $2" in
+  'compose pull'|'compose config'|'compose up')
+    printf '%s %s %s\n' "$(pwd -P)" "$2" "${VPS_CADDY_MEM_LIMIT:-base}" >>/tmp/caddy-budget.log ;;
+esac
+if [ "$1 $2" = "compose --project-directory" ]; then
+  cat >/dev/null
+  echo '{"services":{"files":{"environment":{"FILES":"","SEPARATOR":":"}}}}'
+  exit 0
+fi
 if [ "$1 $2 $3" = "compose config --services" ]; then [ -e /tmp/services-fail ] && exit 1; cat services.txt; exit 0; fi
 if [ "$1 $2" = "compose config" ]; then cat compose.json; exit 0; fi
 if [ "$1 $2" = "image inspect" ]; then
@@ -64,6 +77,8 @@ git config --global user.email t@example.org && git config --global user.name t 
 git init -q --bare /srv/origin.git
 git clone -q /srv/origin.git /srv/work
 w=/srv/work
+mkdir -p "$w/scaffold/docker"
+touch "$w/docker-compose.yml" "$w/scaffold/docker/caddy.host.yml"
 mkdir -p "$w/apps/notes" "$w/apps/board" "$w/ansible" "$w/scaffold/scripts/server" "$w/.generated/caddy"
 : >"$w/Caddyfile" && : >"$w/.generated/caddy/apps.caddy"
 cp /checker/check-app-declarations.py "$w/scaffold/scripts/server/"
@@ -104,6 +119,10 @@ grep -q 'check-app-declarations: OK' /tmp/out.log || fail "the check did not run
 grep -q '^docker compose up -d --remove-orphans --wait --force-recreate$' /tmp/docker.log || fail "compose up was not the usual one: $(cat /tmp/docker.log)"
 grep -q notes-hook-ran /tmp/hook.log || fail "the notes hook did not run"
 [[ ! -s /tmp/notify.log ]] || fail "a deploy within the allowance notified: $(cat /tmp/notify.log)"
+for operation in pull config up; do
+  grep -qx "/opt/deploy $operation 382m" /tmp/caddy-budget.log || fail "$operation did not receive the host Caddy budget"
+done
+: >/tmp/caddy-meminfo
 ok "default mode: an image within the allowance deploys as usual"
 
 # 2. A wider data class: notes is held back, its hook is skipped, compose up

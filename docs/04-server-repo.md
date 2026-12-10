@@ -1035,8 +1035,28 @@ fail2ban, unattended-upgrades and `deploy-trigger.service` run with
 `OOMScoreAdjust=-900` (`host_oom_protect_score`), below Caddy's and the
 gateway's -800, so when memory runs out the kernel chooses an app container
 first. sshd is left at OpenSSH's own setting, and the units that run deploy hooks
-are left alone because their children would inherit the value. Caddy also gets a Go memory limit (`GOMEMLIMIT`, 40% of its `mem_limit`)
-on a host with under 1024 MiB of memory; see `run-caddy.sh`.
+are left alone because their children would inherit the value.
+
+On a host with less than 1800 MiB, the deploy reads `MemTotal` from
+`/proc/meminfo` and gives Caddy 40% of that memory, rounded down to whole MiB,
+with a floor of 256 MiB and a ceiling of 384 MiB. For example, 956 MiB gives
+Caddy 382 MiB. The host applies the limit as its final Compose override while
+checking and starting the release. A plain Compose run uses the base limit
+of 256 MiB. A host with 1800 MiB or more keeps its existing Compose model.
+
+On smaller hosts `run-caddy.sh` sets `GOMEMLIMIT` to 75% of Caddy's container
+limit and caps requests in flight to the gateway at 48 per CPU, up to a
+quarter of the container limit in MiB. Caddy answers excess requests with a
+503. A 2 GB host keeps its existing Caddy configuration.
+
+The benchmark used a 1 GB, one-vCPU host and a manually set 384 MiB limit.
+With only the gateway capped, at 600 offered iterations/s, 90.8% of
+iterations ended in HTTP 200 (p95 405 ms) and 9.2% in HTTP 503 (p95 196 ms).
+At 800 offered iterations/s, 67.55% ended in HTTP 200 (p95 677 ms) and
+32.45% in HTTP 503 (p95 344 ms).
+Both steps had zero timeouts, dropped iterations and OOM kills. The first
+recovery probe returned 200 in 19 ms, and all 90 returned 200 within 27 ms.
+Measurements for two or more vCPUs are pending.
 
 **Every long-running container must name one of the three tiers in
 `cgroup_parent`.** A container that names none lands in `system.slice` beside

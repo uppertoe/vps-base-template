@@ -98,34 +98,70 @@ GLOBAL
   printf '\tadmin unix//run/caddy-admin/admin.sock|0600\n'
   printf '}\n\n'
 } >> "$generated_config"
-cat "$mounted_sites" >> "$generated_config"
-if [ -f /etc/caddy/apps.caddy ]; then
-  cat /etc/caddy/apps.caddy >> "$generated_config"
-fi
-
 # Go's garbage collector only works to stay under a memory ceiling if it is
 # told one. On a small host Caddy's heap otherwise grows with the request rate
-# (45 to 160 MiB in the 512 MB benchmark, 2026-12-09) until the host, not Caddy,
-# runs out. The ceiling is derived from the container's own limit (the cgroup's
-# memory.max, which is compose's mem_limit), as CADDY_GOMEMLIMIT_PERCENT of it,
-# (default 40; the compose file sets neither knob, so nothing changes for a
-# running Caddy) and is applied only on a host with less than CADDY_GOMEMLIMIT_BELOW_MB of
-# memory, so a 2 GB host keeps the behaviour it has always had. A GOMEMLIMIT
-# the operator has set already is left alone. It is a soft limit: Go collects
-# harder as it nears it and never refuses a request.
-percent="${CADDY_GOMEMLIMIT_PERCENT:-40}"
+# (45 to 160 MiB in the 512 MB benchmark, 2026-12-09) until the container's own
+# limit, not the host, ends it. The ceiling is derived from the container's own
+# limit (the cgroup's memory.max, which is compose's mem_limit, sized from the
+# host's memory by the deploy's Compose override), as CADDY_GOMEMLIMIT_PERCENT
+# of it, and is applied only on a host with less than CADDY_GOMEMLIMIT_BELOW_MB
+# of memory, so a 2 GB host keeps the behaviour it has always had. The share is
+# 75: the 1 GB benchmark of 2026-12-10 found 40 made the collector run flat out
+# once the heap neared it, and a Caddy killed at 600 requests a second. A
+# GOMEMLIMIT the operator has set already is left alone. It is a soft limit: Go
+# collects harder as it nears it and never refuses a request.
+percent="${CADDY_GOMEMLIMIT_PERCENT:-75}"
+limit_bytes=$(cat "${CADDY_CGROUP_MEMORY_MAX:-/sys/fs/cgroup/memory.max}" 2>/dev/null || true)
+host_kb=$(awk '/^MemTotal:/ { print $2 }' "${CADDY_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
+host_mb=""
+case "$host_kb" in ""|*[!0-9]*) ;; *) host_mb=$((host_kb / 1024)) ;; esac
 if [ -z "${GOMEMLIMIT:-}" ] && [ "$percent" -gt 0 ] 2>/dev/null; then
-  limit_bytes=$(cat "${CADDY_CGROUP_MEMORY_MAX:-/sys/fs/cgroup/memory.max}" 2>/dev/null || true)
-  host_kb=$(awk '/^MemTotal:/ { print $2 }' "${CADDY_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)
-  case "$limit_bytes$host_kb" in
-    *[!0-9]*|"") ;;
+  case "$limit_bytes" in
+    ""|*[!0-9]*) ;;
     *)
-      if [ "$((host_kb / 1024))" -lt "${CADDY_GOMEMLIMIT_BELOW_MB:-1024}" ]; then
+      if [ -n "$host_mb" ] && [ "$host_mb" -lt "${CADDY_GOMEMLIMIT_BELOW_MB:-1800}" ]; then
         GOMEMLIMIT="$((limit_bytes * percent / 100))"
         export GOMEMLIMIT
       fi
       ;;
   esac
+fi
+
+# A cap on the requests in flight to the gateway (the guard's /verify call), so
+# that past what the box can answer Caddy refuses the excess at once with a 503
+# (Caddy's passive health check, unhealthy_request_count: an upstream at the cap
+# is unavailable, and with no lb_try_duration that is an immediate 503) instead
+# of queueing it until a client times out. At 600 offered iterations/s on the 1 GB host
+# with a 384 MiB limit and the gateway cap, 90.8% ended in HTTP 200 at p95
+# 405 ms and 9.2% in HTTP 503 at p95 196 ms. The gateway upstream answers
+# in milliseconds, so a cap on it
+# counts requests and never open streams, which an app's own upstream may hold
+# (a stream held open counts as in flight for as long as it is open). The cap is
+# CADDY_MAX_GATEWAY_REQUESTS if set (0 is off), and otherwise 48 for each CPU
+# the container sees, at most a quarter of the container's memory limit in MiB,
+# and only on a host with less than CADDY_SHED_BELOW_MB (1800) of memory. It
+# is written into the Caddy config as a literal number, after the guard
+# snippet's own line, so a snippet that does not have that line is left alone.
+max_requests="${CADDY_MAX_GATEWAY_REQUESTS:-}"
+if [ -z "$max_requests" ] && [ -n "$host_mb" ] && [ "$host_mb" -lt "${CADDY_SHED_BELOW_MB:-1800}" ]; then
+  cpus="${CADDY_CPUS:-$(nproc 2>/dev/null || echo 1)}"
+  case "$cpus" in ""|*[!0-9]*|0) cpus=1 ;; esac
+  max_requests=$((cpus * ${CADDY_REQUESTS_PER_CPU:-48}))
+  case "$limit_bytes" in
+    ""|*[!0-9]*) ;;
+    *) mem_cap=$((limit_bytes / 1048576 / 4)); [ "$mem_cap" -ge 8 ] && [ "$max_requests" -gt "$mem_cap" ] && max_requests=$mem_cap ;;
+  esac
+fi
+case "$max_requests" in ""|*[!0-9]*) max_requests=0 ;; esac
+
+cat "$mounted_sites" >> "$generated_config"
+if [ -f /etc/caddy/apps.caddy ]; then
+  awk -v cap="$max_requests" '
+    { print }
+    cap > 0 && /^[[:space:]]*reverse_proxy[[:space:]]+\{vars\.scaffold_gateway\}[[:space:]]*\{[[:space:]]*$/ {
+      print "\t\tunhealthy_request_count " cap
+    }
+  ' /etc/caddy/apps.caddy >> "$generated_config"
 fi
 
 exec caddy run --config "$generated_config" --adapter caddyfile

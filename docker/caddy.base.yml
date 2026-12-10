@@ -92,6 +92,8 @@ services:
     # its likeliest process, which must not be Caddy (2026-11-04 review). The
     # gateway carries the same setting in its own compose file.
     oom_score_adj: -800
+    # Host deploys add their own resource override. A plain Compose invocation
+    # and a host awaiting its play always have this literal budget.
     mem_limit: 256m
     pids_limit: 256
     # Docker's init (tini) as PID 1, so that children started inside the

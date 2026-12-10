@@ -16,6 +16,8 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # verify` finds the cache files as additions to its manifest.
 export PYTHONDONTWRITEBYTECODE=1
 export PATH=/usr/local/lib/vps-scaffold/bin:$PATH
+compose_project=/usr/local/lib/vps-scaffold/vps-compose-project
+project_compose() { "$compose_project" "$PWD" docker compose "$@"; }
 umask 022
 
 {% if deploy_release_tree | default(false) | bool %}
@@ -235,7 +237,7 @@ stack_gate() {
   if [[ ! -x /usr/local/sbin/vps-deploy-stack-gate ]]; then
     stack_refuse "the stack gate is missing" "/usr/local/sbin/vps-deploy-stack-gate is not installed (run the deploy-user play)" ""
   fi
-  out="$(/usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)" || rc=$?
+  out="$("$compose_project" "$dir" /usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)" || rc=$?
   [[ $rc -eq 0 ]] && return 0
   if [[ $rc -eq 1 ]]; then
     head="${out%%$'\n'*}"
@@ -268,7 +270,7 @@ declaration_holds() {
   local checker="$1" dir="$2" holds rc=0 app svcs why s names=()
   found_services=() found_apps=() found_summary=""
   holds="$(mktemp /run/vps-deploy.holds.XXXXXX)"
-  (cd "$dir" && python3 -I -B "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
+  (cd "$dir" && "$compose_project" "$dir" python3 -I -B "$checker" --root "$dir" --labels local --holds "$holds") || rc=$?
   if [[ "$rc" -eq 1 ]]; then
     while IFS=$'\t' read -r app svcs why; do
       read -r -a names <<< "$svcs"
@@ -458,7 +460,7 @@ done
 # Pull before the switch, so an unreachable registry fails the deploy while
 # the running release is still in place.
 rewind_guard "$new_head"
-(cd "$release" && docker compose pull --policy always)
+(cd "$release" && project_compose pull --policy always)
 # The stack gate first: a structural failure refuses the deploy. The
 # declaration check then reads the stack that passed.
 stack_gate "$release"
@@ -747,7 +749,7 @@ elif [[ -e /etc/vps-scaffold/gateway-alerts.env ]]; then
   /usr/local/sbin/vps-secrets-render --repo /opt/deploy --gateway-alerts /etc/vps-scaffold/gateway-alerts.env
 fi
 
-docker compose pull --policy always
+project_compose pull --policy always
 # The stack gate first: a structural failure refuses the deploy. The
 # declaration check then reads the stack that passed, and its holds reach the
 # deploy hooks below.
@@ -856,7 +858,7 @@ services_with_changed_mounts() {
     done <<< "$changed"
   # Bind sources are read from the stack's own directory (the cwd), as compose
   # resolved them, never from a repository path.
-  done < <(docker compose config --format json 2>/dev/null | python3 -c '
+  done < <(project_compose config --format json 2>/dev/null | python3 -c '
 import json, os, sys
 # Under the release tree /opt/deploy is a link: compose may report sources
 # under the link (PWD) or under the release it points at (getcwd).
@@ -881,7 +883,7 @@ for name, svc in sorted(cfg.get("services", {}).items()):
 # service on them in a compose up of their own, before the main one.
 # services_on_changed_networks prints those services, one per line.
 services_on_changed_networks() {
-  docker compose config --format json 2>/dev/null | python3 -c '
+  project_compose config --format json 2>/dev/null | python3 -c '
 import json, subprocess, sys
 cfg = json.load(sys.stdin)
 changed = set()
@@ -915,10 +917,10 @@ compose_attempted=0  # read by the release-tree layout, to tell a failed wait fr
 compose_up() {
   # shellcheck disable=SC2034
   compose_attempted=1
-  if ! docker compose up -d --remove-orphans --wait "$@"; then
+  if ! project_compose up -d --remove-orphans --wait "$@"; then
     echo "vps-deploy: compose up --wait failed; retrying once in ${VPS_DEPLOY_COMPOSE_RETRY_WAIT:-30} s…" >&2
     sleep "${VPS_DEPLOY_COMPOSE_RETRY_WAIT:-30}"
-    if ! docker compose up -d --remove-orphans --wait "$@"; then
+    if ! project_compose up -d --remove-orphans --wait "$@"; then
       echo "vps-deploy: compose up --wait failed again. Containers not Up:" >&2
       # A one-shot init container that has exited cleanly is not a failure.
       docker ps -a --format '  {% raw %}{{.Names}}: {{.Status}}{% endraw %}' | grep -vE ': (Up |Exited \(0\))' >&2 || true
@@ -961,7 +963,7 @@ bring_up() {
     # check would start the held image against its mounts and volumes.
     for svc in "${held_services[@]}"; do precheck_args+=(--skip "$svc"); done
     held_file="$(mktemp /run/vps-deploy.precheck.XXXXXX)"
-    if ! /usr/local/sbin/vps-deploy-precheck "${precheck_args[@]}" >"$held_file"; then
+    if ! "$compose_project" "$PWD" /usr/local/sbin/vps-deploy-precheck "${precheck_args[@]}" >"$held_file"; then
       rm -f "$held_file"
       echo "vps-deploy: the pre-deploy checks could not read the compose configuration; the stack has not been brought up." >&2
       return 1
@@ -983,7 +985,7 @@ bring_up() {
   if [[ -n "${held[*]:-}" ]]; then
     mapfile -t netrecreate < <(printf '%s\n' "${netrecreate[@]}" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
     mapfile -t recreate < <(printf '%s\n' "${recreate[@]}" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
-    all="$(docker compose config --services)" || return 1
+    all="$(project_compose config --services)" || return 1
     mapfile -t include < <(printf '%s\n' "$all" | grep -vxF -f <(printf '%s\n' "${held[@]}") | grep . || true)
     nodeps=(--no-deps)
     [[ -n "${include[*]:-}" ]] || echo "vps-deploy: every service is held back; nothing to bring up."

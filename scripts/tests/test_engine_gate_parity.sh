@@ -35,7 +35,7 @@ while IFS='|' read -r shell_token engine_file engine_token; do
   fi
 done <<'ROWS'
 vps-deploy-stack-gate|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-stack-gate
-!out="$(/usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)"|deployd/internal/system/gates.go|g.R.Output(10*time.Minute, dir, nil, g.StackGateBin, dir)
+!out="$("$compose_project" "$dir" /usr/local/sbin/vps-deploy-stack-gate "$dir" 2>&1)"|deployd/internal/system/gates.go|g.R.Output(10*time.Minute, dir, nil, g.StackGateBin, dir)
 !stack_gate "$release"|deployd/internal/engine/engine.go|e.W.Gates.Stack(r.Release)
 check-app-declarations.py|deployd/internal/system/gates.go|check-app-declarations.py
 vps-deploy-precheck|deployd/cmd/vps-deployd/main.go|/usr/local/sbin/vps-deploy-precheck

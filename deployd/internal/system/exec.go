@@ -37,6 +37,19 @@ func env(dir string, extra ...string) []string {
 type Runner struct {
 	// Out receives the output a person should see in the deploy log.
 	Out io.Writer
+	// ProjectLauncher supplies the host Compose configuration to Stack and Gates.
+	ProjectLauncher string
+}
+
+func (r *Runner) command(ctx context.Context, dir string, extraEnv []string, name string, args ...string) *exec.Cmd {
+	if r.ProjectLauncher != "" && dir != "" && dir != "/" {
+		args = append([]string{dir, name}, args...)
+		name = r.ProjectLauncher
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = env(dir, extraEnv...)
+	return cmd
 }
 
 // Output runs a program and returns its stdout. Stderr is returned in the
@@ -44,9 +57,7 @@ type Runner struct {
 func (r *Runner) Output(timeout time.Duration, dir string, extraEnv []string, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	cmd.Env = env(dir, extraEnv...)
+	cmd := r.command(ctx, dir, extraEnv, name, args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -69,9 +80,7 @@ func (r *Runner) Output(timeout time.Duration, dir string, extraEnv []string, na
 func (r *Runner) Stream(timeout time.Duration, dir string, extraEnv []string, stdin []byte, name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	cmd.Env = env(dir, extraEnv...)
+	cmd := r.command(ctx, dir, extraEnv, name, args...)
 	cmd.Stdout, cmd.Stderr = r.Out, r.Out
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)

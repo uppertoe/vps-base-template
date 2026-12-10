@@ -34,10 +34,18 @@ git config --system --add safe.directory '*'
 # image inspect prints /tmp/labels/<image name>.<digest> when it exists, else
 # /tmp/labels/<image name>, or null (no labels), and fails when
 # /tmp/labels/<image name>.fail exists.
+install -D -m 0755 /t/files/vps-compose-project /usr/local/lib/vps-scaffold/vps-compose-project
+sed -i 's@/proc/meminfo@/tmp/caddy-meminfo@; s@/usr/bin/docker@/usr/local/bin/docker@' /usr/local/lib/vps-scaffold/vps-compose-project
+printf 'MemTotal: 978944 kB\n' >/tmp/caddy-meminfo
 mkdir -p /usr/local/sbin /usr/local/bin /var/lib/vps-deploy /run /tmp/labels
 cat >/usr/local/bin/docker <<'EOF'
 #!/bin/sh
 echo "docker $*" >>/tmp/docker.log
+if [ "$1 $2" = "compose --profile" ]; then echo caddy; exit 0; fi
+case "$1 $2" in
+  'compose pull'|'compose config'|'compose up')
+    printf '%s %s %s\n' "$(pwd -P)" "$2" "${VPS_CADDY_MEM_LIMIT:-base}" >>/tmp/caddy-budget.log ;;
+esac
 if [ "$1 $2 $3" = "compose config --images" ]; then cat images.txt 2>/dev/null || echo app:1; exit 0; fi
 # compose config --services lists the stack's services, for the holds:
 # services.txt when the stack has one (the declaration scenarios), else
@@ -152,7 +160,7 @@ chmod 0750 /usr/local/sbin/vps-deploy
 
 # A bare origin with one app, a hook and a scaffold submodule, and the
 # deploy-owned checkout at /opt/deploy tracking it.
-mkdir -p /srv/scaffold-src/docker && (cd /srv/scaffold-src && git init -q && echo base >docker/caddy.base.yml && git add . && git commit -qm scaffold)
+mkdir -p /srv/scaffold-src/docker && (cd /srv/scaffold-src && git init -q && echo base >docker/caddy.base.yml && touch docker/caddy.host.yml && git add . && git commit -qm scaffold)
 git init -q --bare /srv/origin.git
 mkdir -p /srv/work && cd /srv/work && git init -q && mkdir -p apps/x
 printf 'services: {}\n' >docker-compose.yml
@@ -176,6 +184,10 @@ grep -q hook-ran /tmp/hook.log || fail "hook did not run"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$(git -C /opt/deploy rev-parse HEAD)" ]] || fail "last-deployed not recorded"
 # The probes run after compose up, against the stack directory.
 grep -A99 'docker compose up' /tmp/docker.log | grep -q '^probes /opt/deploy ' || fail "the acceptance probes did not run after compose up: $(cat /tmp/docker.log)"
+for operation in pull up; do
+  grep -qx "/opt/deploy $operation 382m" /tmp/caddy-budget.log || fail "checkout $operation did not receive the host Caddy budget"
+done
+: >/tmp/caddy-meminfo
 ok "a clean checkout deploys, is probed and is recorded"
 
 # 2. core.worktree pointing at a clean copy must not hide an edited hook.
@@ -419,6 +431,9 @@ case "$1" in
       mkdir -p "$d"; git --git-dir=$STATE/repo.git archive "$c" | tar -x -C "$d"
       # The real export includes the scaffold submodule; this one carries
       # only the declaration check, and only once a test asks for it.
+      if [[ -e /tmp/with-caddy-budget ]]; then
+        mkdir -p "$d/scaffold/docker" && touch "$d/scaffold/docker/caddy.host.yml"
+      fi
       if [[ -e /tmp/with-checker ]]; then
         mkdir -p "$d/scaffold/scripts/server" && cp /checker/check-app-declarations.py "$d/scaffold/scripts/server/"
       fi
@@ -468,6 +483,9 @@ ok "a release whose probes pass is live, recorded and not held"
 #     re-probes it, records it, holds the failed commit and sends one alert
 #     that names the host, the rollback and the unhold command.
 : >/tmp/notify.log
+printf 'MemTotal: 978944 kB\n' >/tmp/caddy-meminfo
+touch /tmp/with-caddy-budget
+: >/tmp/caddy-budget.log
 echo bad >>/srv/work/docker-compose.yml && commit "rt-bad"
 bad="$(tip)"; echo "$bad" >/tmp/probes-fail
 if run >/tmp/out.log 2>&1; then fail "a rolled-back deploy exited 0: $(cat /tmp/out.log)"; fi
@@ -475,6 +493,12 @@ grep -q hook-ran /tmp/hook.log || fail "the unchanged hook did not run: $(cat /t
 [[ "$(live)" == "$base" ]] || fail "/opt/deploy was not switched back to the previous release: $(cat /tmp/out.log)"
 [[ "$(/usr/local/sbin/vps-release held)" == "$bad" ]] || fail "the failed commit is not held"
 [[ "$(cat /var/lib/vps-deploy/last-deployed)" == "$base" ]] || fail "last-deployed does not name the release that is live again"
+for operation in pull up; do
+  grep -qx "/opt/deploy-releases/$bad $operation 382m" /tmp/caddy-budget.log || fail "new release $operation missed its host budget"
+done
+grep -qx "/opt/deploy-releases/$base up base" /tmp/caddy-budget.log || fail "rollback reused the failed release's budget"
+rm -f /tmp/with-caddy-budget
+: >/tmp/caddy-meminfo
 grep -q "^vps-release switch /opt/deploy-releases/$base$" /tmp/docker.log || fail "the switch back did not happen: $(cat /tmp/docker.log)"
 [[ "$(grep -c '^probes /opt/deploy ' /tmp/docker.log)" == 2 ]] || fail "the previous release was not probed again: $(cat /tmp/docker.log)"
 grep -q 'probes /opt/deploy notify= outcome=$' /tmp/docker.log || fail "the probes were not told to stay quiet: $(cat /tmp/docker.log)"

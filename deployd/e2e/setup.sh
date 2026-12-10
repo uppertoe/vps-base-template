@@ -95,6 +95,8 @@ install -m 0755 "$files/vps-secrets-render" /usr/local/sbin/vps-secrets-render
 install -m 0750 "$files/vps-deploy-stack-gate" /usr/local/sbin/vps-deploy-stack-gate
 # ... and the privilege check it runs from root's own copy.
 install -d -m 0755 /usr/local/lib/vps-scaffold
+install -m 0755 "$files/vps-compose-project" /usr/local/lib/vps-scaffold/vps-compose-project
+install -m 0644 "$base/docker/caddy.host.yml" /usr/local/lib/vps-scaffold/caddy.host.yml
 install -m 0644 "$base/ansible/files/compose-audit/check-compose-hardening.py" /usr/local/lib/vps-scaffold/check-compose-hardening.py
 install -m 0750 "$engine" /usr/local/sbin/vps-deployd
 printf '#!/bin/sh\nexit 0\n' >/usr/local/sbin/vps-git-heal && chmod 0755 /usr/local/sbin/vps-git-heal

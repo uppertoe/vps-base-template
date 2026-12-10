@@ -19,6 +19,9 @@ const DURATION = __ENV.DURATION || '45s';
 const PEOPLE = Number(__ENV.PEOPLE || 0); // 0 means every seeded session
 const tokens = new SharedArray('tokens', () => open(__ENV.TOKENS).split('\n').filter(Boolean));
 const COOKIE = __ENV.COOKIE || 'vps_auth_session';
+// A client gives up after REQ_TIMEOUT, as a person would. The default of 10 s
+// keeps a collapsed server from holding the generator for k6's 60 s.
+const REQ_TIMEOUT = __ENV.REQ_TIMEOUT || '10s';
 
 // weight, route name, gated (a request that reaches the gateway's /verify)
 const MIX = [
@@ -37,6 +40,14 @@ for (const r of routeNames) thresholds[`http_req_duration{route:${r}}`] = ['max>
 thresholds['http_req_duration{gated:yes}'] = ['max>=0'];
 thresholds['http_req_duration{gated:no}'] = ['max>=0'];
 thresholds['http_req_duration'] = ['max>=0'];
+// Each status gets its own figures, so that a run can say how many requests
+// were answered, how many were refused quickly (503, 429) and how many got no
+// answer at all (status 0: a timeout or a reset). The p95 of status 200 is the
+// accepted requests' p95.
+for (const st of [200, 302, 303, 429, 502, 503, 504, 0]) {
+  thresholds[`http_req_duration{status:${st}}`] = ['max>=0'];
+  thresholds[`http_reqs{status:${st}}`] = ['count>=0'];
+}
 
 export const options = {
   insecureSkipTLSVerify: true, // Caddy's own CA; the drill box has no public name
@@ -76,22 +87,22 @@ export default function () {
   let res;
   switch (route) {
     case 'notes-list':
-      res = http.get(`${host}/notes`, { headers, tags });
+      res = http.get(`${host}/notes`, { headers, tags, timeout: REQ_TIMEOUT });
       break;
     case 'note-post':
       res = http.post(`${host}/notes`, { body: `Load test note ${__VU}-${__ITER}` }, {
         headers: { ...headers, Origin: host, 'Sec-Fetch-Site': 'same-origin', 'HX-Request': 'true' },
-        tags,
+        tags, timeout: REQ_TIMEOUT,
       });
       break;
     case 'app-landing':
-      res = http.get(`${host}/`, { tags });
+      res = http.get(`${host}/`, { tags, timeout: REQ_TIMEOUT });
       break;
     case 'app-privacy':
-      res = http.get(`${host}/privacy`, { tags });
+      res = http.get(`${host}/privacy`, { tags, timeout: REQ_TIMEOUT });
       break;
     default:
-      res = http.get(`https://monitor.${DOMAIN}/${Math.random() < 0.5 ? '' : 'monitor/services/'}`, { tags });
+      res = http.get(`https://monitor.${DOMAIN}/${Math.random() < 0.5 ? '' : 'monitor/services/'}`, { tags, timeout: REQ_TIMEOUT });
   }
   check(res, { 'status 200': (r) => r.status === 200 });
 }

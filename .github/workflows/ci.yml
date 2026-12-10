@@ -96,6 +96,9 @@ jobs:
           # shellcheck disable=SC2086
           python3 -m py_compile $files
 
+      - name: Compliance runner supplies bootstrap and site identities
+        run: python3 scripts/tests/test_ci_compliance_inventory.py
+
       # Which changed files run which slow job below (scripts/ci-scope.py).
       - name: CI scope tests
         run: python3 scripts/tests/test_ci_scope.py

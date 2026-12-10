@@ -741,6 +741,35 @@ def scaffold_pointer(repo, ref):
     return parts[2] if len(parts) == 3 and parts[0] == "160000" else None
 
 
+def deployment_receipt(repo, parent):
+    """Report the declared trigger, without claiming to have observed the host.
+
+    Read the parent inventory: settings introduced by this push have not yet
+    been applied. Missing values stay unknown, including legacy inventories.
+    This never contacts the host or reads credentials.
+    """
+    receipt = {"state": "unobserved", "inventory_revision": parent,
+               "automatic_timers": None, "push_trigger": None, "schedule": None}
+    code, text, _ = repo.git("show", f"{parent}:ansible/inventory.yml", check=False)
+    if code == 0:
+        try:
+            scoped = yaml_vars(text)
+            import yaml
+            values = dict(yaml.safe_load(text)["all"].get("vars") or {})
+            values.update(scoped)
+        except (Refuse, TypeError, ValueError):
+            values = {}
+        for field, key in (("automatic_timers", "deploy_auto_update"),
+                           ("push_trigger", "deploy_push_trigger")):
+            value = values.get(key)
+            if isinstance(value, bool):
+                receipt[field] = value
+        schedule = values.get("deploy_auto_update_schedule")
+        if isinstance(schedule, str) and len(schedule) <= 256:
+            receipt["schedule"] = schedule
+    return receipt
+
+
 def do_sign(message_path):
     root = find_root()
     repo = Repo(root)
@@ -776,6 +805,7 @@ def do_sign(message_path):
             raise Refuse("this clone has commits that are not on origin/main. Push or remove them, then run check again; "
                          "the server's signers are read from origin/main.", "unpushed")
         raise Refuse("origin/main has commits this clone does not have. Pull them, then run check again.", "behind")
+    delivery = deployment_receipt(repo, want_head)
     # What is about to be signed, shown before the key is touched.
     stat_out = repo.out("diff", "--stat", "--no-color", want_head, want_tree).rstrip("\n")
     old_ptr, new_ptr = scaffold_pointer(repo, want_head), scaffold_pointer(repo, want_tree)
@@ -826,7 +856,21 @@ def do_sign(message_path):
     if code != 0:
         raise Refuse(f"the push was refused: {er.strip()[:300]}\n  The commit {new[:10]} is signed and kept here; fix the cause and run: git push origin main", "push_refused")
     os.unlink(marker)
-    say(f"server-push: pushed {new[:10]} to main. The server deploys it by itself (docs/16).")
+    RESULT["deployment"] = delivery
+    say(f"server-push: pushed {new[:10]} to main. Deployment has not been observed.")
+    if delivery["automatic_timers"] is False:
+        say("  The parent inventory disables automatic deployment timers.")
+    if delivery["push_trigger"] is False:
+        say("  The parent inventory disables the push trigger.")
+        if delivery["automatic_timers"] is True:
+            say("  Delivery depends on the installed timers.")
+    elif delivery["push_trigger"] is True:
+        say("  The parent inventory enables the push trigger; host wiring and workflow secrets still need to be present.")
+    else:
+        say("  The parent inventory does not establish which deployment trigger is installed.")
+    if delivery["schedule"] is not None:
+        say("  Declared timer schedule: " + json.dumps(delivery["schedule"]) + "; any random delay is additional.")
+    say("  Confirm the deploy outcome and host-apply status separately (docs/16).")
     return 0
 
 

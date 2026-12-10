@@ -374,6 +374,10 @@ class Sign(unittest.TestCase):
         body = json.loads(r.stdout)
         self.assertTrue(body["ok"])
         self.assertEqual(len(body["commit"]), 40)
+        self.assertEqual(body["deployment"]["state"], "unobserved")
+        self.assertIsNone(body["deployment"]["automatic_timers"])
+        self.assertIsNone(body["deployment"]["push_trigger"])
+        self.assertIn("Deployment has not been observed", r.stderr)
         head = sh("git", "-C", str(fx.remote), "rev-parse", "main").stdout.strip()
         self.assertEqual(head, body["commit"])
         allowed = fx.tmp / "allowed"
@@ -385,6 +389,55 @@ class Sign(unittest.TestCase):
         self.assertEqual(fx.leftovers(), [])
         # the record is spent
         self.assertEqual(fx.sp("sign", str(fx.msg)).returncode, EXIT["not_checked"])
+
+    def test_delivery_uses_parent_settings_not_the_change_being_pushed(self):
+        fx = Fixture(self, inventory_extra="          deploy_auto_update: false\n          deploy_push_trigger: false\n")
+        parent = fx.git("rev-parse", "HEAD").stdout.strip()
+        inventory = fx.srv / "ansible" / "inventory.yml"
+        inventory.write_text(inventory.read_text().replace("deploy_auto_update: false", "deploy_auto_update: true"))
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        receipt = json.loads(r.stdout)["deployment"]
+        self.assertEqual(receipt["inventory_revision"], parent)
+        self.assertIs(receipt["automatic_timers"], False)
+        self.assertIn("disables automatic deployment timers", r.stderr)
+
+    def test_disabled_push_trigger_reports_timer_without_claiming_delivery(self):
+        fx = Fixture(self, inventory_extra='          deploy_auto_update: true\n          deploy_push_trigger: false\n          deploy_auto_update_schedule: "*-*-* *:20:00"\n')
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        receipt = json.loads(r.stdout)["deployment"]
+        self.assertEqual(receipt["state"], "unobserved")
+        self.assertEqual(receipt["schedule"], "*-*-* *:20:00")
+        self.assertIn("Delivery depends on the installed timers", r.stderr)
+        self.assertIn("random delay is additional", r.stderr)
+
+    def test_enabled_subscriber_is_reported_when_timers_are_disabled(self):
+        fx = Fixture(self, inventory_extra="          deploy_auto_update: false\n          deploy_push_trigger: true\n")
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        receipt = json.loads(r.stdout)["deployment"]
+        self.assertIs(receipt["automatic_timers"], False)
+        self.assertIs(receipt["push_trigger"], True)
+        self.assertIn("enables the push trigger", r.stderr)
+        self.assertIn("disables automatic deployment timers", r.stderr)
+
+    def test_delivery_inherits_global_inventory_settings(self):
+        fx = Fixture(self, inventory_extra="          deploy_auto_update: false\n")
+        inventory = fx.srv / "ansible" / "inventory.yml"
+        inventory.write_text(inventory.read_text().replace("all:\n", "all:\n  vars:\n    deploy_push_trigger: true\n    deploy_auto_update: true\n"))
+        fx.git("add", "ansible/inventory.yml")
+        fx.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "declared trigger")
+        fx.git("push", "-q", "origin", "main")
+        self.ready(fx)
+        r = fx.sp("--json", "sign", str(fx.msg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        receipt = json.loads(r.stdout)["deployment"]
+        self.assertIs(receipt["push_trigger"], True)
+        self.assertIs(receipt["automatic_timers"], False)
 
     def test_the_principal_is_used_when_the_configured_email_does_not_match(self):
         fx = Fixture(self)
@@ -832,6 +885,7 @@ exec sh -c "$*"
         body = json.loads(r.stdout)
         self.assertEqual(len(body["commit"]), 40)
         self.assertEqual(body["kind"], "push_refused")
+        self.assertNotIn("deployment", body)
 
     def test_an_unexpected_fault_is_reported_as_internal(self):
         mod = load_module()

@@ -1044,8 +1044,8 @@ unchanged), and below that 40% of the host's memory, at least 256 and at most
 384 MiB. On the same hosts `run-caddy.sh` sets a Go memory limit (`GOMEMLIMIT`,
 75% of `mem_limit`) and caps the requests in flight to the gateway at 48 for
 each CPU (at most a quarter of `mem_limit` in MiB), so that past what the box
-can answer Caddy refuses the excess at once with a 503 instead of queueing it.
-`CADDY_MAX_GATEWAY_REQUESTS=0` switches the cap off; see `run-caddy.sh`.
+can answer Caddy refuses the excess at once with a 503 instead of queueing it
+(`run-caddy.sh` holds the figures). A host with 1800 MiB or more has neither.
 
 **Every long-running container must name one of the three tiers in
 `cgroup_parent`.** A container that names none lands in `system.slice` beside

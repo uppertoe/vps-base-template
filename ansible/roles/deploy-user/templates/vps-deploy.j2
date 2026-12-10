@@ -379,6 +379,28 @@ PY
 # The project name is fixed, because /opt/deploy is now a symlink and Compose
 # must not name the project after the release directory.
 export COMPOSE_PROJECT_NAME=deploy
+# Caddy's memory limit follows the host's memory (docker/caddy.base.yml reads
+# VPS_CADDY_MEM_LIMIT, and falls back to its own 256m when this is not set).
+# The 1 GB benchmark of 2026-12-10 had Caddy killed at its fixed 256 MiB with
+# the host's memory to spare. A host with 1800 MiB or more keeps 256m exactly,
+# so a 2 GB server is unchanged; below that it is 40% of the host's memory, at
+# least 256 and at most 384 MiB. The value is computed here, from /proc, and
+# never read from the repo or the environment, so nothing a deploy user writes
+# can set it.
+vps_host_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || true)"
+vps_caddy_mb=256
+case "$vps_host_mb" in
+  ""|*[!0-9]*) ;;
+  *)
+    if [ "$vps_host_mb" -lt 1800 ]; then
+      vps_caddy_mb=$((vps_host_mb * 40 / 100))
+      [ "$vps_caddy_mb" -lt 256 ] && vps_caddy_mb=256
+      [ "$vps_caddy_mb" -gt 384 ] && vps_caddy_mb=384
+    fi
+    ;;
+esac
+export VPS_CADDY_MEM_LIMIT="${vps_caddy_mb}m"
+unset vps_host_mb vps_caddy_mb
 # One deploy at a time: a release prepared by one run must not be pruned or
 # switched away by another before it goes live.
 exec 9>/run/vps-deploy.lock

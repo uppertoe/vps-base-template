@@ -1035,8 +1035,17 @@ fail2ban, unattended-upgrades and `deploy-trigger.service` run with
 `OOMScoreAdjust=-900` (`host_oom_protect_score`), below Caddy's and the
 gateway's -800, so when memory runs out the kernel chooses an app container
 first. sshd is left at OpenSSH's own setting, and the units that run deploy hooks
-are left alone because their children would inherit the value. Caddy also gets a Go memory limit (`GOMEMLIMIT`, 40% of its `mem_limit`)
-on a host with under 1024 MiB of memory; see `run-caddy.sh`.
+are left alone because their children would inherit the value.
+
+Caddy's own limits follow the host's memory too. `vps-deploy` computes
+`VPS_CADDY_MEM_LIMIT` from `/proc/meminfo` at each deploy and `caddy.base.yml`
+uses it as `mem_limit`: 256m on a host with 1800 MiB or more (a 2 GB server is
+unchanged), and below that 40% of the host's memory, at least 256 and at most
+384 MiB. On the same hosts `run-caddy.sh` sets a Go memory limit (`GOMEMLIMIT`,
+75% of `mem_limit`) and caps the requests in flight to the gateway at 48 for
+each CPU (at most a quarter of `mem_limit` in MiB), so that past what the box
+can answer Caddy refuses the excess at once with a 503 instead of queueing it.
+`CADDY_MAX_GATEWAY_REQUESTS=0` switches the cap off; see `run-caddy.sh`.
 
 **Every long-running container must name one of the three tiers in
 `cgroup_parent`.** A container that names none lands in `system.slice` beside

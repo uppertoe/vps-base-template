@@ -20,14 +20,18 @@ export ANSIBLE_COLLECTIONS_PATH="${ANSIBLE_COLLECTIONS_PATH:-$ANSIBLE_HOME/colle
 
 mkdir -p "$ANSIBLE_HOME" "$XDG_CACHE_HOME" "$ANSIBLE_LOCAL_TEMP" "$REPO_ROOT/reports"
 
-INVENTORY_FILE="$(mktemp "$CI_TMP_BASE/vps-scaffold-ci-inventory.XXXXXX")"
+# Ansible selects its YAML/JSON inventory parser by the file extension.
+INVENTORY_FILE="$(python3 - "$CI_TMP_BASE" <<'PYTHON'
+import os
+import sys
+import tempfile
+fd, path = tempfile.mkstemp(prefix="vps-scaffold-ci-inventory.", suffix=".json", dir=sys.argv[1])
+os.close(fd)
+print(path)
+PYTHON
+)"
 SSH_KEY_FILE="$(mktemp "$CI_TMP_BASE/vps-scaffold-ci-key.XXXXXX")"
 trap 'rm -f "$INVENTORY_FILE" "$SSH_KEY_FILE" "$SSH_KEY_FILE.pub" "$SSH_KEY_FILE-admin" "$SSH_KEY_FILE-admin.pub"' EXIT
-
-cat > "$INVENTORY_FILE" <<'EOF'
-[all]
-ci-runner ansible_connection=local ansible_python_interpreter=/usr/bin/python3
-EOF
 
 if [[ -z "${DEPLOY_USER_PUBLIC_KEY:-}" ]]; then
   rm -f "$SSH_KEY_FILE"
@@ -43,6 +47,34 @@ if [[ -z "${DEPLOY_ADMIN_PUBLIC_KEY:-}" ]]; then
   DEPLOY_ADMIN_PUBLIC_KEY="$(cat "$SSH_KEY_FILE-admin.pub")"
 fi
 
+# Bootstrap and the site play use the same identities and declared CI
+# exceptions. Supplying these only to the site play leaves bootstrap with
+# an empty admin key and the release-tree defaults, before audits can run.
+DEPLOY_USER_PUBLIC_KEY="$DEPLOY_USER_PUBLIC_KEY" \
+DEPLOY_ADMIN_PUBLIC_KEY="$DEPLOY_ADMIN_PUBLIC_KEY" \
+python3 - "$INVENTORY_FILE" <<'PYTHON'
+import json
+import os
+import sys
+
+inventory = {"all": {"hosts": {"ci-runner": {
+    "ansible_connection": "local",
+    "ansible_python_interpreter": "/usr/bin/python3",
+}}, "vars": {
+    "deploy_user_public_key": os.environ["DEPLOY_USER_PUBLIC_KEY"],
+    "deploy_admin_public_key": os.environ["DEPLOY_ADMIN_PUBLIC_KEY"],
+    "deploy_restricted_mode": True,
+    "deploy_release_tree": False,
+    "deploy_verify_signature": False,
+    "deploy_access_exceptions": [
+        {"name": "checkout-layout", "reason": "An ephemeral CI runner with no server repo."},
+        {"name": "unsigned-deploy", "reason": "An ephemeral CI runner with no signed history."},
+    ],
+}}}
+with open(sys.argv[1], "w") as dest:
+    json.dump(inventory, dest)
+PYTHON
+
 cd "$REPO_ROOT"
 
 # The runner's sshd is socket-activated, and this play runs locally, so it
@@ -57,8 +89,7 @@ if systemctl list-unit-files ssh.socket >/dev/null 2>&1 && ! systemctl is-enable
   sudo systemctl start ssh.service || true
 fi
 
-ansible-playbook -i "$INVENTORY_FILE" ansible/bootstrap.yml \
-  -e "{\"deploy_user_public_key\": \"${DEPLOY_USER_PUBLIC_KEY}\"}"
+ansible-playbook -i "$INVENTORY_FILE" ansible/bootstrap.yml
 
 # GitHub's Ubuntu 24.04 runner image still trips on blanket AppArmor
 # profile-mode enforcement before the audit step. Keep only that CI-specific
@@ -83,13 +114,8 @@ ansible-playbook -i "$INVENTORY_FILE" ansible/bootstrap.yml \
 # bucket to export to; real hosts must set log_export_s3_uri (log-export role
 # fails without it).
 ansible-playbook -i "$INVENTORY_FILE" ansible/site-first-run.yml \
-  -e "{\"deploy_user_public_key\": \"${DEPLOY_USER_PUBLIC_KEY}\"}" \
-  -e "{\"deploy_admin_public_key\": \"${DEPLOY_ADMIN_PUBLIC_KEY}\"}" \
   -e common_run_safe_upgrade=false \
   -e baseline_cis_l2_audit_rules=true \
-  -e deploy_release_tree=false \
-  -e deploy_verify_signature=false \
-  -e '{"deploy_access_exceptions": [{"name": "checkout-layout", "reason": "An ephemeral CI runner with no server repo."}, {"name": "unsigned-deploy", "reason": "An ephemeral CI runner with no signed history."}]}' \
   -e baseline_manage_apparmor_profile_modes=false \
   -e baseline_initialize_aide_database=false \
   -e notify_deadman_accept_none=true \

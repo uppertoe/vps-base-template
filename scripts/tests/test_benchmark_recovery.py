@@ -14,9 +14,10 @@ class Recovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             tokens = root / "tokens"
-            secret = "FAKE-recovery-session-123"
-            tokens.write_text(secret + "\n")
-            tokens.chmod(0o600)
+            # The stub accepts this public marker as its entire session fixture.
+            public_marker = "recovery-probe-test-marker"
+            with os.fdopen(os.open(tokens, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fixture:
+                fixture.write(public_marker + "\n")
             curl = root / "curl"
             curl.write_text("""#!/bin/sh
 printf '%s\\n' "$@" >argv
@@ -36,7 +37,7 @@ printf '200 0.019'
             self.assertEqual(result.stdout.strip(), "0 200 19")
             argv = (root / "argv").read_text()
             self.assertIn("-H\n@-\n", argv)
-            self.assertNotIn(secret, argv + result.stdout + result.stderr)
+            self.assertNotIn(public_marker, argv + result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

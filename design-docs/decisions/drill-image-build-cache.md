@@ -1,6 +1,6 @@
 ---
 title: "Drill images are cached by their build inputs"
-summary: "The accepted image-build cache for stack drills reuses a recent prepared image only when all of its build inputs match, while setup drills keep testing the full build."
+summary: "The owner approved a drill image build cache, and implementation is pending. Stack drills will reuse a recent image when all build inputs match. Setup drills will keep testing the full build."
 weight: 44
 date: 2026-12-10
 status: accepted

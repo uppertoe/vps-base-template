@@ -49,25 +49,48 @@ sops --input-type dotenv --output-type dotenv secrets/apps/<app>/.env.sops
 
 ## Knowing a deploy has finished
 
-A push to `main` reaches the box within a minute or two. A push marked
-`[skip ci]` does not send the deploy ping, so `vps-deploy-poll`, a timer that
-runs every five minutes with a short random delay, asks the server repository
-whether the branch has moved, and starts `auto-deploy.service` when it has; such
-a push is live within about ten minutes, and nobody needs to start the unit by
-hand. The poll starts nothing while a deploy is already running. It judges each
+A successful `server-push sign` confirms that the checked commit reached the
+repository. Its JSON result keeps `deployment.state` as `unobserved`: it does
+not contact the host or prove that a workflow delivered a notification. The
+receipt reports only explicit trigger settings from the parent inventory,
+because a setting introduced by this push has not yet been applied. Missing
+settings stay unknown. The host's installed settings may differ from that
+inventory, so confirm the deployment below before advancing another server.
+
+A successful Deploy Ping workflow can have skipped its notification when
+`NTFY_DEPLOY_URL` or `NTFY_DEPLOY_TOKEN` is absent. Read its Publish ping result;
+green CI alone does not prove delivery. A disabled push trigger relies on the
+installed timer. An older host without the five-minute poller may wait for its
+configured auto-deploy schedule and additional random delay. Apply the host
+upgrade before relying on a timer introduced by that release.
+
+With the push subscriber and its notification wired, a push to `main` normally
+starts a deployment check within a minute or two. A push marked `[skip ci]`
+does not send that notification. On release-tree hosts with automatic timers
+enabled and `vps-deploy-poll` installed, the poll runs every five minutes with
+a short random delay. It asks whether the branch has moved and starts
+`auto-deploy.service` when it has. These are trigger timings, not guarantees
+that a deployment will succeed. With neither a subscriber nor an automatic
+timer installed and enabled, a push does not start a deployment.
+
+The poll starts nothing while a deploy is already running. It judges each
 commit once: a commit that fails the signature check sends one alert and is not
 checked again, a commit whose deploy fails is not started again (the failed
 unit has already alerted), and a new commit on the branch is judged afresh. The
-daily timer still runs as before. The poll waits only ten seconds for the release lock, and a check that times out or finds the lock busy is asked again at the next poll, with no alert; only the signature check's own refusal counts. If neither the state file nor its copy in `/run` can be written, the poll stops before it starts or alerts anything. After six polls in a row without an answer from the server repository (about thirty minutes) it sends one alert for that outage. Under the release
+scheduled auto-deploy timer still runs as before. The poll waits only ten seconds for the release lock, and a check that times out or finds the lock busy is asked again at the next poll, with no alert; only the signature check's own refusal counts. If neither the state file nor its copy in `/run` can be written, the poll stops before it starts or alerts anything. After six polls in a row without an answer from the server repository (about thirty minutes) it sends one alert for that outage. Under the release
 tree the deploy renders the secrets into the new release, switches the
 `/opt/deploy` link to that release, and only then runs `docker compose up`. A
 container inspected before compose has recreated it still shows the old
 settings, which is not a fault. The deploy has finished when:
 
+- on the release-tree layout, `sudo vps-release current` reports the full
+  commit returned by `server-push`, not an earlier release;
 - `systemctl show -p ActiveState --value auto-deploy.service` is no longer
   `activating`; and
 - `sudo journalctl -u auto-deploy.service` ends with
-  `vps-deploy-probes: N site(s) answered as their access rules declare.`
+  `vps-deploy-probes: N site(s) answered as their access rules declare.` for
+  the run that applied that commit. An earlier successful run is not evidence
+  that this push deployed.
 
 If a pre-deploy check held an app back, the journal ends with a line that
 names the services held back, and the app's running containers still have
@@ -78,7 +101,7 @@ pre-deploy check").
 On a server that has opted into the deploy engine (`deploy_engine:
 deployd`, [deploy-engine.md](deploy-engine.md)), the log ends with
 `vps-deployd: deploy <id> committed` instead, and `sudo vps-deployd
-status` prints the deploy's record: its plan, each verification layer and
+status` must name the pushed commit in the deploy's record: its plan, each verification layer and
 the outcome. A blue/green app keeps answering throughout, and its old
 container is stopped about a minute after the deploy switched traffic.
 

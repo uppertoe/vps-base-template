@@ -11,6 +11,24 @@ TEST_APP_DIR="apps/ci-smoke"
 CI_OVERRIDE_FILE="docker-compose.ci.override.yml"
 BASE_COMPOSE=(docker compose -f docker-compose.yml -f "$CI_OVERRIDE_FILE")
 
+# Compose and curl must use the same decimal port regardless of leading zeros.
+smoke_port() {
+  local name="$1" value="$2"
+  if [[ "$value" =~ ^0*([1-9][0-9]{0,4})$ ]] && (( BASH_REMATCH[1] <= 65535 )); then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  echo "$name must be a decimal port between 1 and 65535" >&2
+  return 1
+}
+
+HTTP_PORT=$(smoke_port CI_SMOKE_HTTP_PORT "${CI_SMOKE_HTTP_PORT-18080}")
+HTTPS_PORT=$(smoke_port CI_SMOKE_HTTPS_PORT "${CI_SMOKE_HTTPS_PORT-18443}")
+if [[ "$HTTP_PORT" == "$HTTPS_PORT" ]]; then
+  echo "CI_SMOKE_HTTP_PORT and CI_SMOKE_HTTPS_PORT must be different" >&2
+  exit 1
+fi
+
 cleanup() {
   "${BASE_COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$TEST_APP_DIR"
@@ -77,7 +95,7 @@ assert_http_redirect() {
       --fail \
       --head \
       --header "Host: ${expected_host}" \
-      "http://127.0.0.1:18080/" \
+      "http://127.0.0.1:${HTTP_PORT}/" \
       2>/dev/null
   )"; do
     attempts=$((attempts + 1))
@@ -103,8 +121,8 @@ assert_https_body() {
       --show-error \
       --fail \
       --insecure \
-      --resolve "${expected_host}:18443:127.0.0.1" \
-      "https://${expected_host}:18443/" \
+      --resolve "${expected_host}:${HTTPS_PORT}:127.0.0.1" \
+      "https://${expected_host}:${HTTPS_PORT}/" \
       2>/dev/null
   )"; do
     attempts=$((attempts + 1))
@@ -127,13 +145,13 @@ cat > .env <<'EOF'
 DOMAIN=example.com
 EOF
 
-cat > "$CI_OVERRIDE_FILE" <<'EOF'
+cat > "$CI_OVERRIDE_FILE" <<EOF
 services:
   caddy:
     ports:
-      - "18080:80"
-      - "18443:443"
-      - "18443:443/udp"
+      - "${HTTP_PORT}:80"
+      - "${HTTPS_PORT}:443"
+      - "${HTTPS_PORT}:443/udp"
 EOF
 
 cat > "${TEST_APP_DIR}/ci-smoke.caddy" <<'EOF'

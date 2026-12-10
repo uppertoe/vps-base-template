@@ -778,6 +778,7 @@ capabilities:
       - scripts/server/ci-forward-auth-test.sh
     tests:
       - docker/tests/test-server-shapes.sh
+      - scripts/tests/test_compose_smoke_ports.py
 
   - id: machine.repo-ci
     name: Machine's own CI and security workflows

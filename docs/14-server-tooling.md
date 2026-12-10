@@ -138,6 +138,13 @@ compose file lacks the block therefore fails the pull request, and the
 CLAUDE.md is enforced before merge rather than discovered by the first audit
 after deploy.
 
+The smoke test publishes HTTP on host port 18080 and HTTPS on 18443 (TCP and
+UDP). If another local service already uses a port, choose a free one for
+this run. For example, run
+`CI_SMOKE_HTTP_PORT=28080 CI_SMOKE_HTTPS_PORT=28443 bash scripts/ci-compose-smoke-test.sh`
+in a disposable server checkout. Each override is optional. The two host
+ports must be distinct decimal integers from 1 through 65535.
+
 ## Action digests in the server workflows
 
 Every `uses:` in the canonical workflows is pinned to a commit digest.

@@ -16,6 +16,9 @@
 #   idle      measure the idle stack
 #   load      k6 at stepped arrival rates until p95 passes 1 s or errors 1%
 #   hold      70% of the last good rate, held for HOLD_SECONDS
+#   recover   probe one page a second after a load step, for RECOVER_SECONDS
+#             (BENCH_NOSTOP=1 on load carries a ramp past its first failing
+#             step; scripts/benchmark-512mb/graceful.py tabulates the steps)
 #   collect   fetch the samples and the facts
 #   down      delete both boxes
 # Optional phases, for comparisons on the same box, are uncap (all 2 GB) and
@@ -75,7 +78,7 @@ phase_boxes() {
     "$REPO/scripts/drillbox/build.sh" "$OUT/sut.json" "$OUT/build" >"$OUT/build.log" 2>&1
   fi
   if [[ ! -f $OUT/gen.json ]]; then
-    "$DB" up --name "$NAME-gen" --type cpx22 --location hel1 --ttl 4h >"$OUT/gen.json"
+    "$DB" up --name "$NAME-gen" --type "${BENCH_GEN_TYPE:-cpx22}" --location hel1 --ttl 4h >"$OUT/gen.json"
   fi
   gen; box_wait_ssh 300
   box_put "$OUT/work/k6" /usr/local/bin/k6 && G 'chmod 0755 /usr/local/bin/k6; k6 version' >"$OUT/k6-version.txt"
@@ -197,10 +200,23 @@ phase_load() {
     say "step: $r a second for ${STEP}s"
     one_step "${BENCH_TAG:-}r$r" "$r" "$STEP"
     v=$(verdict "$OUT/steps/${BENCH_TAG:-}r$r.json"); say "  $v"
-    if [[ $v == pass* ]]; then last_good=$r; else break; fi
+    if [[ $v == pass* ]]; then last_good=$r; elif [[ -z ${BENCH_NOSTOP:-} ]]; then break; fi
     sleep 10
   done
   if [[ $last_good -gt 0 || -z ${BENCH_APPEND:-} ]]; then echo "$last_good" >"$OUT/last_good_rate"; fi
+}
+
+# recover probes one signed-in page a second from the generator for
+# RECOVER_SECONDS (180) once the load has stopped, and records the kernel's
+# OOM kills. The probe's output, "seconds status milliseconds" a line, is
+# steps/TAGrecover.txt. BENCH_NOSTOP=1 keeps a ramp going past its first
+# failing step, to see how the server fails.
+phase_recover() {
+  gen; box_put "$HERE/recover.sh" /root/recover.sh
+  local t0; t0=$(S 'date +%s')
+  G "bash /root/recover.sh $(SUT_IP) /root/tokens.txt ${RECOVER_SECONDS:-180}" >"$OUT/steps/${BENCH_TAG:-}recover.txt" || true
+  S "dmesg -T | grep -c -E 'oom-kill|Out of memory'; docker inspect -f '{{.Name}} restarts={{.RestartCount}} oom={{.State.OOMKilled}}' \$(docker ps -aq)" >"$OUT/steps/${BENCH_TAG:-}oom.txt" || true
+  echo "$t0" >>"$OUT/steps/${BENCH_TAG:-}oom.txt"
 }
 
 phase_hold() {

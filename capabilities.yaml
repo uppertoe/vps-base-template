@@ -426,6 +426,19 @@ capabilities:
       - docker/tests/test_check_caddy_pool.py
     assurance: [Web layer]
 
+  - id: machine.proxy-conformance-trial
+    name: Partial incoming proxy conformance trial
+    kind: control
+    summary: A public CI trial exercises selected ordinary routing, HTTPS, header and error-page checks on the reference Caddy fixture and records the outcomes.
+    aka: [proxy contract, Caddy fixture, proxy conformance]
+    code:
+      - .github/workflows/proxy-conformance-trial.yml
+      - docker/tests/proxy-conformance
+    tests:
+      - docker/tests/proxy-conformance/test_local.py
+      - docker/tests/proxy-conformance/check_blindness.py
+    docs: [contracts/proxy-evidence.md]
+
   - id: machine.app-roles-and-routes-check
     name: App roles manifest and signed-out route check
     kind: capability

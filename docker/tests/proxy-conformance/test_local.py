@@ -415,6 +415,34 @@ class NativeChecks(unittest.TestCase):
                 })
                 make_socket.assert_called_once()
 
+    def test_listener_matches_newline_terminated_proc_table_rows(self):
+        header = "Num       RefCount Protocol Flags    Type St Inode Path\n"
+        listener = "00000000: 00000002 00000000 00010000 0001 01 912 /run/docker.sock\n"
+        other = "00000000: 00000002 00000000 00010000 0001 01 913 /run/docker.sock \n"
+        self.assertEqual(n.listening_inode(StringIO(header + listener + other), "/run/docker.sock"), "912")
+        with self.assertRaisesRegex(n.UnsupportedEnvironment, "unique listening Docker socket inode"):
+            n.listening_inode(StringIO(header + other), "/run/docker.sock")
+
+    def test_rejected_listener_reports_only_allowlisted_counts(self):
+        accepted = "0: 00000002 00000000 00010000 0001 01 912 /run/docker.sock"
+        bad = "0: 00000002 00000000 00000000 0002 03 private /var/run/docker.sock"
+        unrelated = accepted.replace("/run/docker.sock", "/run/unrelated.sock")
+        rejected = {}
+        with self.assertRaisesRegex(n.UnsupportedEnvironment, "unique listening Docker socket inode"):
+            n.listening_inode([accepted, bad, unrelated], "/var/run/docker.sock", rejected)
+        self.assertEqual(rejected, {
+            "configured_path": "/var/run/docker.sock",
+            "paths": {
+                "/run/docker.sock": {"rows": 1, "accept_flag": 1, "stream_type": 1,
+                                     "unconnected_state": 1, "valid_inode": 1, "listener_rows": 1},
+                "/var/run/docker.sock": {"rows": 1, "accept_flag": 0, "stream_type": 0,
+                                         "unconnected_state": 0, "valid_inode": 0, "listener_rows": 0},
+            },
+        })
+        clean = {}
+        self.assertEqual(n.listening_inode([accepted, bad, unrelated], "/run/docker.sock", clean), "912")
+        self.assertEqual(clean, {})
+
     def test_systemd_properties_use_fixed_query_and_require_unique_fields(self):
         keys = ("Id", "ActiveState")
         valid = "Id=docker.socket\nActiveState=active\n"
@@ -523,7 +551,7 @@ class NativeChecks(unittest.TestCase):
                     patch.object(n.socket, "socket") as make_socket,
                     patch.object(n.Path, "read_text", autospec=True, side_effect=lambda path: stat_rows[str(path)]),
                     patch.object(n.Path, "iterdir", autospec=True, side_effect=lambda path: directories[str(path)]),
-                    patch.object(n.Path, "open", return_value=StringIO(rows)),
+                    patch.object(n.Path, "open", return_value=StringIO(rows + "\n")),
                     patch.object(n.os, "readlink", side_effect=lambda path: links.get(str(path), "shared")),
                     patch.object(n, "systemd_properties", side_effect=commands) as properties,
                     patch.object(n, "socket_node_identity", side_effect=[(0, 1, 0), node_after]),

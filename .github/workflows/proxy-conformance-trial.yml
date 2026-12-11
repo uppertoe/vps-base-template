@@ -50,10 +50,11 @@ jobs:
           native = run_path("docker/tests/proxy-conformance/native.py")
           phase = "controller"
           peer = {}
+          listener = {}
           try:
               native["controller_environment"]()
               phase = "daemon_peer"
-              native["daemon_peer"]("unix:///run/docker.sock", rejected=peer)
+              native["daemon_peer"]("unix:///run/docker.sock", rejected=peer, listener_rejected=listener)
           except native["UnsupportedEnvironment"] as error:
               receipt = {
                   "schema": 1,
@@ -62,6 +63,7 @@ jobs:
                   "failed_check": phase,
                   "reason": str(error),
                   "socket_peer": peer,
+                  "socket_listener": listener,
                   "cases": [],
                   "observations": [],
                   "cleanup": [],

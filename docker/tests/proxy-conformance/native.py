@@ -87,15 +87,33 @@ def socket_node_identity():
     return node.st_dev, node.st_ino, node.st_ctime_ns
 
 
-def listening_inode(rows, path):
+def listening_inode(rows, path, rejected=None):
     matches = []
+    counts = {name: dict.fromkeys(
+        ("rows", "accept_flag", "stream_type", "unconnected_state", "valid_inode", "listener_rows"), 0)
+        for name in DOCKER_SOCKET_PATHS}
     for line in rows:
-        columns = line.split(maxsplit=7)
-        if (len(columns) == 8 and columns[7] in DOCKER_SOCKET_PATHS
-                and columns[3:6] == ["00010000", "0001", "01"]
-                and re.fullmatch(r"[1-9][0-9]*", columns[6])):
-            matches.append((columns[7], columns[6]))
+        columns = line.removesuffix("\n").split(maxsplit=7)
+        if len(columns) != 8 or columns[7] not in counts:
+            continue
+        name = columns[7]
+        checks = {
+            "accept_flag": columns[3] == "00010000",
+            "stream_type": columns[4] == "0001",
+            "unconnected_state": columns[5] == "01",
+            "valid_inode": bool(re.fullmatch(r"[1-9][0-9]*", columns[6])),
+        }
+        tally = counts[name]
+        tally["rows"] += 1
+        for check, matched in checks.items():
+            tally[check] += int(matched)
+        if all(checks.values()):
+            tally["listener_rows"] += 1
+            matches.append((name, columns[6]))
     if len(matches) != 1 or matches[0][0] != path:
+        if rejected is not None:
+            rejected.update(configured_path=path if path in DOCKER_SOCKET_PATHS else None,
+                            paths=counts)
         raise UnsupportedEnvironment("Cannot establish a unique listening Docker socket inode")
     return matches[0][1]
 
@@ -112,7 +130,7 @@ def owns_socket(pid, inode):
     return False
 
 
-def activated_daemon():
+def activated_daemon(listener_rejected=None):
     node = socket_node_identity()
     socket_keys = ("Id", "LoadState", "ActiveState", "SubState", "Accept", "Listen", "Triggers")
     unit = systemd_properties("docker.socket", socket_keys)
@@ -148,7 +166,7 @@ def activated_daemon():
     # The listening descriptor is duplicated into dockerd; its socket inode
     # must be held by both systemd and the service in the host socket table.
     with Path("/proc/self/net/unix").open() as rows:
-        inode = listening_inode(rows, listen)
+        inode = listening_inode(rows, listen, listener_rejected)
     if not owns_socket(1, inode) or not owns_socket(pid, inode):
         raise UnsupportedEnvironment("systemd and dockerd do not hold the same Docker listener")
     if (socket_node_identity() != node
@@ -157,7 +175,7 @@ def activated_daemon():
     return pid
 
 
-def daemon_peer(endpoint, rejected=None):
+def daemon_peer(endpoint, rejected=None, listener_rejected=None):
     path = Path(urlsplit(endpoint).path)
     credentials = None
     try:
@@ -172,7 +190,7 @@ def daemon_peer(endpoint, rejected=None):
             raise UnsupportedEnvironment("Socket peer is not the local rootful Docker daemon")
         comm = Path(f"/proc/{pid}/comm").read_text().strip()
         if pid == 1 and comm == "systemd":
-            daemon_pid = activated_daemon()
+            daemon_pid = activated_daemon(listener_rejected)
             return {"daemon": "local-rootful-dockerd", "daemon_pid": daemon_pid,
                     "host_namespaces": "matched", "socket_activation": "systemd-verified"}
         if comm != "dockerd":

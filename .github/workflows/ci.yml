@@ -103,6 +103,16 @@ jobs:
       - name: CI scope tests
         run: python3 scripts/tests/test_ci_scope.py
 
+      # The off-box check of the log export's hash chain, against moto: a
+      # replaced, deleted or unlisted archive, an edited line and a
+      # consistently rewritten chain are each caught.
+      - name: Log chain verifier tests
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/moto-venv
+          /tmp/moto-venv/bin/pip install --quiet 'moto==5.2.6' boto3
+          REQUIRE_MOTO=1 /tmp/moto-venv/bin/python docker/tests/test_verify_log_chain.py
+
       # Lessons from live faults that a role line fixed: no Requires= or
       # catch-up on the wrong timers, AIDE exclusions that leave binaries and
       # config monitored and cover the scaffold's own state, and no audit

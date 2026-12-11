@@ -408,7 +408,9 @@ grep -q "may have cut off access" "$NOTES" && grep -q "caddy" "$NOTES" && ok || 
 
 # 11. A rollback and a checkout server need a person.
 reset; release_for "$c1" "$r2"; applied "$c2" "$r2"
-[[ "$($HA --status)" == *"does not descend"* ]] && ok || bad "a rollback should need a person: $($HA --status)"
+[[ "$($HA --plan)" == person ]] && ok || bad "an unproved rollback should need a person"
+run --notes-done
+[[ ! -s "$PLAYLOG" ]] && ok || bad "an unproved rollback ran despite the handover proof refusal"
 rm -f /opt/deploy; mkdir -p /opt/deploy
 [[ "$($HA --status)" == *"checkout"* ]] && ok || bad "a checkout server should need a person"
 [[ "$($HA --plan)" == person ]] && ok || bad "plan on a checkout server: $($HA --plan)"

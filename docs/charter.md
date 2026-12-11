@@ -73,6 +73,8 @@ The owner's standing authorisations of 7 December 2026 continue to apply within 
 - Production changes, anything that grants authority, spending above the agreed cap, new accounts, the deletion of real data, and wording that end users read remain the owner's decision every time, whatever the tier.
 - Documentation is first tier, but the owner approves the wording that end users read, and a voice-check agent approves maintainer documentation.
 
+The owner clarified these tiers on 11 December 2026: the owner approves decisions and the wording of public-facing copy, including landing pages, READMEs, guides and UI text. Builders write internal decision records, and an independent reviewer checks them against the owner’s recorded decision. Internal decision-record wording does not need a separate owner approval, even when the record is published in a public repository. This supersedes earlier instructions to submit that wording to the owner; public-facing copy still needs approval.
+
 ## The standing instruction to agents
 
 Agents have substantial autonomy over implementation decisions, and should exercise that autonomy rather than seek approval for routine choices. Agents follow these twelve rules:

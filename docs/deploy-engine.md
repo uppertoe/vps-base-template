@@ -370,9 +370,14 @@ source. On a merge to `main` the release workflow publishes the two
 binaries as the `deployd-v<version>` release. The deploy-user role
 downloads the binary for the server's architecture and installs it only if
 it matches the checksum in the scaffold commit the play runs from; the
-release host is untrusted transport. A server without GitHub access can
-set `deploy_engine_binary_src` to a copy on the controller, which is
-checked against the same checksum.
+release host is untrusted transport.
+
+During the repository move, `deploy_engine_release_urls` tries new Machine's
+release source first and old Machine's once if that fails. Both attempts
+must match the same committed checksum; neither installs a partial or
+unchecked download. This temporary fallback is removed after the crossings.
+To avoid the download, set `deploy_engine_binary_src` to a copy on the
+controller, which is checked against the same checksum.
 
 A Renovate bump of the Go image changes the bytes, so the bump also needs a
 rebuilt `SHA256SUMS`. CI fails until it has one, which is intended.

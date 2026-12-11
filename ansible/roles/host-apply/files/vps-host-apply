@@ -98,6 +98,8 @@ LOGS="$STATE/logs"
 FLAGS="$STATE/next-run-flags"
 APPLIED_FILE=/var/lib/vps-site-applied
 APPLIED_REPO_FILE=/var/lib/vps-site-applied-repo
+HANDOVER_STATE="$STATE/machine-handover.json"
+HANDOVER_HELPER=/usr/local/sbin/vps-machine-handover
 SCAFFOLD_GIT=/var/lib/vps-deploy/scaffold.git
 REPO_GIT=/var/lib/vps-deploy/repo.git
 # A link to the pinned Ansible in use, /usr/local/lib/vps-ansible/<pin hash>.
@@ -219,6 +221,8 @@ TRUST_FILES=(
   ansible/host-apply-needs-person.tsv
   scripts/upgrading-notes.py
   scripts/host/gated-changes.py
+  scripts/host/machine-handover.py
+  ansible/roles/host-apply/tasks/main.yml
   scripts/server/check-inventory.sh
 )
 
@@ -241,6 +245,13 @@ else
   hex40 "$deployed" || { echo "vps-host-apply: $release/.release names no scaffold commit" >&2; exit 1; }
 fi
 applied_repo="$(first_hex "$APPLIED_REPO_FILE" || true)"
+# Stamps precede final post_tasks, so an interrupted pending handover with
+# advanced stamps is an incomplete outcome, not success or a blind retry.
+# This check writes nothing, including in status/plan mode.
+if [[ -e "$HANDOVER_STATE" ]]; then
+  python3 -I -B "$HANDOVER_HELPER" recover --state "$HANDOVER_STATE" \
+    --applied "$applied" --applied-server "$applied_repo"
+fi
 
 # The same scaffold is not always "nothing to apply": the inventory and the
 # host secrets live in the server repo, and a change to either (a new admin
@@ -290,10 +301,44 @@ trusted_rules() {
   # unreadable and waits for a person (inventory_widens below).
   rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/server/inventory-widening.py 2>/dev/null | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
   [[ -f "$TRUSTED/scripts/upgrading-notes.py" && -f "$TRUSTED/ansible/host-apply-needs-person.tsv" ]] || return 1
+  # Only the installed/applied bridge may judge a fresh history. The seed
+  # cannot provide the implementation that grants its own exception.
+  rgit --git-dir="$SCAFFOLD_GIT" archive "$applied" scripts/host/machine-handover.py 2>/dev/null \
+    | tar -x --no-same-owner -C "$TRUSTED" 2>/dev/null || true
   cp "$TRUSTED/ansible/host-apply-needs-person.tsv" "$RULES/ansible/"
   [[ -f "$release/scaffold/UPGRADING.md" ]] && cp "$release/scaffold/UPGRADING.md" "$RULES/"
   [[ -d "$release/scaffold/upgrading.d" ]] && cp -r "$release/scaffold/upgrading.d" "$RULES/"
   return 0
+}
+
+handover_release() {
+  VPS_RELEASE_LOCK_WAIT=5 timeout --kill-after=5 60 /usr/local/sbin/vps-release "$@"
+}
+
+upgrade_plan() {
+  local extra=() policy observed
+  if ! rgit --git-dir="$SCAFFOLD_GIT" merge-base --is-ancestor "$applied" "$deployed"; then
+    [[ -f "$TRUSTED/scripts/host/machine-handover.py" && -x "$HANDOVER_HELPER" ]] || return 1
+    hex40 "$applied_repo" && hex40 "$deployed_repo" || return 1
+    # The canonical checker can be configured to skip signatures; that mode
+    # cannot authorize this move. Require one exact enabled policy line.
+    policy="$(sed -n 's/^VERIFY_SIGNATURE=//p' /etc/vps-scaffold/release.env)"
+    [[ "$policy" == 1 ]] || return 1
+    [[ -s "$release/.manifest" && ! -L "$release/.manifest" ]] || return 1
+    observed="$(handover_release check-applied 2>/dev/null)" || return 1
+    [[ "$observed" == "$applied_repo" ]] || return 1
+    handover_release recheck "$release" >/dev/null 2>&1 || return 1
+    handover_release verify "$release" >/dev/null 2>&1 || return 1
+    [[ "$(readlink -f /opt/deploy)" == "$release" ]] || return 1
+    # Refresh selected main from the verified current server's fixed source;
+    # the planner separately binds its Git URL/gitlink and the exact pair.
+    handover_release scaffold-behind >/dev/null 2>&1 || return 1
+    [[ "$(readlink -f /opt/deploy)" == "$release" ]] || return 1
+    extra=(--server-git-dir "$REPO_GIT" --applied-server "$applied_repo"
+      --deployed-server "$deployed_repo" --handover-state "$HANDOVER_STATE")
+  fi
+  python3 -I -B "$TRUSTED/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
+    --applied "$applied" --deployed "$deployed" --scaffold "$RULES" "${extra[@]}"
 }
 # inventory_widens prints why the inventory change since the last play widens
 # access (a key added, an exception declared, a safety setting turned off), and
@@ -364,9 +409,8 @@ if [[ -z "$plan" ]]; then
     plan=person; reason="the server repo carries no ansible/inventory.yml, so the play can only run from a laptop"
   elif ! trusted_rules; then
     plan=person; reason="the rules of the applied scaffold (${applied:0:7}) could not be read from root's mirror"
-  elif ! python3 -I -B "$TRUSTED/scripts/upgrading-notes.py" plan --git-dir "$SCAFFOLD_GIT" \
-         --applied "$applied" --deployed "$deployed" --scaffold "$RULES" > "$workdir/plan.json" 2>/dev/null; then
-    plan=person; reason="the deployed scaffold's upgrade notes could not be read"
+  elif ! upgrade_plan > "$workdir/plan.json" 2>/dev/null; then
+    plan=person; reason="the deployed scaffold's upgrade notes or one-time history handover could not be proved"
   else
     reasons="$(python3 -I -c 'import json,sys; print("; ".join(json.load(open(sys.argv[1]))["reasons"]))' "$workdir/plan.json")"
     actions="$(python3 -I -c 'import json,sys; [print("- " + a) for a in json.load(open(sys.argv[1]))["actions"]]' "$workdir/plan.json")"
@@ -454,6 +498,15 @@ elif [[ $rc -ne 0 || ! "$out" =~ ^acquired\ [0-9a-f]{32}$ ]]; then
   exit 1
 fi
 token="${out#acquired }"
+# Reserve the exact handover only after all planning gates and the site lock.
+# --notes-done acknowledges ordinary reasons; it cannot bypass failed proof.
+handover=0
+if python3 -I -c 'import json,sys; sys.exit(0 if "handover" in json.load(open(sys.argv[1])) else 1)' "$workdir/plan.json"; then
+  [[ "$(first_hex "$APPLIED_FILE")" == "$applied" && "$(first_hex "$APPLIED_REPO_FILE")" == "$applied_repo" ]] || exit 1
+  upgrade_plan > "$workdir/plan.json" 2>/dev/null || exit 1
+  python3 -I -B "$HANDOVER_HELPER" pending --state "$HANDOVER_STATE" --plan "$workdir/plan.json"
+  handover=1
+fi
 # With the lock held, nothing else can be using an older private directory.
 rm -rf /run/vps-host-apply-status.* 2>/dev/null || true
 # Keep the last twenty play logs.
@@ -601,6 +654,7 @@ run_play() {
     --setenv=HOME=/root \
     --setenv=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     --setenv=PYTHONUNBUFFERED=1 \
+    --setenv=PYTHONDONTWRITEBYTECODE=1 \
     --setenv=ANSIBLE_CONFIG="$release/scaffold/ansible/ansible.cfg" \
     --setenv=ANSIBLE_COLLECTIONS_PATH="$VENV/collections" \
     --setenv=ANSIBLE_HOME="$STATE/ansible" \
@@ -635,6 +689,12 @@ if [[ "$CHECK_FIRST" == true ]]; then
   run_play check --check
 fi
 run_play run
+if (( handover )); then
+  # Only the observed successful real-play return can consume the handover.
+  # A crash before this durable write leaves an explicit incomplete hold.
+  python3 -I -B "$HANDOVER_HELPER" complete --state "$HANDOVER_STATE" --plan "$workdir/plan.json" \
+    --applied "$(first_hex "$APPLIED_FILE" || true)" --applied-server "$(first_hex "$APPLIED_REPO_FILE" || true)"
+fi
 
 rm -f "$STATE/last-failed" "$STATE/last-notice" "$STATE/gate-decision" "$CLASSES"
 

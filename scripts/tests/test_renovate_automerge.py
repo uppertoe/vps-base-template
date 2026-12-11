@@ -214,6 +214,10 @@ def cases():
     def gateway(s):
         s["files"] = [{"filename": "apps/auth/docker-compose.yml", "patch": ""}]
     yield "it changes the sign-in gateway", with_checks(b, gateway), False
+    for image in ("ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"):
+        def gateway_reference(s, image=image):
+            s["files"] = [{"filename": "apps/other/docker-compose.yml", "patch": f"+ image: {image}:latest"}]
+        yield f"it changes a gateway reference outside auth paths: {image}", with_checks(b, gateway_reference), False
 
 
 def run_case(state, step, tmp):

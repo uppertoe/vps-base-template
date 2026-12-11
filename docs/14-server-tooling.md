@@ -45,10 +45,15 @@ lines below the block have been read; a later `!.env` is reported and must be
 removed by hand. A workflow under `.github/workflows/` that the manifest does
 not name is listed, with any write permission it asks for, and is refused if
 it runs on `pull_request_target`. And `.scaffold-server.yml` must carry only
-the four known keys, with `true` or `false` written exactly and a
+the documented keys, with `true` or `false` written exactly and a
 40-character commit for `gateway_ref` whenever `gateway_chain` is true,
 since the shared CI reads the file with a plain parser and a value it cannot
 read would turn a check off without a word.
+
+During the repository move, `gateway_repo` may name only
+`uppertoe/vps-scaffold-auth` or `backbar-dev/interlock`. Omitting it keeps
+the old repository. Change it together with `gateway_ref`; a commit hash
+from the old history does not identify a commit in the new repository.
 
 The shared CI runs every check from the scaffold submodule itself
 (`scaffold/scripts/server/<name>`, with `SERVER_ROOT` set to the server's
@@ -101,7 +106,8 @@ The shared CI reads `.scaffold-server.yml` in the server repo:
 
 ```yaml
 gateway_chain: true        # run the gateway's end-to-end suite against apps/auth/auth.caddy
-gateway_ref: <commit>      # of uppertoe/vps-scaffold-auth; bump with the gateway image
+gateway_repo: uppertoe/vps-scaffold-auth  # optional; backbar-dev/interlock during the move
+gateway_ref: <commit>      # exact commit in gateway_repo; bump with the gateway image
 image_provenance: true     # first-party digests must come from their source repo's main
 secrets_sops: true         # secrets/*.sops must be encrypted; no env file tracked
 declarations_enforced: false   # a host an image declares beyond its scaffold-egress marker warns; true holds the image back

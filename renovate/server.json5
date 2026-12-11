@@ -165,11 +165,11 @@
     // only if every member may automerge, so in the first-party group a new
     // gateway build would hold every app update back until it was pinned.
     // A server's own first-party rule comes after this one, so it must leave
-    // the gateway out with "!ghcr.io/uppertoe/vps-scaffold-auth", or it would
+    // both gateway paths out with leading "!" exclusions, or it would
     // put the gateway back in the first-party group and automerge it.
     {
       "description": "Hold the auth gateway's image for a reviewed, hand-made pin",
-      "matchPackageNames": ["ghcr.io/uppertoe/vps-scaffold-auth"],
+      "matchPackageNames": ["ghcr.io/uppertoe/vps-scaffold-auth", "ghcr.io/backbar-dev/interlock"],
       "automerge": false,
       "groupName": "sign-in gateway",
     },

@@ -412,6 +412,7 @@ SCAFFOLD_MIRROR=/tmp/scaffold-test.git; rm -rf "$SCAFFOLD_MIRROR"
 # shellcheck disable=SC2317,SC2329  # scaffold_commit_ok calls this override
 scaffold_fetch() { init_mirror "$SCAFFOLD_MIRROR"; git --git-dir="$SCAFFOLD_MIRROR" fetch -q --no-tags "$SW" "$@"; }
 DRILL_MARKER=/nonexistent
+select_scaffold_repository https://github.com/uppertoe/vps-base-template
 ( scaffold_commit_ok "$M2" ) || fail "an ancestor of Machine's main was refused"
 ( scaffold_commit_ok "$M1" ) || fail "an older ancestor of Machine's main was refused"
 ok "a scaffold commit on Machine's main is accepted"
@@ -426,19 +427,19 @@ DRILL_MARKER=/tmp/drill-box; : >"$DRILL_MARKER"
 rm -f "$DRILL_MARKER"; DRILL_MARKER=/nonexistent
 ok "a drill box takes a commit from any branch of the pinned repository"
 # shellcheck disable=SC2034  # read by the sourced vps-release functions
-SCAFFOLD_URL=https://github.com/uppertoe/vps-base-template
-scaffold_url_pinned https://github.com/uppertoe/vps-base-template || fail "the pinned URL was refused"
-scaffold_url_pinned https://github.com/uppertoe/vps-base-template.git || fail "the pinned URL with .git was refused"
-scaffold_url_pinned "$(normalise_scaffold_url git@github.com:uppertoe/vps-base-template.git)" || fail "the pinned URL in ssh form was refused"
-scaffold_url_pinned https://github.com/evil/vps-base-template && fail "another owner's scaffold was accepted"
-scaffold_url_pinned https://github.com/uppertoe/vps-base-template-fork && fail "a different repository of the same owner was accepted"
-ok "only Machine's canonical URL is accepted"
+select_scaffold_repository https://github.com/uppertoe/vps-base-template || fail "the pinned URL was refused"
+select_scaffold_repository https://github.com/uppertoe/vps-base-template.git || fail "the pinned URL with .git was refused"
+select_scaffold_repository git@github.com:uppertoe/vps-base-template.git || fail "the pinned URL in ssh form was refused"
+select_scaffold_repository https://github.com/backbar-dev/machine || fail "new Machine was refused"
+select_scaffold_repository https://github.com/evil/vps-base-template && fail "another owner's scaffold was accepted"
+select_scaffold_repository https://github.com/uppertoe/vps-base-template-fork && fail "a different repository of the same owner was accepted"
+ok "only the two approved Machine repositories are accepted"
 # prepare refuses a .gitmodules that names another repository, before any fetch.
 # shellcheck disable=SC2317,SC2329  # do_prepare calls these overrides
 if out="$( scaffold_url_of() { echo https://github.com/evil/vps-base-template; }; scaffold_fetch() { echo "FETCHED"; }; do_prepare 2>&1 )"; then
   fail "prepare accepted a scaffold URL other than the pinned one ($out)"
 fi
-grep -qF 'is not https://github.com/uppertoe/vps-base-template' <<<"$out" || fail "the URL refusal is not clear: $out"
+grep -qF 'is not an approved Machine repository' <<<"$out" || fail "the URL refusal is not clear: $out"
 grep -q FETCHED <<<"$out" && fail "prepare fetched from a URL it does not accept"
 [[ -z "$(ls -d /opt/deploy-releases/.*.partial 2>/dev/null)" ]] || fail "a refused release was left behind"
 ok "prepare refuses a scaffold URL other than the pinned one"

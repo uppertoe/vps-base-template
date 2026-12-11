@@ -146,6 +146,34 @@ class DryRunTraps(unittest.TestCase):
           when: not (ansible_check_mode and made is changed)
         """), [])
 
+    def test_alternative_downloads_to_the_same_file_need_no_created_file(self):
+        self.assertEqual(run("""
+        - name: Fetch
+          block:
+            - name: First publisher
+              ansible.builtin.get_url:
+                url: https://example.invalid/first
+                dest: /usr/local/lib/existing/engine
+          rescue:
+            - name: Fallback publisher
+              ansible.builtin.get_url:
+                url: https://example.invalid/fallback
+                dest: /usr/local/lib/existing/engine
+        """), [])
+
+    def test_repeated_download_still_needs_its_created_parent_directory(self):
+        found = run(self.DIR_ROLE + """
+        - name: First publisher
+          ansible.builtin.get_url:
+            url: https://example.invalid/first
+            dest: /usr/local/lib/x/engine
+        - name: Fallback publisher
+          ansible.builtin.get_url:
+            url: https://example.invalid/fallback
+            dest: /usr/local/lib/x/engine
+        """)
+        self.assertEqual(len(found), 2)
+
     def test_a_block_guard_clears_a_download(self):
         self.assertEqual(run(self.DIR_ROLE + """
         - name: Fetch

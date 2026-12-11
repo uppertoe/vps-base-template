@@ -33,6 +33,7 @@ jobs:
     outputs:
       gateway_chain: ${{ steps.cfg.outputs.gateway_chain }}
       gateway_ref: ${{ steps.cfg.outputs.gateway_ref }}
+      gateway_repo: ${{ steps.cfg.outputs.gateway_repo }}
       gateway_changed: ${{ steps.changes.outputs.gateway_changed }}
     steps:
       # Full history: the secret scan reads every commit, and the change check
@@ -117,6 +118,10 @@ jobs:
               return m.group(1) if m else default
           print(f"gateway_chain={get('gateway_chain', 'false')}")
           print(f"gateway_ref={get('gateway_ref', '')}")
+          gateway_repo = get('gateway_repo', 'uppertoe/vps-scaffold-auth').strip("'\"")
+          if gateway_repo not in ('uppertoe/vps-scaffold-auth', 'backbar-dev/interlock'):
+              raise SystemExit('gateway_repo must name an approved Interlock repository')
+          print(f"gateway_repo={gateway_repo}")
           print(f"image_provenance={get('image_provenance', 'false')}")
           print(f"secrets_sops={get('secrets_sops', 'false')}")
           PY
@@ -225,7 +230,7 @@ jobs:
       - name: Check out the gateway's suite
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: uppertoe/vps-scaffold-auth
+          repository: ${{ needs.static-checks.outputs.gateway_repo }}
           ref: ${{ needs.static-checks.outputs.gateway_ref }}
           path: .gateway
           persist-credentials: false

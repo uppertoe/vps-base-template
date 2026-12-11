@@ -24,7 +24,7 @@ name: Renovate Automerge
 #   - main has not changed, since the pull request's base, any file the pull
 #     request also changes (otherwise the daily Renovate run deals with it).
 #   - it does not touch the sign-in gateway: no file under apps/auth/ or
-#     apps/auth-*/, and no change mentioning vps-scaffold-auth. Gateway pins
+#     apps/auth-*/, and no change mentioning either Interlock image. Gateway pins
 #     are made by hand after a security pass, so this holds even if a
 #     server's renovate.json5 loses its hold rule.
 # The head commit is read again just before the merge, and the merge names
@@ -164,7 +164,7 @@ jobs:
           if jq -r '.[0]' <<<"$files" | grep -qE '^apps/auth(-[^/]+)?/'; then
             skip "#$number changes the sign-in gateway's files"
           fi
-          if jq -r '.[1]' <<<"$files" | grep -qF 'vps-scaffold-auth'; then
+          if jq -r '.[1]' <<<"$files" | grep -qE 'vps-scaffold-auth|backbar-dev/interlock'; then
             skip "#$number changes a reference to the sign-in gateway's image"
           fi
           mine="$(jq -r '.[0]' <<<"$files" | sort -u)"

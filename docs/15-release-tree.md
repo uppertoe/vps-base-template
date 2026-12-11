@@ -64,10 +64,13 @@ A failed fetch fails the deploy; it never falls back to the cached tip.
    accepted only after `sudo vps-release trust COMMIT` names it. `check-commit` exits 1 only when the gate refuses a commit, and exits 2 when it could not make the check (for example, the mirror does not hold the commit yet); the deploy poll alerts on 1 and tries again on any other status. `trust` also clears the deploy poll's record of any commit it refused, so the poll looks at the branch again.
 4. **Fetch the scaffold.** The scaffold commit is the gitlink recorded in the
    verified commit. Root fetches it into `/var/lib/vps-deploy/scaffold.git`
-   from Machine's canonical URL, pinned in the root-owned `release.env`
-   (`SCAFFOLD_URL`, default `https://github.com/uppertoe/vps-base-template`).
-   The `.gitmodules` URL must name the same repository, and the gitlink must
-   be an ancestor of Machine's `main` as root fetched it; a commit from an
+   from the repository named by that commit's `.gitmodules`. During the move,
+   only `https://github.com/uppertoe/vps-base-template` and
+   `https://github.com/backbar-dev/machine` are accepted (including their
+   GitHub SSH and `.git` forms). `release.env` cannot add another source.
+   The old and new histories have separate refs, and the selected repository
+   is fetched before every ancestry check, replacing any legacy cached ref.
+   The gitlink must be an ancestor of that repository's `main`; a commit from an
    unmerged branch, or from any other repository, is refused. A drill box (the
    `/etc/vps-scaffold/drill-box` marker) may take a commit from any branch of
    the pinned repository. The ancestry rule is one function

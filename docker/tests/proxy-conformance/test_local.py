@@ -254,24 +254,24 @@ class Checks(unittest.TestCase):
                 with self.assertRaises((ValueError, TypeError)):
                     a.mapped_port(inspect, 443)
 
-    def test_readiness_distinguishes_ca_copy_from_bound_tcp(self):
+    def test_readiness_distinguishes_ca_read_from_bound_tcp(self):
         with tempfile.TemporaryDirectory() as directory:
             harness = a.Harness(Path(directory))
             harness.container_ids["proxy"] = "a" * 64
             harness.target = {"https": 443}
             attempts = []
 
-            def copy_ca(*args, **kwargs):
-                self.assertEqual(args, ("cp", "a" * 64 + ":/data/caddy/pki/authorities/local/root.crt",
-                                        str(harness.output / "root.crt")))
+            def read_ca(*args, **kwargs):
+                self.assertEqual(args, ("exec", "--user", "65531:65531", "a" * 64, "/bin/busybox",
+                                        "head", "-c", str(a.MAX_PUBLIC_FILE + 1), a.PUBLIC_CA))
                 self.assertEqual(kwargs, {"timeout": 5})
                 attempts.append(args[0])
                 if len(attempts) == 1:
                     raise subprocess.CalledProcessError(1, args, stderr="private docker error")
-                (harness.output / "root.crt").write_text("public test fixture")
+                return "public test fixture"
 
-            harness.docker = copy_ca
-            with patch.object(a.time, "sleep") as sleep, patch.object(
+            harness.docker = read_ca
+            with patch.object(a, "validate_public_ca"), patch.object(a.time, "sleep") as sleep, patch.object(
                 a, "fixture_socket", side_effect=ConnectionRefusedError(errno.ECONNREFUSED, "private socket error")
             ) as connect:
                 with self.assertRaisesRegex(RuntimeError, "within bounded attempts"):
@@ -281,11 +281,11 @@ class Checks(unittest.TestCase):
             self.assertEqual(sleep.call_count, 40)
             self.assertEqual(harness.receipt["readiness_diagnostics"], {
                 "attempts": 40, "ready": False,
-                "failure_counts": {"public-ca-copy": 1, "bound-tcp": 39},
+                "failure_counts": {"public-ca-read": 1, "bound-tcp": 39},
                 "last_failed_stage": "bound-tcp", "last_failure_class": "connection-refused",
             })
 
-    def test_readiness_guard_and_copy_timeout_abort_without_retry(self):
+    def test_readiness_guard_and_read_timeout_abort_without_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             harness = a.Harness(Path(directory))
             harness.container_ids["proxy"] = "a" * 64
@@ -293,19 +293,58 @@ class Checks(unittest.TestCase):
             with patch.object(a.time, "sleep") as sleep, patch.object(
                 harness, "docker", side_effect=subprocess.TimeoutExpired(["private-argv"], 5)
             ), patch.object(a, "fixture_socket") as connect:
-                with self.assertRaisesRegex(RuntimeError, "^Public CA copy timed out during fixture readiness$"):
+                with self.assertRaisesRegex(RuntimeError, "^Public CA read timed out during fixture readiness$"):
                     harness.await_readiness()
                 connect.assert_not_called()
                 sleep.assert_not_called()
-            self.assertEqual(harness.receipt["readiness_diagnostics"]["last_failure_class"], "copy-timeout")
-            (harness.output / "root.crt").write_text("public test fixture")
-            with patch.object(a.time, "sleep") as sleep, patch.object(harness, "docker"), patch.object(
+            self.assertEqual(harness.receipt["readiness_diagnostics"]["last_failure_class"], "read-timeout")
+            with patch.object(a, "validate_public_ca"), patch.object(a.time, "sleep") as sleep, patch.object(
+                harness, "docker", return_value="public test fixture"
+            ), patch.object(
                 a, "fixture_socket", side_effect=m.TransportUnavailable("verified device changed")
             ):
                 with self.assertRaises(m.TransportUnavailable):
                     harness.await_readiness()
                 sleep.assert_not_called()
             self.assertEqual(harness.receipt["readiness_diagnostics"]["last_failure_class"], "device-guard")
+
+    def test_public_fixture_files_use_bounded_unprivileged_reads(self):
+        harness = a.Harness(Path("unused"))
+        harness.container_ids["proxy"] = "a" * 64
+        with patch.object(harness, "docker", return_value="fixture") as docker:
+            for path in (a.PUBLIC_CA, a.ASSEMBLED_CONFIG):
+                self.assertEqual(harness.read_public_file(path), "fixture")
+                docker.assert_called_with("exec", "--user", "65531:65531", "a" * 64, "/bin/busybox",
+                                          "head", "-c", str(a.MAX_PUBLIC_FILE + 1), path, timeout=5)
+            with self.assertRaises(a.InvalidPublicFile):
+                harness.read_public_file("/data/unrelated")
+            self.assertEqual(docker.call_count, 2)
+            for contents in ("", "x" * (a.MAX_PUBLIC_FILE + 1)):
+                docker.return_value = contents
+                with self.assertRaises(a.InvalidPublicFile):
+                    harness.read_public_file(a.PUBLIC_CA)
+
+    def test_public_ca_validation_rejects_unexpected_or_invalid_content(self):
+        pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+        with self.assertRaisesRegex(a.InvalidPublicFile, "not a valid certificate"):
+            a.validate_public_ca(pem)
+        with patch.object(a.ssl, "SSLContext") as context:
+            for contents in (pem + pem, pem + "-----BEGIN PRIVATE KEY-----\n", "unknown"):
+                with self.assertRaisesRegex(a.InvalidPublicFile, "not a single PEM certificate"):
+                    a.validate_public_ca(contents)
+            context.assert_not_called()
+            a.validate_public_ca(pem)
+            context.return_value.load_verify_locations.assert_called_once_with(cadata=pem)
+
+    def test_public_read_failure_reports_only_fixed_labels(self):
+        for detail, classification in (("No such file or directory", "file-missing"),
+                                       ("Permission denied", "permission-denied"),
+                                       ("private value", "read-failed")):
+            error = subprocess.CalledProcessError(1, ["private argument"],
+                                                  stderr=f"head: {a.PUBLIC_CA}: {detail}")
+            self.assertEqual(a.public_read_failure(error, a.PUBLIC_CA), classification)
+        wrong_path = subprocess.CalledProcessError(1, [], stderr="head: /private: No such file or directory")
+        self.assertEqual(a.public_read_failure(wrong_path, a.PUBLIC_CA), "read-failed")
 
     def test_unready_container_states_use_owned_cleanup_inspection(self):
         with tempfile.TemporaryDirectory() as directory:

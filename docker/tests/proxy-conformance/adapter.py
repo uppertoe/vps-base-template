@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import time
 import uuid
@@ -17,6 +18,34 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 LABEL = "org.backbar.proxy-conformance"
 MAX_BODY = 65536
+MAX_PUBLIC_FILE = 65536
+PUBLIC_CA = "/data/caddy/pki/authorities/local/root.crt"
+ASSEMBLED_CONFIG = "/tmp/Caddyfile"
+
+
+class InvalidPublicFile(ValueError):
+    """A bounded fixture export cannot be accepted as public data."""
+
+
+def public_read_failure(error, path):
+    if isinstance(error, InvalidPublicFile):
+        return "invalid-public-file"
+    if isinstance(error, subprocess.CalledProcessError):
+        message = (error.stderr or "").strip()
+        for detail, label in (("No such file or directory", "file-missing"),
+                              ("Permission denied", "permission-denied")):
+            if message == f"head: {path}: {detail}":
+                return label
+    return "read-failed"
+
+
+def validate_public_ca(certificate):
+    if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?", certificate):
+        raise InvalidPublicFile("Public CA export is not a single PEM certificate")
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=certificate)
+    except ssl.SSLError:
+        raise InvalidPublicFile("Public CA export is not a valid certificate") from None
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -241,13 +270,32 @@ class Harness:
         self.target = self.checked_target()
         self.receipt["listener_target"] = self.target
         self.await_readiness()
-        self.docker("cp", self.container_ids["proxy"] + ":/tmp/Caddyfile", str(self.output / "assembled.Caddyfile"))
+        try:
+            assembled = self.read_public_file(ASSEMBLED_CONFIG)
+        except (subprocess.SubprocessError, InvalidPublicFile, OSError) as error:
+            reason = "read-timeout" if isinstance(error, subprocess.TimeoutExpired) else public_read_failure(error, ASSEMBLED_CONFIG)
+            raise RuntimeError(f"Cannot read the assembled public fixture configuration ({reason})") from None
+        (self.output / "assembled.Caddyfile").write_text(assembled)
         # Validate the exact assembled configuration, not a repaired replacement.
         self.docker("exec", self.container_ids["proxy"], "caddy", "adapt", "--config", "/tmp/Caddyfile",
                     "--adapter", "caddyfile", "--validate")
         self.receipt["configuration_validation"] = "passed"
         self.receipt["artifact_sha256"] = {str(f.relative_to(self.output)): digest(f)
             for f in self.output.rglob("*") if f.is_file()}
+
+    def read_public_file(self, path):
+        if path not in (PUBLIC_CA, ASSEMBLED_CONFIG):
+            raise InvalidPublicFile("Unexpected public fixture export path")
+        # Docker's archive copy does not see these tmpfs files. Read only the
+        # fixed file through the same mount namespace and UID as the fixture.
+        try:
+            contents = self.docker("exec", "--user", "65531:65531", self.container_ids["proxy"],
+                                   "/bin/busybox", "head", "-c", str(MAX_PUBLIC_FILE + 1), path, timeout=5)
+        except UnicodeError:
+            raise InvalidPublicFile("Public fixture export is not valid text") from None
+        if not contents or len(contents.encode()) > MAX_PUBLIC_FILE:
+            raise InvalidPublicFile("Public fixture export is empty or exceeds its byte limit")
+        return contents
 
     def await_readiness(self):
         diagnostics = {"attempts": 0, "ready": False, "failure_counts": {}}
@@ -256,34 +304,38 @@ class Harness:
         # Read only the public CA certificate; never export its private key.
         for attempt in range(1, 41):
             diagnostics["attempts"] = attempt
-            stage = "public-ca-copy"
+            stage = "public-ca-read"
             try:
-                self.docker("cp", self.container_ids["proxy"] + ":/data/caddy/pki/authorities/local/root.crt",
-                            str(self.output / "root.crt"), timeout=5)
+                certificate = self.read_public_file(PUBLIC_CA)
+                validate_public_ca(certificate)
                 stage = "public-ca-file"
-                (self.output / "root.crt").chmod(0o600)
+                destination = self.output / "root.crt"
+                destination.write_text(certificate)
+                destination.chmod(0o600)
                 stage = "bound-tcp"
                 with fixture_socket(self.target, self.target["https"], timeout=1):
                     self.receipt["readiness"] = "Public CA exported and owned internal TLS listener accepts TCP; HTTPS observations follow separately"
                 diagnostics["ready"] = True
                 return
-            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired, TransportUnavailable) as error:
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired, TransportUnavailable, InvalidPublicFile) as error:
                 failures[stage] = failures.get(stage, 0) + 1
                 diagnostics["last_failed_stage"] = stage
                 if isinstance(error, TransportUnavailable):
                     diagnostics["last_failure_class"] = "device-guard"
                     raise
                 if isinstance(error, subprocess.TimeoutExpired):
-                    diagnostics["last_failure_class"] = "copy-timeout"
-                    raise RuntimeError("Public CA copy timed out during fixture readiness") from None
+                    diagnostics["last_failure_class"] = "read-timeout"
+                    raise RuntimeError("Public CA read timed out during fixture readiness") from None
                 if stage == "bound-tcp":
                     diagnostics["last_failure_class"] = (
                         "timeout" if isinstance(error, TimeoutError) else
                         {errno.ECONNREFUSED: "connection-refused", errno.ENETUNREACH: "network-unreachable",
                          errno.EHOSTUNREACH: "host-unreachable", errno.EACCES: "permission-denied",
                          errno.EPERM: "permission-denied"}.get(error.errno, "other"))
+                elif stage == "public-ca-read":
+                    diagnostics["last_failure_class"] = public_read_failure(error, PUBLIC_CA)
                 else:
-                    diagnostics["last_failure_class"] = "copy-failed" if stage == "public-ca-copy" else "file-setup-failed"
+                    diagnostics["last_failure_class"] = "file-setup-failed"
             time.sleep(0.25)
         raise RuntimeError("Fixture did not become ready within bounded attempts")
 

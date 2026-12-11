@@ -19,6 +19,38 @@ The coordinator made ordinary unauthenticated HEAD requests at **2026-12-10 23:2
 
 A preliminary local TLS-client failure is retained in private evidence but is not counted as a platform fault: a separate certificate-validating system client received the responses above. The unavailable service's source-level setup explanation does not turn a failed response into a passing contract result.
 
+## Public native CI trial
+
+GitHub Actions ran the ordinary fixture on an Ubuntu 24.04 GitHub-hosted VM on **2026-12-11 at 01:58:10 UTC**. It used signed commit `a45d23a1c59cdf22bc31183493f7cc6448c793b2`, tree `435394a6cb3de2ec3f25a8fd79bc1bf6e0b6b059` and `caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0`. Docker 28.0.4 ran the Linux amd64 image. The observer used Python 3.12.3 and OpenSSL 3.0.13. [GitHub Actions run 48694360340](https://github.com/uppertoe/vps-base-template/actions/runs/48694360340)
+
+The fixture validated its assembled configuration and recorded **13 passes, 4 failures and 1 unsupported subcase**. The workflow failed. Execution took 5.9873 seconds and cleanup took 0.1909 seconds. Cleanup removed both fixture containers and their network. These measurements cover the harness run and cleanup.
+
+| Clause | Pass | Fail | Unsupported | What the fixture observed |
+| --- | ---: | ---: | ---: | --- |
+| P1 | 6 | 0 | 0 | Exact, retained-prefix and stripped-prefix routing, second public host, missing path and unknown HTTP host. |
+| P2 | 3 | 1 | 1 | HTTP redirected to the intended HTTPS location. TLS 1.2 and 1.3 negotiated with hostname and certificate validation. The HTTPS 502 had no HSTS, and the client could not offer TLS 1.1. Server refusal below TLS 1.2 remains unverified. |
+| P8 | 4 | 2 | 0 | Four successful HTTPS routes carried the baseline. The HTTP 308 failed the starting every-response baseline, and the HTTPS 502 failed the error-response baseline. |
+| P9 | 0 | 1 | 0 | The unavailable-origin HTTPS response was 502 with 0 body bytes. The required nonempty generic error page was absent. |
+
+The three-day artifact contains `receipt.json`, SHA-256 `199f2502f798dfa21d9aa3dcee0ae3ffa0e8406970e861d0423a80b6d8c65b7a`. The downloaded artifact ZIP has SHA-256 `6265f9aa9234e5f10319dc57e935c1134c59f884e36399c38517476b7dba96a7`.
+
+| Reproduction input or generated fixture | SHA-256 |
+| --- | --- |
+| `routes.json` | `dfbc3ff3737cb4a6e599f58c11890842ab65bfe13b05ec862276d1660e9e0983` |
+| Rendered `apps.caddy` | `1542cc5b10e73f136e2bc0a0b576b50e56e8a2ba2bbf1c4e46e6a9c447023d1b` |
+| Assembled `Caddyfile` | `175b9d36dcc09f31ffba23ade87c9140e495a7cd752f02c4906689864bdb23c0` |
+
+The trial used the [public workflow at the exact commit](https://github.com/uppertoe/vps-base-template/blob/a45d23a1c59cdf22bc31183493f7cc6448c793b2/.github/workflows/proxy-conformance-trial.yml) and the [native fixture instructions](../docker/tests/proxy-conformance/README.md). Earlier trials ended with zero clause observations.
+
+| Trial | Last recorded prerequisite or readiness result |
+| --- | --- |
+| Two local Docker Desktop attempts | The internal-only network had no published port mappings. |
+| [48688282433](https://github.com/uppertoe/vps-base-template/actions/runs/48688282433) | Daemon peer rejected before the image pull. No receipt produced. |
+| [48689393950](https://github.com/uppertoe/vps-base-template/actions/runs/48689393950) | Diagnostic receipt identified root-owned systemd PID 1 as the socket peer. The existing controller check rejected it. |
+| [48691702376](https://github.com/uppertoe/vps-base-template/actions/runs/48691702376) | Activation proof stopped at unique-listener selection. The parser retained the socket-table line terminator in the path. |
+| [48692469123](https://github.com/uppertoe/vps-base-template/actions/runs/48692469123) | Verified daemon, image, bridge and membership. The fixture exhausted readiness attempts and cleanup removed all three resources. |
+| [48693250343](https://github.com/uppertoe/vps-base-template/actions/runs/48693250343) | All 40 public CA copies failed, before bound TCP readiness. Both containers were running at inspection and cleanup removed all three resources. |
+
 ## Clause status
 
 The complete proposed wording is in the draft contract; this table records its evidence state rather than replacing a clause.
@@ -42,10 +74,12 @@ The complete proposed wording is in the draft contract; this table records its e
 
 | Measure | State |
 | --- | --- |
-| New conformance suite | NOT RUN |
+| Partial public native trial | Executed for selected P1/P2/P8/P9 cases. Failed with 13 passes, 4 failures and 1 unsupported subcase. |
 | Mutation checks | NOT RUN |
-| Conformance-suite runtime | NOT RUN |
+| Full contract suite and runtime | Unverified. Partial trial execution and cleanup durations are recorded above. |
 | Proxy budget | NOT MEASURED |
-| Neutral-format coverage | NOT CALCULATED |
+| Semantic and production neutral-format coverage | NOT CALCULATED |
 
-These states are not zero counts, percentages or passes. Ordinary response samples do not change them. No seam is marked suite running. The proposed register remains draft metadata; no adapter, unsupported `satisfies` field, replacement support promise or pre-1.0 compatibility promise is introduced.
+A separate static inventory at Machine commit `b150bca9f963919d9c5c9095bd0faa2d28308a92` counted 41 top-level site blocks across 28 tracked `.caddy` files under `docker/tests/fixtures/server-shapes/`. Each site declaration counted once and reusable snippets were excluded. After substituting the synthetic host and upstream, **1 of 41** matched the whole single-host public block shape and **2 of 41** matched the proxy body shape. The second body belongs to a grouped-host declaration. The counts describe checked-in fixture shapes. Semantic equivalence and production representation remain unmeasured. [Single-host fixture](https://github.com/uppertoe/vps-base-template/blob/b150bca9f963919d9c5c9095bd0faa2d28308a92/docker/tests/fixtures/server-shapes/server1/apps/ntfy/ntfy.caddy) · [Grouped-host fixture](https://github.com/uppertoe/vps-base-template/blob/b150bca9f963919d9c5c9095bd0faa2d28308a92/docker/tests/fixtures/server-shapes/server4/apps/ntfy/ntfy.caddy)
+
+The reverse-proxy seam retains its draft contract status. Its evidence covers selected ordinary P1/P2/P8/P9 scenarios. Full clause coverage and replacement support remain unverified. The Machine capability manifest records the trial as a supporting control using the existing schema. Contract-version `satisfies` support remains unimplemented. The control declares no contract satisfaction.

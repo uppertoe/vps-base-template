@@ -2,7 +2,7 @@
 
 This experimental slice observes ordinary public requests against Machine's real Caddy renderer and runtime wrapper. It covers parts of draft P1, P2, P8 and P9. It has no authentication inputs, production target option, cross-application probes, fault mutations or performance load. It does not establish a complete clause pass, an alternative implementation or replacement support.
 
-Source review is required before the first runtime run. Two earlier host-publishing attempts stopped before any clause observation because the internal-only network had no published mappings. Their incomplete receipts are retained separately. The native Linux runtime is still unmeasured, and the seam register retains its draft evidence state.
+The [public trial evidence](../../../contracts/proxy-evidence.md#public-native-ci-trial) records the exact source and result, including earlier incomplete attempts. The measured native trial reported 13 passes, 4 failures and 1 unsupported subcase. The seam register retains its draft contract status.
 
 ## Offline checks
 

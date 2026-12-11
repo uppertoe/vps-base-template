@@ -1,0 +1,79 @@
+name: Proxy conformance trial
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/proxy-conformance-trial.yml"
+      - "docker/caddy.base.yml"
+      - "docker/render-caddy-routes.sh"
+      - "docker/run-caddy.sh"
+      - "docker/tests/fixtures/server-shapes/*/apps/auth*/**.caddy"
+      - "docker/tests/proxy-conformance/**"
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native Linux proxy trial (P1/P2/P8/P9)
+    if: github.repository == 'uppertoe/vps-base-template' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out exact pull request head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          set-safe-directory: false
+
+      - name: Record runner and source
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          head="$(git rev-parse HEAD)"
+          test "$head" = "$PR_HEAD"
+          printf 'Runner image %s version %s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          printf 'Head %s tree %s\n' "$head" "$(git rev-parse 'HEAD^{tree}')"
+
+      - name: Verify native Docker and prepare the pinned Caddy image
+        timeout-minutes: 2
+        run: |
+          # Verify the native controller and socket peer before the first Docker API call.
+          sudo -n /usr/bin/python3 -IB - <<'PYTHON'
+          from runpy import run_path
+
+          native = run_path("docker/tests/proxy-conformance/native.py")
+          native["controller_environment"]()
+          native["daemon_peer"]("unix:///run/docker.sock")
+          PYTHON
+          mapfile -t images < <(sed -nE 's/^[[:blank:]]*image:[[:blank:]]*(caddy:[0-9][a-z0-9.-]*@sha256:[a-f0-9]{64})[[:blank:]]*$/\1/p' docker/caddy.base.yml)
+          test "${#images[@]}" -eq 2
+          test "${images[0]}" = "${images[1]}"
+          timeout --kill-after=5s 90s docker --host unix:///run/docker.sock pull --quiet "${images[0]}"
+
+      - name: Run the native conformance fixture
+        # The controller verifies the rootful daemon namespaces and binds its
+        # sockets to the owned bridge. Git trust is scoped to this invocation.
+        run: |
+          sudo -n env DOCKER_HOST=unix:///run/docker.sock \
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            /usr/bin/python3 -B docker/tests/proxy-conformance/run.py \
+            --output "$RUNNER_TEMP/proxy-conformance-native"
+
+      - name: Stage only the receipt for upload
+        if: always()
+        run: |
+          mkdir -m 0700 "$RUNNER_TEMP/proxy-conformance-upload"
+          sudo -n install -m 0600 -o "$(id -u)" -g "$(id -g)" -- \
+            "$RUNNER_TEMP/proxy-conformance-native/receipt.json" \
+            "$RUNNER_TEMP/proxy-conformance-upload/receipt.json"
+
+      - name: Upload the proxy receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proxy-conformance-receipt
+          path: ${{ runner.temp }}/proxy-conformance-upload/receipt.json
+          if-no-files-found: error
+          retention-days: 3

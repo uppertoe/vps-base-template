@@ -109,6 +109,12 @@ Backbar measures complexity without arbitrary limits. The budget has ten measure
 
 ## Stable releases
 
+Compatibility before Backbar 1.0 follows the
+[no-compatibility decision](https://github.com/uppertoe/vps-app-kit/blob/main/design-docs/decisions/no-compatibility-before-1.md),
+including its stored-data migration and drill requirement and its demo-first
+Machine release-ring limit.
+
+
 Agents develop continuously. An integration candidate of compatible component versions then goes through whole-platform verification of security, performance, recovery and upgrades, and becomes a stable Backbar release. Production servers follow the stable release. The releases build on the version manifest that each server writes ([`docs/12-applying-scaffold-updates.md`](12-applying-scaffold-updates.md)) and on the [release rings](12-applying-scaffold-updates.md#rings).
 
 ## The subtractive review

@@ -201,6 +201,20 @@ GATE_FAILS=()
 check_dns localhost 192.0.2.1 "" >/dev/null 2>&1 || true
 [[ "${GATE_FAILS[*]:-}" == *"instead of 192.0.2.1"* ]] && ok_ "DNS answering with another address is refused" || bad "DNS answering with another address is refused"
 
+# --- a tracked inventory is the source of ansible/hosts ---------------------
+# provision.sh rebuilt nothing from ansible/inventory.yml, so a server with a
+# tracked inventory had to build ansible/hosts by hand (backbar.run,
+# 2026-12-07). The rebuild now comes before the inventory is required.
+prov="$here/scripts/server/provision.sh"
+l_build="$(grep -n '^  inventory_from_tracked$' "$prov" | head -1 | cut -d: -f1)"
+l_req="$(grep -n '^require_inventory$' "$prov" | head -1 | cut -d: -f1)"
+l_cmd="$(grep -n '^require_cmd ' "$prov" | head -1 | cut -d: -f1)"
+if [[ -n "$l_build" && -n "$l_req" && -n "$l_cmd" ]] && ((l_cmd < l_build && l_build < l_req)); then
+  ok_ "provision.sh rebuilds ansible/hosts from a tracked inventory before requiring it"
+else
+  bad "provision.sh rebuilds ansible/hosts from a tracked inventory before requiring it"
+fi
+
 # --- provision.sh on a release-tree inventory: the release-tree order -------
 # The re-key and the deploy key come before the first site play, the first
 # deploy is sudo vps-deploy, and nothing clones /opt/deploy.

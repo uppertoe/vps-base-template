@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -58,18 +59,123 @@ def rejected_peer_details(pid, uid):
     return details
 
 
+DOCKER_SOCKET = Path("/run/docker.sock")
+DOCKER_SOCKET_PATHS = ("/run/docker.sock", "/var/run/docker.sock")
+
+
+def systemd_properties(unit, keys):
+    try:
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "--system", "show", "--all",
+             *[f"--property={key}" for key in keys], unit],
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            capture_output=True, text=True, timeout=5, check=True,
+        )
+    except (subprocess.SubprocessError, UnicodeError):
+        raise UnsupportedEnvironment("Cannot read the fixed Docker systemd units") from None
+    rows = [line.partition("=") for line in result.stdout.splitlines()]
+    values = {key: value for key, separator, value in rows if separator == "=" and key in keys}
+    if len(rows) != len(keys) or values.keys() != set(keys):
+        raise UnsupportedEnvironment("Docker systemd unit properties are missing or ambiguous")
+    return values
+
+
+def socket_node_identity():
+    node = DOCKER_SOCKET.lstat()
+    if node.st_uid != 0 or not stat.S_ISSOCK(node.st_mode):
+        raise UnsupportedEnvironment("Docker socket node is not a root-owned Unix socket")
+    return node.st_dev, node.st_ino, node.st_ctime_ns
+
+
+def listening_inode(rows, path):
+    matches = []
+    for line in rows:
+        columns = line.split(maxsplit=7)
+        if (len(columns) == 8 and columns[7] in DOCKER_SOCKET_PATHS
+                and columns[3:6] == ["00010000", "0001", "01"]
+                and re.fullmatch(r"[1-9][0-9]*", columns[6])):
+            matches.append((columns[7], columns[6]))
+    if len(matches) != 1 or matches[0][0] != path:
+        raise UnsupportedEnvironment("Cannot establish a unique listening Docker socket inode")
+    return matches[0][1]
+
+
+def owns_socket(pid, inode):
+    target = f"socket:[{inode}]"
+    for descriptor in Path(f"/proc/{pid}/fd").iterdir():
+        try:
+            if os.readlink(descriptor) == target:
+                return True
+        except FileNotFoundError:
+            # An unrelated file descriptor may close while the directory is read.
+            continue
+    return False
+
+
+def activated_daemon():
+    node = socket_node_identity()
+    socket_keys = ("Id", "LoadState", "ActiveState", "SubState", "Accept", "Listen", "Triggers")
+    unit = systemd_properties("docker.socket", socket_keys)
+    listen = unit["Listen"].removesuffix(" (Stream)")
+    if (unit["Id"] != "docker.socket" or unit["LoadState"] != "loaded"
+            or unit["ActiveState"] != "active" or unit["SubState"] not in ("listening", "running")
+            or unit["Accept"] != "no" or unit["Triggers"] != "docker.service"
+            or unit["Listen"] != f"{listen} (Stream)" or listen not in DOCKER_SOCKET_PATHS
+            or Path(listen).resolve() != DOCKER_SOCKET):
+        raise UnsupportedEnvironment("docker.socket is not the active fixed local activation socket")
+
+    service_keys = ("Id", "LoadState", "ActiveState", "SubState", "TriggeredBy", "MainPID")
+    service = systemd_properties("docker.service", service_keys)
+    if (service["Id"] != "docker.service" or service["LoadState"] != "loaded"
+            or service["ActiveState"] != "active" or service["SubState"] != "running"
+            or service["TriggeredBy"] != "docker.socket"
+            or not re.fullmatch(r"[1-9][0-9]{0,9}", service["MainPID"])
+            or service["MainPID"] == "1"):
+        raise UnsupportedEnvironment("docker.service is not the running activated Docker service")
+    pid = int(service["MainPID"])
+    proc = Path(f"/proc/{pid}")
+    uid_rows = [line.split()[1:] for line in (proc / "status").read_text().splitlines()
+                if line.startswith("Uid:")]
+    if (uid_rows != [["0", "0", "0", "0"]] or (proc / "comm").read_text().strip() != "dockerd"
+            or Path(os.readlink(proc / "exe")).name != "dockerd"):
+        raise UnsupportedEnvironment("docker.service MainPID is not a rootful dockerd")
+
+    for owner in (1, pid):
+        for kind in ("net", "pid", "user"):
+            if os.readlink(f"/proc/{owner}/ns/{kind}") != os.readlink(f"/proc/self/ns/{kind}"):
+                raise UnsupportedEnvironment("Activated Docker must share the controller host namespaces")
+
+    # The listening descriptor is duplicated into dockerd; its socket inode
+    # must be held by both systemd and the service in the host socket table.
+    with Path("/proc/self/net/unix").open() as rows:
+        inode = listening_inode(rows, listen)
+    if not owns_socket(1, inode) or not owns_socket(pid, inode):
+        raise UnsupportedEnvironment("systemd and dockerd do not hold the same Docker listener")
+    if (socket_node_identity() != node
+            or systemd_properties("docker.service", service_keys) != service):
+        raise UnsupportedEnvironment("Activated Docker identity changed during verification")
+    return pid
+
+
 def daemon_peer(endpoint, rejected=None):
     path = Path(urlsplit(endpoint).path)
     credentials = None
     try:
-        if path.resolve() != Path("/run/docker.sock"):
+        if path.resolve() != DOCKER_SOCKET:
             raise UnsupportedEnvironment("Only the native /run/docker.sock endpoint is supported")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(5)
             peer.connect(str(path))
             pid, uid, _gid = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             credentials = pid, uid
-        if uid != 0 or pid <= 0 or Path(f"/proc/{pid}/comm").read_text().strip() != "dockerd":
+        if uid != 0 or pid <= 0:
+            raise UnsupportedEnvironment("Socket peer is not the local rootful Docker daemon")
+        comm = Path(f"/proc/{pid}/comm").read_text().strip()
+        if pid == 1 and comm == "systemd":
+            daemon_pid = activated_daemon()
+            return {"daemon": "local-rootful-dockerd", "daemon_pid": daemon_pid,
+                    "host_namespaces": "matched", "socket_activation": "systemd-verified"}
+        if comm != "dockerd":
             raise UnsupportedEnvironment("Socket peer is not the local rootful Docker daemon")
         for kind in ("net", "pid", "user"):
             if os.readlink(f"/proc/{pid}/ns/{kind}") != os.readlink(f"/proc/self/ns/{kind}"):
@@ -79,7 +185,7 @@ def daemon_peer(endpoint, rejected=None):
             rejected.update(rejected_peer_details(*credentials))
         if isinstance(error, UnsupportedEnvironment):
             raise
-        raise UnsupportedEnvironment("Cannot verify the local Docker daemon peer and namespaces") from error
+        raise UnsupportedEnvironment("Cannot verify the local Docker daemon peer and namespaces") from None
     return {"daemon": "local-rootful-dockerd", "daemon_pid": pid, "host_namespaces": "matched"}
 
 

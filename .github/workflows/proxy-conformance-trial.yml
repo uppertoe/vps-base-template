@@ -54,12 +54,13 @@ jobs:
               native["controller_environment"]()
               phase = "daemon_peer"
               native["daemon_peer"]("unix:///run/docker.sock", rejected=peer)
-          except native["UnsupportedEnvironment"]:
+          except native["UnsupportedEnvironment"] as error:
               receipt = {
                   "schema": 1,
                   "kind": "proxy-conformance-preparation",
                   "result": "incomplete",
                   "failed_check": phase,
+                  "reason": str(error),
                   "socket_peer": peer,
                   "cases": [],
                   "observations": [],

@@ -1,5 +1,6 @@
 """Offline checks: parsing, truthful outcomes, cleanup ownership and real rendering."""
 import copy
+from io import StringIO
 import json
 import os
 import stat
@@ -7,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -412,6 +414,136 @@ class NativeChecks(unittest.TestCase):
                     "namespace_matches": {"net": True, "pid": False, "user": None},
                 })
                 make_socket.assert_called_once()
+
+    def test_systemd_properties_use_fixed_query_and_require_unique_fields(self):
+        keys = ("Id", "ActiveState")
+        valid = "Id=docker.socket\nActiveState=active\n"
+        responses = (valid, "Id=docker.socket\nId=docker.socket\n", "Id=docker.socket\n",
+                     "Id=docker.socket\nActiveState active\n", valid + "Unknown=ignored\n")
+        for response in responses:
+            with self.subTest(response=response), patch.object(n.subprocess, "run") as command:
+                command.return_value.stdout = response
+                if response == valid:
+                    self.assertEqual(n.systemd_properties("docker.socket", keys),
+                                     {"Id": "docker.socket", "ActiveState": "active"})
+                else:
+                    with self.assertRaisesRegex(n.UnsupportedEnvironment, "missing or ambiguous"):
+                        n.systemd_properties("docker.socket", keys)
+                command.assert_called_once_with(
+                    ["/usr/bin/systemctl", "--system", "show", "--all", "--property=Id",
+                     "--property=ActiveState", "docker.socket"],
+                    env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                    capture_output=True, text=True, timeout=5, check=True,
+                )
+
+    def test_socket_node_identity_requires_root_owned_socket(self):
+        for uid, mode in ((0, stat.S_IFSOCK), (1000, stat.S_IFSOCK), (0, stat.S_IFREG)):
+            node = SimpleNamespace(st_uid=uid, st_mode=mode, st_dev=31, st_ino=40, st_ctime_ns=41)
+            with self.subTest(uid=uid, mode=mode), patch.object(n.Path, "lstat", autospec=True, return_value=node) as info:
+                if (uid, mode) == (0, stat.S_IFSOCK):
+                    self.assertEqual(n.socket_node_identity(), (31, 40, 41))
+                else:
+                    with self.assertRaisesRegex(n.UnsupportedEnvironment, "root-owned Unix socket"):
+                        n.socket_node_identity()
+                info.assert_called_once_with(Path("/run/docker.sock"))
+
+    def test_systemd_socket_activation_requires_local_daemon_and_shared_listener(self):
+        socket_unit = {
+            "Id": "docker.socket", "LoadState": "loaded", "ActiveState": "active",
+            "SubState": "running", "Accept": "no", "Triggers": "docker.service",
+            "Listen": "/run/docker.sock (Stream)",
+        }
+        service_unit = {
+            "Id": "docker.service", "LoadState": "loaded", "ActiveState": "active",
+            "SubState": "running", "TriggeredBy": "docker.socket", "MainPID": "400",
+        }
+        inode_row = "0: 00000002 00000000 00010000 0001 01 912 /run/docker.sock"
+        cases = (
+            (None, None),
+            ("wrong-peer", "Socket peer is not the local rootful Docker daemon"),
+            ("accept", "active fixed local activation socket"),
+            ("wrong-listen", "active fixed local activation socket"),
+            ("wrong-triggers", "active fixed local activation socket"),
+            ("wrong-triggered-by", "running activated Docker service"),
+            ("inactive", "running activated Docker service"),
+            ("wrong-exe", "not a rootful dockerd"),
+            ("wrong-uid", "not a rootful dockerd"),
+            ("foreign-namespace", "share the controller host namespaces"),
+            ("ambiguous", "unique listening Docker socket inode"),
+            ("not-listening", "unique listening Docker socket inode"),
+            ("wrong-inode", "hold the same Docker listener"),
+            ("manager-missing-inode", "hold the same Docker listener"),
+            ("changing-node", "identity changed"),
+            ("changing-service", "identity changed"),
+        )
+        for failure, expected in cases:
+            with self.subTest(failure=failure):
+                active_socket = dict(socket_unit)
+                active_service = dict(service_unit)
+                if failure == "accept":
+                    active_socket["Accept"] = "yes"
+                if failure == "wrong-listen":
+                    active_socket["Listen"] = "/run/other.sock (Stream)"
+                if failure == "wrong-triggers":
+                    active_socket["Triggers"] = "other.service"
+                if failure == "wrong-triggered-by":
+                    active_service["TriggeredBy"] = "other.socket"
+                if failure == "inactive":
+                    active_service["ActiveState"] = "activating"
+                rows = inode_row
+                if failure == "ambiguous":
+                    rows += "\n" + inode_row.replace("912 /run", "913 /var/run")
+                if failure == "not-listening":
+                    rows = rows.replace("00010000", "00000000")
+
+                stat_rows = {
+                    "/proc/1/comm": "systemd\n",
+                    "/proc/2/comm": "systemd\n",
+                    "/proc/400/comm": "dockerd\n",
+                    "/proc/400/status": "Uid: 0 0 0 0\n",
+                }
+                if failure == "wrong-uid":
+                    stat_rows["/proc/400/status"] = "Uid: 0 1000 0 0\n"
+                links = {
+                    "/proc/400/exe": "/usr/bin/other" if failure == "wrong-exe" else "/usr/bin/dockerd",
+                    "/proc/1/fd/7": "socket:[913]" if failure == "manager-missing-inode" else "socket:[912]",
+                    "/proc/400/fd/3": "socket:[913]" if failure == "wrong-inode" else "socket:[912]",
+                }
+                if failure == "foreign-namespace":
+                    links["/proc/400/ns/net"] = "foreign"
+                directories = {"/proc/1/fd": [Path("/proc/1/fd/7")], "/proc/400/fd": [Path("/proc/400/fd/3")]}
+                repeated_service = dict(active_service)
+                if failure == "changing-service":
+                    repeated_service["MainPID"] = "401"
+                node_after = (0, 2, 0) if failure == "changing-node" else (0, 1, 0)
+                commands = [active_socket, active_service, repeated_service]
+
+                with (
+                    patch.object(n.socket, "SO_PEERCRED", 17, create=True),
+                    patch.object(n.socket, "socket") as make_socket,
+                    patch.object(n.Path, "read_text", autospec=True, side_effect=lambda path: stat_rows[str(path)]),
+                    patch.object(n.Path, "iterdir", autospec=True, side_effect=lambda path: directories[str(path)]),
+                    patch.object(n.Path, "open", return_value=StringIO(rows)),
+                    patch.object(n.os, "readlink", side_effect=lambda path: links.get(str(path), "shared")),
+                    patch.object(n, "systemd_properties", side_effect=commands) as properties,
+                    patch.object(n, "socket_node_identity", side_effect=[(0, 1, 0), node_after]),
+                ):
+                    peer = make_socket.return_value.__enter__.return_value
+                    peer_pid = 2 if failure == "wrong-peer" else 1
+                    peer.getsockopt.return_value = n.struct.pack("3i", peer_pid, 0, 0)
+                    if expected:
+                        with self.assertRaisesRegex(n.UnsupportedEnvironment, expected):
+                            n.daemon_peer("unix:///run/docker.sock")
+                    else:
+                        evidence = n.daemon_peer("unix:///run/docker.sock")
+                        self.assertEqual(evidence, {
+                            "daemon": "local-rootful-dockerd", "daemon_pid": 400,
+                            "host_namespaces": "matched", "socket_activation": "systemd-verified",
+                        })
+                        self.assertEqual([call.args[0] for call in properties.call_args_list],
+                                         ["docker.socket", "docker.service", "docker.service"])
+                    if failure == "wrong-peer":
+                        properties.assert_not_called()
 
     def test_create_has_no_published_ports_and_records_exact_id(self):
         with tempfile.TemporaryDirectory() as directory:

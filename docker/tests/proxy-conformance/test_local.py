@@ -394,6 +394,25 @@ class NativeChecks(unittest.TestCase):
             with patch.object(n.Path, "read_text", return_value="socket-relay\n"):
                 with self.assertRaises(n.UnsupportedEnvironment): n.daemon_peer("unix:///run/docker.sock")
 
+    def test_rejected_native_peer_receipt_fields(self):
+        def namespace_link(path):
+            if path == "/proc/400/ns/user":
+                raise PermissionError()
+            return "different" if path == "/proc/400/ns/pid" else "same"
+
+        for comm, expected in (("systemd", "systemd"), ("unrelated-process", "other")):
+            with self.subTest(comm=comm), patch.object(n.socket, "SO_PEERCRED", 17, create=True), patch.object(n.socket, "socket") as make_socket, patch.object(n.Path, "read_text", return_value=comm), patch.object(n.os, "readlink", side_effect=namespace_link):
+                peer = make_socket.return_value.__enter__.return_value
+                peer.getsockopt.return_value = n.struct.pack("3i", 400, 0, 700)
+                rejected = {}
+                with self.assertRaisesRegex(n.UnsupportedEnvironment, "Socket peer is not the local rootful Docker daemon"):
+                    n.daemon_peer("unix:///run/docker.sock", rejected=rejected)
+                self.assertEqual(rejected, {
+                    "pid": 400, "uid": 0, "comm": expected,
+                    "namespace_matches": {"net": True, "pid": False, "user": None},
+                })
+                make_socket.assert_called_once()
+
     def test_create_has_no_published_ports_and_records_exact_id(self):
         with tempfile.TemporaryDirectory() as directory:
             harness = a.Harness(Path(directory))

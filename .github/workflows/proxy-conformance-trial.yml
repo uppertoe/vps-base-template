@@ -40,12 +40,35 @@ jobs:
         timeout-minutes: 2
         run: |
           # Verify the native controller and socket peer before the first Docker API call.
-          sudo -n /usr/bin/python3 -IB - <<'PYTHON'
+          sudo -n /usr/bin/python3 -IB - "$RUNNER_TEMP/proxy-conformance-preparation.json" <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
           from runpy import run_path
+          import sys
 
           native = run_path("docker/tests/proxy-conformance/native.py")
-          native["controller_environment"]()
-          native["daemon_peer"]("unix:///run/docker.sock")
+          phase = "controller"
+          peer = {}
+          try:
+              native["controller_environment"]()
+              phase = "daemon_peer"
+              native["daemon_peer"]("unix:///run/docker.sock", rejected=peer)
+          except native["UnsupportedEnvironment"]:
+              receipt = {
+                  "schema": 1,
+                  "kind": "proxy-conformance-preparation",
+                  "result": "incomplete",
+                  "failed_check": phase,
+                  "socket_peer": peer,
+                  "cases": [],
+                  "observations": [],
+                  "cleanup": [],
+              }
+              os.umask(0o077)
+              with Path(sys.argv[1]).open("x") as output:
+                  output.write(json.dumps(receipt, indent=2) + "\n")
+              raise
           PYTHON
           mapfile -t images < <(sed -nE 's/^[[:blank:]]*image:[[:blank:]]*(caddy:[0-9][a-z0-9.-]*@sha256:[a-f0-9]{64})[[:blank:]]*$/\1/p' docker/caddy.base.yml)
           test "${#images[@]}" -eq 2
@@ -65,8 +88,12 @@ jobs:
         if: always()
         run: |
           mkdir -m 0700 "$RUNNER_TEMP/proxy-conformance-upload"
+          receipt="$RUNNER_TEMP/proxy-conformance-native/receipt.json"
+          if sudo -n test -f "$RUNNER_TEMP/proxy-conformance-preparation.json"; then
+            receipt="$RUNNER_TEMP/proxy-conformance-preparation.json"
+          fi
           sudo -n install -m 0600 -o "$(id -u)" -g "$(id -g)" -- \
-            "$RUNNER_TEMP/proxy-conformance-native/receipt.json" \
+            "$receipt" \
             "$RUNNER_TEMP/proxy-conformance-upload/receipt.json"
 
       - name: Upload the proxy receipt

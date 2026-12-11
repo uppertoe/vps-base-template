@@ -39,8 +39,28 @@ def daemon_information(info):
     return {"daemon_information": "native-rootful"}
 
 
-def daemon_peer(endpoint):
+def rejected_peer_details(pid, uid):
+    """Report only fixed fields for the peer observed on the verified socket."""
+    details = {"pid": pid, "uid": uid, "comm": None, "namespace_matches": {}}
+    if pid <= 0:
+        return details
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text().strip()
+        details["comm"] = comm if comm in ("dockerd", "systemd") else "other"
+    except (OSError, UnicodeError):
+        pass
+    for kind in ("net", "pid", "user"):
+        try:
+            match = os.readlink(f"/proc/{pid}/ns/{kind}") == os.readlink(f"/proc/self/ns/{kind}")
+        except OSError:
+            match = None
+        details["namespace_matches"][kind] = match
+    return details
+
+
+def daemon_peer(endpoint, rejected=None):
     path = Path(urlsplit(endpoint).path)
+    credentials = None
     try:
         if path.resolve() != Path("/run/docker.sock"):
             raise UnsupportedEnvironment("Only the native /run/docker.sock endpoint is supported")
@@ -48,12 +68,17 @@ def daemon_peer(endpoint):
             peer.settimeout(5)
             peer.connect(str(path))
             pid, uid, _gid = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            credentials = pid, uid
         if uid != 0 or pid <= 0 or Path(f"/proc/{pid}/comm").read_text().strip() != "dockerd":
             raise UnsupportedEnvironment("Socket peer is not the local rootful Docker daemon")
         for kind in ("net", "pid", "user"):
             if os.readlink(f"/proc/{pid}/ns/{kind}") != os.readlink(f"/proc/self/ns/{kind}"):
                 raise UnsupportedEnvironment("Docker daemon must share the controller host namespaces")
-    except (OSError, ValueError) as error:
+    except (UnsupportedEnvironment, OSError, ValueError) as error:
+        if rejected is not None and credentials is not None:
+            rejected.update(rejected_peer_details(*credentials))
+        if isinstance(error, UnsupportedEnvironment):
+            raise
         raise UnsupportedEnvironment("Cannot verify the local Docker daemon peer and namespaces") from error
     return {"daemon": "local-rootful-dockerd", "daemon_pid": pid, "host_namespaces": "matched"}
 

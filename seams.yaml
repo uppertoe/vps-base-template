@@ -1,0 +1,71 @@
+# Proposed register shape, not a frozen shared schema or a conformance receipt.
+# This file is separate from the owner-approved principle decision.
+# null means unresolved, never an implicit pass or a support promise.
+# No suite has been executed for this register. A later validator must verify
+# evidence before allowing "suite running"; this draft has no such entry.
+schema: 1
+status: proposed
+seams:
+  - name: reverse-proxy
+    status: draft contract
+    reference_implementation: Caddy
+    consumers: [application routes, deployment engine, gateway, access-log collector]
+    contract: contracts/proxy.md
+    replacement_open_before_1: null
+    note: The reference-adapter work is proposed; replacement support and runtime conformance are not established.
+  - name: identity
+    status: draft contract
+    reference_implementation: Interlock
+    consumers: [Circuit applications, guarded websites, reverse proxy]
+    contract: null
+    replacement_open_before_1: null
+    note: The brief outlines what apps may trust; a numbered contract and suite are not yet written.
+  - name: mail-delivery
+    status: no contract
+    reference_implementation: null
+    consumers: [outbound application mail, gateway mail]
+    contract: null
+    replacement_open_before_1: null
+    note: Inventory the current delivery boundary before choosing a reference.
+  - name: backup-storage
+    status: no contract
+    reference_implementation: null
+    consumers: [backup and restore, retention]
+    contract: null
+    replacement_open_before_1: null
+    note: Distinguish storage-provider behavior from the backup engine before choosing a reference.
+  - name: dns
+    status: no contract
+    reference_implementation: null
+    consumers: [commissioning, public service discovery]
+    contract: null
+    replacement_open_before_1: null
+    note: Provider and observable contract are not inventoried here.
+  - name: external-heartbeat
+    status: no contract
+    reference_implementation: null
+    consumers: [external availability monitoring]
+    contract: null
+    replacement_open_before_1: null
+    note: Current provider and delivery semantics need source review.
+  - name: server-provider
+    status: no contract
+    reference_implementation: null
+    consumers: [commissioning, rebuild, disposable validation]
+    contract: null
+    replacement_open_before_1: null
+    note: Current provisioning boundary is not assessed by this proxy review.
+  - name: egress-proxy
+    status: no contract
+    reference_implementation: Caddy
+    consumers: [applications with declared outbound access]
+    contract: null
+    replacement_open_before_1: null
+    note: Separate from the incoming proxy; no outgoing-proxy conformance is claimed.
+  - name: container-runtime
+    status: no contract
+    reference_implementation: Docker
+    consumers: [Machine deployment, application containers]
+    contract: null
+    replacement_open_before_1: false
+    note: Closed to replacement before 1.0; recording the boundary does not open it.

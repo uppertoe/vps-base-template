@@ -41,6 +41,7 @@ apt-daily-upgrade.timer          always                                         
 docker-prune.timer               always                                                 8d
 vps-disk-watch.timer             var:notify_disk_watch_enabled:true                     2h
 vps-disk-reclaim.timer           var:notify_disk_reclaim_enabled:true                     2h
+vps-peer-probe.timer             file:/etc/vps-scaffold/peer-probe.json                 30min
 vps-sqlite-watch.timer           var:notify_sqlite_watch_enabled:true                   26h
 vps-ownership-watch.timer        var:notify_ownership_watch_enabled:true                9d
 vps-image-age.timer              var:notify_image_age_enabled:true                      7h

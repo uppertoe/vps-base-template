@@ -1,0 +1,78 @@
+---
+# vps-peer-probe: every notify_peer_interval_min minutes, check each peer's
+# public endpoints (HTTPS, certificate expiry, the sign-in page, a protected
+# route) and alert through vps-notify once on failure and once on recovery.
+# The config file exists only while peers are listed, which is what
+# vps-conformance keys on (ansible/host-expectations.tsv).
+- name: Check the notify_peers entries
+  ansible.builtin.assert:
+    that:
+      - item.name is defined and item.name is string and item.name is match('^[A-Za-z0-9_.-]+$')
+      - item.url is defined and item.url is match('^https://')
+      - item.signin_url is not defined or item.signin_url is match('^https://')
+      - item.protected_url is not defined or item.protected_url is match('^https://')
+    fail_msg: >-
+      Each notify_peers entry needs a name (letters, digits, dot, dash or
+      underscore) and an https url; signin_url and protected_url, when given,
+      must be https too. Entry: {{ item }}
+    quiet: true
+  loop: "{{ notify_peers }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
+- name: Install vps-peer-probe
+  ansible.builtin.copy:
+    src: vps-peer-probe
+    dest: /usr/local/bin/vps-peer-probe
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the peer list
+  ansible.builtin.copy:
+    dest: /etc/vps-scaffold/peer-probe.json
+    owner: root
+    group: root
+    mode: "0640"
+    content: |
+      {{ {
+           'peers': notify_peers,
+           'cert_days': notify_peer_cert_days | int,
+           'failures_before_alert': notify_peer_failures_before_alert | int,
+           'control_url': notify_peer_control_url,
+           'timeout_secs': notify_peer_timeout_secs | int
+         } | to_nice_json }}
+  when: notify_peers | length > 0
+
+- name: Remove the peer list when no peers are listed
+  ansible.builtin.file:
+    path: /etc/vps-scaffold/peer-probe.json
+    state: absent
+  when: notify_peers | length == 0
+
+- name: Install the vps-peer-probe units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - vps-peer-probe.service
+    - vps-peer-probe.timer
+  notify: Reload systemd
+
+- name: Enable the peer probe timer while peers are listed
+  ansible.builtin.include_role:
+    name: systemd-unit
+    apply:
+      tags:
+        - molecule-notest
+  vars:
+    systemd_unit_name: vps-peer-probe.timer
+    systemd_unit_enabled: "{{ notify_peers | length > 0 }}"
+    systemd_unit_state: "{{ 'started' if notify_peers | length > 0 else 'stopped' }}"
+    systemd_unit_daemon_reload: true
+  when: ansible_facts['virtualization_type'] not in ['docker', 'container', 'lxc']
+  tags:
+    - molecule-notest

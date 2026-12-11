@@ -165,6 +165,7 @@ notify_job_result_units:
   - backup.service
   - backup-verify.service
   - restore-drill.service
+  - backup-version-drill.service
   - log-export.service
   - vps-deadman.service
   - vps-heartbeat.service
@@ -226,6 +227,7 @@ notify_onfailure_units:
   - backup.service
   - backup-verify.service
   - restore-drill.service
+  - backup-version-drill.service
   - vuln-scan.service
   - pending-security-updates.service
   - log-export.service

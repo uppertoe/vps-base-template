@@ -240,7 +240,12 @@ def find_creation_traps(root, tasks):
         if not guarded and not forgiven:
             hits = []
             for what, p, kind in needs(task):
-                if kind == "dir" and _within(p, set(seen[0]) | set(seen[1])):
+                made_paths = set(seen[0]) | set(seen[1])
+                if what == "destination of get_url" and p in seen[1] and p not in seen[0]:
+                    # Another download/copy creates this exact file, not its
+                    # parent directory. get_url can create it in either branch.
+                    made_paths.discard(p)
+                if kind == "dir" and _within(p, made_paths):
                     hits.append(f"the {what} {p}")
                 elif kind == "file" and p.strip() in set(seen[1]):
                     hits.append(f"the {what} {p}")

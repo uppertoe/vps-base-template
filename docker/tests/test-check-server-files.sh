@@ -50,6 +50,22 @@ preset_line='"extends": ["github>uppertoe/vps-base-template//renovate/server.jso
 printf '{\n  %s\n}\n' "$preset_line" > "$srv/renovate.json5"
 if out="$(run 2>&1)"; then ok "a server that extends the shared preset passes"; else bad "a server that extends the shared preset passes"; echo "$out"; fi
 
+# The move bridge allows exactly the two Interlock sources, still pinned.
+cp "$srv/.scaffold-server.yml" "$srv/gateway-config.bak"
+for gateway_repo in uppertoe/vps-scaffold-auth backbar-dev/interlock; do
+  printf 'gateway_chain: false\ngateway_repo: %s\ngateway_ref: %040d\n' "$gateway_repo" 1 > "$srv/.scaffold-server.yml"
+  expect_pass "gateway source $gateway_repo with an exact commit passes" run
+done
+printf 'gateway_repo: example/interlock\n' > "$srv/.scaffold-server.yml"
+if out="$(run 2>&1)"; then bad "an unrelated gateway source passed"
+elif grep -qF 'gateway_repo must name' <<<"$out"; then ok "an unrelated gateway source is refused"
+else bad "gateway source refusal was not reported"; fi
+printf 'gateway_repo: backbar-dev/interlock\ngateway_ref: main\n' > "$srv/.scaffold-server.yml"
+if out="$(run 2>&1)"; then bad "a moving gateway ref passed"
+elif grep -qF 'gateway_ref must be a 40-character commit hash' <<<"$out"; then ok "the new gateway source still needs an exact ref"
+else bad "gateway ref refusal was not reported"; fi
+mv "$srv/gateway-config.bak" "$srv/.scaffold-server.yml"
+
 # A config that ignores the managed workflows but has no manager for the
 # scaffold commit fails, naming the workflow and the preset.
 {

@@ -237,6 +237,14 @@
     systemd_unit_daemon_reload: "{{ host_apply_guard_unit is changed }}"
 
 # --- vps-host-apply and vps-conformance ---------------------------------------
+- name: Install the temporary Machine handover state helper
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../../scripts/host/machine-handover.py"
+    dest: /usr/local/sbin/vps-machine-handover
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install vps-host-apply and the conformance launcher
   ansible.builtin.copy:
     src: "{{ item }}"

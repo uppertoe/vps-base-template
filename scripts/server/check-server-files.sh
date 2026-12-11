@@ -208,7 +208,7 @@ if [[ -f "$cfg" ]]; then
 import re, sys
 booleans = ("gateway_chain", "image_provenance", "secrets_sops", "egress_enforced", "app_uids",
             "declarations_enforced", "image_signing_enforced")
-known = set(booleans) | {"gateway_ref", "first_party_owners", "egress_subnet_pool", "app_uid_base"}
+known = set(booleans) | {"gateway_ref", "gateway_repo", "first_party_owners", "egress_subnet_pool", "app_uid_base"}
 values, errors = {}, []
 for n, raw in enumerate(open(sys.argv[1]), 1):
     line = raw.split("#", 1)[0].rstrip()
@@ -229,6 +229,8 @@ for n, raw in enumerate(open(sys.argv[1]), 1):
         errors.append(f"line {n}: '{key}' must be exactly true or false, not '{value}'")
     if key == "gateway_ref" and value and not re.fullmatch(r"[0-9a-f]{40}", value):
         errors.append(f"line {n}: gateway_ref must be a 40-character commit hash, not '{value}'")
+    if key == "gateway_repo" and value not in ("uppertoe/vps-scaffold-auth", "backbar-dev/interlock"):
+        errors.append(f"line {n}: gateway_repo must name uppertoe/vps-scaffold-auth or backbar-dev/interlock")
 for owner in re.split(r"[\s,]+", values.get("first_party_owners", "").strip()):
     if owner and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", owner):
         errors.append(f"first_party_owners holds '{owner}', which is not a GitHub owner name; separate owners with spaces")

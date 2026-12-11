@@ -694,16 +694,39 @@
       block:
         # Staged beside the live binary and checked before it replaces it, so
         # an engine that does not match is never where the wrapper runs it.
-        - name: Download the engine and check it against the committed checksum
-          ansible.builtin.get_url:
-            url: "{{ deploy_engine_release_url }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
-            dest: /usr/local/sbin/.vps-deployd.staged
-            checksum: "sha256:{{ deploy_engine_sha256 }}"
-            force: true
-            owner: root
-            group: root
-            mode: "0700"
+        - name: Download the engine from the move bridge publishers
           when: deploy_engine_binary_src | length == 0
+          block:
+            - name: The move bridge has exactly two engine sources
+              ansible.builtin.assert:
+                that:
+                  - deploy_engine_release_urls | type_debug == 'list'
+                  - deploy_engine_release_urls | length == 2
+                fail_msg: "deploy_engine_release_urls must list the new and old engine release sources, in that order."
+
+            - name: Download the engine with one checked fallback
+              block:
+                - name: Download the engine from the first publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[0] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: /usr/local/sbin/.vps-deployd.staged
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    owner: root
+                    group: root
+                    mode: "0700"
+              rescue:
+                - name: Download the engine from the fallback publisher
+                  ansible.builtin.get_url:
+                    url: "{{ deploy_engine_release_urls[1] }}/deployd-v{{ deploy_engine_version }}/vps-deployd-linux-{{ deploy_engine_arch }}"
+                    dest: /usr/local/sbin/.vps-deployd.staged
+                    checksum: "sha256:{{ deploy_engine_sha256 }}"
+                    force: true
+                    timeout: 20
+                    owner: root
+                    group: root
+                    mode: "0700"
 
         - name: Copy the engine from the controller
           ansible.builtin.copy:

@@ -223,6 +223,11 @@ def with_effective_rules(config):
 
 
 GATEWAY = "ghcr.io/uppertoe/vps-scaffold-auth"
+for image in (GATEWAY, "ghcr.io/backbar-dev/interlock"):
+    for update in ("digest", "major"):
+        bridge = applied(LOCAL, image, "docker-compose", update)
+        report(bridge.get("automerge") is False and bridge.get("groupName") == "sign-in gateway",
+               f"server preset: {image} {update} stays held", str(bridge))
 e = applied(LOCAL, GATEWAY, "docker-compose", "digest")
 report(e.get("automerge") is False and e.get("groupName") == "sign-in gateway",
        "server preset: a gateway digest is held, in its own pull request, behind the first-party rule", str(e))

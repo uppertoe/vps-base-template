@@ -79,6 +79,7 @@ or passed to a shell.
 from __future__ import annotations
 
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -505,7 +506,8 @@ def cmd_plan(argv: list[str]) -> int:
     opts = {}
     it = iter(argv)
     for a in it:
-        if a in ("--git-dir", "--applied", "--deployed", "--scaffold"):
+        if a in ("--git-dir", "--applied", "--deployed", "--scaffold", "--server-git-dir",
+                 "--applied-server", "--deployed-server", "--handover-state"):
             opts[a[2:]] = next(it, "")
         else:
             print(f"upgrading-notes: plan: unknown argument {a}", file=sys.stderr)
@@ -518,6 +520,7 @@ def cmd_plan(argv: list[str]) -> int:
     gd, a, d, sc = opts["git-dir"], opts["applied"], opts["deployed"], opts["scaffold"]
     reasons: list[str] = []
     actions: list[str] = []
+    handover = None
 
     # The reasons that come only from ansible/host-apply-needs-person.tsv, and
     # the roles their files belong to ("ALL" for a file outside any role), so
@@ -526,15 +529,27 @@ def cmd_plan(argv: list[str]) -> int:
     gated_roles: list[str] = []
 
     def done() -> int:
-        print(json.dumps({"reasons": reasons, "actions": actions,
-                          "gated": gated, "gated_roles": gated_roles}))
+        result = {"reasons": reasons, "actions": actions,
+                  "gated": gated, "gated_roles": gated_roles}
+        if handover is not None:
+            result["handover"] = handover
+        print(json.dumps(result))
         return 0
 
     try:
         git("merge-base", "--is-ancestor", a, d, git_dir=gd)
     except subprocess.CalledProcessError:
-        reasons.append(f"the deployed scaffold {d[:7]} does not descend from the applied {a[:7]} (a rollback, or a commit root's mirror lacks)")
-        return done()
+        if "handover-state" not in opts:
+            reasons.append(f"the deployed scaffold {d[:7]} does not descend from the applied {a[:7]} (a rollback, or a commit root's mirror lacks)")
+            return done()
+        try:
+            spec = importlib.util.spec_from_file_location("machine_handover", os.path.join(os.path.dirname(__file__), "host", "machine-handover.py"))
+            bridge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(bridge)
+            handover = bridge.prove(opts, git, load_rev)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+            print("upgrading-notes: the one-time Machine handover proof was refused", file=sys.stderr)
+            return 2
     try:
         changed = [p for p in git("diff", "--name-only", a, d, git_dir=gd).splitlines() if p]
         old = load_rev(a, git_dir=gd)

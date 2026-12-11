@@ -98,6 +98,23 @@ while [[ $# -gt 0 ]]; do
     *) play="$1"; shift ;;
   esac
 done
+# Import a module from the release in each transient unit, as Ansible does
+# with a role's filter plugin. The parent's exported environment alone does
+# not reach a service started by systemd-run.
+rel="$(dirname "$(dirname "$(dirname "$play")")")"
+python3 - "$rel/scaffold/ansible/roles/x/filter_plugins" <<'PY' || exit 3
+import pathlib
+import sys
+
+plugins = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(plugins))
+import host_apply_probe
+
+assert host_apply_probe.VALUE == "host-apply-test", "release module was not imported"
+assert sys.dont_write_bytecode, "transient play allows Python bytecode writes"
+assert not (plugins / "__pycache__").exists(), "play wrote bytecode into the release"
+PY
+echo "BYTECODE check=$check disabled" >> /tmp/test-host-apply-play.log
 [[ "$(stat -c %a "$vars")" == 600 ]] || { echo "vars file mode is not 600"; exit 3; }
 grep -q '^notify_ntfy_token: !unsafe "s3cretvalue"$' "$vars" || { echo "secret variable missing"; exit 3; }
 echo "TASK [ssh-hardening : Set the sshd options] ****"
@@ -113,7 +130,6 @@ echo "PLAY RECAP ****"
 echo "myserver : ok=1 changed=0 failed=0"
 [[ $check -eq 1 ]] && exit 0
 [[ -e /etc/vps/stub-break ]] && pkill -f 'http.server 80' || true
-rel="$(dirname "$(dirname "$(dirname "$play")")")"
 sed -n 's/^scaffold=//p' "$rel/.release" > /var/lib/vps-site-applied
 sed -n 's/^commit=//p' "$rel/.release" > /var/lib/vps-site-applied-repo
 EOF
@@ -165,6 +181,8 @@ cp "$ROOT/scripts/server/check-inventory.sh" "$ROOT/scripts/server/inventory-wid
 cp "$ROOT/ansible/host-apply-needs-person.tsv" "$scaf/ansible/"
 echo "# stub" > "$scaf/ansible/site-quick.yml"
 echo "---" > "$scaf/ansible/roles/x/tasks/main.yml"
+mkdir -p "$scaf/ansible/roles/x/filter_plugins"
+echo 'VALUE = "host-apply-test"' > "$scaf/ansible/roles/x/filter_plugins/host_apply_probe.py"
 echo "---" > "$scaf/ansible/roles/ssh-hardening/tasks/main.yml"
 # The upgrade notes: note_old writes the single UPGRADING.md the scaffold had
 # until December 2026; note writes one file per note in upgrading.d/.
@@ -226,6 +244,7 @@ reset; release_for "$c3" "$r2"; applied "$c2" "$r1"
 run
 [[ "$(cat /var/lib/vps-site-applied)" == "$c3" && "$(cat /var/lib/vps-site-applied-repo)" == "$r2" ]] && ok || bad "the applied commits were not recorded"
 [[ "$(plays)" -eq 2 ]] && grep -q -- '--check' "$PLAYLOG" && ok || bad "expected a check run and a real run"
+grep -qx 'BYTECODE check=1 disabled' "$PLAYLOG" && grep -qx 'BYTECODE check=0 disabled' "$PLAYLOG" && ok || bad "both transient plays must import release code without writing bytecode"
 grep -q -- '-c local' "$PLAYLOG" && grep -q -- '-l myserver' "$PLAYLOG" && ok || bad "the play was not run locally for the inventory host"
 grep -q "Host layer applied" "$NOTES" && ok || bad "no 'applied' notice"
 # Only the real run goes through the access guard, once, with the scaffold named.

@@ -73,6 +73,8 @@ The owner's standing authorisations of 7 December 2026 continue to apply within 
 - Production changes, anything that grants authority, spending above the agreed cap, new accounts, the deletion of real data, and wording that end users read remain the owner's decision every time, whatever the tier.
 - Documentation is first tier, but the owner approves the wording that end users read, and a voice-check agent approves maintainer documentation.
 
+The owner clarified these tiers on 11 December 2026: the owner approves decisions and the wording of public-facing copy, including landing pages, READMEs, guides and UI text. Builders write internal decision records, and an independent reviewer checks them against the owner’s recorded decision. Internal decision-record wording does not need a separate owner approval, even when the record is published in a public repository. This supersedes earlier instructions to submit that wording to the owner; public-facing copy still needs approval.
+
 ## The standing instruction to agents
 
 Agents have substantial autonomy over implementation decisions, and should exercise that autonomy rather than seek approval for routine choices. Agents follow these twelve rules:
@@ -108,6 +110,12 @@ An agent that proposes a substantial architectural change answers six questions 
 Backbar measures complexity without arbitrary limits. The budget has ten measures: persistent runtime services, direct and transitive dependencies, security-critical lines of code, configuration options, cross-repository contracts, privileged executables, required external services, operator interventions, recovery steps, and backwards-compatibility modes. Machine's complexity ledger (`scripts/complexity-ledger.py`) counts the measures that a static read can count reliably, names the measures it leaves uncounted with the reason, and comments on each pull request that changes a count. The ledger gives the answer to the fifth question a number wherever a number exists.
 
 ## Stable releases
+
+Compatibility before Backbar 1.0 follows the
+[no-compatibility decision](https://github.com/uppertoe/vps-app-kit/blob/main/design-docs/decisions/no-compatibility-before-1.md),
+including its stored-data migration and drill requirement and its demo-first
+Machine release-ring limit.
+
 
 Agents develop continuously. An integration candidate of compatible component versions then goes through whole-platform verification of security, performance, recovery and upgrades, and becomes a stable Backbar release. Production servers follow the stable release. The releases build on the version manifest that each server writes ([`docs/12-applying-scaffold-updates.md`](12-applying-scaffold-updates.md)) and on the [release rings](12-applying-scaffold-updates.md#rings).
 

@@ -1,7 +1,7 @@
 # The end-to-end rig's records app (deployd/e2e). SCHEMA picks the
 # migrations the image runs (v1, v2a, v2b); RELEASE_ID is what X-Release
 # reports, so the rig can tell builds apart.
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 ARG SCHEMA=v1
 ARG RELEASE_ID=dev
 WORKDIR /src

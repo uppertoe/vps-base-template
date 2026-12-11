@@ -417,6 +417,8 @@ rm -f /opt/deploy; mkdir -p /opt/deploy
 # 12. A hold is checked before anything that needs a person: a held checkout
 #     server, and a held server whose notes ask for a person, say "held" and
 #     send no "needs you" alert, night after night.
+# Start with fresh observations: the refused rollback above sent an alert.
+reset
 touch /etc/vps/host-auto-apply.hold
 [[ "$($HA --plan)" == held ]] && ok || bad "plan on a held checkout server: $($HA --plan)"
 run; run

@@ -1,5 +1,6 @@
 """Offline checks: parsing, truthful outcomes, cleanup ownership and real rendering."""
 import copy
+import errno
 from io import StringIO
 import json
 import os
@@ -252,6 +253,86 @@ class Checks(unittest.TestCase):
                 self.assertEqual(selected["HostConfig.PortBindings"]["443/tcp"], [one])
                 with self.assertRaises((ValueError, TypeError)):
                     a.mapped_port(inspect, 443)
+
+    def test_readiness_distinguishes_ca_copy_from_bound_tcp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            harness = a.Harness(Path(directory))
+            harness.container_ids["proxy"] = "a" * 64
+            harness.target = {"https": 443}
+            attempts = []
+
+            def copy_ca(*args, **kwargs):
+                self.assertEqual(args, ("cp", "a" * 64 + ":/data/caddy/pki/authorities/local/root.crt",
+                                        str(harness.output / "root.crt")))
+                self.assertEqual(kwargs, {"timeout": 5})
+                attempts.append(args[0])
+                if len(attempts) == 1:
+                    raise subprocess.CalledProcessError(1, args, stderr="private docker error")
+                (harness.output / "root.crt").write_text("public test fixture")
+
+            harness.docker = copy_ca
+            with patch.object(a.time, "sleep") as sleep, patch.object(
+                a, "fixture_socket", side_effect=ConnectionRefusedError(errno.ECONNREFUSED, "private socket error")
+            ) as connect:
+                with self.assertRaisesRegex(RuntimeError, "within bounded attempts"):
+                    harness.await_readiness()
+            self.assertEqual(connect.call_count, 39)
+            connect.assert_called_with(harness.target, 443, timeout=1)
+            self.assertEqual(sleep.call_count, 40)
+            self.assertEqual(harness.receipt["readiness_diagnostics"], {
+                "attempts": 40, "ready": False,
+                "failure_counts": {"public-ca-copy": 1, "bound-tcp": 39},
+                "last_failed_stage": "bound-tcp", "last_failure_class": "connection-refused",
+            })
+
+    def test_readiness_guard_and_copy_timeout_abort_without_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            harness = a.Harness(Path(directory))
+            harness.container_ids["proxy"] = "a" * 64
+            harness.target = {"https": 443}
+            with patch.object(a.time, "sleep") as sleep, patch.object(
+                harness, "docker", side_effect=subprocess.TimeoutExpired(["private-argv"], 5)
+            ), patch.object(a, "fixture_socket") as connect:
+                with self.assertRaisesRegex(RuntimeError, "^Public CA copy timed out during fixture readiness$"):
+                    harness.await_readiness()
+                connect.assert_not_called()
+                sleep.assert_not_called()
+            self.assertEqual(harness.receipt["readiness_diagnostics"]["last_failure_class"], "copy-timeout")
+            (harness.output / "root.crt").write_text("public test fixture")
+            with patch.object(a.time, "sleep") as sleep, patch.object(harness, "docker"), patch.object(
+                a, "fixture_socket", side_effect=m.TransportUnavailable("verified device changed")
+            ):
+                with self.assertRaises(m.TransportUnavailable):
+                    harness.await_readiness()
+                sleep.assert_not_called()
+            self.assertEqual(harness.receipt["readiness_diagnostics"]["last_failure_class"], "device-guard")
+
+    def test_unready_container_states_use_owned_cleanup_inspection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            harness = a.Harness(Path(directory))
+            harness.receipt["readiness_diagnostics"] = {"ready": False}
+            harness.container_ids = {"upstream": "a" * 64, "proxy": "b" * 64}
+            harness.attempted_resources = [("container", name) for name in harness.names]
+            seen = []
+
+            def inspect(kind, name):
+                seen.append((kind, name))
+                if name == harness.names[0]:
+                    return {"Id": "a" * 64, "Config": {"Labels": {a.LABEL: "another-owner"}},
+                            "State": {"Status": "running", "ExitCode": 0}}
+                return {"Id": "b" * 64, "Config": {"Labels": {a.LABEL: harness.run_id}},
+                        "State": {"Status": "exited", "ExitCode": 1, "Error": "unrelated private contents",
+                                  "argv": ["private argument"]}}
+
+            harness.inspect = inspect
+            with patch.object(harness, "docker") as docker:
+                harness.cleanup()
+            self.assertEqual(seen, [("container", name) for name in reversed(harness.names)])
+            docker.assert_called_once_with("container", "rm", "--force", "b" * 64, timeout=10)
+            self.assertEqual(harness.receipt["readiness_diagnostics"]["container_states_before_cleanup"], {
+                "upstream": {"inspection": "unavailable"},
+                "proxy": {"Status": "exited", "ExitCode": 1, "ErrorClass": "unclassified"},
+            })
 
     def test_startup_diagnostic_allowlist(self):
         selected = a.startup_fields({"Id": "a" * 64,

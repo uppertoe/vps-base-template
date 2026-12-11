@@ -1,4 +1,5 @@
 """The sole reference adapter: translate neutral public fixtures using real Machine code."""
+import errno
 import hashlib
 import ipaddress
 import json
@@ -10,7 +11,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 from native import controller_environment, daemon_peer, daemon_information, fixture_target, bridge_binding, require_unused_bridge, UnsupportedEnvironment
-from observations import fixture_socket
+from observations import TransportUnavailable, fixture_socket
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -239,20 +240,7 @@ class Harness:
         (self.output / "startup-diagnostics.json").write_text(json.dumps(diagnostics, indent=2) + "\n")
         self.target = self.checked_target()
         self.receipt["listener_target"] = self.target
-        # Read only the public CA certificate; never export its private key.
-        for _ in range(40):
-            try:
-                self.docker("cp", self.container_ids["proxy"] + ":/data/caddy/pki/authorities/local/root.crt",
-                            str(self.output / "root.crt"), timeout=5)
-                (self.output / "root.crt").chmod(0o600)
-                with fixture_socket(self.target, self.target["https"], timeout=1):
-                    self.receipt["readiness"] = "Public CA exported and owned internal TLS listener accepts TCP; HTTPS observations follow separately"
-                break
-            except (subprocess.CalledProcessError, OSError):
-                pass
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("Fixture did not become ready within bounded attempts")
+        self.await_readiness()
         self.docker("cp", self.container_ids["proxy"] + ":/tmp/Caddyfile", str(self.output / "assembled.Caddyfile"))
         # Validate the exact assembled configuration, not a repaired replacement.
         self.docker("exec", self.container_ids["proxy"], "caddy", "adapt", "--config", "/tmp/Caddyfile",
@@ -260,6 +248,44 @@ class Harness:
         self.receipt["configuration_validation"] = "passed"
         self.receipt["artifact_sha256"] = {str(f.relative_to(self.output)): digest(f)
             for f in self.output.rglob("*") if f.is_file()}
+
+    def await_readiness(self):
+        diagnostics = {"attempts": 0, "ready": False, "failure_counts": {}}
+        self.receipt["readiness_diagnostics"] = diagnostics
+        failures = diagnostics["failure_counts"]
+        # Read only the public CA certificate; never export its private key.
+        for attempt in range(1, 41):
+            diagnostics["attempts"] = attempt
+            stage = "public-ca-copy"
+            try:
+                self.docker("cp", self.container_ids["proxy"] + ":/data/caddy/pki/authorities/local/root.crt",
+                            str(self.output / "root.crt"), timeout=5)
+                stage = "public-ca-file"
+                (self.output / "root.crt").chmod(0o600)
+                stage = "bound-tcp"
+                with fixture_socket(self.target, self.target["https"], timeout=1):
+                    self.receipt["readiness"] = "Public CA exported and owned internal TLS listener accepts TCP; HTTPS observations follow separately"
+                diagnostics["ready"] = True
+                return
+            except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired, TransportUnavailable) as error:
+                failures[stage] = failures.get(stage, 0) + 1
+                diagnostics["last_failed_stage"] = stage
+                if isinstance(error, TransportUnavailable):
+                    diagnostics["last_failure_class"] = "device-guard"
+                    raise
+                if isinstance(error, subprocess.TimeoutExpired):
+                    diagnostics["last_failure_class"] = "copy-timeout"
+                    raise RuntimeError("Public CA copy timed out during fixture readiness") from None
+                if stage == "bound-tcp":
+                    diagnostics["last_failure_class"] = (
+                        "timeout" if isinstance(error, TimeoutError) else
+                        {errno.ECONNREFUSED: "connection-refused", errno.ENETUNREACH: "network-unreachable",
+                         errno.EHOSTUNREACH: "host-unreachable", errno.EACCES: "permission-denied",
+                         errno.EPERM: "permission-denied"}.get(error.errno, "other"))
+                else:
+                    diagnostics["last_failure_class"] = "copy-failed" if stage == "public-ca-copy" else "file-setup-failed"
+            time.sleep(0.25)
+        raise RuntimeError("Fixture did not become ready within bounded attempts")
 
     def prepare(self):
         self.fixture = load_fixture(HERE / "routes.json")
@@ -341,6 +367,12 @@ class Harness:
 
     def cleanup(self):
         self.deadline = time.monotonic() + 45
+        readiness = self.receipt.get("readiness_diagnostics")
+        final_states = {}
+        if readiness is not None and not readiness["ready"]:
+            final_states = {role: {"inspection": "unavailable"} for role in self.container_ids}
+            readiness["container_states_before_cleanup"] = final_states
+        roles_by_id = {identifier: role for role, identifier in self.container_ids.items()}
         for kind, name in reversed(self.attempted_resources):
             record = {"kind": kind, "name": name}
             try:
@@ -356,6 +388,10 @@ class Harness:
                 if labels.get(LABEL) != self.run_id:
                     raise ValueError("Ownership label differs; resource left untouched")
                 record["id"] = obj["Id"]
+                if kind == "container" and final_states:
+                    role = roles_by_id.get(obj["Id"])
+                    if role in final_states and isinstance(obj.get("State"), dict):
+                        final_states[role] = classified_state(obj["State"])
                 args = [kind, "rm"] + (["--force"] if kind == "container" else []) + [obj["Id"]]
                 self.docker(*args, timeout=10)
                 record["state"] = "removed"

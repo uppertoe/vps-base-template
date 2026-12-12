@@ -1,0 +1,8 @@
+[
+  {"ResourceType": "AWS::S3::Bucket", "LogicalResourceId": "LogBucket",
+   "ResourceIdentifier": {"BucketName": "<existing-log-bucket>"}},
+  {"ResourceType": "AWS::IAM::User", "LogicalResourceId": "LogWriterUser",
+   "ResourceIdentifier": {"UserName": "<existing-log-writer-user>"}},
+  {"ResourceType": "AWS::IAM::UserPolicy", "LogicalResourceId": "LogWriterPolicy",
+   "ResourceIdentifier": {"PolicyName": "<existing-log-writer-inline-policy>", "UserName": "<existing-log-writer-user>"}}
+]

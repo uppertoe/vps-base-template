@@ -1,0 +1,141 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Backbar email sending for one organisation: an SES domain identity with
+  Easy DKIM and a custom MAIL FROM domain, a configuration set that requires
+  TLS and suppresses bounced and complaining addresses, and an IAM user that
+  can only send as an address at that domain. No access key or SMTP password
+  is created here; scripts/rotate.sh creates and rotates the key into SOPS
+  (docs/external-services.md).
+
+Parameters:
+  Domain:
+    Type: String
+    Description: >-
+      The organisation's sending domain, such as example.org. When adopting an
+      existing identity, give its exact current name.
+    AllowedPattern: "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+    ConstraintDescription: a lower-case domain name.
+  MailFromSubdomain:
+    Type: String
+    Description: The MAIL FROM subdomain, which receives bounces (mail gives mail.example.org).
+    Default: mail
+    AllowedPattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+  ConfigurationSetName:
+    Type: String
+    Description: >-
+      The configuration set's name. When adopting an existing configuration
+      set, give its exact current name.
+    AllowedPattern: "^[A-Za-z0-9_-]{1,64}$"
+  UserName:
+    Type: String
+    Description: >-
+      The IAM user whose key becomes the SMTP credential. When adopting an
+      existing user, give its exact current name.
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+  PolicyName:
+    Type: String
+    Description: >-
+      The name of the user's inline policy. When adopting an existing user,
+      give the name of the inline policy it already has.
+    Default: ses-send
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,128}$"
+
+Resources:
+  ConfigurationSet:
+    Type: AWS::SES::ConfigurationSet
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref ConfigurationSetName
+      DeliveryOptions:
+        TlsPolicy: REQUIRE
+      ReputationOptions:
+        ReputationMetricsEnabled: true
+      SendingOptions:
+        SendingEnabled: true
+      SuppressionOptions:
+        SuppressedReasons:
+          - BOUNCE
+          - COMPLAINT
+
+  EmailIdentity:
+    Type: AWS::SES::EmailIdentity
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      EmailIdentity: !Ref Domain
+      DkimAttributes:
+        SigningEnabled: true
+      DkimSigningAttributes:
+        NextSigningKeyLength: RSA_2048_BIT
+      ConfigurationSetAttributes:
+        ConfigurationSetName: !Ref ConfigurationSet
+      MailFromAttributes:
+        MailFromDomain: !Sub "${MailFromSubdomain}.${Domain}"
+        BehaviorOnMxFailure: USE_DEFAULT_VALUE
+
+  SenderUser:
+    Type: AWS::IAM::User
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserName: !Ref UserName
+
+  # Send only, only through this identity and its configuration set, and only
+  # with a From address at the domain. SMTP sends are ses:SendRawEmail.
+  SenderPolicy:
+    Type: AWS::IAM::UserPolicy
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserName: !Ref SenderUser
+      PolicyName: !Ref PolicyName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: SendAsDomainOnly
+            Effect: Allow
+            Action:
+              - ses:SendRawEmail
+              - ses:SendEmail
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${EmailIdentity}"
+              - !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/${ConfigurationSet}"
+            Condition:
+              StringLike:
+                ses:FromAddress: !Sub "*@${Domain}"
+
+Outputs:
+  IdentityName:
+    Description: The SES domain identity.
+    Value: !Ref EmailIdentity
+  IdentityArn:
+    Description: The SES domain identity's ARN.
+    Value: !Sub "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${EmailIdentity}"
+  ConfigurationSetName:
+    Description: The configuration set every send uses by default.
+    Value: !Ref ConfigurationSet
+  UserName:
+    Description: The IAM user whose key rotate.sh manages.
+    Value: !Ref SenderUser
+  UserArn:
+    Description: The IAM user's ARN.
+    Value: !GetAtt SenderUser.Arn
+  SmtpHost:
+    Description: The SES SMTP endpoint for this region.
+    Value: !Sub "email-smtp.${AWS::Region}.amazonaws.com"
+  DkimRecord1:
+    Description: The first DKIM CNAME to publish (name, then value).
+    Value: !Join [" CNAME ", [!GetAtt EmailIdentity.DkimDNSTokenName1, !GetAtt EmailIdentity.DkimDNSTokenValue1]]
+  DkimRecord2:
+    Description: The second DKIM CNAME to publish (name, then value).
+    Value: !Join [" CNAME ", [!GetAtt EmailIdentity.DkimDNSTokenName2, !GetAtt EmailIdentity.DkimDNSTokenValue2]]
+  DkimRecord3:
+    Description: The third DKIM CNAME to publish (name, then value).
+    Value: !Join [" CNAME ", [!GetAtt EmailIdentity.DkimDNSTokenName3, !GetAtt EmailIdentity.DkimDNSTokenValue3]]
+  MailFromMxRecord:
+    Description: The MX record to publish for the MAIL FROM domain.
+    Value: !Sub "${MailFromSubdomain}.${Domain} MX 10 feedback-smtp.${AWS::Region}.amazonses.com"
+  MailFromSpfRecord:
+    Description: The TXT record to publish for the MAIL FROM domain.
+    Value: !Sub "${MailFromSubdomain}.${Domain} TXT \"v=spf1 include:amazonses.com ~all\""

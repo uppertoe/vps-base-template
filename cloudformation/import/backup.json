@@ -1,0 +1,8 @@
+[
+  {"ResourceType": "AWS::S3::Bucket", "LogicalResourceId": "BackupBucket",
+   "ResourceIdentifier": {"BucketName": "<existing-backup-bucket>"}},
+  {"ResourceType": "AWS::IAM::User", "LogicalResourceId": "BackupUser",
+   "ResourceIdentifier": {"UserName": "<existing-backup-user>"}},
+  {"ResourceType": "AWS::IAM::UserPolicy", "LogicalResourceId": "BackupUserPolicy",
+   "ResourceIdentifier": {"PolicyName": "<existing-backup-inline-policy>", "UserName": "<existing-backup-user>"}}
+]

@@ -1,0 +1,28 @@
+---
+# The rescue of the shared site play (site-common.yml, which site-quick.yml
+# and site-first-run.yml run): a role failed part-way. The handlers the roles have already notified run first, as
+# force_handlers would have run them, then the play gives back the site-play
+# lock it took (tasks/site-lock-release.yml), even if a handler fails, and
+# then the play fails with the original error. A lock held for the play by
+# vps-host-apply is left for vps-host-apply, which releases it itself.
+- name: Finish after a failed role
+  tags: [always]
+  block:
+    - name: Run the handlers the roles notified before the failure
+      ansible.builtin.meta: flush_handlers
+  always:
+    - name: Release the site-play lock
+      ansible.builtin.import_tasks: site-lock-release.yml
+
+    # ansible_failed_result is the task's raw result, not the censored copy,
+    # so a no_log task's message (which may hold a rendered secret) is never
+    # repeated here: vps-host-apply sends this line in its alert.
+    - name: Fail the play with the original error
+      ansible.builtin.fail:
+        msg: >-
+          {{ ansible_failed_task.name | default('A task') }} failed:
+          {% if ansible_failed_task.no_log | default(false) in [false, none] -%}
+          {{ ansible_failed_result.msg | default('no message') }}
+          {%- else -%}
+          the message is hidden because the task is no_log
+          {%- endif %}

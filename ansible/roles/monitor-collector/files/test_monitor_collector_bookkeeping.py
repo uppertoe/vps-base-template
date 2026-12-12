@@ -110,6 +110,12 @@ class Playbooks(unittest.TestCase):
         for play in plays:
             for r in play.get("roles", []) or []:
                 out.append(r["role"] if isinstance(r, dict) else r)
+            # The shared site play runs its roles inside one rescued block.
+            for t in play.get("tasks", []) or []:
+                for b in t.get("block", []) or []:
+                    imported = b.get("ansible.builtin.import_role")
+                    if imported:
+                        out.append(imported["name"])
         return out
 
     def test_role_runs_before_notify_in_both_site_playbooks(self):

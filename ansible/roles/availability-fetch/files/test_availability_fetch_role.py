@@ -207,7 +207,7 @@ class Bookkeeping(unittest.TestCase):
 
     def test_before_notify_and_the_collector_in_both_plays(self):
         for play in ("site-common.yml",):
-            roles = re.findall(r"- role: ([a-z-]+)", self.read("ansible", play))
+            roles = re.findall(r"(?:- role: |import_role:\n\s+name: )([a-z-]+)", self.read("ansible", play))
             self.assertIn("availability-fetch", roles, play)
             self.assertLess(roles.index("availability-fetch"), roles.index("monitor-collector"), play)
             self.assertLess(roles.index("availability-fetch"), roles.index("notify"), play)

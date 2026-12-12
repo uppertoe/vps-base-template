@@ -2,7 +2,7 @@ module github.com/uppertoe/vps-base-template/deployd/e2e/recordsapp
 
 go 1.26.0
 
-require github.com/uppertoe/vps-app-kit v0.25.0
+require github.com/uppertoe/vps-app-kit v0.31.0
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
@@ -15,5 +15,5 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.63.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )

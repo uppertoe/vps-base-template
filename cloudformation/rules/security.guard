@@ -1,0 +1,183 @@
+#
+# Security properties every Backbar CloudFormation template must hold.
+# Checked offline by scripts/cfn/check.sh (cfn-guard validate), with the
+# cases in security_tests.yaml proving that each rule refuses what it should.
+#
+
+let buckets = Resources.*[ Type == 'AWS::S3::Bucket' ]
+let bucket_policies = Resources.*[ Type == 'AWS::S3::BucketPolicy' ]
+let user_policies = Resources.*[ Type == 'AWS::IAM::UserPolicy' ]
+let iam_users = Resources.*[ Type == 'AWS::IAM::User' ]
+let access_keys = Resources.*[ Type == 'AWS::IAM::AccessKey' ]
+let other_policies = Resources.*[
+    Type in ['AWS::IAM::Policy', 'AWS::IAM::ManagedPolicy', 'AWS::IAM::GroupPolicy', 'AWS::IAM::RolePolicy', 'AWS::IAM::Role', 'AWS::IAM::Group']
+]
+
+# Access keys are never CloudFormation resources: the secret would sit in the
+# stack's state. rotate.sh creates and rotates keys into SOPS.
+rule no_access_keys {
+    %access_keys empty
+        <<An AWS::IAM::AccessKey must never be a CloudFormation resource; rotate.sh owns keys>>
+}
+
+# Users carry rights only through a reviewed AWS::IAM::UserPolicy, never
+# through inline Policies, managed policies or groups.
+rule users_have_no_other_rights when %iam_users !empty {
+    %iam_users.Properties {
+        Policies !exists
+        ManagedPolicyArns !exists
+        Groups !exists
+        LoginProfile !exists
+            <<A user's rights come only from its AWS::IAM::UserPolicy; no console login>>
+    }
+}
+
+rule only_user_policies {
+    %other_policies empty
+        <<Only AWS::IAM::User and AWS::IAM::UserPolicy are used for rights>>
+}
+
+rule buckets_retained when %buckets !empty {
+    %buckets {
+        DeletionPolicy == 'Retain'
+        UpdateReplacePolicy == 'Retain'
+            <<Every bucket is kept when its stack is deleted or the resource replaced>>
+    }
+}
+
+rule users_retained when %iam_users !empty {
+    %iam_users {
+        DeletionPolicy == 'Retain'
+        UpdateReplacePolicy == 'Retain'
+            <<Every IAM user is kept when its stack is deleted, because rotate.sh's keys hang off it>>
+    }
+}
+
+rule buckets_block_public_access when %buckets !empty {
+    %buckets.Properties.PublicAccessBlockConfiguration {
+        BlockPublicAcls == true
+        BlockPublicPolicy == true
+        IgnorePublicAcls == true
+        RestrictPublicBuckets == true
+            <<All four public-access blocks are on>>
+    }
+}
+
+rule buckets_encrypted when %buckets !empty {
+    %buckets.Properties.BucketEncryption.ServerSideEncryptionConfiguration[*] {
+        ServerSideEncryptionByDefault.SSEAlgorithm in ['AES256', 'aws:kms', 'aws:kms:dsse']
+            <<Default server-side encryption is on>>
+    }
+}
+
+rule buckets_versioned when %buckets !empty {
+    %buckets.Properties.VersioningConfiguration.Status == 'Enabled'
+        <<Every bucket is versioned>>
+}
+
+rule buckets_acls_disabled when %buckets !empty {
+    %buckets.Properties.OwnershipControls.Rules[*].ObjectOwnership == 'BucketOwnerEnforced'
+        <<ACLs are disabled (BucketOwnerEnforced)>>
+}
+
+# A lock, wherever one is set, is GOVERNANCE: COMPLIANCE binds even the
+# account's root user and could collide with an erasure promise.
+let lock_modes = %buckets.Properties.ObjectLockConfiguration.Rule.DefaultRetention.Mode
+let conditional_lock_modes = %buckets.Properties.ObjectLockConfiguration.'Fn::If'[1].Rule.DefaultRetention.Mode
+
+rule object_lock_is_governance when %buckets !empty {
+    when %lock_modes !empty {
+        %lock_modes == 'GOVERNANCE'
+            <<Object Lock is GOVERNANCE, never COMPLIANCE>>
+    }
+    when %conditional_lock_modes !empty {
+        %conditional_lock_modes == 'GOVERNANCE'
+            <<Object Lock is GOVERNANCE, never COMPLIANCE>>
+    }
+}
+
+# TLS only: every bucket has a policy, and every bucket policy denies any
+# request made without TLS.
+rule buckets_tls_only when %buckets !empty {
+    %bucket_policies !empty
+        <<Each bucket needs an AWS::S3::BucketPolicy that denies requests without TLS>>
+    %bucket_policies.Properties.PolicyDocument {
+        some Statement[*] {
+            Effect == 'Deny'
+            Principal == '*'
+            Action == 's3:*'
+            Condition.Bool.'aws:SecureTransport' in ['false', false]
+                <<The bucket policy denies s3:* to everyone when aws:SecureTransport is false>>
+        }
+    }
+}
+
+# No bucket policy grants anything; bucket policies here only deny.
+rule bucket_policies_only_deny when %bucket_policies !empty {
+    %bucket_policies.Properties.PolicyDocument.Statement[*] {
+        Effect == 'Deny'
+            <<A bucket policy may only deny; rights go through the IAM user policies>>
+    }
+}
+
+# Every user policy statement allows, names its actions as a list without a
+# wildcard, and names its resources without a bare '*'.
+rule user_policies_no_wildcards when %user_policies !empty {
+    %user_policies.Properties.PolicyDocument.Statement[*] {
+        Effect == 'Allow'
+        NotAction !exists
+        NotResource !exists
+        Action is_list
+        Action[*] is_string
+        Action[*] != /\*/
+            <<No wildcard actions, and no NotAction or NotResource>>
+        Resource is_list
+        Resource[*] {
+            this is_struct or
+            this != '*'
+                <<No bare '*' resource>>
+        }
+    }
+}
+
+# Rights that would let the holder undo versioning, the lock, the lifecycle or
+# the bucket policy. No user holds any of them.
+let never_granted = [
+    's3:BypassGovernanceRetention',
+    's3:DeleteObjectVersion',
+    's3:PutBucketObjectLockConfiguration',
+    's3:PutObjectRetention',
+    's3:PutObjectLegalHold',
+    's3:PutBucketVersioning',
+    's3:PutLifecycleConfiguration',
+    's3:PutBucketPolicy',
+    's3:DeleteBucketPolicy',
+    's3:DeleteBucket',
+    's3:PutBucketPublicAccessBlock',
+    's3:PutEncryptionConfiguration',
+    'ses:PutEmailIdentityDkimAttributes',
+    'ses:DeleteEmailIdentity',
+    'iam:CreateAccessKey'
+]
+
+rule no_dangerous_rights when %user_policies !empty {
+    %user_policies.Properties.PolicyDocument.Statement[*].Action[*] not in %never_granted
+        <<No user may delete versions, change the lock, versioning, lifecycle, bucket policy or identity, or mint keys>>
+}
+
+# The log writer is write only: it may not delete, read or list.
+rule log_writer_write_only when Resources.LogWriterPolicy exists {
+    Resources.LogWriterPolicy.Properties.PolicyDocument.Statement[*].Action[*] in ['s3:PutObject']
+        <<The log writer may only s3:PutObject>>
+}
+
+# The log bucket always has its lock.
+rule log_bucket_locked when Resources.LogBucket exists {
+    Resources.LogBucket.Properties {
+        ObjectLockEnabled == true
+        ObjectLockConfiguration.ObjectLockEnabled == 'Enabled'
+        ObjectLockConfiguration.Rule.DefaultRetention.Mode == 'GOVERNANCE'
+        ObjectLockConfiguration.Rule.DefaultRetention.Days >= 366
+            <<The log bucket is locked in GOVERNANCE mode for at least 366 days>>
+    }
+}

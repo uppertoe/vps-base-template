@@ -451,6 +451,10 @@ python3 scripts/aws-backup-setup.py --profile my-aws-admin --bucket myserver-bac
 python3 scripts/aws-logs-setup.py --profile my-aws-admin --bucket myserver-logs --iam-user myserver-log-writer
 ```
 
+CloudFormation templates for the same resources are in `cloudformation/`
+(docs/external-services.md). Until `scripts/rotate.sh` creates the AWS keys, a new server
+still uses these scripts and is adopted into stacks afterwards.
+
 Neither script prints a secret. The backup key is written straight into the
 encrypted restic settings, and the log-export key into the inventory, which
 is then sealed into `secrets/recovery.sops`. Each database has its own

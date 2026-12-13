@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "scope": "experimental-public-only",
+  "domain": "contract.test",
+  "origins": [
+    {"id": "primary", "marker": "fixture-alpha", "available": true},
+    {"id": "secondary", "marker": "fixture-beta", "available": true},
+    {"id": "unavailable", "marker": "fixture-unavailable", "available": false}
+  ],
+  "sites": [
+    {"host": "alpha", "routes": [
+      {"match": "exact", "path": "/exact", "origin": "primary", "path_mode": "retain"},
+      {"match": "prefix", "path": "/keep/", "origin": "primary", "path_mode": "retain"},
+      {"match": "prefix", "path": "/strip/", "origin": "primary", "path_mode": "strip"}
+    ], "fallback": {"status": 404, "body": "fixture not found"}},
+    {"host": "beta", "routes": [{"match": "all", "path": "/", "origin": "secondary", "path_mode": "retain"}], "fallback": null},
+    {"host": "unavailable", "routes": [{"match": "all", "path": "/", "origin": "unavailable", "path_mode": "retain"}], "fallback": null}
+  ],
+  "expectations": {
+    "routing": [
+      {"name": "exact", "host": "alpha", "path": "/exact", "body": "fixture-alpha /exact"},
+      {"name": "prefix-retained", "host": "alpha", "path": "/keep/item?view=one", "body": "fixture-alpha /keep/item?view=one"},
+      {"name": "prefix-stripped", "host": "alpha", "path": "/strip/item", "body": "fixture-alpha /item"},
+      {"name": "second-host", "host": "beta", "path": "/ordinary", "body": "fixture-beta /ordinary"}
+    ],
+    "unmatched": {"host": "alpha", "path": "/elsewhere", "status": 404, "body": "fixture not found"},
+    "unknown": {"host": "unknown", "path": "/ordinary"},
+    "redirect": {"host": "alpha", "path": "/keep/item?view=one", "location": "https://alpha.contract.test/keep/item?view=one"},
+    "tls": {"host": "alpha", "path": "/exact"},
+    "unavailable": {"host": "unavailable", "path": "/ordinary"},
+    "baseline": {
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "x-frame-options": "DENY"
+    }
+  }
+}

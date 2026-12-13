@@ -565,13 +565,21 @@ rekey_secrets_to_box() {
     error:*) die "${result#error: }; add $pub to every secrets rule except the recovery rule by hand, run sops updatekeys on every secrets file except recovery.sops, commit, and re-run" ;;
     *) ok ".sops.yaml: server key $pub on every secrets rule ($result)" ;;
   esac
-  local f n=0
+  local f before n=0 total=0
   while IFS= read -r f; do
+    before="$(cksum < "$f")"
     sops updatekeys -y --input-type "$(sops_file_type "$f")" "$f" >/dev/null 2>&1 \
       || die "sops updatekeys failed on $f (does this laptop's age key decrypt it?)"
-    n=$((n+1))
+    total=$((total+1))
+    [[ "$(cksum < "$f")" == "$before" ]] || n=$((n+1))
   done < <(find secrets -type f -name '*.sops' ! -name recovery.sops 2>/dev/null | sort)
-  ok "re-encrypted $n secrets file(s) to the server key"
+  # Counted by content, so a re-run says nothing changed rather than
+  # repeating the first run's count (backbar.run, 2026-12-07).
+  if ((n > 0)); then
+    ok "re-encrypted $n of $total secrets file(s) to the server key"
+  else
+    ok "every secrets file ($total) is already encrypted to the server key"
+  fi
   if ! git diff --quiet -- .sops.yaml secrets ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"} || [[ -n "$(git ls-files --others --exclude-standard -- secrets)" ]]; then
     git add .sops.yaml secrets ${REKEY_EXTRA_PATHS[@]+"${REKEY_EXTRA_PATHS[@]}"}
     local msg="secrets: encrypt to the server's age key ($HOST_ALIAS)"
@@ -603,8 +611,34 @@ secrets_on_main() { secrets_on_branch "$1" main; }
 
 # seal_inventory — keep secrets/recovery.sops's copy of ansible/hosts current
 # (ANSIBLE_HOSTS_B64), without printing either. Commits when it changed.
+# inventory_is_tracked — the repo keeps its inventory as ansible/inventory.yml
+# with the secret variables in secrets/host/vars.env.sops (docs/05). Then
+# ansible/hosts is only a per-run INI copy built from those two files, which
+# may carry this run's overrides, so it is never the thing to keep.
+inventory_is_tracked() { [[ -f ansible/inventory.yml ]]; }
+
+# inv_set_secret <name> <value> — a secret site-play variable this run has
+# made (the ntfy token). It goes into ansible/hosts for the rest of the run
+# and, with a tracked inventory, into secrets/host/vars.env.sops, committed,
+# so that the box's own host apply has it too. Never printed.
+inv_set_secret() {
+  local name="$1" value="$2"
+  inv_set_hostline "$name" "$value"
+  inventory_is_tracked || return 0
+  printf '%s' "$value" | SERVER_ROOT="$PWD" bash "$(dirname "${BASH_SOURCE[0]}")/../set-app-secret.sh" --host "$name" >/dev/null \
+    || die "could not write $name into secrets/host/vars.env.sops"
+  git add secrets/host/vars.env.sops
+  git commit -q -m "secrets: $name for the host play ($HOST_ALIAS) [skip ci]" \
+    || die "git commit failed; is commit signing set up? (bash scripts/setup.sh signing)"
+  ok "wrote $name into secrets/host/vars.env.sops and committed it (not shown); push it with the run's other commits"
+}
+
 seal_inventory() {
   local want have
+  if inventory_is_tracked; then
+    ok "the inventory is tracked (ansible/inventory.yml and secrets/host/vars.env.sops), so the recovery set already holds it"
+    return 0
+  fi
   want="$(base64 < ansible/hosts | tr -d '\n')"
   have=""
   [[ -f secrets/recovery.sops ]] && have="$(sops_dotenv secrets/recovery.sops 2>/dev/null | sed -n 's/^ANSIBLE_HOSTS_B64=//p' | head -1)"

@@ -474,6 +474,21 @@ ssh <admin-alias> 'sudo /opt/backup/restore-drill.sh --service myapp'
 ssh <admin-alias> 'sudo cat /var/lib/backup-drill/latest.txt'
 ```
 
+Once a quarter, `backup-version-drill.timer` proves the other recovery path:
+rebuilding a repository after its current objects have been pruned, deleted
+or overwritten (docs/09, "Recovering from object versions"). For each service,
+`version-drill.sh` rebuilds the repository as it stood eight days earlier from
+the bucket's object versions, into a scratch directory, then runs
+`restic check` on the copy and restores its latest snapshot. Eight days
+reaches back past the last weekly prune, so the copy includes versions that
+the prune has since deleted, and the report counts them. The drill only reads
+from S3, and any failure fires the `OnFailure=notify@` push.
+
+```bash
+ssh <admin-alias> 'sudo /opt/backup/version-drill.sh --service myapp'
+ssh <admin-alias> 'sudo cat /var/lib/backup-drill/versions-latest.txt'
+```
+
 ---
 
 ## Manual cross-reference sources

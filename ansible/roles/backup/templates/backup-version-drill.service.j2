@@ -1,0 +1,33 @@
+# backup-version-drill.service — Quarterly proof that a repository can be
+# rebuilt from S3 object versions after its current objects are gone.
+#
+# Triggered by backup-version-drill.timer. Installed by the backup role.
+# Reads the bucket only; the rebuilt repository and the test restore live in
+# /var/lib/backup-drill/scratch and are removed afterwards. Failure fires
+# OnFailure=notify@.
+
+[Unit]
+Description=Backup object-version drill (rebuild from S3 versions)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/restic/config.env
+Environment=VERSION_DRILL_AGE_DAYS={{ backup_version_drill_age_days }}
+ExecStart=/opt/backup/version-drill.sh
+TimeoutStartSec=3h
+
+# The same guardrails as the monthly restore drill: below the apps for CPU
+# and disk, and a soft memory cap. restic check on the rebuilt repository is
+# the heaviest step, much as in the weekly verify.
+Slice=background.slice
+Nice=19
+CPUWeight=20
+IOSchedulingClass=idle
+IOWeight=20
+MemoryHigh=512M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=version-drill

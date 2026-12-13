@@ -1,0 +1,25 @@
+# vps-peer-probe.service — one round of cross-server probes.
+#
+# Triggered by vps-peer-probe.timer. Installed by the notify role. Reads
+# /etc/vps-scaffold/peer-probe.json and keeps its state in /var/lib/vps-notify.
+# A run takes about a second and 25 MB; the limits below keep a hung peer from
+# holding it longer.
+
+[Unit]
+Description=Cross-server probes (alerts via ntfy on failure and recovery)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vps-peer-probe
+TimeoutStartSec={{ (notify_peer_timeout_secs | int) * 4 * ((notify_peers | length) + 1) + 60 }}
+Slice=background.slice
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=96M
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+SyslogIdentifier=vps-peer-probe

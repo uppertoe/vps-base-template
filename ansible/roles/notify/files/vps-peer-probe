@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""vps-peer-probe -- watch the other servers from this one, alert through ntfy.
+
+Every server's own alerts start on the server, so a server that is down, or
+whose certificate is about to lapse, cannot report itself. This probe runs on
+each box every few minutes and checks the public face of each peer named in
+/etc/vps-scaffold/peer-probe.json (written by the notify role from the
+inventory's notify_peers):
+
+  https       the site's URL answers over HTTPS with a valid certificate
+              (any status below 500);
+  cert:HOST   each host's certificate has more than cert_days days left;
+  signin      the sign-in host answers 200 on its sign-in page;
+  protected   a protected route redirects to the sign-in host, or refuses
+              with 401 or 403, rather than serving content.
+
+Alerts go through vps-notify (ntfy only). Each check alerts once, when it
+has failed failures_before_alert runs in a row, and once more when it
+passes again; one run sends at most one message per peer. Before counting
+any failure, the probe fetches control_url: if that also fails, this box's
+own connection is the likely fault, and the run counts nothing.
+
+Uses only the standard library. Nothing is written except the state file.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from urllib.parse import urljoin, urlsplit
+
+CONF = os.environ.get("VPS_PEER_PROBE_CONF", "/etc/vps-scaffold/peer-probe.json")
+STATE_DIR = os.environ.get("VPS_NOTIFY_STATE_DIR", "/var/lib/vps-notify")
+NOTIFY = os.environ.get("VPS_NOTIFY_BIN", "vps-notify")
+UA = "vps-peer-probe/1"
+
+
+def fetch(url: str, ctx: ssl.SSLContext, timeout: float):
+    """One GET without following redirects: (status, location, cert)."""
+    u = urlsplit(url)
+    if u.scheme != "https":
+        raise ValueError(f"{url} is not an https URL")
+    conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ctx)
+    try:
+        conn.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""),
+                     headers={"User-Agent": UA, "Accept": "text/html"})
+        cert = conn.sock.getpeercert() if conn.sock else None
+        resp = conn.getresponse()
+        resp.read(65536)
+        return resp.status, resp.getheader("Location", ""), cert
+    finally:
+        conn.close()
+
+
+def describe(exc: Exception) -> str:
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return f"certificate not valid ({exc.verify_message})"
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "no answer before the timeout"
+    if isinstance(exc, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(exc, socket.gaierror):
+        return "name did not resolve"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def days_left(cert) -> float | None:
+    if not cert or "notAfter" not in cert:
+        return None
+    return (ssl.cert_time_to_seconds(cert["notAfter"]) - time.time()) / 86400
+
+
+def probe_peer(peer: dict, ctx, timeout: float, cert_days: int) -> dict:
+    """{check: (ok, detail)} for one peer."""
+    results: dict[str, tuple[bool, str]] = {}
+    certs: dict[str, object] = {}
+
+    def get(url):
+        status, loc, cert = fetch(url, ctx, timeout)
+        if cert:
+            certs[urlsplit(url).hostname] = cert
+        return status, loc
+
+    try:
+        status, _ = get(peer["url"])
+        results["https"] = (status < 500, f"{peer['url']} answered {status}")
+    except Exception as exc:  # noqa: BLE001 -- any failure is the finding
+        results["https"] = (False, f"{peer['url']}: {describe(exc)}")
+
+    signin = peer.get("signin_url")
+    if signin:
+        try:
+            status, _ = get(signin)
+            results["signin"] = (status == 200, f"{signin} answered {status}")
+        except Exception as exc:  # noqa: BLE001
+            results["signin"] = (False, f"{signin}: {describe(exc)}")
+
+    protected = peer.get("protected_url")
+    if protected:
+        try:
+            status, loc = get(protected)
+            target = urlsplit(urljoin(protected, loc)).hostname if loc else None
+            want = urlsplit(signin).hostname if signin else None
+            if 300 <= status < 400 and loc and (want is None or target == want):
+                results["protected"] = (True, f"{protected} redirects to {target}")
+            elif status in (401, 403):
+                results["protected"] = (True, f"{protected} refuses with {status}")
+            elif 200 <= status < 300:
+                results["protected"] = (False, f"{protected} served content ({status}) without sign-in")
+            else:
+                results["protected"] = (False, f"{protected} answered {status}"
+                                        + (f" to {target}, not the sign-in host" if target else ""))
+        except Exception as exc:  # noqa: BLE001
+            results["protected"] = (False, f"{protected}: {describe(exc)}")
+
+    for host, cert in sorted(certs.items()):
+        left = days_left(cert)
+        if left is not None:
+            results[f"cert:{host}"] = (left >= cert_days,
+                                       f"{host} certificate expires in {left:.0f} days")
+    return results
+
+
+def notify(title: str, body: str, priority: str, tags: str) -> None:
+    try:
+        subprocess.run([NOTIFY, title, body, priority, tags], timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"vps-notify failed: {exc}", file=sys.stderr)
+
+
+def main() -> int:
+    try:
+        with open(CONF) as f:
+            conf = json.load(f)
+    except FileNotFoundError:
+        print("No peers configured; nothing to probe.")
+        return 0
+    peers = conf.get("peers", [])
+    timeout = float(conf.get("timeout_secs", 15))
+    cert_days = int(conf.get("cert_days", 14))
+    threshold = max(1, int(conf.get("failures_before_alert", 2)))
+    ctx = ssl.create_default_context(cafile=conf.get("ca_file") or None)
+
+    control = conf.get("control_url")
+    if control:
+        try:
+            fetch(control, ctx, timeout)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Control URL {control} failed ({describe(exc)}); this box's own connection "
+                  "is the likely fault, so this run counts nothing.")
+            return 0
+
+    os.makedirs(STATE_DIR, exist_ok=True)
+    state_path = os.path.join(STATE_DIR, "peer-probe.json")
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except (FileNotFoundError, ValueError):
+        state = {}
+
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    new_state = {}
+    for peer in peers:
+        name = peer["name"]
+        results = probe_peer(peer, ctx, timeout, cert_days)
+        prev = state.get(name, {})
+        cur = {}
+        problems, recovered = [], []
+        for check, (ok, detail) in results.items():
+            p = prev.get(check, {"fails": 0, "alerted": False})
+            if ok:
+                if p.get("alerted"):
+                    recovered.append(detail)
+                cur[check] = {"fails": 0, "alerted": False}
+            else:
+                fails = p.get("fails", 0) + 1
+                alerted = p.get("alerted", False)
+                if fails >= threshold and not alerted:
+                    problems.append(detail)
+                    alerted = True
+                cur[check] = {"fails": fails, "alerted": alerted, "since": p.get("since", now)}
+            print(f"{name} {check}: {'ok' if ok else 'FAIL'} ({detail})")
+        # A check that did not run this time (a certificate behind a failed
+        # connection) keeps its state, so its recovery is still reported.
+        for check, p in prev.items():
+            cur.setdefault(check, p)
+        new_state[name] = cur
+        if problems:
+            body = "\n".join(problems)
+            if recovered:
+                body += "\n\nThese checks are passing again:\n" + "\n".join(recovered)
+            notify(f"{name} has failed its checks from this server", body, "high", "satellite,warning")
+        elif recovered:
+            notify(f"{name} is passing its checks again", "\n".join(recovered), "default", "satellite,white_check_mark")
+
+    tmp = state_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(new_state, f, indent=1, sort_keys=True)
+    os.replace(tmp, state_path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

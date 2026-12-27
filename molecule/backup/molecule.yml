@@ -18,7 +18,7 @@ driver:
 
 platforms:
   - name: ubuntu-2404-backup
-    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:8de35547f579463b406ebd4bbac9e06d30d6fe5adb44c529582a71f854d639a1
+    image: geerlingguy/docker-ubuntu2404-ansible:latest@sha256:3494249c1950704af5903c5394b8b3f3d50af7a185e37efe92ea754bfba39552
     command: ""
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
